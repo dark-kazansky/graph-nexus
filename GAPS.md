@@ -13541,3 +13541,1708 @@ therefore the **observable** behaviour, an unconditional clear, with the lost gu
 guessed at. Nothing in the artifact says what the operands were. Consequence for a user: the clear happens in
 cases where the original may have skipped it, and there is no evidence available to say which. Asserted
 through a restore, which is the only route by which the cleared bag is visible.
+
+---
+
+# Mutation evidence for the second wave: the first seventeen modules
+
+**1,696 mutants across seventeen modules; 1,605 killed, 84 proved equivalent or dead, 7 left unresolved.**
+That leaves 115 of the 132 second-wave-only modules with a suite and no mutation evidence, and the
+`Mutation testing` row in `PROGRESS.md` is generated so it cannot overstate that.
+
+The runs added **roughly 900 assertions** to six suites. That number is the finding. A suite that had just
+been written, by someone reading the module closely, with degenerate cases covered and defects pinned, was
+still missing four-fifths of what mutation asks of it. **Writing a suite and measuring a suite are different
+activities**, and the gap between them is not made of exotic cases.
+
+## The one lesson, stated once: every suite asserted the right property on a fixture that could not discriminate
+
+Across all four batches, the overwhelming majority of first-round survivors were not hard code. They were
+**fixture symmetries**. The same handful, over and over, in modules with nothing else in common:
+
+- **A fixture on one axis makes `x` and `y` interchangeable.** Every `bezierLinkGeometry` fixture was a
+  horizontal cubic, so `sin` and `cos` were the same number and a negated projection was invisible. Every
+  `biasedRepulsionKernel` fixture had both bodies on `y = 0`, so `out.y === 0` passed for the wrong reason.
+- **Scale 1 hides every `* scale`.** In `arrowLength(width, scale, sizeFactor, name)` the function multiplies
+  by one argument and adds the other, so at 1 and 1 they are interchangeable — six mutants in the link suite.
+- **Equal sizes make the two ends interchangeable.** Equal node radii hid every source/target swap in the
+  link clipping; equal glyph sizes hid the left/right asymmetry of the glyph row's gap; two bodies of equal
+  charge hid several factors in the repulsion pass.
+- **An identity transform is not a transform.** `createUnboundedViewport(1)` makes `x` and `y`, `sw` and `w`,
+  and the two scratch slots all interchangeable, and makes two of four culling comparisons dead. Six mutants
+  in the rendering suite lived there; a deliberately skewed viewport closed them.
+- **A structurally minimal fixture skips the loop under test.** A two-level layered fixture cannot exercise a
+  sweep, so `extraPasses`, `allSettled` and the tolerance window were all unobservable; `optimiseLayering`'s
+  exchange loop had run **zero times**, because the tight-tree builder already left every fixture optimal.
+
+The general remedy, and it is cheap: **make every quantity in the fixture different from every other.** A
+diagonal link between nodes of different radii at a non-unit scale, a viewport with distinct offsets and
+distinct scales, a graph with more levels than the algorithm's window. Where that is impossible, pin the
+value rather than the relationship.
+
+## The second lesson: a law can be scale-free, and a structure can be count-blind
+
+Two failure modes that are subtler than a bad fixture, because in both cases the assertion is *good*.
+
+**A relationship can hold for the wrong constant.** `suite-force-layout` deliberately asserts laws rather than
+values — equal-and-opposite, inverse-square as a ratio, translation invariance — which is the right style for
+a physics layout. But the block commented "the opening angle is BRACKETED from both sides" let the
+Barnes-Hut `THETA` move anywhere in **[0.3, 0.8]** undetected, because collapsing a single-point leaf is a
+no-op and collapsing a multi-point cell is also a no-op while subdivision keeps its points together. Similarly
+"the dash pattern tiles the circumference exactly" is satisfied by *half* the circumference, so `TWO_PI`
+reduced to `Math.PI` passed. A law pins a shape; it does not always pin a scale.
+
+**A count is not a reading.** `buildRoundedRectPath` was asserted by segment count and segment type — "four
+arcs and four edges" — and twelve mutants produced four arcs and four edges in the wrong *places*. The fix is
+one `deepStrictEqual` against the whole segment list at four distinct radii, since equal radii leave the
+corner indices interchangeable however precisely the coordinates are pinned.
+
+## The third lesson: an argued equivalence is a claim, and claims can be wrong
+
+In the link batch, four surviving mutants were written up as provable equivalences with arguments that read
+convincingly. A differential sweep of 387,072 argument combinations found that **three of the four do
+differ** — in 934, 15,879 and 2,934 configurations respectively. The arguments failed the same way each time:
+they reasoned about the common path and missed the boundary.
+
+So the standard for an equivalence claim in this half of the file is: a containment or dead-code argument
+that names the guard making the mutated expression unreachable, and where the argument is about *values*
+rather than reachability, a differential sweep whose size is stated. Several equivalences below carry
+sweeps of 3,198, 8,000, 20,000 and 387,072 observations for exactly this reason. Where neither was available
+the survivor is recorded as **unresolved**, not as equivalent — seven of them, all in `crossingSweep`.
+
+## What the runs found in the modules themselves
+
+Mutation is a test of the tests, but it read the code closely enough to turn up four things worth knowing:
+
+- **`buildTightTree` does not build a tree of tight edges.** Both absorb branches read
+  `(headIsInside || leastSlack === 0)`, and the first disjunct absorbs at *any* slack. Two new fixtures show a
+  tree edge spanning five levels and another spanning zero — and requiring tightness makes the recursion
+  non-terminating, so the looseness is load-bearing rather than a slip.
+- **`MAX_INVERSE_DISTANCE` in `nbodyRepulsion` is dead.** The `MIN_DISTANCE` floor already caps the inverse
+  distance at 1e4, so a clamp at 1e5 can never bind. The docstring credits the clamp with bounding
+  close-range force; the distance floor does that. Confirmed both ways — a clamp at 1e3 dies.
+- **`emitStraightLink` mixes coordinate systems within one function**, taking its label angle from the model
+  positions and its glyph tangent from the screen positions; `emitBezierLink` builds its curve from screen
+  positions and clips it against model positions, so when the two disagree the target end is not trimmed at
+  all. Both now pinned as behaviour rather than left to be rediscovered.
+- **`primitiveLayers`' descent mode can silently end a render mid-frame.** Any truthy return from the
+  callback is assigned as the walk cursor, so returning `true` leaves the cursor as a boolean, `_next` is
+  `undefined`, and the loop stops. The callback cannot express the skip its docstring documents, but it can
+  very easily express a full stop — and every earlier case returned `false`, which is why nothing noticed.
+
+Two suites were found asserting something **weak in a way that read as strong**, which is worth separating
+from a missing assertion. `assert.ok(callsTo('clearRect').length >= 1, 'cleared first')` was satisfied by a
+clear issued by a different function entirely, so deleting the one under test left the stale frame underneath.
+And `full.mesh.countEdges() >= urquhart.mesh.countEdges()` was satisfied by `0 >= 0`, so a mutant that emitted
+no triangles at all passed. Both now assert exact counts.
+
+The per-batch records follow.
+
+
+# Mutation evidence: `tests/suite-rendering.mjs` — three of its fourteen modules
+
+`src/primitiveLayers.js`, `src/shapeRendering.js`, `src/glyphRendering.js`.
+
+**320 mutants run, 310 killed, 10 provably equivalent.** No mutant survived unexplained.
+112 new assertions were added to `tests/suite-rendering.mjs`; nothing in `src/` was changed.
+
+| module | run | killed | equivalent |
+|---|---|---|---|
+| `src/shapeRendering.js` | 86 | 83 | 3 |
+| `src/primitiveLayers.js` | 99 | 95 | 4 |
+| `src/glyphRendering.js` | 135 | 132 | 3 |
+
+Two mutants are excluded from the totals as invalid rather than surviving: one whose `find` string
+occurred twice (`if (bounds) boxes.push(bounds);`, which appears in both extents walks) and one whose
+replacement was accidentally a no-op (`shapeLists.set(...)` rewritten as
+`shapeLists.set(...) && 0`, which still calls `set`). The second was re-authored as a line deletion
+and killed.
+
+---
+
+## What the mutation run revealed about the suite itself
+
+The suite was not asserting anything *wrongly*. It was asserting **structurally where the module's
+contribution is arithmetic**, and that is a distinct failure mode: every one of the 117 first-round
+survivors changed a number that no assertion read.
+
+Three patterns account for almost all of them, and each is worth stating because each is a template
+for the same mistake elsewhere:
+
+- **Counting segments instead of reading them.** `buildRoundedRectPath` was asserted by run count,
+  segment count and segment *type* — "four arcs and four edges, plus the opening move". Twelve mutants
+  produced exactly four arcs and four edges in the wrong places: swapping the corner's arrival and
+  departure directions, flipping any single component of `CORNER_DIRECTIONS`, building the top-left
+  corner at `x2`, reading `radii[2]` for the top-right corner, halving the normal-corner leg. The fix
+  is one `deepStrictEqual` against the whole segment list, with **four distinct radii** — equal radii
+  make `radii[1]` and `radii[2]` interchangeable and let the wrong-index mutants through regardless of
+  how precisely the coordinates are pinned.
+- **A scale-free property standing in for a value.** The patterned-circle case asserted that the
+  solved dash pattern *tiles the circumference exactly*. It does — and it also tiles half the
+  circumference exactly, so `TWO_PI` reduced to `Math.PI` passed. Likewise the accumulated run
+  `length` in `buildRoundedRectPath` has no direct observable, only the solved pattern, so five
+  separate length errors (dropped edge distance, negated `y` term inside `distance`, arc contribution
+  doubled, cursor left on the corner's start, trailing length *subtracted* on rejoin) were invisible
+  until the exact `dash`/`gap`/`dashOffset` triples were pinned.
+- **A degenerate fixture.** `createUnboundedViewport(1)` is the identity on every axis and reports
+  `Infinity` for its size. Against it, `viewport.x` and `viewport.y` are interchangeable, `sw` and `w`
+  are interchangeable, `circleScratch[0]` and `[1]` are interchangeable, the emitted `x` and `y` are
+  interchangeable, and two of the four culling comparisons can never fire. Six mutants lived in that
+  blind spot. The same shape of problem appears in `emitGlyphRow`, where every case used `scale: 1`
+  and glyphs of identical size, making `* scale` and the left/right asymmetry of `gapBetween`
+  unobservable; and in the along-arc case, where `signf: 1`, `tangent: 0`, `scale: 1` and equal glyphs
+  together made **eleven** arc mutants pass a symmetry assertion.
+
+Two coverage gaps the suite had *declared* turned out to be cheaper to close than the declaration
+assumed. `emitGlyph`'s text branch was left uncovered because it routes through `emitLinkLabel` and
+"the whole label layout stack"; but every argument `emitGlyph` computes is visible in the text
+primitive `emitLinkLabel` emits, so driving the real function against the existing emitter double
+closes eight mutants without stubbing anything. The declaration is now narrower: the label's own
+layout remains out of scope, the glyph's contribution to it does not. Similarly, `emitFontIcon`'s
+bold-ness and font family are unobservable through a measured *width* — the measuring double ignores
+the font — but entirely observable through the `font` string the measurement assigns, which the
+recording context already captures.
+
+One assertion was weak in a way worth naming separately, because it was weak *by construction*
+rather than by omission: `assert.strictEqual(context.callsTo('clearRect').length >= 1, true, 'and the
+context was cleared first')`. `drawToCanvas` issues a clear of its own, so removing
+`drawShadowCanvas`'s `clearCanvas` left the count at one and the comment's claim — *first* — untested.
+The stale frame simply stayed underneath. It is now a count of exactly two plus a positional check
+against `beginPath`.
+
+---
+
+## `src/shapeRendering.js` — 86 run, 83 killed, 3 equivalent
+
+Killed by new assertions: 36. The new assertions are five blocks pinning `buildRoundedRectPath`
+coordinate by coordinate (normal, tight-threshold boundary, square-corner, tight-corner, and the
+no-pattern-fits fallback), the `fillRemaining < 4` boundary, and seven blocks on `renderCircle`
+driven through a new `skewView` fixture.
+
+### The three equivalences
+
+- **`borderWidth >= 0` relaxed to `> 0`, in two places** (the fade gate in `renderCircle` and the
+  dashing gate). Both differ from the original only at `borderWidth === 0`, and that value is
+  unreachable at those points. `borderWidth` arrives from one of two expressions: `Math.max(1, w)`
+  when `noMinBorderWidth` is set, which is at least 1; or `resolveBorderWidth`, whose every exit is
+  `-1`, `Math.max(1, ...)` (at least 1) or `Math.max(MIN_FADED_BORDER, ...)` (at least 0.2). There is
+  no path to zero, so the two comparisons are the same function on the reachable domain. Retained
+  because `>= 0` states the sentinel test the codebase uses everywhere (`-1` means no border), which
+  is the intent, and because a future change to `resolveBorderWidth` that could return 0 would want
+  `>= 0`.
+- **`opacityScale` defaulted to `1` rather than left `undefined`.** `resolveFillAndStroke` declares
+  `opacityScale = 1` as a parameter default, so `undefined` and `1` bind identically; the only other
+  read is `opacityScale === 0`, false for both. Byte-identical. The source comment already says as
+  much ("Left undefined when no fade applies, so the default of 1 is used downstream"), and `undefined`
+  is the more honest value — it says *no fade applies* rather than *a fade of exactly one*.
+
+---
+
+## `src/primitiveLayers.js` — 99 run, 95 killed, 4 equivalent
+
+Killed by new assertions: 21. Twelve new blocks, of which three are worth flagging as findings rather
+than as coverage:
+
+- **A layer definition carrying its own `path` overrides the computed one.** The data object is built
+  as `Object.assign({ path }, definitions[name])`, so the computed path is the *seed* and the
+  definition wins. The layer then lies about where it sits in the tree. Recorded as observed, with an
+  assertion, because building the object the other way round is the obvious "tidy-up" and it changes
+  behaviour.
+- **In `layerCallbackControlsDescent` mode, any truthy return ends the walk.** The linked list does
+  `if (jumpTo) node = jumpTo;` and then reads `node._next`, so returning `true` — not a node — leaves
+  the cursor as a boolean, `_next` is `undefined`, and the loop terminates *silently*, mid-render. This
+  is the other half of the hazard the suite already recorded (that the documented skip is not
+  expressible from the callback's `node.data` argument): the callback cannot express a skip, but it can
+  very easily express a full stop. It is also the only way the return value is observable at all,
+  which is why ignoring it survived every earlier case — all of them returned `false`.
+- **The changed-flag object is reused between notifications, and cleared flags are set to `false`
+  rather than deleted.** So the second notification of a walk carries *every* flag name, most of them
+  false, and a caller that iterates the object's keys sees eight entries where one changed. Pinning the
+  set exactly (with a snapshot, since the object is mutated) killed four mutants at once: seeding the
+  running flag state empty, never writing back to it, `copyIfChanged` returning `true`
+  unconditionally, and starting the flag loop at index 1.
+
+### The four equivalences
+
+- **`skipUnchanged` returning `node.endMarker` instead of `node.endMarker._prev`.** The list's
+  `forEach` is `for (node = head; node; node = node._next) { const jumpTo = visit(node); if (jumpTo)
+  node = jumpTo; }` — the jump target is assigned and then *advanced past*. Returning `endMarker._prev`
+  resumes on `endMarker`; returning `endMarker` resumes on the node after it. The only difference is
+  whether `visit(endMarker)` runs, and `visit` on an end marker takes `if (!node.isStart) return
+  false` — no callback, no state change, no jump. Identical for a group in the middle of the list and
+  identical when the end marker is the tail (`_next` is null either way). The `_prev` form is retained
+  because it is the contract the list's own docstring states ("the group tree returns a group's end
+  marker to skip its entire subtree"), and because a future `visit` that did something at an end
+  marker would depend on it.
+- **The flag loop's `<` relaxed to `<=`.** The extra iteration reads `flagNames[flagNames.length]`,
+  which is `undefined`, and calls `copyIfChanged(flagState, node.data, undefined)`. That compares
+  `flagState[undefined]` against `node.data[undefined]` — both `undefined` on every layer, since
+  neither object is ever given an `"undefined"` key — so it returns false, `changedFlags` is not
+  touched and `anyChanged` is unaffected. The subsequent clear loop uses `<`, so no stray key is
+  written there either. Genuinely inert, but a real defect if a flag name were ever `undefined`.
+- **`destroy` not calling `list.clear()`, and not nulling `shadowColourMap`.** Both are unobservable
+  *by construction*: the same function then deletes every own member of the returned `api` object, so
+  after `destroy` there is no surviving reference through which the closure's `list` or
+  `shadowColourMap` can be reached — every access throws `TypeError`, which the suite asserts. Both
+  assignments exist for garbage collection, not for behaviour: without them a destroyed chart keeps
+  the whole render order and the shadow colour map alive for as long as anything holds the (now empty)
+  api object. Kept, and untestable from outside by design.
+
+---
+
+## `src/glyphRendering.js` — 135 run, 132 killed, 3 equivalent
+
+Killed by new assertions: 50 — the largest gap of the three, and almost entirely in two places: the
+text branch of `emitGlyph` (declared as partial coverage) and the layout arithmetic of `emitGlyphRow`
+(covered, but only at `scale: 1` with identical glyphs).
+
+Fifteen new blocks. The fixture changes carrying most of the weight:
+
+- Every row case is re-driven at **scale 2 with glyphs of different `e`**, and the emitted positions
+  and radii are pinned outright rather than compared to each other. That alone killed the dropped
+  `* scale`, the dropped `GLYPH_GAP`, `gapBetween` measuring the left glyph twice, the trailing shift
+  taken from the first glyph instead of the last, the dropped `GLYPH_LABEL_GAP`, `row[slot]` passed in
+  place of the walked glyph, the un-incremented slot, and the dropped sub-id separator.
+- The along-arc case is re-driven with **`signf: -1`, `tangent: 0.3`, scale 2 and three
+  differently-sized glyphs**, killing eleven mutants that had passed the mirror-symmetry assertion.
+- A **fat measuring context** (60px per character instead of 6) makes `GLYPH_TEXT_WIDTH_FACTOR` bind.
+  With the shared double, a four-character glyph measures 6px against a 15.3px clamp, so the clamp is
+  never reached and the constant is unobservable; at 60px per character the emitted width *is* the
+  clamp and the factor is read back directly.
+- A **fresh recording context per font assertion**, because `textMeasurement` caches by
+  text+bold+family and a cache hit skips the `font` assignment the assertion reads. Each such
+  assertion uses a character or family name no other case uses.
+
+### The three equivalences
+
+- **`emitGlyph` and `emitFontIcon` sharing one scratch buffer.** The module docstring says they must
+  not: "`emitGlyph` calls `emitFontIcon` while its own buffer still holds the offsets it is about to
+  read. Sharing one buffer would corrupt every icon-in-a-filled-glyph." As written, that interleaving
+  does not occur. `glyphScratch` is written and read only in the `glyph.u` branches, which do not call
+  `emitFontIcon`; the `glyph.fi` branches call `emitFontIcon` and never touch `glyphScratch`. So the
+  two buffers are never live at the same time and merging them is byte-identical. **Flagged as a
+  latent hazard rather than dead weight**: the separation is exactly the invariant that would be
+  violated by adding an image *and* an icon to one glyph, or by hoisting the `writeHaloBounds` call out
+  of its branch, and at that point the corruption would be silent and per-frame. The docstring's claim
+  about the current code is wrong; its claim about what the separation protects is right. Kept, and
+  the docstring left alone since correcting it would read as licence to merge them.
+- **`traverse` passing its two glyphs to `advanceX`/`advanceY` in the opposite order.** Both advance
+  functions are defined in terms of `gapBetween` or `spanOf`, and both of those are
+  `glyphRadius(left, …) + GAP + glyphRadius(right, …)` — symmetric in their arguments. All five
+  definitions of the advance pair (default, along-tangent, along-arc) route through one or the other,
+  so the swap is a true no-op on every layout. Retained because `(row[index - 1], row[index])` reads
+  in row order and the symmetry is incidental, not intended.
+- **The empty-row shift becoming scaled.** The `else` branch that shifts `startX` by the radius of a
+  *default* glyph runs only when `row.length === 0`, and `traverse` then visits nothing, so `startX` is
+  never read. Dead code on that path. The suite already pinned this branch as not throwing and
+  emitting nothing; the shift itself has no observable at all, scaled or not. The module's own comment
+  flags the missing `* scale` as transcribed-as-found, which is the right disposition: it is a
+  discrepancy against every sibling branch, and if the branch ever stops being dead it will matter.
+
+# Mutation evidence: `suite-timebar.mjs`, modules `timebarOptions.js` and `timebarDrawing.js`
+
+Driver: `node tests/mutate.mjs <target> tests/suite-timebar.mjs <mutants> 'suite-timebar: all assertions passed'`.
+Every mutant was hand-authored against the source text. Mutants the driver reported as `SKIP` (a `find`
+matching more than once) were re-authored with enough surrounding context to be unique and re-run, so
+nothing in the counts below silently tested nothing.
+
+**Totals: 246 mutants run, 237 killed, 9 provably equivalent, 0 genuine gaps.**
+86 new assertions were added to `tests/suite-timebar.mjs`; no other file was touched.
+
+| module | run | killed | survived |
+| --- | --- | --- | --- |
+| `src/timebarOptions.js` | 99 | 98 | 1 |
+| `src/timebarDrawing.js` | 147 | 139 | 8 |
+
+---
+
+## `src/timebarOptions.js` — 99 run, 98 killed, 1 equivalent
+
+The option store came out of this in good shape. 97 of the first 99 mutants covered the validator's
+per-key branches, the `groups` write-through, the font fallback path, `setOptions`' merge/reject
+machinery, every layout constant, the rate ladder's endpoints, both histogram hit points, the
+smooth-area emitter's colour cache, the layer definitions and the line-id pattern. 88 of those died on
+the suite as it stood.
+
+### Killed by new assertions (10)
+
+- **`formatCenturyLabel` was entirely unobserved.** Dropping the `s` suffix from `"1900s"` survived.
+  The ladder's two `year by 100` rungs are the only readers, and nothing dereferenced them. Now both
+  rungs are asserted to share one formatter and to render `1900s` / `2000s`.
+- **An explicit `hiColours` palette was never supplied.** Only the `null` reset and the darkened
+  fallback were exercised, so the `!some(...)` all-or-nothing validation in the `hiColours` branch was
+  unreachable from the suite — inverting it survived. Three further mutants authored around that hole
+  (empty array accepted, `null` branch not clearing) are also now covered: a supplied palette wins over
+  the darkened one, one bad entry rejects the whole array, `[]` is not a palette and not a reset, and
+  `null` is.
+- **Both hit-point scans had an unasserted edge.** `bars[i + 1].x < x` versus `<= x` only differs for a
+  probe landing exactly on a bar boundary, and every probe in the suite was mid-bar. Under `<=` a
+  cursor on bar 1's left edge reports bar 1 instead of bar 0 — for the fixture used, the *marked* bar
+  instead of the stacked one. Pinned for both `histogramBarHitPoint` and `histogramLineHitPoint`, with
+  a note that the two scans must agree or the line and bar hit tests disagree on edges.
+- **Every height fixture divided evenly**, so `Math.floor` was indistinguishable from `Math.ceil` in
+  both hit points. A `40 * 2/3` fixture now separates them (26px, not 27).
+- **The line-id pattern's anchor was unobserved.** `/^_tbLine(.)/` unanchored to `/_tbLine(.)/`
+  survived; `x_tbLine0` now asserts to pass through untouched.
+- **Nothing read the layer set's structure.** Swapping the creation order of `TIMEBAR` and `OVERLAYS`,
+  dropping `setup()` from the rebuild, and dropping the rebuild after `setShadowColourMap` all
+  survived, because the suite only checked that `removeAllItems` did not throw. Three assertions now
+  read the layer paths off the primitive list itself (`forEach` in layer-callback mode): the order is
+  `TIMEBAR, OVERLAYS` and equals the enum order (the watermark goes into `OVERLAYS` and has to land on
+  top); two consecutive rebuilds still yield exactly two layers (without `setup()` each rebuild appends
+  another copy of both); and installing a shadow colour map empties a list that had a primitive in it.
+
+### Survivor proved equivalent (1)
+
+**`normaliseTimebarLineId`'s falsy guard is redundant.** Dropping `id &&` from
+`return id && TIMEBAR_LINE_ID_PATTERN.test(id) ? '_tbLine' : id` is unobservable. `RegExp.test`
+coerces its argument, so the guard can only change the outcome for a falsy `id` whose string form
+matches `/^_tbLine(.)/`. The complete set of falsy values stringifies to `''`, `'0'`, `'false'`,
+`'null'`, `'undefined'` and `'NaN'`; none begins `_tbLine`, so `test` is false for every one of them
+and both forms return `id` unchanged. The guard is kept — it states the intent and it is the only thing
+standing between a future non-anchored pattern and a coercion bug — but it does no work today.
+
+---
+
+## `src/timebarDrawing.js` — 147 run, 139 killed, 8 equivalent
+
+This is where the suite was weak. The painters were asserted well on *structure* — call sequence,
+item ids, path topology, active-last ordering — and the aggregation on *shape* — bar counts, the
+one-past-the-end convention, `hasSel` priming. The arithmetic underneath was largely unasserted, and
+the smooth-area convolution was almost entirely unasserted: 20 of the 45 mutants in that region
+survived the first pass.
+
+### Killed by new assertions (26 survivors closed)
+
+**The bar painter (10).** Six boundary and guard mutants survived:
+- The hover box is closed on all four sides; every pointer fixture sat strictly inside it, so all four
+  `>=`/`<=` could be tightened to `>`/`<` unnoticed. Each edge is now probed at its exact pixel, plus
+  one pixel outside.
+- `total > 0` widened to `>= 0` survived because the suite's only zero bar was unmarked, and an
+  unmarked zero bar paints nothing either way (its group fraction is `0/0`, i.e. `NaN`, which fails the
+  inner guard). A zero-value bar that IS marked separates them: the mark colour must not paint an
+  empty bucket.
+- `groupFractions[group] > 0` widened to `>= 0` survived for the same reason — no fixture had a live
+  bar containing an empty group. One with `[2, 0, 2]` now asserts two rects, not three, and that the
+  skipped group still consumes its palette slot.
+- The `%` wrap on both group palettes was dropped without effect, because no fixture had more groups
+  than palette entries. A three-group bar over a one-colour palette now pins it, highlighted and not.
+- `Math.floor` on the bar height, again invisible on evenly-dividing fixtures.
+- **The `|| 1` fallback on the eased maximum is subtler than it looks, and the suite was asserting it
+  for the wrong reason.** The existing "a zero max still paints" assertion does not depend on the
+  fallback at all: with an integer total, dividing by zero gives `Infinity`, and
+  `Math.min(maxbarh, Infinity)` clamps to the same height the fallback produces. The fallback only
+  becomes observable for a total *below 1* — item weights need not be whole numbers — where dividing by
+  the fallback gives a short bar and dividing by zero gives a full-height one. Pinned in all three
+  places the idiom appears (`drawHistogramBars`, `drawSmoothAreaHistogram`, `drawSelectionLine`) with
+  a comment saying so.
+
+**The overlay painters (8).** The selection area's y coordinates were never read: flipping the sign of
+`baseY - Math.max(1, ...)` drew the entire overlay below the bar box and every existing assertion
+(path start, path end, monotone x, closed flag, colour, width) still held. Both segment heights and the
+one-pixel minimum clamp are now asserted, with an in-box range check. Also newly pinned: the aggregate
+area's fill is the line colour at exactly `0.3` alpha (previously only "some other colour"), the 2px
+stroke width of the selection segments and the 2px dot border, and floor-not-ceil on both endpoint
+heights of a selection segment (a 7-max fixture, since the old `30 * 2/3` divided exactly).
+
+**The aggregation passes (5).**
+- `truncateUtcTime(t1, units, by)` with the step replaced by `1` survived because every histogram
+  fixture used `by: 1`. A six-hourly config starting at 08:00 now pins the snap to 06:00.
+- The `|| []` recycling of `selvalues` survived in both `buildHistogram` and `buildSmoothArea`. Two
+  builds against the same accumulator now assert the selection buffer is the *same array* while the bar
+  array is replaced — which is the point of the idiom, and also pins that a rebuild does not grow the
+  bars.
+- The span overlap test is strict at the start as well as the end: a mark span beginning exactly where
+  a bar ends does not mark that bar, only the next one.
+
+**The convolution (11), which needed a different kind of assertion.** The surviving mutants were
+`start`/`end` delta confusion, `previousIndex` not advancing, the kernel reach rounding and its factor
+of 4, `sigma` and the 2 in `2 * sigma^2`, the sample window's centre and stride, which side of the
+centre reads the end edge, and the solid term. Two additions close all of them:
+
+1. **An exact sampler assertion.** `sampleSmoothTotals` records three different reductions of the same
+   prefix sums, and the suite asserted only `solidValue >= 0`. One item spanning Jan 5 → Jan 7, sampled
+   daily, gives three distinguishable series: `startValue` fires once at the start edge, `endValue`
+   once at the end edge two samples later, and `solidValue` is high only while the span is open. All
+   three are now asserted element by element, plus that each edge is counted exactly once across the
+   whole run — which is what `previousIndex = index` buys.
+2. **An analytic case and a reference convolution.** The analytic case is one item open across the
+   entire padded window: every event index is identical, so every delta is zero and the only
+   contribution is `solidValue`, which is 1. Every bar must therefore report exactly `1`, which
+   isolates the solid term from the kernel and kills both solid-term mutants outright.
+   The reference convolution transcribes the loop over the module's own already-pinned primitives
+   (`sampleSmoothTotals` and `buildGaussianKernel`, both asserted directly) and compares value for
+   value at four standard deviations. It is a reference construction in the sense used elsewhere in
+   these notes: it proves that each named constant and index feeds where the docstring claims
+   (`sigma = timeRate * stdDev`, the 2 in `2 * sigma^2`, `ceil(4 * stdDev)` bars of reach, 8 samples
+   per bar, the centre at `halfWidth + bar * 8`, `i <= centre` reading the END edge, and the kernel
+   indexed by `i - centre + halfWidth`). It does not prove the algorithm is the right one — only the
+   artifact can say that, and the doc records the call shape as REPAIRED.
+   One detail worth recording: the sweep needs a **small** standard deviation to catch the reach
+   rounding. At `stdDev` 1.1 or 2 the outermost ring of samples that `ceil` adds over `floor` holds no
+   live edges in this fixture, so the two round identically and the mutant survives. At `stdDev` 0.3
+   (`4 * 0.3 = 1.2`, so two bars of reach and not one) the extra ring is live and both the rounding and
+   the `4`→`3` mutant die.
+   The `finalise` maximum needed its own fixture too: the existing one had its tallest bar in the
+   middle, so dropping the `!done` term changed nothing. A rising ramp whose overshoot bar is the
+   tallest now pins that the partial bar is excluded from the y-scale.
+   Finally, `buildSmoothArea`'s selection pass is now asserted to be fed the *selection's* totals
+   rather than the group iterator (its series is strictly below the aggregate at every bar and is not a
+   copy of it), and `maxselvalue` is asserted to be reset, by seeding it with a stale `1e9` first.
+
+### Survivors proved equivalent (8)
+
+1. **`value >= maxselvalue` for `value > maxselvalue`** in `recordSelectionValues`, and the identical
+   **`total >= maxvalue`** in `buildHistogram`. When the two are equal the guarded statement assigns
+   the value the field already holds. The assignment is idempotent, so the extra iteration through it
+   cannot be observed by any reader, and no side effect sits alongside it. Note this is only true
+   because the `!isTrailingBar` term is `&&`-ed on: dropping *that* term is observable and is killed.
+2. **`Math.max(0, centre - halfWidthSamples)` — the lower clamp is dead code.** `centre` is defined two
+   lines above as `halfWidthSamples + barCount * SMOOTH_SAMPLES_PER_BAR`, so
+   `centre - halfWidthSamples` is `barCount * 8`, and `barCount` starts at 0 and only increments. The
+   expression is therefore non-negative on every iteration and the clamp never fires. Its sibling
+   `Math.min(samples.length, centre + halfWidthSamples)` is NOT dead — dropping it is killed — because
+   the padding is sized for the kernel's reach but the loop runs one bar past the range end, so the
+   last bar's window does overrun the sample array. The clamp is kept: it is the symmetric partner of a
+   live one, and a future change to how `centre` is derived would make it load-bearing again.
+3. **`span.dt1 !== null && span.dt1 !== undefined && span.dt2 !== null && span.dt2 !== undefined`
+   flipped to `||`** — which, since a value cannot be both `null` and `undefined`, is a tautology and
+   therefore removes the guard entirely. And **the `dt2` half of the guard removed.** Both are
+   unobservable: `toUtcTimestamp` returns `undefined` for `null`, `undefined` and anything else
+   uncoercible (verified directly), and the body's test is `from < barEnd && to > barStart`. Either
+   comparison against `undefined` is false, so the `&&` is false, so a half-open span reports "no
+   overlap" whether the guard rejected it up front or the comparisons rejected it after. The guard is
+   the honest statement of intent and reads far better than relying on `NaN`-style comparison
+   semantics, so it stays. The suite's existing `{ dt1: JAN_01 }` assertion pins the *outcome*, which
+   is the part callers depend on.
+4. **`!Array.isArray(mark)` dropped from the span/bare discriminator.** With it gone an array mark takes
+   the span branch, where `mark.dt1` is `undefined`, the presence guard fails and the result is
+   `false`. With it present the array takes the bare branch, where `toUtcTimestamp(array)` is
+   `undefined` and `undefined >= barStart` is `false`. Both paths return false for every array, so the
+   term cannot be observed. It is kept because the docstring commits to "anything else is treated as
+   the bare form, matching the artifact", and that statement should be true of the code as well as of
+   the outcome.
+5. **`if (activeSelectionIndex !== null)` widened to `!== undefined`**, in both `drawSelectionLines` and
+   `drawSelectionAreas`. Under the mutant a `null` active index triggers one extra
+   `drawSelectionLine(..., null, ...)` pass, but that call's first statement is
+   `if (!histogram.hasSel[selectionIndex]) return`. `hasSel` is an array — it is built by
+   `buildHistogram` / `buildSmoothArea` by assigning at integer indices from the selection iterator —
+   so `hasSel[null]` is always `undefined`, the guard fires and the extra pass emits nothing. The
+   mutant could only be caught by a `hasSel` carrying a literal `'null'` key, which no producer in the
+   region can create. Worth flagging: the equivalence rests on the early return in the callee, not on
+   the guard's own condition, so a `drawSelectionLine` later rewritten to paint before that check would
+   silently start depending on this guard.
+
+### What the run revealed about the suite's existing claims
+
+One assertion was load-bearing for the wrong reason. The comment on
+
+```js
+assert.strictEqual(zeroed.calls.length, 3, 'a zero max still paints, clamped to maxbarh');
+```
+
+reads as coverage of the `|| 1` fallback, and it is not: with integer totals the fallback and the
+divide-by-zero produce the same clamped height, and the mutant that deletes `|| 1` walked straight
+through it. The assertion is correct and is kept — the clamping behaviour is real — but the fallback
+now has its own fractional-total fixture next to it, and the comment says which is which.
+
+Nothing else in the suite was asserting anything false. The remaining survivors were all absences
+rather than errors: the century formatter, the `hiColours` validation path, the layer set's structure,
+the selection area's y arithmetic, and essentially all of the convolution's arithmetic.
+
+# Mutation evidence: `tests/suite-layered-layout.mjs` — three of its fifteen modules
+
+`src/networkSimplex.js`, `src/barycenterOrdering.js`, `src/crossingSweep.js`.
+
+Driver: `node tests/mutate.mjs <target> tests/suite-layered-layout.mjs <mutants> 'suite-layered-layout: all assertions passed'`.
+Every mutant was hand-authored against the source text. Mutants the driver reported as `SKIP` (a `find`
+matching more than once) were re-authored with enough surrounding context to be unique and re-run, so
+nothing in the counts below silently tested nothing.
+
+**170 mutants run, 150 killed, 20 survived.** 74 new assertions were added to
+`tests/suite-layered-layout.mjs`; nothing in `src/` was changed.
+
+| module | run | killed | survived | of which proved equivalent | of which genuine gaps |
+|---|---|---|---|---|---|
+| `src/networkSimplex.js` | 53 | 51 | 2 | 2 | 0 |
+| `src/barycenterOrdering.js` | 59 | 53 | 6 | 6 | 0 |
+| `src/crossingSweep.js` | 58 | 46 | 12 | 5 | 7 |
+
+The seven genuine gaps are all in one place — `reduceCrossingsBySweeping`'s round-scoring bookkeeping —
+and they share one cause, set out under that module below. They are recorded rather than papered over.
+
+---
+
+## What the mutation run revealed about the suite itself
+
+The suite was not asserting anything **wrongly**. Every existing assertion survived unchanged and every
+existing expected value was correct. What it was doing was asserting three modules' *outcomes* on inputs
+that never reach their interesting code, and the shape of that is worth stating because each case is a
+template for the same mistake elsewhere.
+
+- **Three whole regions of code were never entered.** `optimiseLayering`'s exchange loop, and almost all
+  of `seedFromExistingDrawing`, ran zero times across the entire suite. Sixteen mutants in those regions
+  survived as a block. In the simplex case the reason is a genuine surprise: `buildTightTree`'s
+  level-shifting already leaves every fixture in the suite optimal, so `findNegativeCutEdge` returns
+  `undefined` on the first call and the loop body is skipped. The suite's own comment on the
+  layer-a-component fixture — "simplex pulls `c` down next to its only neighbour" — is *true* but
+  attributes the improvement to the wrong phase: the tight-tree builder did it, not the exchange step.
+  An exchange has to be provoked by handing `optimiseLayering` a tree directly.
+- **Two levels cannot exercise a sweep.** Every `crossingSweep` fixture had exactly one gap between
+  levels, which makes the downward and upward passes see the same pair and the extra strict passes
+  redundant. `extraPasses`, `allSettled` and the round tolerance window are all invisible at that depth.
+  Four levels were needed, and a `deepFixture(widths, links)` helper was added to build them.
+- **A helper that makes two distinct fields equal hides which one is read.** `threeParents` set every
+  parent's `barycenter` equal to its `orderPos`, so the mutant reading a neighbour's `barycenter` where
+  the code reads `orderPos` was byte-identical. One fixture with `orderPos: 2, barycenter: 7` settles it.
+  The same pattern applied to `col`: `directionSign` reaches only the `col` tie-break, and no sweep
+  fixture pinned a column, so inverting the sign was unobservable — the suite even asserted ascending and
+  descending produce the same ordering, which is correct but only because nothing was pinned.
+- **A negative example was needed to pin a constant, not just a positive one.** The swap refinement was
+  asserted only through fixtures where it happened to be a no-op, so `REFINEMENT_EDGE_LIMIT = 0` survived.
+  Asserting `edgeCount` 9999 and 10000 against the *same* arrangement pins both the limit and the strict
+  `<`.
+- **Return identity is a cheap observable and it was under-used.** `reduceCrossingsBySweeping` returns the
+  caller's array or a snapshot. Two mutants that changed nothing else changed exactly that
+  (`allSettled = true` after the downward sweep, and the seed-level default). `assert.strictEqual(result,
+  levels)` on a fixture that must not be snapshotted turned out to be the only assertion that could see
+  them.
+
+And one substantive fact about `networkSimplex` that the mutants forced into the open, now pinned in the
+suite: **`buildTightTree` does not build a tree of tight edges.** Both absorb branches read
+`(headIsInside || leastSlack === 0)`, and the first disjunct absorbs the chosen edge at *any* slack. Two
+fixtures now demonstrate it — one where a tree edge ends up spanning five levels, one where it spans zero
+— and in both cases requiring tightness instead makes the recursion non-terminating, so the looseness is
+load-bearing rather than incidental.
+
+---
+
+## `src/networkSimplex.js` — 53 run, 51 killed, 2 survived
+
+Killed across every helper: `slackOf` (constant, sign, dropped `Math.abs`), `setInTree`'s `eMap`
+indirection, `addBothEnds`, `growTightTree`'s tightness test / endpoint selection / recursion /
+already-in-tree branch, `seedTightTree`'s seed predicate and leftover-candidate filter,
+`buildTightTree`'s spanning test, least-slack selection, tie handling, shift direction and all four
+filter branches, `cutValueAndTailSegment`'s tree-edge restriction, visited guard, both signed counts and
+the `reachedHead` abandonment, `findNegativeCutEdge`'s scan and sign, `normaliseLevels`' min/max/rebase
+and inclusive bound, and `optimiseLayering`'s crossing test, entering-slack guard, `Math.min`, shift sign,
+tightness test and tree-membership swap.
+
+Nine assertion blocks were added. The ones that did the most work:
+
+- **A two-hop chain and a diamond for `growTightTree`.** The existing fixture had every tight edge
+  incident to the root, so removing the recursion entirely was byte-identical, and the
+  `visited && inTreeVertices[other]` branch — the branch that makes the tree *maximal* rather than merely
+  spanning — was never taken. The diamond `a->b, a->c, b->d, c->d` with `b` and `c` on one level reaches
+  `c` through `d` and finds `a->c` closing back; that edge is only recorded by the branch in question.
+- **A seed fixture with one tight component and one slack edge.** `seedTightTree`'s predicate is "has a
+  tight edge"; inverting it is invisible whenever the whole graph is one tight component, because a
+  depth-first walk from any vertex then reaches the same tree. With `a-b` tight and `c-d` slack, seeding
+  on the wrong predicate lands on `c` and returns an *empty* vertex set.
+- **A tie whose two edges touch the tree from opposite ends.** `a->c` (tail inside) and `d->b` (head
+  inside), both at slack 1. The code takes `headIsInside` from the *first* of the tie; keeping only the
+  last takes its flag too and shifts the tree the other way, ending with `d` at level 5 instead of 3. The
+  `inTree` array is identical in both cases, so only the exact levels distinguish them.
+- **An actual simplex exchange.** `x1 a->b` as the sole tree edge with two edges running back into `a`;
+  the cut value is `-1`, the entering edge is the one with slack to give, and the tail segment `{a}` moves
+  down by 2. Six mutants died on this one fixture. Both halves are asserted: levels alone cannot tell
+  "the entering edge joined the tree" from "it was ignored", and `inTree` alone cannot tell the shift's
+  direction or size.
+
+### Survivor 1 — `if (leastSlack > 0)` → `>= 0`. Proved equivalent.
+
+At `leastSlack === 0` the shift is `headIsInside ? -0 : 0`, and the loop body is `levels[vertex] += shift`.
+Adding `+0` or `-0` to any number is the identity: `x + 0 === x` and `x + -0 === x` for every finite `x`,
+and the only value for which the *sign* of zero could survive is `-0` itself, which cannot arise because
+levels enter the function as integers from `assignLevelsByPeeling` and are only ever changed by integer
+addition. The mutant therefore executes an extra loop that writes each level back unchanged. The
+`leastSlack === Infinity` path (the documented disconnected case) satisfies both forms of the guard.
+
+### Survivor 2 — `entering.length = 0` removed. Empirically equivalent; argument below.
+
+`leastSlack` is redeclared inside the loop, so the only thing a stale `entering` list can affect is the
+`entering.forEach` at the end of the round, which re-tests each edge for tightness and, if tight, adds it
+to the tree. A round-1 entering edge is therefore only observable in round 2 if it is *not* tight at the
+end of round 1 but *is* tight at the end of round 2, while also not qualifying for round 2's own entering
+list. That is a narrow conjunction and it may well be unsatisfiable, but the proof is not clean enough to
+assert, so it was tested instead.
+
+A sweep of 400,000 randomised graphs over 3–6 vertices with random hand-built `inTree` masks was run
+against instrumented copies of the module, keeping only the **3,198 observations in which
+`optimiseLayering` actually performed more than one exchange** (up to 8 rounds; single-round runs cannot
+discriminate). Byte-identical on all 3,198. A control mutant in the same harness and the same 3,198
+observations — `Math.min` → `Math.max` on `leastSlack` — diverges on **all 3,198**, so the sweep does
+discriminate. Recorded as an empirical equivalence, not a proof.
+
+---
+
+## `src/barycenterOrdering.js` — 59 run, 53 killed, 6 survived
+
+Killed across the whole module: `NO_BARYCENTER`, both weighting rules and their guards, the default
+weight, the strict-mode bail and its `break`, the unusable-neighbour `continue`, the weighted mean and
+both accumulator seeds, the first-node pin (index and value), the anchor flag in all three directions,
+`gapLength` in both directions, the previous-anchor lookup, `Math.min`/`Math.abs` in the interpolation,
+the step divisor and its `Infinity` fallback, both ends of the interpolation loop, the interpolated value,
+`lastAnchor`'s advance, all four `col` tiers including the counter-intuitive polarity, the incremental
+context tier and both of its `newNodes` tests, the barycenter comparator, `compactOrderPositions`, the
+return value, and sorting a copy instead of in place.
+
+Three assertion blocks were added: the `orderPos`-versus-`barycenter` fixture described above; a
+strict-mode fixture asserting that the bail leaves *both* nodes untouched (the return value is `false`
+either way, so it cannot show that the `break` abandons the whole level); and a descending pair of
+interpolation anchors (9 at the front, 0 at the back), which is the only arrangement in which the
+interpolation loop's start index is observable — see below.
+
+### Survivor 1 — `Math.abs(parent.level - child.level)` → `Math.abs(child.level - parent.level)`. Proved equivalent.
+
+`Math.abs(x - y) === Math.abs(y - x)` for all numeric `x, y`, including the `NaN` case (both sides `NaN`)
+and the orphaned-chain case where `parent === child` (both sides `0`, hence weight `Infinity` either way,
+which the suite already pins).
+
+### Survivor 2 — `let lastAnchor = -1` → `0`. Proved equivalent.
+
+`lastAnchor` is only read as `at - lastAnchor - 1` and `ids[lastAnchor]`, both inside `if (gapLength > 0)`,
+and both only after at least one anchor has been recorded. Index 0 is *always* an anchor: `isAnchor`
+starts `true` and the only assignment to `false` sits in the final `else`, which requires `at !== 0`
+(the `at === 0` branch catches that case first). So either the loop `break`s at index 0 — in which case
+`lastAnchor` is never read at all — or `lastAnchor === 0` after the first iteration under both versions.
+Its initial value is unreachable. (Note in passing: this is also why the `-1` cannot cause the
+`ids[-1]` lookup it looks like it might.)
+
+### Survivors 3–6 — the stable tie-break is redundant code. Proved, and recorded rather than removed.
+
+Four mutants, all of the same thing:
+
+- `originalIndex[id] = at` → `= 0`
+- moving `originalIndex[id] = at` to after the strict-mode bail
+- `return originalIndex[leftId] - originalIndex[rightId]` → `return 0`
+- deleting the `originalIndex` bookkeeping entirely
+
+`Array.prototype.sort` has been **required to be stable** since ES2019, so elements the comparator calls
+equal retain their relative input order — which is precisely their `originalIndex` order. The explicit
+tie-break therefore computes an ordering the sort would have produced anyway. Removing it is not
+detectable; *reversing* it is, which is why `originalIndex[rightId] - originalIndex[leftId]` was killed.
+
+Evidence to the same standard as the `handlerRegistry` note: **20,000 randomised observations** —
+1–4 parents at deliberately duplicated positions, 1–6 children with random degree, random `col` pins,
+random carried barycenters, both modes of `allowUncomputed`, both direction signs, with and without an
+incremental context — comparing the returned flag, the sorted id list, every barycenter and every
+`orderPos`. All four mutants are byte-identical **individually and applied all at once**; the control
+(reversing the tie-break) diverges on 1,153 of the 20,000.
+
+All four are kept. The *guarantee* is real and stays asserted — the suite's "ties fall back to the
+original index, so the sort is stable" block is a contract callers depend on — it simply comes from the
+language, not from this expression. Worth flagging loudly for the same reason as `handlers.slice()`: a
+future rewrite to a sort that is not stable would silently start depending on this line.
+
+---
+
+## `src/crossingSweep.js` — 58 run, 46 killed, 12 survived
+
+Killed: `MAX_ROUNDS`, the refinement limit and both halves of its guard, `directionSign`, the seed-level
+search and its `break`, the early return and its bound, the busiest-node sort, the incremental-context
+branch, the `allSettled` scoring guard, the deep clone, both sweep loop bounds, the strict/permissive
+flags and neighbour sides of all four barycenter calls, `allSettled = settled`, the unsettled flag,
+`extraPasses = !allSettled`, the loop's `crossings === Infinity` disjunct and its direction, the round
+counter, the snapshot guard and its adoption, the final return value, and — after nine new blocks — the
+whole of `seedFromExistingDrawing`: the dummy guard and its `return`, the level fraction in three
+different wrong forms, both collapse rules and their order, the interpolation ends, the whole-group test,
+the new-or-group guard, the existing-neighbour test, the parents-before-children search order and its
+`break`, and the per-level sort by coordinate.
+
+Nine assertion blocks were added, including a four-level fixture asserting the sweep alone gets 10
+crossings down to 2, a fixture whose caller's own array must come back by identity, the 9999/10000
+refinement pair, a `col`-pinned ascending/descending pair, and four `seedFromExistingDrawing` fixtures
+(chain interpolation, both collapse rules, a new dummy, an orphaned chain, a new node borrowing from an
+existing neighbour, a partly-new group, and a three-sibling level ordered purely by coordinate).
+
+### Survivors proved equivalent — 5
+
+- **`barycenter = 0` → `1` and → `-5` on the seed node.** The pin exists to make the seed node *have* a
+  barycenter rather than `NO_BARYCENTER`; the value is discarded almost immediately. The first pass that
+  orders the seed level finds that node at index 0 with no settled neighbours, so `weightTotal` is 0 and
+  the `at === 0` branch overwrites the carried value with 0 — under both versions. Consistent with this,
+  the control that pins `Infinity` instead of a finite value diverges on **8,000 of 8,000** randomised
+  multi-level fixtures while `1` and `-5` diverge on none.
+- **`orderPos = 0` → `1` on the seed node.** The first read of the seed level's `orderPos` values happens
+  in the first downward pass, at which point every node on the seed level *except* the pinned one still
+  has `barycenter === NO_BARYCENTER` and is skipped by the neighbour loop. The pinned node is therefore
+  the sole contributor to every one of its children, so each child's barycenter is exactly that constant —
+  the same constant for all of them. They tie under any value, and the ordering is unchanged. Every later
+  pass reads positions that `compactOrderPositions` has since rewritten. Deleting the assignment outright
+  is likewise byte-identical over 8,000 observations, which is the same argument seen from the other side.
+- **`let crossings = Infinity` → `0` before the loop.** The pre-loop value is read exactly once, as
+  round 1's `previousCrossings`. `allSettled` is initialised `false`, so round 1 takes the
+  `crossings = Infinity` branch, and the loop condition's first disjunct `crossings === Infinity`
+  short-circuits before `previousCrossings` is consulted. From round 2 on, `previousCrossings` holds
+  round 1's value. The initial value never influences a decision.
+- **`const childLevel = child.level || 0` → `|| 1`.** Reached only when `child.level` is falsy. For a
+  well-formed chain the child end is strictly *below* the parent end, so its level is at least 1; the one
+  way the branch is entered with equal levels is an orphaned chain, where `parent` and `child` are the
+  same object and `towardsChild * x + (1 - towardsChild) * x === x` for any fraction. The suite now pins
+  that case (`orphan.x` stays 42).
+- **`let towardsChild = 0.5` → `0`.** The same-level fallback, by the same argument: with a well-formed
+  chain the guard's else branch is only entered for an orphaned chain, where the fraction cancels out. It
+  is observable only on a chain whose two real ends sit on one level, which the dummy-insertion phase
+  cannot produce, and no assertion was invented for input the artifact never handles.
+
+### Survivors that are genuine gaps — 7
+
+All seven live in the round-scoring bookkeeping: the accumulator `crossings += countCrossingsBetweenLevels(working, at, itemsById)`,
+the loop condition `crossings < previousCrossings`, the refinement guard `crossings > 0`, and the
+tolerance window `at < round + 2`.
+
+- `crossings += ...` → counting the gap below instead (`at + 1`)
+- `crossings += ...` → `crossings -= ...`
+- `crossings < previousCrossings` → `<=`
+- `crossings > 0 && ...` → `>= 0 && ...`
+- `previousCrossings = crossings` → `previousCrossings = Infinity`
+- `at < round + 2` → `at < round + 1`
+
+**Why they survive, as far as it can be established.** Two facts constrain them, both measured rather
+than assumed:
+
+1. **The accumulator only runs after the sweep has settled, and a settled arrangement is a fixed point.**
+   Successive rounds then produce the identical ordering and the identical score, so mutants that only
+   change *how many* fixed-point rounds run, or *which* gaps the score sums, cannot change the ordering
+   the snapshot holds. This covers the `<=`, the `previousCrossings = Infinity`, the `at + 1` and the
+   `-=` mutants. It does not cover a mutant that changes whether the settled phase is reached at all,
+   which is exactly why `MAX_ROUNDS = 0/1` and `crossings > previousCrossings` were killed.
+2. **By the time a round is scored, the swap refinement has nothing left to do.** A search over
+   **200,000** randomised fully-covered fixtures (2–4 levels, every node linked on both sides, both
+   directions) looked for a single case that is both *scored* (a snapshot exists, so the accumulator ran)
+   and *improvable by the refinement* (`edgeCount` 9999 and 10000 give different orderings). **Zero
+   hits.** So when the `crossings > 0` guard is reached with a finite value, refinement is a no-op, and
+   `>= 0` versus `> 0` cannot matter; likewise the accumulator's sign cannot matter through that guard.
+
+A further **40,000 scored observations** (fixtures filtered to those where a snapshot was taken, so the
+branch is definitely live) found no divergence for any of the six, while two mutants in the same batch and
+the same observations — `extraPasses = allSettled` and `crossings > previousCrossings` — diverge on 181
+each and were subsequently killed by a new four-level fixture. The harness discriminates; these six are
+simply not discriminated by it.
+
+**This is recorded as a gap, not an equivalence.** The arguments above rest on "a settled sweep is a fixed
+point" and on an exhaustive-in-practice search, neither of which is a proof, and one earlier hit found
+during the search showed `extraPasses` — a neighbour of these in the same bookkeeping — changing the
+final crossing count from 3 to 2. The honest position is that the scoring bookkeeping is
+under-constrained: the suite pins what the sweep *produces* and, now, that scoring happens at all, but it
+does not pin the score itself. Fixing that properly needs the accumulated `crossings` to become
+observable, which would mean changing the module's return value — a behaviour change, so not done here.
+
+The `at < round + 2` mutant deserves its own note. In every round where `extraPasses` is true the
+permissive upward call is immediately followed by a strict call over the *same* array, which overwrites
+its result — so the window's width is unobservable for exactly as long as the extra passes are on. Once
+they go off, `round` has already passed the settling round and the window admits everything either way.
+That is close to an argument; it is left with the gaps because the "already passed" step is not proven.
+
+---
+
+## Reproducing
+
+```
+node tests/mutate.mjs src/networkSimplex.js      tests/suite-layered-layout.mjs '<mutants>' 'suite-layered-layout: all assertions passed'
+node tests/mutate.mjs src/barycenterOrdering.js  tests/suite-layered-layout.mjs '<mutants>' 'suite-layered-layout: all assertions passed'
+node tests/mutate.mjs src/crossingSweep.js       tests/suite-layered-layout.mjs '<mutants>' 'suite-layered-layout: all assertions passed'
+```
+
+Batches of ten. Several `networkSimplex` mutants turn `buildTightTree`'s or `optimiseLayering`'s
+recursion unbounded and are reported killed by the driver's 20s timeout or by a `RangeError`, which is
+correct but slow — expect a batch containing one of those to take a couple of minutes.
+
+# Mutation evidence: `tests/suite-links.mjs` — three of its eight modules
+`src/bezierLinkGeometry.js`, `src/linkRendering.js`, `src/internalLinkDetours.js`.
+
+**431 mutants run, 407 killed, 24 provably equivalent.** No mutant survived unexplained.
+327 new assertions were added to `tests/suite-links.mjs`; nothing in `src/` was changed.
+
+| module | run | killed | equivalent |
+|---|---|---|---|
+| `src/bezierLinkGeometry.js` | 128 | 115 | 13 |
+| `src/linkRendering.js` | 201 | 192 | 9 |
+| `src/internalLinkDetours.js` | 102 | 100 | 2 |
+
+Two mutants are excluded from the totals as invalid rather than surviving: `const dx = endX - startX;`
+and the `dy` line beneath it occur twice in `linkRendering.js` — once in `buildBezierControlPoints`
+and once inside `placeBezierAnchors`' tangent block. Both were re-authored with the following line as
+context and killed.
+
+---
+
+## What the run revealed about the suite itself
+
+The suite was not asserting anything **wrongly**. It was asserting the right properties on fixtures
+that could not discriminate, and the pattern is uniform enough to state as a rule: *every fixture in
+the link suite was symmetric about something, and each symmetry hid a specific family of mutants.*
+
+The first wave's warning was that suites assert structurally where the module's contribution is
+arithmetic. That is true here too, but the sharper finding is narrower and more mechanical. Five
+symmetries account for 108 of the 118 first-round survivors:
+
+- **A horizontal link makes `x` and `y` interchangeable.** Every `bezierLinkGeometry` fixture was a
+  straight cubic along the x axis with `ys = [0,0,0,0]`. Against it, `sin` and `cos` are the same
+  number, the NEGATED sine that `endpointClipFractionShrunk` is handed reads identically to the
+  un-negated one (the dot product's `y` term is zero), `ys[0] - node.y` equals `ys[0] + node.y`, and
+  `deltaX`/`deltaY` can be swapped freely. Seven mutants lived there. The cure is a 3-4-5 diagonal
+  with the node centre **off** the segment, so the dot product has both terms live and the two
+  coordinates of every answer are different numbers.
+- **A node centred on the curve's own start makes the local offset zero.** `localX` and `localY` are
+  both 0 at sample 0, so `localX * deltaX + localY * deltaY` is 0 and the sign of the whole
+  projection is unobservable. This is the specific reason the negated-sine mutant survived, and it is
+  invisible in the fixture: the node *is* at the curve's start in real use.
+- **A direction of exactly (1, 0) makes the two projection dot products insensitive to swapping their
+  components**, and `minProjection` of 0 switches the projection floor off entirely. Four mutants.
+  Fixed by a direction of (0.28, 0.96) — deliberately neither an axis nor the segment's own
+  direction, since the real caller's direction is centre-to-centre and the segment's is a
+  quadrature chord.
+- **Equal node radii make the two clip terms interchangeable.** 20 and 20 at both ends of every
+  straight and bezier fixture; 20 and 45 in the replacements. This one was called out in the brief
+  and it is real: it hid the source/target swaps in `clipBezierToNodes`, in the two `tightModeInset`
+  calls and in the two arrow slots.
+- **Scale 1 and unzoom 1 hide `arrowLength`'s second and third arguments in each other.**
+  `arrowLength(width, scale, sizeFactor, name)` returns `scale * (1.7 * width + sizeFactor * size)` —
+  it multiplies by one and adds the other, so at 1 and 1 they are interchangeable and so is
+  `ARROW_AXIS_RATIO`. Six mutants. Scale 2 against unzoom 3 separates all three.
+
+Three further blind spots were structural rather than numeric, and each is worth stating on its own
+because each is a whole branch nothing entered:
+
+- **`emitBezierLink` was tested only through its primitive sequence.** Sixty of its sixty-nine mutants
+  survived the first round. The three existing cases pass no arrowheads, no label, no projection
+  fractions, no scale other than 1, no separate clipping width and no tight option — so the projection
+  arithmetic, the join-drop decision, both arrowhead slots, the label parameters and the entire tight
+  path were unobserved. This is the single largest gap the run found.
+- **`measureBezierMidpoint` and `trimBezierControlPoints` were tested only on a SINGLE cubic.** Both
+  functions branch on `4 === xs.length` throughout, and every fixture took the four-point side. The
+  `end === 2` half of every branch, the `target > 1` / `source > 1` rebasing, the degenerate-half
+  collapse and the join fraction (which is the constant 0 for a single cubic) were all unreachable.
+  Thirty-six mutants.
+- **`isOutsideNode`'s detailed-shape branch was never entered.** No fixture gave a node a `_cl` list,
+  so the re-test after a candidate exit always took the radius-only path — which, as it turns out,
+  can never report "still inside" (see the equivalence argument below). Five mutants.
+
+One thing the run showed the suite was asserting **too weakly to be meaningful**, as opposed to
+merely incompletely: the fan and offset assertions on `buildBezierControlPoints` compare *magnitudes*
+(`Math.abs(bows[i]) > Math.abs(bows[i-1])`) and check that a `+/-` pair is symmetric. Both hold with
+the perpendicular displacement negated — every link in the chart would bow the wrong way and the fan
+would still look like a fan. Likewise `xs[1] > xs[2]` ("the handles cross") holds for the correct
+handle length and for a dozen wrong ones; the handle length is
+`min(0.5 + (45 / |dx|) * min(|dy| / 80, 1), 1) * dx`, a four-constant expression with two caps, and
+not one of its parts was pinned. Ten mutants.
+
+Finally, one methodological correction worth recording. Four of the surviving `emitBezierLink`
+mutants were initially written up as provable equivalences, with arguments that read convincingly. A
+differential sweep of 387,072 argument combinations against patched copies of the module found that
+three of the four **do** differ — `trimLinkEnds`'s clipping width in 934 configurations, its arrow
+flags in 15,879, and the source projection's zero floor in 2,934. The arguments were wrong in the
+same way each time: they reasoned about the *common* path and missed the boundary. Every equivalence
+claim below that could be swept has been, and the sweep size is stated.
+
+---
+
+## `src/bezierLinkGeometry.js` — 128 run, 115 killed, 13 equivalent
+
+New fixtures: a 3-4-5 skew segment against an off-axis node centre for
+`clipFractionWithProjectionLimit`; a diagonal curve through a node at (10, 40) for
+`findBezierEndpoint`; a two-lobe clip list; an offset-lobe clip list whose bounding box reaches
+further than the lobe clips; a bowed diagonal seven-point curve for `measureBezierMidpoint` and
+`trimBezierControlPoints`.
+
+Three assertion *shapes* did most of the killing, and all three are specifications rather than
+transcriptions:
+
+- **The clip fraction names a point on the circle.** `hypot(local + f * delta) === boundingRadius -
+  shrink`, checked as a distance rather than by restating the quadratic.
+- **The projection floor names a point at a given projection.** `(local + f * delta) . dir ===
+  minProjection`, exactly. One equation carrying the fraction, both dot products, the `Math.max` and
+  the direction — each separately falsifiable.
+- **The midpoint halves the arc length, and the join fraction locates the join along it.** Measured
+  with 8,000 samples against the module's own 25 or 50 chords, so the two agree to about 1e-4 without
+  one being a restatement of the other. Applied to the emitted curve alone, so it holds whatever the
+  trim did to the parameterisation. This one assertion killed 22 mutants across the two functions.
+- **The trimmed curve traces the same path, not merely the same endpoints.** A wrong `splitCubic`
+  half or a wrong write-back index reproduces the endpoints and bulges away in between; sampling the
+  survivor against a dense sampling of the original catches it.
+
+### Equivalent, with argument
+
+- **`node.x + localX` / `node.y + localY` (the `offsetX`/`offsetY` arguments) — swapped, and negated.**
+  Two mutants. These reach `endpointClipFractionShrunk` as `offsetX`/`offsetY`, which passes them to
+  `rayExitFraction` for box shapes and ignores them for circles. Inside `rayExitFraction` they are
+  **added to the box coordinates and then passed as the projection origin**, so `toLinkSpace`'s
+  `pointX - originX` cancels them exactly — the module's own docstring flags this as a transcribed
+  deviation. Only `shiftX`/`shiftY` move the box, and the mutant that swaps *those* is killed. So the
+  two values are dead in every reachable configuration, not merely in the fixtures.
+- **`minProjection` zeroed in the `isOutsideNode` re-test.** The re-test is only ever evaluated
+  inside `if (fraction >= 0 && fraction <= 1)`, where `fraction` is `max(shapeFraction,
+  projectionTerm)` and is `<= 1` — so `projectionTerm <= 1`. The re-test recomputes that same term
+  from the same `localX`, `deltaX`, `dirX` and `minProjection`, so it too is `<= 1`; and the guard
+  applied to the result is `> 1`. Therefore the projection term can never make the re-test true, and
+  zeroing `minProjection` cannot change its answer. (The other route into the guard —
+  `boundsFraction > 1` — short-circuits before `minProjection` is read at all.)
+- **`outsideRadius`'s `fraction > 1` relaxed to `>= 1`.** Same containment: the predicate is only
+  called where `fraction <= 1`, so `> 1` is *always false* and the radius-only branch always clears
+  `findingNodeExit` on its first in-range fraction. The mutant differs only at `fraction === 1`
+  exactly, and there the sweep advances one sample, recomputes `fraction` as exactly 0 at the same
+  point, and records an endpoint with the identical `x`, `y` and `t` — `(sample + 1) / num` either
+  way. Residual: a crossing at exactly 1 on the *final* sample would leave the mutant with no
+  endpoint. That requires the node boundary to fall on the curve's last quadrature point to the bit,
+  and the same assertion set covers the reachable boundary (a radius of 2 against a segment length of
+  2, which does give exactly 1 and does produce the identical answer).
+- **`fraction >= 0 && fraction <= 1` tightened to `< 1`.** The same argument in the other direction:
+  at exactly 1 the mutant skips the sample, and the next sample starts precisely at the crossing, so
+  `fraction` is exactly 0 there and the recorded endpoint and `t` are identical. Confirmed on the
+  radius-2 fixture.
+- **`fraction < 0` relaxed to `<= 0`.** At exactly 0 the guarded statement is `fraction = 0`, a no-op.
+- **`mbm search seed zero`** — seeding the bisection at 0 instead of `0.5 * FINE_SAMPLE_COUNT`. The
+  two loops (`while (L[s] > half) s--` then `while (L[s] < half) s++`) converge on the first index
+  with `L[s] >= half` from *any* starting point, because `L` is monotone increasing and
+  `0 <= half <= L[last]`. From 25 the first loop walks down to an index at or below the answer and the
+  second walks back up; from 0 the first loop does not run and the second walks up. Same index, same
+  interpolation, same midpoint. The seed is a bidirectional-search optimisation, nothing more. (The
+  mutant that changes it to `0.25 * FINE_SAMPLE_COUNT` is killed — 12.5 is not an integer and every
+  lookup becomes `undefined`.)
+- **`mbm search down >=` and `mbm search up <=`.** Both differ only when `L[sample] === halfLength`
+  exactly. Down: the extra decrement is undone by the up-loop, which finds `L[s-1] < half` and steps
+  back. Up: the extra increment gives `interpolation = (L[s+1] - half) / (L[s+1] - L[s])` which, with
+  `half === L[s]`, is exactly 1 — so `(s + 1 - 1) / num` equals `s / num`, the unmutated answer.
+- **`tbcp target guard >=` and `tbcp source guard >=`.** Differ only when the clip parameter is
+  exactly 1. A differential sweep of 147 `(targetT, sourceT, midpoint)` combinations across
+  `t, s ∈ {1, 0.9, 0.05, 0.4}` with 21 midpoints spanning each trimmed span found **one** differing
+  case for each mutant, and it is the same case: `targetT === 1` *and* `sourceT === 1` together.
+  That input is unreachable — `clipBezierToNodes` rejects it at
+  `target.t + source.t >= FINE_SAMPLE_COUNT / quadrature.num`, which for a split curve is exactly 2.
+  Every other combination is byte-identical in both the control points and the returned midpoint.
+- **`tbcp two-half midpoint guard >=` and `tbcp final rescale guard <=`.** At `mappedMidpoint === 1`
+  the guarded expressions are `1 + (1 - 1) / (1 - target)` and `(1 - source) / (1 - source)`, both of
+  which evaluate to 1. The assignment is a no-op at its own boundary.
+
+### Where the suite was strengthened rather than merely extended
+
+The pre-existing `trimBezierControlPoints` case asserted that a zero trim "REVERSES the array", with a
+comment explaining that this is the shared mutation contract with `clipBezierToNodes`. That is
+correct and worth keeping — but it is the only statement the suite made about the function's
+orientation, and it is satisfied by a great many wrong trims. The replacement states the contract
+directly: control point 0 is the original curve at `end - sourceT`, the last is the original at
+`targetT`, and the returned midpoint names the same *point* on the trimmed curve as the supplied
+midpoint named on the original. That third clause alone pins the reflection through `end`, both
+rescalings and the `> 1` rebasing, and it killed nine mutants that the reversal check walked past.
+
+---
+
+## `src/linkRendering.js` — 201 run, 192 killed, 9 equivalent
+
+New fixtures: three horizontal and three vertical `buildBezierControlPoints` cases chosen so that each
+part of the handle formula is separately responsible for the answer (neither cap binding, the inner cap
+binding, the outer cap binding), plus a right-to-left case for the `Math.abs` around the divisor; a
+straight-link fixture whose model and screen coordinates disagree, with radii 20 and 45, scale 2
+against unzoom 3, a clipping width of 40 against a drawn width of 2, and one arrowhead; the full tight
+matrix, one end at a time; a bezier fixture with the same asymmetries plus projection fractions,
+arrowheads, labels and tight mode; and a set of five near-limit cases at 25px.
+
+Two findings about the module are worth recording as behaviour, since both are easy to read as bugs
+and both are now pinned:
+
+- **`emitStraightLink` computes the label angle from the MODEL coordinates and the glyph tangent from
+  the SCREEN coordinates.** Within one function, two coordinate systems for two things that look
+  alike. On a chart where the two differ, a label rotated to the model direction on a link drawn
+  along the screen direction is visibly askew. Recorded rather than endorsed.
+- **`emitBezierLink` builds the curve from the screen positions and clips it against the model
+  positions.** `findBezierEndpoint` measures `xs[0] - node.x`; the curve's ends are `node._sx`. When
+  the two disagree the clip circle is nowhere near the curve and nothing is trimmed at that end — the
+  emitted endpoint is the node's screen centre exactly. That is a real constraint on the caller, and
+  the skew fixture asserts it as such rather than treating it as an accident.
+
+### Equivalent, with argument
+
+- **`esl clip arrows swapped`** — `hasSourceArrow`/`hasTargetArrow` transposed in the `trimLinkEnds`
+  call. `trimLinkEnds` reads the two flags in exactly three places: `hasSourceArrow || hasTargetArrow`
+  and `hasSourceArrow && hasTargetArrow` (both symmetric), and
+  `options.tight && hasXArrow && thicknessForTight !== linkWidth`, whose third conjunct is
+  unreachable — `thicknessForTight` defaults to `linkWidth` and no surviving caller passes a
+  fifteenth argument, a dead parameter the module's own docstring flags. So the pair is
+  order-insensitive.
+- **`esl hidden offset from arg` and `ebl hidden offset unscaled`.** Both pass a different value into
+  `emitHiddenLink`'s `offset` slot. `emitHiddenLink` reads `offset` only inside its `'arc' === shape`
+  branch; these two call sites pass `'straight'` and `'bezier'`, which reach
+  `emitter.line(0,0,0,0,...)` and `emitter.bezier(DEGENERATE_BEZIER, ...)` respectively — neither
+  carries an offset. Dead argument on these paths.
+- **`esl tight source guard dropped` and `esl tight target guard dropped`** — `if (!hasSourceArrow)`
+  replaced by `if (true)`, so `sourcePaints`/`sourceOpen` are set even for an armed end. Those flags
+  are read in two places: the `else if (options.tight && sourcePaints)` chain, which an armed end
+  never reaches because `if (hasSourceArrow)` claimed it; and the gate
+  `if (sourcePaints || targetPaints || sourceOpen || targetOpen)` that computes `directionX`,
+  `directionY` and `tightOffset`. Those three are used only inside the tight branches, which are
+  reached only by an **unarmed** end that paints or is open — and such an end already sets its own
+  flag, opening the gate in the unmutated code. So whenever the extra assignment could open the gate,
+  the gate was already open or its products are never read.
+- **`esl source head minus half turn`** — `sourceAngle + Math.PI` becomes `- Math.PI`, a difference of
+  a full turn. The angle's only consumer is `emitArrowhead`, which uses it solely as
+  `Math.cos(angle + Math.PI ± ARROW_HALF_ANGLE)` and the matching `sin`. Both are 2π-periodic, so the
+  emitted triangle is identical to the bit. (This is also why the suite recovers the head's angle from
+  the base midpoint rather than expecting it in the primitive: the angle *is* only observable modulo a
+  turn, and asserting more than that would be asserting something the renderer cannot see.)
+- **`esl glyph degenerate fallback sign`** — the `glyphDx = 1; glyphDy = -1` fallback. That branch is
+  guarded by `0 === glyphDx && 0 === glyphDy`, and both come from the two nodes' `_sx`/`_sy`. Exactly
+  equal screen positions give a length of 0, which is below `trimLinkEnds`' `COINCIDENT_EPSILON` of
+  1e-5, so the link takes the hidden path and never reaches the glyph block. Dead code. The related
+  mutant that relaxes the guard to `||` is **killed**, because a level link has `glyphDy === 0` and
+  the fallback would then tilt the glyphs on every horizontal link in the chart. The nearby length
+  floor of 1e-4 is *not* dead — it sits in the gap above `COINCIDENT_EPSILON`, and a link 5e-5 across
+  is drawn and floored, giving a tangent of 0.5 rather than 1. That is now asserted.
+- **`ebl targetProjection floor removed`** — `Math.max(..., 0)` dropped from the target projection.
+  **0 differences in 387,072 argument combinations** (six link lengths × four vertical offsets × four
+  source radii × four target radii × three widths × two clipping widths × three offsets × four
+  arrowhead arrangements × seven projection pairs × two clip-shape settings), compared byte for byte
+  across the return value, every emitted primitive and every argument of each. Note that the
+  *source* version of the same mutant differs in 2,934 of those combinations and is killed — the two
+  are not symmetric, because the source end is the one the sweep starts from.
+- **`ebl join tests chained with if`** — the `else if` between the two join tests split into two
+  independent `if`s, so both halves could be dropped. **0 differences in the same 387,072-combination
+  sweep.** A separate sweep of 349,272 `(width, source radius, target radius, offset, sourceFraction,
+  targetFraction)` combinations, evaluating `joinPointUnusable` at both ends directly, found **no
+  configuration in which both tests fire on a link `trimLinkEnds` does not already reject** — the join
+  of a `splitCubic` at 0.5 cannot be inside both endpoint nodes unless they overlap, and it cannot
+  fall short of both projection floors unless their sum exceeds the centre distance, which the
+  `> 1` guard already rejects. The `else` is therefore a statement of intent rather than a live
+  branch, which is worth knowing: a future change to either test could make it load-bearing.
+
+### Two mutants that changed the write-up
+
+`ebl target splice first half` and `ebl split length test 4` both survived a first attempt at
+assertions that looked adequate, and the reason is the same in both cases and worth stating: **the
+rejection path emits a degenerate curve of four zeroes.** A wrong splice leaves a curve
+`clipBezierToNodes` then rejects, and the frozen `[0,0,0,0]` placeholder that replaces it has the
+right array length and sits at the origin — so it satisfies a length check and a path-deviation check
+against a curve that starts at the origin. The fix is to assert `drawn === true` first. Any assertion
+about an emitted curve's shape is worthless without it.
+
+---
+
+## `src/internalLinkDetours.js` — 102 run, 100 killed, 2 equivalent
+
+This module was already the best-covered of the three: 84 of 102 mutants died against the existing
+suite, which asserts the offset as three separable terms, pins both preserved deviations, and covers
+the dummy guard, the component filter, the cap and the orientation flip. The eighteen survivors fall
+into four groups, all fixture artefacts:
+
+- **`detourFixture` always passes an orientation explicitly**, so the `= 'down'` default — which
+  decides the sign of every offset the function writes — was never exercised.
+- **It always puts `id1` at a lower `orderPos` than `id2`.** That hid two things at once: that
+  `[from, to]` is **sorted**, without which a reversed link would walk an empty span, leave
+  `allDummies` true and have **no offset written at all**; and that the side comes from which way
+  round the two endpoints are, so a reversed link bows the other way.
+- **Its bundle members all carry `sign: 1` and no existing `off`**, so every sort key is `Infinity`
+  and the pre-sort is a no-op. The replacement gives three members the signed positions -50, 10 and
+  100 in an array order chosen so that dropping the `sign` from one side of the comparator actually
+  reorders the result — with a fourth member carrying no offset, which must sort last.
+- **Its level gaps put the fan step on one of its two extremes**, the preferred 40 or the 10px floor.
+  Six mutants lived in the gap between them, because `(cap - offset) / fanned` is indistinguishable
+  from `(cap - offset)`, from `(cap - offset) / links.length` and from the reversed subtraction when
+  the answer is clamped either way. A cap of 100 against a base offset of 47 gives a step of exactly
+  26.5 and an outermost member landing exactly **on** the cap; four members over the same cap give
+  53/3, which separates `n - 1` from `n`.
+
+One further blind spot was numeric rather than structural: **`levelGaps[gapIndex] ?? largestGap`
+versus `||`** differ only for a level gap of exactly 0, and a gap of 0 is a real input — a collapsed
+level. With `??` it caps the detour at nothing, which is what a zero gap asks for; with `||` the same
+level would produce the *widest* detour in the graph.
+
+### Equivalent, with argument
+
+- **`from/to <=` and `side <=`.** Both differ only when `posA === posB`, i.e. when a link's two
+  endpoints share an order position. In that case `from === to`, the walk `for (n = from + 1; n < to)`
+  never executes, `allDummies` is never cleared, and the body reaches `if (allDummies) continue;`
+  before either `side` or `from`/`to` is read again. Nothing is written and nothing observable
+  differs. (`side unconditional` and `from/to unordered`, which look like the same class of mutant,
+  are both **killed** by the reversed-endpoint fixture — they differ when `posA > posB`, which is a
+  reachable and ordinary input.)
+
+---
+
+## Totals
+
+431 mutants run across the three modules; 407 killed; 24 provably equivalent, of which 15 rest on a
+containment or dead-code argument and 9 additionally on a differential sweep whose size is stated
+with each. No mutant survived unexplained, and no genuine coverage gap is being declared. Two mutants
+were skipped as non-unique and re-authored with surrounding context.
+
+`tests/suite-links.mjs` gained 327 assertions, exits 0, and its final line is unchanged.
+
+# Mutation evidence: `tests/suite-graph-analysis.mjs`
+
+Three of the suite's thirteen modules, measured. The suite had no mutation evidence at all before this
+wave.
+
+| module | run | killed | survivors |
+| --- | --- | --- | --- |
+| `src/betweenness.js` | 76 | 64 | 12 |
+| `src/dbscan.js` | 62 | 56 | 6 |
+| `src/graphAnalysis.js` | 56 | 55 | 1 |
+| **total** | **194** | **175** | **19** |
+
+**No mutant survived unexplained.** Nineteen survivors, each argued below. About 70 assertions were
+added to the suite; every one is load-bearing against a named mutant, and the suite's final line is
+unchanged.
+
+Driver: `node tests/mutate.mjs <target> tests/suite-graph-analysis.mjs <mutants> 'suite-graph-analysis:
+all assertions passed'`. Batches of 12-16.
+
+---
+
+## `src/betweenness.js` — 76 run, 64 killed, 12 equivalent
+
+Brandes' algorithm: two sweeps per source, a BFS variant and a Dijkstra variant, two accumulators and
+three normalisers. The suite's five original fixtures (4-path, 3-star, weighted triangle, directed
+chain, disconnected split) killed the coarse mutants and missed six whole classes. Each class is a
+fixture that could not discriminate, not an assertion that was missing.
+
+### What the original fixtures could not see, and the six fixtures added
+
+**Dijkstra's settle order was unobservable.** The weighted triangle is too small: every node enters the
+frontier once and no relaxation ever shortens a node already queued, so `takeClosest` could `pop`,
+`shift`, or pick at random and the answer would not move. Reversing the frontier comparator and popping
+instead of shifting both survived. The fixture added forces a re-ordering — `s -> a` costs 10 while
+`s -> b -> a` costs 2, so `a` sits in the frontier at distance 10 alongside `b` at 1. Take the farthest
+and `a` settles at 10, is re-entered at 2, and appears in the settle order **twice**, double-crediting
+the backward sweep. Both mutants die; the same fixture is cross-checked through `distances` so a wrong
+order is caught on the forward sweep as well as through the accumulated scores.
+
+**No fixture had a link with a missing weight.** `costBetween`'s fallback — `settings.directed ?
+Infinity : 1` — is the only place the constant 1 appears, and every weighted fixture gave every link a
+weight, so the fallback was never reached. Nudging it to 0 survived. The fixture added gives one link no
+`d` bag and chooses the costs so the fallback's exact *value* decides the answer: via `b` the route
+costs `1 + fallback` = 2 against 1.5 direct, so `b` is on nothing; a fallback of 0 would make the
+two-hop route win at 1 and hand `b` the only path.
+
+This turned up **a divergence between two modules that both compute shortest paths**:
+`shortestPath.js`'s dijkstra has no such fallback — a NaN weight makes the link unfollowable outright —
+so on identical input `betweenness` traverses a denser graph than `distances` does. From `b`, betweenness
+reaches `c` across the unweighted link at cost 1, while `distances` goes the long way round at 2.5. Both
+are now pinned, side by side, so the difference is recorded rather than latent.
+
+**Every shortest path was unique, so `pathCounts` never exceeded 1.** The entire share-of-the-path-count
+arithmetic — `pathCounts[neighbour] += pathCounts[current]`, the `/ pathCounts[backtrack]` denominator,
+and the `pathCounts[current] *` factor — was indistinguishable from plain assignment. Three fixtures
+added: a diamond (two tied routes, every score fractional at 0.5), a three-wide bipartite bridge (thirds
+*and* halves in one answer, so a hard-coded share cannot reproduce it), and a diamond with a tail, where
+the meeting point carries path count 2 *and* is itself a predecessor — the only fixture in the file where
+the `pathCounts[current] *` factor is observable. The `endpoints` accumulator carries a duplicate copy of
+the same arithmetic, so it needed the same fixture: a mutant in one branch is not caught by the other,
+and three separate `endpoints` mutants survived until it was added.
+
+**`combos` was never non-default.** The module force-overrides `settings.combos = 'toplevel'` because
+betweenness is only defined over the top-level graph, and no fixture had a child node at all. Deleting
+the override survived. A parent/child fixture now asserts that `combos: 'all'` leaves the child out of
+the score map entirely, plus a direct `eachNode` readback proving the model does see the child, so the
+fixture is not vacuous.
+
+**Two-node components were never normalised.** The disconnected fixture was only ever run
+`unnormalized`, and an existing comment claimed "`component` normalisation leaves a 2-node component
+untouched because (size-2) would be zero" while asserting nothing whatsoever. Both `<= 2` guards
+relaxed to `< 2` survived. At size exactly 2 the factor is `1 / ((2-1) * (2-2))` = Infinity and
+`0 * Infinity` is NaN, so the guard is what keeps those scores at zero rather than poisoning them. Now
+asserted for `component` (a 3-node and a 2-node component in one graph) and for `chart` (a 2-node graph,
+the exact size at which the whole-graph guard fires), each with a neighbouring size that does scale so
+the guard reads as a boundary and not a disable.
+
+**`resolveTraversalOptions` had no observable effect.** Betweenness builds its own `traversal` object
+and never reads `settings.direction`, so deleting the call changes no score on any valid input. Its only
+outward consequences are two throws — a non-positive link weight and an invalid `direction` — and
+neither was asserted. Both are now.
+
+### One thing the suite was asserting wrongly
+
+The diamond fixture the `shortestPath` section uses is a **4-cycle**, and I initially expected
+betweenness `{s: 0, x: 0.5, y: 0.5, t: 0}` from it by analogy with the path graph. It is
+`{s: 0.5, x: 0.5, y: 0.5, t: 0.5}`: all four nodes are symmetric, and `s` lies on the tied x-to-y routes
+exactly as `t` does. The corrected value is asserted with that reasoning at the site. Worth flagging
+because "source and sink score zero" is the intuition a reader brings from the path fixture, and it is
+wrong on a cycle.
+
+### The other, sharper finding: the module reads two different caches in one sweep
+
+`adjacency` is taken from the cache keyed by `settings`, while `costBetween` reads the cache keyed by the
+narrower `traversal` object — which carries `all` but **not** `aggregateLinks`. The two keys therefore
+coincide for every ordinary call, which is why replacing one with the other survived. An aggregate link
+pulls them apart, and a fixture now does: with `aggregateLinks: 'toplevel'` the traversed graph is a
+single aggregate `a-c` edge, so `b` is isolated and scores 0, where reading the underlying cache instead
+would give it 1. Faithful to the artifact and easy to "tidy" into one cache, so it is pinned from both
+sides.
+
+### The twelve survivors
+
+**Four are genuinely dead code.**
+
+1. **`normalisers[normalisation] || normalisers.chart`** — the right operand is unreachable.
+   `resolveNormalisation` returns `NORMALISATION_PATTERN.test(...) ? opts.normalization : 'unnormalized'`
+   over `/^(component|chart)$/`, so its range is exactly `{component, chart, unnormalized}`, and all
+   three keys exist on `normalisers`. Changing the fallback cannot be observed.
+2. **`searches[searchKind] || searches.regular`** — `searchKind` is assigned from a ternary yielding the
+   literals `'dijkstra'` or `'regular'`. Both keys exist.
+3. **`accumulators[accumulateKind] || accumulators.regular`** — same shape, literals `'endpoints'` and
+   `'regular'`.
+4. **`reset`'s array-reuse branch is never taken.** The guard is `Array.isArray(value) &&
+   value.length > 0 && target[id]`, and the only array in `perSourceState` is the empty `predecessors`
+   seed. So `value.length > 0` is always false and the branch documented as "reusing an existing array
+   rather than replacing it so held references stay valid" never runs. Inverting the test to
+   `=== 0` — which *does* take the reuse path — is byte-identical in behaviour, because both paths yield
+   an empty array and nothing in the module holds a reference to `predecessors[id]` across a reset
+   (`relaxWeighted` reassigns it outright, and the accumulators read it fresh).
+
+**Two are redundant defensive clears.** `frontier.length = 0` and `settled.length = 0` in
+`clearPerSourceState` can each be deleted with no effect: both search loops run until `frontier.length
+=== 0`, and both accumulators run until `settled.length === 0`. Both arrays are therefore empty on entry
+already. Kept, because they state the invariant at the point where it is required, but they guarantee
+nothing that the loops do not.
+
+**Four are exact behavioural equivalences.**
+
+5. **`distances[neighbour] === viaCurrent` -> `>=`.** The two tests are consecutive and the first branch
+   assigns. If `distances[neighbour] > viaCurrent`, the first branch has just set them equal, so `>=`
+   holds exactly where `===` does; if `<`, both are false. Identical on every input.
+6. **`usesWeights`'s `&&` -> `||`.** With no `value`, `undefined !== null` is true, so the disjunction is
+   always true and `searchKind` becomes `'dijkstra'` unconditionally. `usesWeights` has no other reader.
+   On an unweighted graph `linkWeight` returns exactly 1 for every followable link, so Dijkstra with unit
+   costs settles in the same non-decreasing order BFS does and builds the identical shortest-path DAG.
+   No score can differ.
+7. **`distances[source] = 0` -> `1` in the BFS sweep.** A uniform shift of every distance in that sweep.
+   Distances are not an output of this module; they are read only as `distances[current] + 1` and in the
+   `isFiniteNumber` discovery guard, both shift-invariant. The source is already settled and cannot be
+   rediscovered at either seed.
+8. **`costBetween(current, neighbour)` -> `(neighbour, current)`.** This one required a probe rather than
+   a reading. Swapping the arguments makes `linkWeight`'s followability test check the wrong endpoint,
+   which turns the traversed digraph into its **reverse**. Betweenness is invariant under reversal:
+   each node's score is a sum over *ordered* pairs, and reversal maps the pair `(s,t)` to `(t,s)`, so
+   the sum is unchanged. That covers the `endpoints` accumulator too, less obviously — a node's endpoint
+   credit is `|reach(w)| + |coreach(w)|`, and reversal swaps the two terms. Normalisation depends only on
+   component sizes and the node count, both reversal-invariant. Confirmed empirically as well: a probe
+   dumping both accumulators on a directed weighted graph with a competing shortcut returns
+   byte-identical maps under the mutant. My first attempt to kill it — a directed `endpoints` assertion,
+   on the theory that reachability is not symmetric — failed for exactly this reason. The assertion was
+   kept anyway; it is the only place in the file that distinguishes a digraph from... nothing, as it
+   turns out, but it does pin `scores[source] += settled.length - 1` directly.
+
+**One is unobservable in practice and I will not claim more than that.**
+
+9. **`return cheapest` -> `return cheapest + 0.01`.** A uniform additive perturbation of every finite
+   edge cost. It changes which route is shortest only where two routes differ in hop count *and* their
+   cost margin is under `0.01 x` the hop difference. Every fixture's margins are in the tenths or
+   larger, deliberately, so nothing moves. This is a knife-edge mutant rather than a coverage gap — any
+   fixture that caught it would be asserting on floating-point margins near the fixture's own precision
+   — but I am recording it as unobservable-by-margin, not as proved equivalent.
+
+**One is a dead coercion.** `normaliseAllFlag(settings)` sets `opts.all = !!opts.all`. Every consumer of
+`all` reads only its truthiness: `eachVisible` uses `if (!includeHidden && item.hi)`, and the cache key
+is built from `settings.all ? 'all' : 'visible'`. A truthy non-boolean `all` behaves identically with or
+without the coercion.
+
+---
+
+## `src/dbscan.js` — 62 run, 56 killed, 6 equivalent
+
+Density clustering over a Delaunay mesh, plus the condensed inter-cluster graph and the
+widest-gap separation walk. The original fixtures were **two squares 190 units apart, three squares in a
+line, one outlier, and one total-overlap square** — and every one of them is symmetric in a way that
+hides the module's arithmetic.
+
+### The degenerate-fixture problem, four times over
+
+**Both squares were equally tight, so the per-endpoint density scaling was inert.** The survival test is
+a conjunction of two limits, each scaled by its own endpoint's local average gap over its own degree. On
+a fixture where every vertex has the same local average and the same degree, the two limits are the same
+number: you can drop the `to` half of the conjunction, drop `mean / localTo` from it, or compute
+`localTo` using the `from` vertex's degree, and nothing moves. Four mutants survived on that basis, and
+two more on mis-accumulating `incidentGap` (keeping only the last gap instead of the running total;
+crediting one endpoint and not the other) — both of which leave a *uniform* error that a uniform fixture
+cannot see.
+
+Three asymmetric fixtures added:
+- **a dense 3x3 grid plus three scattered points** — the grid's local averages are small and the
+  outliers' are large, so the two limits differ per edge; kills both `incidentGap` mutants;
+- **a tight square joined to a loose rectangle**, read at 0, 1 and 2 deviations — at 0 the loose block
+  fragments completely while the tight one survives, which is the clearest single reading of "the cutoff
+  is relative to local density"; kills the degree mix-up and the dropped `limitTo` scaling;
+- **a tight pair beside a scattered cloud at `deviations = 0.5`** — a fractional setting is the only one
+  under which `mean + deviation * deviations` and `deviation + mean * deviations` differ at all, since at
+  1 they are the same sum and at 0 they are rarely decisive.
+
+**Every call passed `deviations` and `minCutoff` explicitly, so both defaults could be any value.** A
+chain of growing gaps now pins `deviations = 0` (the cutoff is the mean; one deviation of slack merges a
+boundary, so the default is pinned to 0 and not merely to "small"). `minCutoff = 0` is harder: its effect
+is only visible where the mean gap is *below* the floor, since the cutoff is a `max`, and every other
+fixture has gaps in the tens or hundreds that would swallow a default of 1. A square whose radii leave
+gaps of 0.1 per side does it — no floor fragments it completely, a floor of 1 holds it whole.
+
+**A four-point group's mesh was never measured.** The suite compared `full.mesh.countEdges() >=
+urquhart.mesh.countEdges()`, which `0 >= 0` satisfies. Moving the degenerate boundary from `count <= 3`
+to `count <= 4` makes the switch's `default` fall through and emit no triangles at all — an empty mesh —
+and *every* four-point fixture in the file walked straight through it, because they all count components
+or vertices and an empty mesh still has four of each. Now asserted exactly: a square's Delaunay
+triangulation is six edges (four sides plus the shared diagonal, once per triangle) and Urquhart is four
+(the diagonal is the longest edge of both triangles).
+
+**Three points were only ever passed in sorted order.** Moving the boundary the other way, to
+`count < 3`, routes three points through `triangulateSubset` — which **sorts the order array in place**
+and emits its own canonical winding. An already-sorted input cannot see either effect. A reversed
+three-point order now asserts both the emitted order and that the caller's array is untouched.
+
+**The cluster-pair stride was unreachable.** `evaluate` packs an unordered cluster pair as
+`min + 2^26 * max`. With two or three clusters whose representative ids are 0, 4 and 8, almost any stride
+separates every pair — a stride of 8 survived. A collision needs the *smaller* id of one pair to reach
+the stride. Eleven points on a circle, each given a radius large enough to overlap its neighbours, is the
+shortest route there: all gaps clamp to zero, the local scaling is `0/0`, every edge fails the NaN
+comparison, and each point becomes its own cluster — so the cluster ids are exactly the vertex ids 0..10.
+The pairs `{8,9}` and `{0,10}` then collide under a stride of 8 (`8 + 8*9 = 80 = 0 + 8*10`) while staying
+distinct under 2^26, and each pair's own bridge edge is asserted.
+
+**The bridge between two clusters was always a tie.** In the two-squares fixture both mesh edges crossing
+the gap are the same length, so "keep the narrowest" and "keep the widest" agree. A pair of squares of
+*different heights*, joined by two crossings of different length, kills two mutants at once: reversing
+the comparison keeps the wider edge, and dropping the `- 1` from `bridgeEdges.push(edgeId) - 1` stores an
+index one past the entry, so the incumbent read back is `undefined`, every comparison against it is
+false, and the first edge seen is kept regardless.
+
+### A second defect pinned in `separations()`
+
+The ring fixture also exposes the widest-gap walk failing outright. For two clusters that are *not*
+adjacent, the walk seeds `widest = 0` and only replaces the bridge on a strictly greater length. Where
+every gap is zero, no candidate ever wins, `bridge` stays at the `-1` that `isAdjacent` returned, and
+`edgeMap.get(-1)` is undefined — the function returns `[undefined, undefined]` rather than throwing or
+reporting the split, and a caller cannot distinguish that from a missing cluster. Pinned as found.
+
+### The six survivors
+
+1. **`Math.min(...) + STRIDE * Math.max(...)` -> min and max swapped.** Both forms are injective
+   encodings of an unordered pair whenever both ids are below the stride, which the module's own comment
+   states as its precondition. `max + STRIDE * min` collides exactly where `min + STRIDE * max` does.
+2. **`iterateAdjacentPairs()` -> `iterateAdjacentPairs(false)`.** The parameter is `includeInvalid`, and
+   the implementation branches on `if (!includeInvalid && ...)`. `undefined` and `false` are both falsy.
+   Textually different, semantically the same call.
+3. **`[cc.get(mesh.source(edgeId)), cc.get(mesh.target(edgeId))]` -> endpoints swapped**, and
+4. **`condensedGraph.isAdjacent(at, parent)` -> `(parent, at)`.** The condensed graph is constructed as
+   `new AdjacencyGraph('u', false)` — undirected — so an edge is recorded in both endpoints' buckets and
+   `isAdjacent` returns the same edge id either way round. A mutant that made the graph directed *is*
+   killed, which is what makes this argument load-bearing rather than convenient.
+5. **`allocateVertexInts(mesh.countVertices())` -> `condensedGraph.countVertices()`.** The two are the
+   same number by construction: `evaluate` builds the condensed graph with `mesh.countVertices()` as its
+   vertex count. The predecessor array is over-sized for the condensed graph either way.
+6. **`if (bridge < 0)` -> `if (bridge <= 0)`.** Differs only when `isAdjacent` returns exactly 0, i.e.
+   the pair's bridge is condensed edge id 0, and then only if the walk fails to recover the same edge.
+   It does not: the clusters are adjacent, so BFS from A reaches B in one step, `predecessors[B] === A`,
+   and the single candidate the retrace examines is edge 0 itself — recovered whenever its length is
+   positive. Swept exhaustively over four fixtures (every cluster pair of the overlapping square, the
+   two-squares and two-widths pairs, the three-squares fixture, and all 55 pairs of the total-overlap
+   ring: 100+ pairs) with **no divergence**, including the fixtures whose edge lengths are all zero. The
+   residual corner — a zero-length bridge whose condensed id is exactly 0 — I could not construct, and I
+   am not claiming it is impossible. Structural argument plus sweep, not a proof of the corner.
+
+---
+
+## `src/graphAnalysis.js` — 56 run, 55 killed, 1 equivalent
+
+Ninety-six lines of pure wiring: eighteen methods delegating to nine modules, plus a null stand-in with
+the same surface. 56 mutants is close to exhaustive for a file this shape — every method mis-wired to a
+plausible neighbour, every argument order permuted, every null-stand-in empty value changed, both keys
+renamed.
+
+### The systematic hole: options were never actually passed through
+
+`opts` could be **deleted from nine of the eighteen delegations** and no assertion in the file noticed.
+Every call in the API block handed `{}`, and `{}` and `undefined` are the same thing to `applyDefaults`,
+so the pass-through was structurally invisible. `clusters`, `degrees`, `distances`, `neighbours`,
+`pageRank`, `kCores`, `shortestPaths`, `eigenCentrality` and `betweenness` all survived having their
+options dropped. (`components` and `closeness` did not, by luck of what the block already asserted.)
+
+The block added runs each of them with an option that moves its answer. `all: true` against a fixture
+carrying a hidden node and a hidden link is the uniform lever for six of them — the hidden node appears
+in `degrees`, `distances`, `kCores`, `pageRank` and `eigenCentrality` with it and not without. Two take a
+more characteristic option: `neighbours` with `hops: 2`, and `clusters` with `factor: 10` (three
+singletons against one community). `betweenness` needed `endpoints: true` rather than the obvious
+`normalization: 'unnormalized'`, because on a 3-path the default component normalisation coincidentally
+gives the same score.
+
+### `eigenCentrality` was identified only by its key list
+
+The one assertion on it was `Object.keys(api.eigenCentrality({})).sort()`, and every centrality in the
+file returns a map keyed by node id — so the method could have been wired to `pageRank` and the suite
+would have passed. The module seeds from unseeded `Math.random`, so exact scores are not assertable, but
+two scale-free properties identify it: eigen scores are L1-normalised then multiplied by the component
+size, so they **sum to the node count**, whereas pageRank sums to 1. The sum is now asserted to a
+tolerance, plus the path ordering. Verified over five consecutive suite runs to confirm the tolerance
+does not flake.
+
+### A defect pinned on the way through
+
+`api.shortestPaths('a', 'ghost', {})` — a *hidden* target, reachable only with `all` — returns neither an
+error nor the documented unreachable shape. Id validation reads the raw node map rather than the filtered
+view, so the id passes, and the result is a one-element path consisting of the target alone with an
+`undefined` distance: `{onePath: ['ghost'], one: ['ghost'], items: ['ghost'], distance: undefined}`.
+Compare the `split` fixture in the shortestPaths section, where an unreachable but *visible* target
+correctly yields empty lists and `Infinity`. Pinned as found, not repaired.
+
+### The one survivor
+
+**`linkIdsBetween(model, from, to)` -> `(model, to, from)`.** The query is symmetric by construction:
+`analysisCache` stores one shared array per connected pair and exposes it from both ends, and the suite
+already asserts `linkIdsBetween(model, 'b', 'a')` deep-equals `linkIdsBetween(model, 'a', 'b')` at the
+module level. The self-link case has both ids equal. No input distinguishes the two argument orders.
+
+# Mutation evidence: `tests/suite-force-layout.mjs`, wave 1 of 3
+
+Three of the suite's seven modules. Driver: `node tests/mutate.mjs <target> tests/suite-force-layout.mjs
+<mutants> 'suite-force-layout: all assertions passed'`. Every mutant below applied exactly once; nothing was
+skipped as untested in the final runs.
+
+| module | run | killed | survivors |
+|---|---|---|---|
+| `src/nbodyRepulsion.js` | 111 | 107 | 4, all provably equivalent |
+| `src/forceDirected.js` | 169 | 165 | 4, all provably equivalent |
+| `src/customLevels.js` | 55 | 54 | 1, provably equivalent |
+| **total** | **335** | **326** | **9** |
+
+No survivor is left unexplained, and no survivor is recorded as a genuine gap. The suite grew by roughly
+230 lines of assertions across 21 additions.
+
+---
+
+## The headline finding: the suite's THETA bracket did not bracket anything
+
+The block commented "the opening angle is BRACKETED from both sides" was the most confident assertion in the
+file and one of the weakest. `THETA` could be moved anywhere in **[0.3, 0.8]** — a 60% swing in the
+Barnes-Hut accuracy/speed trade — with the suite still passing. Only 0.1-and-below and 0.9-and-above died.
+
+The reason is worth stating because it generalises to any Barnes-Hut test:
+
+1. **Collapsing a single-point leaf is a no-op.** Its centre of mass *is* its point, so the collapsed and
+   the descended force are bit-identical. Both of that block's fixtures put each far body in a leaf of its
+   own, so the threshold could never be observed there.
+2. **Collapsing a multi-point cell is a no-op too, as long as subdivision keeps its points together.** A
+   cell's centre of mass is preserved by its child cells until the points straddle a midpoint. In the
+   2400-unit fixture the pair stays in one cell for two further levels, each with the same centre of mass,
+   so descending changes nothing.
+
+So the threshold is only observable at a cell whose subdivision genuinely *separates* its points. Two
+fixtures were found by searching for that condition, and they are laws, not transcriptions:
+
+- `[(0,0), (470,-1024), (259,604), (1686,-309)]` — no cell is collapsed, so the pass equals the **exact
+  all-pairs sum**, computed independently in the test. Any `THETA >= 0.505` collapses a cell and the answer
+  moves by 200%.
+- `[(0,0), (768,-1936), (-1978,-673), (498,-1116)]` — a cell *is* collapsed, so the pass is measurably
+  **not** exact (relative divergence > 1). Any `THETA <= 0.495` descends instead and it becomes exact.
+
+Together they pin the constant to ±0.005. A third fixture, `[(0,0), (800,-150), (800,150)]`, is arranged so
+one cell's angular width is *exactly* 0.5 with no floating-point slack — a cell 400 wide whose centre of
+mass is exactly 800 away, and `400 * (1/800)` is exactly 0.5 — which is the single input `<` and `<=`
+disagree on. That kills `opening-test-leq`.
+
+## The two repulsion laws are NOT interchangeable, and the suite does distinguish them
+
+GAPS.md records `nbodyRepulsion.applyRepulsion` as inverse-square in the magnitude and
+`forceDirected.biasedRepulsionKernel` as inverse-*linear*, because the latter multiplies the raw offset by
+`1/d**2` without normalising it. Both directions were mutated to check the suite cannot be fooled into
+accepting one for the other:
+
+- `scale-inv-squared` (dropping one `invDistance` from `applyRepulsion`, which turns it into the 1/d law):
+  **killed**, by `close(magnitudes[at-1] / magnitudes[at], 4, ...)`.
+- `scale-inv-fourth` (adding one): **killed** by the same ratio.
+- On the kernel side, no mutant reshapes the exponent without also being caught by the
+  `magnitudeAt(100) / magnitudeAt(200) === 2` assertion, which is the 1/d law asserted as a ratio.
+
+So the two implementations' differing rules are each pinned by a ratio law, and a mutant cannot swap one for
+the other undetected. That is the one thing GAPS.md specifically flags, and it holds up.
+
+---
+
+## `src/nbodyRepulsion.js` — 111 run, 107 killed
+
+Mutants covered the charge constants and both of their factors, all four quadrant weights and box-halving
+branches, the `>=` midpoint boundaries, the coincident-tolerance test in every form (Manhattan → product,
+dropped `abs`, dropped axis, `<` → `<=`), the split path's three statements individually, the walk's
+predicate and quadrant range, every accumulator in `accumulateCharge` including its four seeds, the
+squaring-off of the root box, both distance guards, the force scale's five factors, both displacement
+signs, the clamp, the self-skip, the opening test and the empty-subtree prune.
+
+### Kills added
+
+1. **`chargeOf` is pinned absolutely, not just as a ratio.** `bysize-mul-normaliser` — multiplying by
+   `CHARGE_NORMALISER` instead of dividing — multiplies every charge by `27**2.7` and survived every
+   assertion in the file, because they are all ratios, signs or monotonicities and the pass is homogeneous
+   in charge. The source states the intended absolute value ("a node of exactly `BASE_RADIUS` has charge
+   `BASE_RADIUS` before the link boost"), so a node with `r: 27, lc: 1` is asserted to carry charge exactly
+   `27 * 4/3 = 36`. This is the fixture-symmetry hazard in its purest form: a scale-free law over a
+   scale-free quantity.
+2. **The coincident tolerance's boundary.** A pair exactly `0.01` apart is *not* coincident. Measured from
+   the origin rather than from 5, because `5.01 - 5` is `0.009999999999999787` and lands on the wrong side.
+3. **The three THETA fixtures** described above.
+
+### Survivors, all provably equivalent
+
+- **`maxInvDist-1e7` — `MAX_INVERSE_DISTANCE` is dead code.** `invDistance = 1 / Math.max(MIN_DISTANCE, d)`
+  with `MIN_DISTANCE = 1e-4`, so `invDistance <= 1e4` for every input, always. `Math.min(invDistance, 1e5)`
+  can therefore never bind and the clamp is unreachable. Confirmed from the other side: `maxInvDist-1e3` is
+  **killed**, because 1e3 *is* below the 1e4 ceiling. The module's own docstring describes this constant as
+  bounding the force between very close nodes; it does not, the distance floor does. Recorded rather than
+  asserted, because no input can observe a clamp that never engages.
+- **`opening-test-y-extent` — `node.x2 - node.x1` and `node.y2 - node.y1` are always equal.**
+  `applyRepulsion` squares the root box off before building (`if (width > height) y2 = y1 + width; else
+  x2 = x1 + height`), and `insertIntoChild` halves both axes together at every level. Every cell in the tree
+  is therefore square and the two extents are the same number. Both mutants that break the squaring off
+  (`square-off-wrong-axis`, `square-off-dropped`) are killed, so the premise is itself asserted.
+- **`empty-prune-false` — no zero-charge node exists.** `return !node.charge` prunes subtrees carrying no
+  charge. `chargeOf` is strictly positive for any body, a node's charge is the sum over its points, and
+  child nodes are only allocated when a point is inserted into them — so every node in the tree has positive
+  charge and the guard never fires. Confirmed from the other side: `empty-prune-true` (prune everything) and
+  `empty-prune-flip` (`return node.charge`, prune every charged node) are both **killed**.
+- **`visit-post-order` — an ill-formed mutant.** It moves `const children = node.nodes;` above the `visit`
+  call, which is a pure reordering of two independent statements: `node.nodes` is read as a reference and the
+  dictionary is not mutated during the walk. Not a real post-order transformation, and equivalent by
+  inspection. A genuine post-order would require restructuring the recursion, which is not a single-token
+  mutation.
+
+---
+
+## `src/forceDirected.js` — 169 run, 165 killed
+
+### What the run showed the suite was asserting weakly
+
+**Every fixture for `biasedRepulsionKernel` had both bodies on `y = 0`.** `dy` was therefore identically
+zero in all of them, and `out.y === 0` was being asserted for the wrong reason. Three mutants walked
+through: reversing `otherY - y`, writing `dx * dx - dy * dy`, and dropping the `dy * dy` term outright. Fixed
+with one 60/80/100 fixture — a right triangle, so the separation is exactly 100 and the magnitude must match
+the x-only case, which is what forces `dy` into the distance rather than just into the direction.
+
+**The bias term's exponent was unpinned.** "More bias, less force" is monotone for a linear term too. The
+quartic growth is the documented reason the term exists, so it is now asserted as its own law: in the
+bias-dominated regime the force falls as `1/bias**2` (because `biased` is itself proportional to bias), so
+doubling the bias quarters the force where a linear term would halve it. Checked over two doublings.
+
+**The reweighting controller's three gains were entirely free.** `reweightSpeed`, the 0.3 integral gain and
+the 0.9 proportional gain are all positive multipliers on the same error, so halving any of them left every
+ordering and monotonicity assertion true. They are now pinned against the error recomputed from the
+documented formula over four input triples, which also pins that `reweightSpeed` scales the *length* term
+and not the velocity term. Separately, the integral reset was only asserted as `int < 25`, which holds
+without the reset too (the new error is negative, so `25 + 0.3 * error` is also below 25); it is now
+asserted to take the *sign* of the new error, which requires the reset to have happened.
+
+**Most of `FORCE_DIRECTED_DEFAULTS` was unasserted.** `maxLength`, `outlierTolerance`, `reweightSpeed`,
+`minGroupSize`, both `scale` terms, `maxRepulsionBias` and both betas were all free. They are consumed only
+inside the iteration loop, so the defaults object is the only place their values are observable at all. Now
+pinned whole with one `deepStrictEqual`.
+
+**The f64/f32 split was documented but not tested.** Every seeded value (0 and 1) round-trips identically
+through either width. Pinned with 0.1, which survives the position tensor and does not survive the
+displacement tensor.
+
+**`Schedule` was pinned only up to shape.** Nine mutants survived because monotonicity and endpoint laws are
+blind to rates and to wiring:
+- `theta()` — which count it measures against (`iter.ideal` normally, `iter.min` when adaptive), the
+  window `[10, 100]` and the steepness `8` were all free. Now pinned by holding two schedules apart on one
+  count at a time, by equality against `logisticBlend` with the documented arguments, and by the logistic
+  midpoint law (halfway across the window, theta is the mean of the endpoints).
+- `speed()` — `targetSpeed / correction` passes both existing assertions, since the correction is exactly 1
+  at iteration 0 and the linear-in-`targetSpeed` law is a ratio. Now pinned by the fact that the correction
+  is strictly above 1 from the first iteration on, so multiplying puts the step above the target speed.
+  Note the correction is **not** monotone in iteration — it peaks around iteration 20 and falls back — so a
+  monotone-growth assertion would have been wrong. Worth recording: the suite's comment claims the
+  correction "makes early steps small and later ones full-sized", and the second half of that is only true
+  up to a point.
+- `momentum()` — the two betas could be swapped (0.9 and 0.95 are close enough that both bounds still held),
+  the adaptive floor could be 0.5, and the correction could be inverted, have its square root moved to the
+  other beta, or drop it entirely. All now pinned against `unbiasedMoment`, which is asserted independently.
+- `repulsion()` — the quadratic exponent and `edgeReweightingSpeed()`'s 0.05 gain were free. Both pinned at
+  a mid-run value.
+- `update()` and `periodicals()` — every threshold was tested away from its boundary. `>= 5` versus `>= 4`
+  settled iterations, `>= iter.min` versus `>`, and both halves of the periodical test are now pinned at the
+  boundary; the iteration half is additionally shown to be load-bearing at all (progress past its threshold,
+  iteration short of it).
+
+**`state()` was sized on an empty graph**, where edge and vertex counts are both 0 and so interchangeable.
+Re-checked on a graph with 3 vertices and 2 edges.
+
+**Four private sizing helpers were completely unobservable.** `targetLengthsFor`, `defaultTargetSpeed`,
+`idealIterationCount` and `iterationBounds` are reachable only through `GroupEngine.initialize`, which the
+suite declined to drive on the grounds that it "would be testing the harness". Eighteen mutants survived in
+that region. The harness turns out to be small — each property is a `.get(node)` lookup over the subgraph's
+own local indices — so `initialize` is now driven, and with it:
+- the geometric mean of radii (and that it is geometric, not arithmetic);
+- both outputs of `targetLengthsFor` on all three k-core branches, as a sorted set rather than per index,
+  because `AdjacencyGraph` is built with edge rewriting and may reorder;
+- the fitted iteration count including its interaction term, both `iterationBounds` factor pairs, and the
+  clamp into the caller's bounds;
+- the default target speed, and that `maxRepulsionBias` reaches the schedule divided by the average radius.
+
+Four degenerate-fixture traps had to be dodged inside that block, each found by a survivor:
+- **all radii equal** makes `min(radiusA, radiusB, avgRadius)` indistinguishable from the maximum, from
+  `min(radiusA, radiusB)`, and from either endpoint. Radii are now 6/20/30/40, chosen so the geometric mean
+  lies between the endpoints on one edge and below both on another.
+- **fewer than ~100 nodes** makes `max(4, 0.4 * sqrt(nodeCount))` always take the floor of 4, so the 0.4
+  coefficient is unobservable. A second 120-node fixture pins that branch.
+- **`defaultTargetSpeed` is floored at 1**, and on a 4-cycle the whole expression falls below 1, hiding both
+  its gains. The 120-node fixture clears the floor.
+- **wide iteration bounds** make the clamp in `iterationBounds` a no-op. Bounds of 50..60, entirely above
+  the fitted count, force it to show.
+- **`sizeOf(radius, circleRadius)`** with radius equal to the circumcircle radius makes its two arguments
+  interchangeable. The circumcircle radius is now 999, a value nothing else could produce.
+
+Also pinned, because they are construction arguments no law over the output could reach:
+`BarnesHutTree`'s dtype, depth cap and split threshold (and that the last two are not swapped), and
+`dbscan`'s Urquhart flag and perturbation count.
+
+### Survivors, all provably equivalent
+
+- **`ak-branch-geq` — `force > 0` versus `force >= 0` in `attractionKernel`.** They differ only when `force`
+  is exactly 0, and then `force *= force * mass` assigns `0 * (0 * mass)` = 0, which is the value `force`
+  already held. The only inputs that would diverge are a non-finite `mass` (`0 * Infinity` is NaN), which is
+  not a reachable edge mass — mass is floored at 1 by `edgeReweightingKernel` and seeded to 1.
+- **`vstate-scratch-13` — a thirteenth scratch row.** `unstack` returns one view per row and the
+  destructuring binds the first twelve; the thirteenth is allocated and never referenced. Wastes
+  `count * 4` bytes and is otherwise unobservable, since the twelve bound views have identical shapes and
+  offsets. (The row *count* is load-bearing downward: a twelve-row block is required for all twelve
+  bindings to exist.)
+- **`vstate-unstack-radius-mxs-swapped` — swapping which row `radius` and `mxs` name.** The rows are
+  interchangeable: all thirteen start zeroed, every fill goes through the destructured binding, and no
+  caller addresses a row by index. Only the row *count* and *which bindings get filled* are observable, and
+  both are asserted.
+- **`init-edge-endpoints-swapped` — passing `targetLengthsFor` its two endpoints in the other order.**
+  The function is symmetric in its endpoints by construction: `radiusA + radiusB`,
+  `Math.min(radiusA, radiusB, avgRadius)`, `Math.min(coreA, coreB) === 1` and `coreA === 2 && coreB === 2`
+  are each invariant under the swap, and nothing else reads the four arguments. Equivalent for every input,
+  not just for the fixture.
+
+### Out of reach, and recorded as such rather than papered over
+
+`GroupEngine`'s iteration loop — `run`, `setupIteration`, `applyRepulsion`, `applyAttraction`,
+`applyDisplacement`, `calculateEdgeLengths`, `extractPositions`, `extractState`, `incrementalInit` — is not
+driven. It needs a dbscan-able arrangement, a `SubgraphBuilder`-derived index map and a previous run's
+shared state, and what it computes is only legible as a converged layout, which belongs to the outer
+sequence. No mutants were authored inside it, so it contributes nothing to the counts above; the suite's
+partial-coverage note was narrowed to say exactly this rather than including `initialize`.
+
+---
+
+## `src/customLevels.js` — 55 run, 54 killed
+
+The strongest of the three going in: 51 of 55 died against the suite as found. The fractional fill-in is
+well covered, including the mutate-while-iterating splice that makes the fill transitive (a snapshot of
+`levelValues.length` is killed), the falsy-zero deviation, and the `|| 0` fallback.
+
+### Kills added
+
+1. **`maxLevelNum` is a running maximum, not the last component's count.** The existing fixture put the
+   deepest component last, where `Math.max(maxLevelNum, values.length)` and a plain assignment agree.
+   Re-checked with the deepest component first.
+2. **The network-simplex fallback was not observably taken.** The fixture used a component with no edges,
+   and `layerComponent` short-circuits on that, returning `[]` having written nothing — byte-identical to
+   falling through with no seeds at all. So both the fallback branch and the `lowest` accumulator that
+   guards it could be deleted. Re-checked with a three-node chain *with* edges, where the simplex path
+   produces real levels in graph order and falling through would produce none. `lowest` is read nowhere
+   else in the function, so this assertion is the only thing making it load-bearing.
+
+### Survivor, provably equivalent
+
+- **`alfp-level-nullish` — `|| 0` versus `?? 0` on the level lookup.** They differ only when
+  `customLevelMap[item.c][value]` is falsy but not nullish. The map's values are densified indices — the
+  non-negative integers `0 .. n-1` — so the only falsy one is `0`, and `0 || 0` and `0 ?? 0` are both `0`.
+  A missing key gives `undefined`, where both yield `0`. No reachable input distinguishes them. The guard
+  itself is load-bearing: `alfp-level-no-fallback` (dropping it entirely) is **killed**, since an unmapped
+  item would then be left `undefined` and render as NaN geometry.

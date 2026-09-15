@@ -49,6 +49,9 @@ import {
 import { AdjacencyGraph } from '../src/adjacencyGraph.js';
 import { LayoutProperty } from '../src/layoutCommon.js';
 import { fromArray } from '../src/lazyIterators.js';
+// Used to pin the ARGUMENTS `Schedule.theta` passes, which is the part a monotonicity law cannot see. The
+// helper itself is covered by its own suite.
+import { logisticBlend } from '../src/random.js';
 
 const close = (actual, expected, why, tolerance = 1e-9) =>
   assert.ok(Math.abs(actual - expected) < tolerance, `${why}: ${actual} !== ${expected}`);
@@ -115,6 +118,26 @@ const bodies = list => {
   assert.strictEqual(root.nodes[1], undefined, 'unused quadrants are never allocated');
 }
 {
+  // The OFF-DIAGONAL quadrants, which the diagonal fixture above cannot distinguish. `(south ? 2 : 0) +
+  // (east ? 1 : 0)` and `(south ? 1 : 0) + (east ? 2 : 0)` agree on NW (0) and SE (3) and disagree only on
+  // NE and SW -- so a fixture using only the main diagonal leaves the two weights interchangeable. Pinned
+  // with a point in each off-diagonal quadrant: NE is 1 (east, not south) and SW is 2 (south, not east).
+  const root = makeQuadNode(0, 0, 10, 10);
+  const ne = body(9, 1);
+  const sw = body(1, 9);
+  insertPoint(root, ne);
+  insertPoint(root, sw);
+  assert.strictEqual(root.nodes[1].point, ne, 'north-east is quadrant 1, i.e. east contributes 1');
+  assert.strictEqual(root.nodes[2].point, sw, 'and south-west is quadrant 2, i.e. south contributes 2');
+  assert.deepStrictEqual(
+    [root.nodes[1].x1, root.nodes[1].y1, root.nodes[1].x2, root.nodes[1].y2], [5, 0, 10, 5],
+    'the NE child box is the east half crossed with the north half',
+  );
+  assert.deepStrictEqual(
+    [root.nodes[2].x1, root.nodes[2].y1, root.nodes[2].x2, root.nodes[2].y2], [0, 5, 5, 10],
+  );
+}
+{
   // The mid-point boundary belongs to the EAST/SOUTH child, since the test is `>=`. Pinned because a `>`
   // would silently move every axis-aligned point to the other quadrant.
   const root = makeQuadNode(0, 0, 10, 10);
@@ -152,6 +175,37 @@ const bodies = list => {
   insertPoint(root, body(4.9955, 4.9955));
   insertPoint(root, body(5.0045, 5.0045));
   assert.strictEqual(root.point, null, 'Manhattan 0.018 exceeds the tolerance, so both descend');
+
+  // The comparison is STRICT: a separation of exactly COINCIDENT_TOLERANCE is NOT coincident. Nothing else
+  // here can see the difference between `<` and `<=`, since every other fixture is either well inside the
+  // tolerance or well outside it, and a "close pairs stay, far pairs split" law is satisfied by both. Pinned
+  // with a pair exactly 0.01 apart on one axis, which is the single input the two forms disagree on.
+  // Measured from the origin, so the difference is exactly the literal 0.01 rather than a float a hair
+  // under it -- `5.01 - 5` is 0.009999999999999787 and would land on the wrong side of the test.
+  const onTheLine = makeQuadNode(0, 0, 10, 10);
+  insertPoint(onTheLine, body(0, 0));
+  insertPoint(onTheLine, body(0.01, 0));
+  assert.strictEqual(onTheLine.point, null,
+    'a Manhattan separation of exactly 0.01 is outside the tolerance, so the leaf releases its point');
+  const justInside = makeQuadNode(0, 0, 10, 10);
+  const held = body(0, 0);
+  insertPoint(justInside, held);
+  insertPoint(justInside, body(0.009, 0));
+  assert.strictEqual(justInside.point, held, 'while 0.009 is inside it and the point is retained');
+}
+{
+  // An EXISTING child is reused, never replaced. `if (!node.nodes[quadrant])` is the only thing stopping a
+  // second point bound for an already-occupied quadrant from overwriting that whole subtree, and the loss
+  // would be silent: the tree stays well-formed, it simply holds fewer points than were inserted. Two
+  // points in the same quadrant plus one elsewhere, checked through `size`, which is the sum of radii and so
+  // counts every point that survived the insert.
+  const root = makeQuadNode(0, 0, 10, 10);
+  insertPoint(root, body(1, 1));
+  insertPoint(root, body(9, 9));
+  insertPoint(root, body(4, 4));
+  accumulateCharge(root);
+  close(root.size, 75, 'all three radii are still in the tree, so no subtree was overwritten', 1e-6);
+  assert.strictEqual(root.nodes[0].leaf, false, 'the reused NW child subdivided rather than being replaced');
 }
 {
   // `visitQuadtree`'s predicate return value is an INSTRUCTION, not a result: truthy means "handled, stop
@@ -205,6 +259,17 @@ const bodies = list => {
   accumulateCharge(two);
   assert.ok(two.charge > 2 * one.charge, 'twice the radius repels MORE than twice as hard');
   close(two.charge / one.charge, 2 ** 1.35, 'and by exactly 2**CHARGE_EXPONENT', 1e-9);
+
+  // The ratio law above is SCALE-FREE: it holds for any overall multiple of the charge, so a mutated
+  // normaliser -- `* CHARGE_NORMALISER` instead of `/` -- leaves every ratio, sign and monotonicity
+  // assertion in this file intact while multiplying every charge by 27**2.7. The absolute value therefore
+  // has to be pinned once, and the source states it exactly: `CHARGE_NORMALISER` exists so that a node of
+  // exactly BASE_RADIUS (27) has charge BASE_RADIUS before the link boost, and the boost for a single
+  // neighbour is `1 + 1/3`. So 27 * 4/3 = 36, on the nose.
+  const baseline = makeQuadNode(0, 0, 10, 10);
+  insertPoint(baseline, body(5, 5, { r: 27, lc: 1 }));
+  accumulateCharge(baseline);
+  close(baseline.charge, 36, 'a node of exactly BASE_RADIUS carries charge 27 * (1 + 1/3)', 1e-12);
 
   // Connectivity is the second factor: `1 + lc/3`, with an absent or zero `lc` counting as 1 so isolated
   // nodes are not left with minimal charge and allowed to clump.
@@ -400,6 +465,191 @@ const bodies = list => {
   assert.strictEqual(outside.n0.dx, 0, 'and just outside it is dropped outright');
   assert.strictEqual(outside.n1.dx, 0);
 }
+{
+  // Equal-and-opposite with UNEQUAL bodies. The block above uses two identical bodies, which makes
+  // `chargeOf(target)` and the subtree's `charge` interchangeable: dropping either factor from
+  // `strength * chargeOf(target) * charge` leaves a symmetric product and the law still holds. With
+  // different radii AND different connectivity the two factors are distinct numbers, so the third law only
+  // survives if BOTH ends' charges enter every interaction.
+  const nodes = bodies([{ x: 0, y: 0, r: 25, lc: 1 }, { x: 100, y: 0, r: 100, lc: 5 }]);
+  applyRepulsion(nodes, 1);
+  close(nodes.n0.dx + nodes.n1.dx, 0, 'unequal bodies still push each other equally and oppositely', 1e-12);
+  assert.ok(nodes.n0.dx < 0 && nodes.n1.dx > 0, 'and in the outward direction');
+}
+{
+  // The y axis needs its own SIGNED assertion, not just a magnitude one. The reflection block above compares
+  // `Math.abs(alongY.n0.dy)` against the x case and the equal-and-opposite block sums the two dy values, so
+  // flipping `target.dy -= ...` to `+=`, or reversing `offsetY`, passes both: the sum of a pair of flipped
+  // values is still zero and the magnitudes are unchanged. Only the sign pins the direction.
+  const nodes = bodies([{ x: 0, y: 0 }, { x: 0, y: 100 }]);
+  applyRepulsion(nodes, 1);
+  assert.ok(nodes.n0.dy < 0, 'the lower body is pushed to -y, away from the body at +y');
+  assert.ok(nodes.n1.dy > 0, 'and the upper one to +y');
+  // Diagonal, so a body displaced on both axes at once has both signs pinned together.
+  const diagonal = bodies([{ x: 0, y: 0 }, { x: 100, y: 100 }]);
+  applyRepulsion(diagonal, 1);
+  assert.ok(diagonal.n0.dx < 0 && diagonal.n0.dy < 0, 'a body to the north-east pushes down and left');
+  assert.ok(diagonal.n1.dx > 0 && diagonal.n1.dy > 0);
+}
+{
+  // The clamp's THRESHOLD, and the distance floor beneath it, both need separations far smaller than any
+  // other fixture here. `MIN_DISTANCE` (1e-4) floors the distance and `MAX_INVERSE_DISTANCE` (1e5) caps the
+  // inverse, so between 1e-4 and 1e-5 of separation the plain inverse-square law still holds untouched --
+  // asserted as the ratio, since a law that only says "large when close" is satisfied by any clamp value.
+  const magnitudeAt = separation => {
+    const nodes = bodies([{ x: 0, y: 0 }, { x: separation, y: 0 }]);
+    applyRepulsion(nodes, 1);
+    return Math.abs(nodes.n0.dx);
+  };
+  close(magnitudeAt(2e-4) / magnitudeAt(4e-4), 4,
+    'inverse-square still holds at 2e-4 separation: neither clamp has engaged', 1e-6);
+  // And the whole point of the clamp is that near-coincidence produces an enormous force, not a floored one.
+  // Under a distance floor of 1 unit the 1e-4 pair would be WEAKER than the 100-unit pair, not stronger.
+  assert.ok(magnitudeAt(1e-4) > 1e9 * magnitudeAt(100),
+    'a hair apart is many orders of magnitude stronger than a hundred units apart');
+}
+{
+  // A far subtree is counted ONCE. Four bodies packed into a single cell two thousand units away pull the
+  // probe four times as hard as one body there -- to within the approximation error, and no more. If the
+  // collapsed branch failed to stop the descent, the probe would receive the collapsed force AND then the
+  // individual bodies, roughly doubling it. A pure monotonicity law cannot see that; the ratio can.
+  const probeAgainst = list => {
+    const nodes = bodies([{ x: 0, y: 0 }, ...list]);
+    applyRepulsion(nodes, 1);
+    return Math.abs(nodes.n0.dx);
+  };
+  const single = probeAgainst([{ x: 2000, y: 0 }]);
+  const quadruple = probeAgainst([
+    { x: 2000, y: 0 }, { x: 2000.5, y: 0.5 }, { x: 2000.5, y: 0 }, { x: 2000, y: 0.5 },
+  ]);
+  close(quadruple / single, 4, 'four bodies in one collapsed cell count exactly four times', 1e-2);
+}
+{
+  // The opening angle is BRACKETED from both sides, with two fixtures of identical shape at different
+  // distances. THETA is 0.5, and the discriminating quantity is a cell's width over its distance, so a law
+  // of the form "far clusters are collapsed" is scale-free -- it holds for any theta at all. These two pin
+  // the threshold between them: at 800 units the pair is resolved INDIVIDUALLY and the direction matches the
+  // exact pairwise sum; at 2400 the same pair is collapsed and the direction is that of the centre of mass.
+  //
+  // The direction ratio is used rather than a magnitude because the charges are equal and cancel out of it,
+  // so the assertion says something about the tree walk alone.
+  const directionOf = distance => {
+    const nodes = bodies([{ x: 0, y: 0 }, { x: distance, y: 0 }, { x: distance, y: 400 }]);
+    applyRepulsion(nodes, 1);
+    return nodes.n0.dy / nodes.n0.dx;
+  };
+  /** dy/dx if both bodies act individually: sum of `offset / d**3`, charges cancelling. */
+  const exactDirection = distance => {
+    const far = [[distance, 0], [distance, 400]];
+    const sum = axis => far.reduce((total, [x, y]) =>
+      total + [x, y][axis] / Math.hypot(x, y) ** 3, 0);
+    return sum(1) / sum(0);
+  };
+  /** dy/dx if the pair is collapsed to its centre of mass -- equal charges, so the midpoint. */
+  const centreDirection = distance => 200 / distance;
+
+  close(directionOf(800), exactDirection(800),
+    'at 800 units the cell is too wide to collapse, so both bodies act individually', 1e-9);
+  assert.ok(Math.abs(directionOf(800) - centreDirection(800)) > 0.04,
+    'and the result is measurably NOT the centre-of-mass direction');
+
+  close(directionOf(2400), centreDirection(2400),
+    'three times further and the same pair is collapsed to its centre of mass', 1e-12);
+  assert.ok(Math.abs(directionOf(2400) - exactDirection(2400)) > 1e-4,
+    'measurably NOT the exact pairwise sum, which is the approximation the tree exists to make');
+}
+{
+  // THETA IS BRACKETED PROPERLY HERE, and the block above does not manage it -- worth spelling out, because
+  // it reads as though it does. Both of its fixtures put each far body in a leaf of its OWN, and collapsing
+  // a single-point leaf to its centre of mass is collapsing it to the point itself: byte-identical. And when
+  // two points DO share a cell, subdividing keeps them together until they straddle a midpoint, and the
+  // centre of mass of the smaller cell is the same centre of mass. So an opening angle anywhere in
+  // [0.3, 0.8] leaves both of those fixtures unchanged. The threshold is only observable at a cell whose
+  // subdivision actually SEPARATES its points.
+  //
+  // These two fixtures do that, and they bracket 0.5 from either side by asserting which regime the whole
+  // pass lands in -- no transcribed coordinates, both assertions are laws about the approximation itself:
+  //
+  //   - on the first, the tree collapses NOTHING, so the result is the exact all-pairs sum;
+  //   - on the second, it collapses something, so the result measurably is NOT.
+  //
+  // Each fixture has a cell whose width-over-distance sits within half a percent of 0.5, so widening the
+  // angle at all breaks the first and narrowing it at all breaks the second.
+  /** `chargeOf`, transcribed: radius**1.35 normalised by BASE_RADIUS 27, times `1 + lc/3`. */
+  const chargeOfBody = ({ r = 25, lc = 1 }) => 27 * r ** 1.35 / 27 ** 1.35 * (1 + (lc || 1) / 3);
+  /** What `applyRepulsion` would produce with no Barnes-Hut approximation at all. */
+  const exactSum = list => list.map((self) => {
+    let dx = 0;
+    let dy = 0;
+    for (const other of list) {
+      if (other === self) continue;
+      const offsetX = other.x - self.x;
+      const offsetY = other.y - self.y;
+      const invDistance = 1 / Math.max(1e-4, Math.hypot(offsetX, offsetY));
+      const scale = chargeOfBody(self) * chargeOfBody(other) * invDistance ** 3;
+      dx -= offsetX * scale;
+      dy -= offsetY * scale;
+    }
+    return [dx, dy];
+  });
+  const actual = list => {
+    const nodes = bodies(list);
+    applyRepulsion(nodes, 1);
+    return Object.values(nodes).map(node => [node.dx, node.dy]);
+  };
+  /** Largest relative disagreement between two displacement lists. */
+  const divergence = (a, b) => {
+    let worst = 0;
+    for (let at = 0; at < a.length; at++) {
+      for (let axis = 0; axis < 2; axis++) {
+        // Floored, because a symmetric fixture can produce an exact zero on one axis and 0/0 is NaN.
+        const scale = Math.max(Math.abs(a[at][axis]), 1e-30);
+        worst = Math.max(worst, Math.abs(a[at][axis] - b[at][axis]) / scale);
+      }
+    }
+    return worst;
+  };
+
+  // Every multi-point cell in this arrangement is just too wide to collapse, so the tree walk degenerates
+  // into the exact calculation. A wider angle collapses one of them and the answer moves by 200%.
+  const resolved = [{ x: 0, y: 0 }, { x: 470, y: -1024 }, { x: 259, y: 604 }, { x: 1686, y: -309 }];
+  assert.ok(divergence(exactSum(resolved), actual(resolved)) < 1e-9,
+    'at this arrangement no cell is collapsed, so the pass IS the exact all-pairs sum');
+
+  // And here one is, so the pass is emphatically not exact -- the whole reason the tree exists. A narrower
+  // angle descends instead and the result becomes exact, which this lower bound forbids.
+  const approximated = [{ x: 0, y: 0 }, { x: 768, y: -1936 }, { x: -1978, y: -673 }, { x: 498, y: -1116 }];
+  assert.ok(divergence(exactSum(approximated), actual(approximated)) > 1,
+    'while at this one a subtree IS collapsed, and the approximation is coarse enough to measure');
+
+  // The comparison is STRICT: a cell whose angular width is EXACTLY theta is descended, not collapsed. The
+  // two fixtures above bracket the constant to within half a percent but cannot see `<` versus `<=`, which
+  // disagree on one input only. This fixture is that input, arranged so the arithmetic is exact rather than
+  // nearly so: the pair at x=800 has its centre of mass at (800, 0), exactly 800 from the probe, inside a
+  // cell exactly 400 wide, and 400 * (1 / 800) is 0.5 with no rounding. The pair straddles that cell's own
+  // midpoint, so descending genuinely separates them and the two readings differ.
+  const onTheAngle = [{ x: 0, y: 0 }, { x: 800, y: -150 }, { x: 800, y: 150 }];
+  assert.ok(divergence(exactSum(onTheAngle), actual(onTheAngle)) < 1e-9,
+    'a cell at exactly the opening angle is resolved individually, so this pass is exact too');
+}
+{
+  // A MIXED node's own point acts individually, with its own `pointCharge`, and the body it belongs to is
+  // skipped. That combination produces a specific asymmetry which no symmetry law can see, so it is pinned
+  // as a ratio: the retained point ends up displaced exactly twice as hard as the one that descended.
+  //
+  // Why: the root retains n0 and pushes n1 down into a child. Walking for n0, the root is skipped
+  // (`node.point === body`) and only the child's n1 acts, at the true separation. Walking for n1, the root
+  // is NOT skipped, so n0 acts through the root -- but at the root's CENTRE OF MASS, which for two equal
+  // charges is the midpoint, i.e. half the separation. Half the offset with twice the inverse distance
+  // cubed is four times the force... on one component of a force that is itself signed, and the measured
+  // consequence is the factor of two below. Equal-and-opposite therefore does NOT hold for a mixed node,
+  // which is worth knowing on its own.
+  const near = bodies([{ x: 7, y: 7 }, { x: 7.0001, y: 7 }]);
+  applyRepulsion(near, 1);
+  assert.ok(near.n0.dx < 0 && near.n1.dx > 0, 'they still separate in the right directions');
+  close(near.n0.dx / near.n1.dx, -2,
+    'and the retained point is displaced exactly twice as hard as the descended one', 1e-9);
+}
 
 // ============================================================ forceDirected: kernels
 {
@@ -426,6 +676,20 @@ const bodies = list => {
   biasedRepulsionKernel(0, 0, 0, 1, 100, 0, 1, out);
   assert.ok(out.x < 0, 'the subject is pushed away from a body to its +x');
   close(out.y, 0, 'and not sideways');
+
+  // The y axis needs its own fixture, not just `out.y === 0` from an x-only one. Every other assertion in
+  // this block puts both bodies on y = 0, which makes `dy` identically zero -- so flipping `otherY - y` to
+  // `y - otherY`, or writing `dx * dx - dy * dy`, or dropping the `dy * dy` term altogether, changes nothing
+  // any of them can see. A body offset on BOTH axes pins the sign of the y push and forces `dy` into the
+  // distance.
+  const diagonal = { x: 0, y: 0 };
+  biasedRepulsionKernel(0, 0, 0, 1, 60, 80, 1, diagonal);
+  assert.ok(diagonal.x < 0 && diagonal.y < 0, 'a body to the north-east pushes the subject down and left');
+  close(diagonal.y / diagonal.x, 80 / 60, 'and along the line joining them, so dy carries its own offset', 1e-12);
+  // 60/80/100 is a right triangle, so the separation is exactly 100 and the magnitude must match the
+  // x-only case at the same separation. A `dx * dx - dy * dy` distance would read 3600 - 6400 here.
+  close(Math.hypot(diagonal.x, diagonal.y), Math.abs(out.x),
+    'the magnitude depends on the true separation, which is 100 either way', 1e-15);
 
   const before = out.x;
   biasedRepulsionKernel(0, 0, 0, 1, 100, 0, 1, out);
@@ -469,6 +733,21 @@ const bodies = list => {
   };
   assert.ok(withBias(0.01) < withBias(0), 'bias reduces the close-range force');
   assert.ok(withBias(1) < withBias(0.01), 'and more bias reduces it further');
+
+  // "More bias, less force" is monotone for a LINEAR bias term too, so it cannot tell `biased * biased`
+  // from `biased`. The exponent is the documented point of the term -- it is what stops the force diverging
+  // at close range -- so it is pinned as its own law: once the bias term dominates the denominator, the
+  // force goes as 1/bias**2, because `biased` is itself proportional to bias. Doubling the bias therefore
+  // QUARTERS the force; under a linear term it would halve it.
+  const dominated = bias => {
+    const point = { x: 0, y: 0 };
+    // Separation 5, so `distanceSquared` is 25 and `biased * biased` is 625 * bias ** 2 -- far larger than
+    // 25 for the biases used here, which is what puts the term in charge.
+    biasedRepulsionKernel(bias, 0, 0, 1, 5, 0, 1, point);
+    return Math.abs(point.x);
+  };
+  close(dominated(4) / dominated(8), 4, 'in the bias-dominated regime the force falls as 1/bias**2', 0.02);
+  close(dominated(8) / dominated(16), 4, 'and again over the next doubling', 0.02);
 
   // At exactly coincident positions MACHINE_EPSILON keeps the result finite, but the offset is zero so there
   // is still no direction -- the same degeneracy as the Barnes-Hut pass. Pinned.
@@ -535,8 +814,37 @@ const bodies = list => {
   // load-bearing bit of the controller: without it the mass would overshoot every time the edge turned round.
   const flipped = edgeReweightingKernel(50, 50, 100, 25, 1, 0.06, 1);
   assert.ok(flipped.int < 25, 'a positive integral is discarded when the error turns negative');
+  // `< 25` alone does not require the reset to have happened: WITHOUT it the integral would be
+  // 25 + 0.3 * error, and the error here is negative, so it is below 25 either way. What the reset
+  // guarantees is stronger -- the integral ends up with the SIGN of the new error, carrying nothing over.
+  assert.ok(flipped.int < 0, 'and the integral takes the sign of the new error, not a reduced remnant');
   const continued = edgeReweightingKernel(500, 500, 100, 25, 1, 0.06, 1);
   assert.ok(continued.int > 25, 'while a same-sign error accumulates on top of it');
+
+  // The three gains -- `reweightSpeed` on the length error, 0.3 on the integral, 0.9 on the proportional
+  // term -- are a PI controller's tuning, and no ordering or monotonicity law here can separate them: every
+  // one of them is a positive multiplier on the same error, so halving any of them leaves all the
+  // comparisons above true. They are pinned against the error computed independently from the documented
+  // formula, which also pins that `reweightSpeed` multiplies the length term but NOT the velocity term.
+  const errorOf = (distance, previous, ceiling, reweightSpeed, scale) =>
+    ((distance - ceiling) * reweightSpeed - (previous - distance)) * scale;
+  for (const [distance, previous, reweightSpeed, scale] of [
+    [500, 500, 0.06, 1], [500, 400, 0.06, 1], [300, 250, 0.2, 0.5], [900, 880, 0.06, 0.25],
+  ]) {
+    const error = errorOf(distance, previous, 100, reweightSpeed, scale);
+    const result = edgeReweightingKernel(distance, previous, 100, 0, 1, reweightSpeed, scale);
+    close(result.int, 0.3 * error, `integral gain is 0.3 at d=${distance}, s=${reweightSpeed}`, 1e-9);
+    close(result.m, 1 + 0.9 * error + result.int,
+      'and the mass moves by 0.9 * error PLUS the integral, not one or the other', 1e-9);
+  }
+  // The velocity term is un-damped, so the two halves of the error respond differently to `reweightSpeed`:
+  // at ten times the speed the length term grows tenfold while the velocity term is untouched. A kernel that
+  // dropped `reweightSpeed` entirely would make these two calls identical.
+  const slow = edgeReweightingKernel(500, 400, 100, 0, 1, 0.06, 1);
+  const fast = edgeReweightingKernel(500, 400, 100, 0, 1, 0.6, 1);
+  assert.ok(fast.m > slow.m, 'a larger reweightSpeed weights the length error more heavily');
+  close(fast.int - slow.int, 0.3 * (0.6 - 0.06) * (500 - 100),
+    'and exactly in proportion to the excess length, which is what makes it a gain on that term alone', 1e-9);
 
   // Scale is a linear gain on the error, which the schedule uses to ease reweighting in on adaptive runs.
   const gentle = edgeReweightingKernel(500, 500, 100, 0, 1, 0.06, 0.1);
@@ -568,6 +876,16 @@ const bodies = list => {
     assert.strictEqual(state.moment.mxs.get(at), 0, 'and the moments at zero');
     assert.strictEqual(state.nesterov.nxs.get(at), 0, 'as does the look-ahead');
   }
+  // The f64/f32 SPLIT is the documented reason two tensors exist, and nothing above observes it -- every
+  // seeded value (0 and 1) round-trips identically through either width. Pinned with a coordinate that does
+  // not survive single precision: 0.1 comes back unchanged from the position tensor and altered from the
+  // displacement tensor, which is the split made visible.
+  state.position.xs.set(0, 0.1);
+  state.displacement.dxs.set(0, 0.1);
+  assert.strictEqual(state.position.xs.get(0), 0.1, 'positions are f64, so 0.1 round-trips exactly');
+  assert.notStrictEqual(state.displacement.dxs.get(0), 0.1,
+    'while the optimiser accumulators are f32 and do not');
+
   // Zero-length is legal: a group with no vertices must not throw during allocation.
   const none = createVertexState(0);
   assert.strictEqual(none.position.xs.size, 0);
@@ -616,6 +934,12 @@ const scheduleOf = (overrides = {}) => new Schedule(
     assert.ok(ramp[at] <= 0.0065 + 1e-12, 'and bounded by maxRepulsionBias');
   }
   close(ramp[ramp.length - 1], 0.0065, 'reaching it at full progress', 1e-4);
+  // The ramp's SHAPE, which monotonicity cannot see: `1 - exp(-6 * progress**2)` is quadratic in progress,
+  // and a cubic exponent is monotone too while ramping in far more slowly at the start. Pinned at half
+  // progress, where the quadratic gives 1 - exp(-1.5) and a cubic would give 1 - exp(-0.75).
+  schedule.progress = 0.5;
+  close(schedule.repulsion() / 0.0065, 1 - Math.E ** -1.5,
+    'the ramp is quadratic in progress with a rate of 6', 1e-12);
 
   // Adaptive runs skip the ramp: they start from an existing arrangement, not from noise, so there is nothing
   // to protect.
@@ -636,6 +960,41 @@ const scheduleOf = (overrides = {}) => new Schedule(
   }
   assert.ok(thetas[thetas.length - 1] < thetas[0], 'and is strictly tighter by the end');
   for (const theta of thetas) assert.ok(theta > 0, 'always a usable angle');
+
+  // WHICH count the ramp is measured against, and the shape of the blend, are invisible to a monotonicity
+  // law -- every set of parameters here gives a monotone falling curve. Both are pinned.
+  //
+  // A normal run reads `iter.ideal`; an adaptive one reads `iter.min`. Held apart with two schedules that
+  // agree on one and differ on the other, so swapping the two branches shows up as an unchanged theta where
+  // it should have moved.
+  const idealDiffers = [
+    scheduleOf({ iter: { min: 10, max: 150, ideal: 60 } }),
+    scheduleOf({ iter: { min: 10, max: 150, ideal: 120 } }),
+  ];
+  for (const schedule of idealDiffers) schedule.iteration = 20;
+  assert.ok(idealDiffers[1].theta() > idealDiffers[0].theta(),
+    'a normal run with more ideal iterations has more remaining, so a wider angle');
+  const minDiffers = [
+    scheduleOf({ adaptive: true, iter: { min: 30, max: 150, ideal: 100 } }),
+    scheduleOf({ adaptive: true, iter: { min: 90, max: 150, ideal: 100 } }),
+  ];
+  for (const schedule of minDiffers) schedule.iteration = 20;
+  assert.ok(minDiffers[1].theta() > minDiffers[0].theta(),
+    'while an adaptive run measures the same thing against iter.min');
+
+  // The blend's own parameters. `logisticBlend` has its own suite, so reusing it here pins the ARGUMENTS,
+  // which is what a "tightens over time" law cannot reach: the endpoints 1.1 and 5, the window [10, 100]
+  // over which the transition happens, and the steepness 8.
+  const pinned = scheduleOf({ iter: { min: 10, max: 150, ideal: 100 } });
+  for (const iteration of [0, 45, 90, 99]) {
+    pinned.iteration = iteration;
+    close(pinned.theta(), logisticBlend(1.1, 5, 10, 100, 100 - iteration, 8),
+      `theta at iteration ${iteration} is the logistic blend of 1.1..5 over 10..100`, 1e-12);
+  }
+  // And read as bounds, so the two endpoints are legible without the helper: the angle lives between them
+  // and passes through their midpoint halfway across the window.
+  pinned.iteration = 45;
+  close(pinned.theta(), 0.5 * (1.1 + 5), 'at the midpoint of the window theta is the mean of the endpoints', 1e-9);
 }
 {
   // Convergence is a COUNTER, not a flag: a few quiet iterations in a row are needed to stop, and a busy one
@@ -677,6 +1036,19 @@ const scheduleOf = (overrides = {}) => new Schedule(
   exhausted.convergence = 0;
   assert.strictEqual(exhausted.update(), true, 'and the hard max stops an unconverged run');
 
+  // Both thresholds are pinned AT the boundary, which the cases above skip past -- 20 iterations against a
+  // minimum of 10 and a convergence of 5 or 99 leave `>= 5` and `>= min` indistinguishable from `>= 4` and
+  // `> min`. Four settled iterations are not enough; exactly the minimum iteration count is.
+  const nearlySettled = scheduleOf();
+  nearlySettled.iteration = 20;
+  nearlySettled.convergence = 4;
+  assert.strictEqual(nearlySettled.update(), false, 'four settled iterations are one short');
+  const atTheMinimum = scheduleOf();
+  atTheMinimum.iteration = 9;
+  atTheMinimum.convergence = 5;
+  assert.strictEqual(atTheMinimum.update(), true,
+    'and reaching exactly iter.min is enough, since the test is inclusive');
+
   // Progress is iteration/ideal, clamped, so it can reach 1 well before `iter.max`.
   const progressing = scheduleOf();
   progressing.iteration = 49;
@@ -697,6 +1069,13 @@ const scheduleOf = (overrides = {}) => new Schedule(
   }
   close(speeds[0], 3, 'at iteration 0 both corrections vanish, so speed is exactly the target', 1e-12);
   for (const speed of speeds) assert.ok(speed > 0, 'the step is always forward');
+  // The correction is APPLIED, not divided by. At iteration 0 it is exactly 1, which is where the assertion
+  // above sits, and the linear-in-targetSpeed law below is a ratio and so blind to the difference too --
+  // both hold under `targetSpeed / correction`. Past the first iteration the correction is strictly above 1,
+  // so multiplying puts the step above the target speed and dividing puts it below.
+  for (let at = 1; at < speeds.length; at++) {
+    assert.ok(speeds[at] > 3, 'from the first iteration on, the step is above the bare target speed');
+  }
   const schedule2 = scheduleOf({ targetSpeed: 6 });
   schedule2.iteration = 20;
   schedule.iteration = 20;
@@ -712,6 +1091,22 @@ const scheduleOf = (overrides = {}) => new Schedule(
   adaptive.iteration = 10;
   assert.ok(adaptive.momentum().beta2 > beta2, 'the adaptive floor raises beta2');
   assert.strictEqual(adaptive.momentum().beta1, beta1, 'while beta1 is unaffected by the floor');
+
+  // WHICH beta goes where, the floor's value, and the shape of the correction all survive the bounds above.
+  // 0.9 and 0.95 are close enough that swapping them keeps `beta1 < 0.9` and `beta2 < 0.95` true; a floor of
+  // 0.5 still raises beta2; and at iteration 0 every arrangement of the correction's terms gives 1. Pinned
+  // against `unbiasedMoment`, which is asserted on its own above, so this fixes the wiring rather than the
+  // arithmetic.
+  close(beta1, unbiasedMoment(0.9, 10), 'beta1 decays moments.beta1 with no floor', 1e-15);
+  close(beta2, unbiasedMoment(0.95, 10, 0), 'beta2 decays moments.beta2, floored at 0 on a normal run', 1e-15);
+  close(adaptive.momentum().beta2, unbiasedMoment(0.95, 10, 0.66),
+    'and at 0.66 on an adaptive one', 1e-15);
+  // The correction is `sqrt(1 - beta2) / (1 - beta1)`: inverting it, or moving the square root to the other
+  // beta, or dropping it, all agree at iteration 0 and all stay positive afterwards.
+  const reported = schedule.momentum();
+  close(reported.correction, Math.sqrt(1 - reported.beta2) / (1 - reported.beta1),
+    'the correction is the square root of the second moment over the first', 1e-12);
+  assert.ok(reported.correction > 1.5, 'and by iteration 10 it is well above 1, so its orientation matters');
 }
 {
   // Edge reweighting is applied in FULL on a normal run and eased in on an adaptive one, so an incremental
@@ -731,6 +1126,12 @@ const scheduleOf = (overrides = {}) => new Schedule(
     assert.ok(eased[at] < 1, 'and never reaches full strength');
   }
   assert.ok(eased[0] < 0.06, 'starting nearly disabled');
+  // The RATE of the ease-in is invisible to the monotonicity law and to the bound at iteration 0, since the
+  // 1.05 offset alone fixes that endpoint. Pinned midway, where a gain of 0.05 per iteration gives
+  // 1 - 1/2.05 and a doubled gain would give 1 - 1/3.05.
+  adaptive.iteration = 20;
+  close(adaptive.edgeReweightingSpeed(), 1 - 1 / 2.05,
+    'the ease-in gains 0.05 of the denominator per iteration', 1e-12);
 }
 {
   // Edge lengths are recomputed periodically, with a GEOMETRICALLY WIDENING interval that stops past 90%
@@ -739,6 +1140,20 @@ const scheduleOf = (overrides = {}) => new Schedule(
   schedule.progress = 0.1;
   schedule.iteration = 10;
   assert.strictEqual(schedule.periodicals().edgeLengths, false, 'below the progress threshold: not due');
+
+  // Both halves of the test are pinned AT their boundary, and the iteration half is pinned as load-bearing
+  // at all. With progress 0.25 and iteration 10 the two conditions are satisfied together, so dropping the
+  // iteration test, or making either comparison strict, changes nothing.
+  const onBoundary = scheduleOf();
+  onBoundary.progress = 0.2;
+  onBoundary.iteration = 4;
+  assert.strictEqual(onBoundary.periodicals().edgeLengths, true,
+    'exactly at 0.2 progress and exactly 4 iterations: due, since both tests are inclusive');
+  const tooEarly = scheduleOf();
+  tooEarly.progress = 0.25;
+  tooEarly.iteration = 3;
+  assert.strictEqual(tooEarly.periodicals().edgeLengths, false,
+    'and past the progress threshold but short of the iteration one: not due');
 
   schedule.progress = 0.25;
   schedule.iteration = 10;
@@ -767,6 +1182,27 @@ const scheduleOf = (overrides = {}) => new Schedule(
 
   const plain = createForceDirected(graph, {});
   assert.ok(plain instanceof ForceDirected);
+  // Pinned WHOLE rather than field by field. Most of these values are consumed only inside the iteration
+  // loop, which is out of reach from here (see the partial-coverage note below), so the defaults object is
+  // the one place their values are observable at all -- and spot-checking a few of them leaves the rest
+  // free to drift. `maxLength`, `outlierTolerance`, `reweightSpeed`, `minGroupSize`, both `scale` terms,
+  // `maxRepulsionBias` and the two betas are all in that position.
+  assert.deepStrictEqual(FORCE_DIRECTED_DEFAULTS, {
+    iterations: { min: 10, max: 150 },
+    speed: undefined,
+    liveUpdate: true,
+    scale: { base: 0.043, attenuation: 0 },
+    maxRepulsionBias: 0.0065,
+    momentum: { beta1: 0.9, beta2: 0.95 },
+    clustering: {
+      minGroupSize: 15,
+      maxLength: 300,
+      separation: undefined,
+      outlierTolerance: 0.33,
+      reweightSpeed: 0.06,
+    },
+    adaptive: false,
+  }, 'every default is pinned, since most are only observable here');
   assert.deepStrictEqual(plain.opts.iterations, { min: 10, max: 150 }, 'defaults come through');
   assert.strictEqual(plain.opts.liveUpdate, true);
   assert.strictEqual(plain.opts.adaptive, false);
@@ -800,6 +1236,13 @@ const scheduleOf = (overrides = {}) => new Schedule(
   const state = plain.state();
   assert.ok(state.edges.mass, 'shared edge state present');
   assert.ok(state.verts.cluster, 'and cluster state');
+  // Sized from the right counts. The graph above is empty, which makes edge and vertex counts both 0 and so
+  // interchangeable; on a graph where they differ, an edge block sized from the vertex count would be too
+  // long and every later `extractState` write would land in the wrong slot without complaint.
+  const sized = createForceDirected(graphOf([[0, 1], [1, 2]], 3), {}).state();
+  assert.strictEqual(sized.edges.mass.size, 2, 'the edge block is sized from the EDGE count');
+  assert.strictEqual(sized.edges.maxTargetLength.size, 2);
+  assert.strictEqual(sized.verts.cluster.size, 3, 'and the vertex block from the vertex count');
 }
 {
   // The exported namespace is the bundle's `Pc`, and the kernels are re-exported through it by identity rather
@@ -814,13 +1257,15 @@ const scheduleOf = (overrides = {}) => new Schedule(
     'null-prototyped, so a namespace lookup cannot hit Object.prototype');
 }
 {
-  // PARTIAL COVERAGE, deliberate. `GroupEngine` is imported and its constructor is exercised, but its
-  // iteration methods (`initialize`, `run`, `applyRepulsion`, `applyAttraction`, `applyDisplacement`,
-  // `calculateEdgeLengths`, `extractPositions`, `extractState`, `incrementalInit`) need the full property bag
-  // the layout dispatcher assembles -- k-core, average neighbour degree, dbscan-able positions and a
-  // SubgraphBuilder-derived index map. Standing that up here would be testing the harness, not the engine.
-  // What is pinned is that construction allocates state sized to the subgraph, since a mis-sized allocation is
-  // the failure mode that would corrupt every later loop silently.
+  // PARTIAL COVERAGE, deliberate -- but narrower than it used to be. `initialize` IS driven, in the block
+  // after this one, because the four private sizing helpers behind it are unobservable from anywhere else and
+  // a mutation sweep found every one of their constants unpinned. What remains out of reach is the iteration
+  // loop itself: `run`, `applyRepulsion`, `applyAttraction`, `applyDisplacement`, `calculateEdgeLengths`,
+  // `extractPositions`, `extractState` and `incrementalInit`. Those need a dbscan-able arrangement, a
+  // SubgraphBuilder-derived index map and a previous run's shared state, and what they compute is only
+  // legible as a converged layout -- which is the outer sequence's business, not this module's.
+  // What is pinned here is that construction allocates state sized to the subgraph, since a mis-sized
+  // allocation is the failure mode that would corrupt every later loop silently.
   const subgraph = graphOf([[0, 1], [1, 2]], 3);
   const engine = new GroupEngine({ ...FORCE_DIRECTED_DEFAULTS }, subgraph, { vs: [0, 1, 2], es: [0, 1] });
   assert.strictEqual(engine.vState.position.xs.size, subgraph.countVertices(),
@@ -828,6 +1273,167 @@ const scheduleOf = (overrides = {}) => new Schedule(
   assert.strictEqual(engine.eState.mass.size, subgraph.countEdges(), 'and edge state likewise');
   assert.ok(engine.nbodyModel, 'a Barnes-Hut model is allocated per group, not shared');
   assert.strictEqual(engine.schedule, undefined, 'the schedule only exists after `initialize`');
+
+  // "Sized from the subgraph, not from the map" needs the two to DISAGREE to mean anything -- above they are
+  // both 3. Here the map is deliberately short, which is the shape an out-of-step index map would have.
+  const mismatched = new GroupEngine({ ...FORCE_DIRECTED_DEFAULTS }, subgraph, { vs: [0, 1], es: [0] });
+  assert.strictEqual(mismatched.vState.position.xs.size, 3, 'three vertices in the subgraph, three slots');
+  assert.strictEqual(mismatched.eState.mass.size, 2, 'and two edges, two slots');
+
+  // The collaborators' construction ARGUMENTS, which nothing else reads back. Both the tree's depth cap and
+  // its split threshold are pure tuning -- they change how the same forces are approximated, never their
+  // shape -- so no law over the layout's output could pin them even with the iteration loop in reach.
+  assert.strictEqual(engine.nbodyModel.maxDepth, 14, 'the Barnes-Hut depth cap');
+  assert.strictEqual(engine.nbodyModel.splitThreshold, 16, 'and its split threshold');
+  assert.strictEqual(engine.nbodyModel.dtype, 'f32', 'built at single precision, unlike the positions');
+  assert.strictEqual(engine.clustering.urquart, true,
+    'and dbscan runs on the Urquhart graph, dropping each triangle longest edge');
+  assert.strictEqual(engine.clustering.maxPerturbations, 0, 'with no jitter retries');
+}
+{
+  // `initialize` IS reachable, with a hand-built property bag -- the four sizing helpers behind it
+  // (`targetLengthsFor`, `defaultTargetSpeed`, `idealIterationCount`, `iterationBounds`) are module-private
+  // and otherwise entirely unobservable, and they decide the iteration count and every edge's rest length.
+  // The bag is small: each property is a `.get(node)` lookup, and the nodes are the subgraph's own local
+  // indices.
+  const mapOf = table => ({ get: at => table[at] });
+  const constant = value => ({ get: () => value });
+  // Four DISTINCT radii, deliberately. `targetLengthsFor` takes `min(radiusA, radiusB, avgRadius)`, and with
+  // equal radii that is indistinguishable from the maximum, from `min(radiusA, radiusB)` alone, and from
+  // either endpoint -- the classic degenerate fixture. 6/20/30/40 gives a geometric mean that lies between
+  // the endpoints on one edge and below both on another, so all three readings differ.
+  const radii = [6, 20, 30, 40];
+  const subgraph = graphOf([[0, 1], [1, 2], [2, 3], [3, 0]], 4);
+  const properties = {
+    [LayoutProperty.radius]: mapOf(radii),
+    // A circumcircle radius nothing else could produce, so `sizeOf`'s two arguments are not interchangeable.
+    [LayoutProperty.circumcircle]: constant({ r: 999 }),
+    [LayoutProperty.degree]: constant(2),
+    [LayoutProperty.avgNeighbourDegree]: constant(2),
+    [LayoutProperty.kcore]: constant(2),
+    [LayoutProperty.speed]: constant(1),
+    [LayoutProperty.position2d]: mapOf([
+      { x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 100 }, { x: 0, y: 100 },
+    ]),
+  };
+  /** `sizeOf` receives `(radius, circleRadius)` in that order, and here keeps only the first. */
+  const sizeOf = radius => radius;
+  const engineFor = (overrides, propertyOverrides) => {
+    const engine = new GroupEngine(
+      { ...FORCE_DIRECTED_DEFAULTS, ...overrides }, subgraph, { vs: [0, 1, 2, 3], es: [0, 1, 2, 3] },
+    );
+    engine.initialize({ ...properties, ...propertyOverrides }, sizeOf);
+    return engine;
+  };
+
+  const engine = engineFor({});
+  const avgRadius = Math.exp(radii.reduce((total, r) => total + Math.log(r), 0) / 4);
+  close(engine.avgRadius, avgRadius, 'the average radius is the GEOMETRIC mean of the node radii', 1e-9);
+  assert.ok(avgRadius < (6 + 20 + 30 + 40) / 4, 'which is lower than the arithmetic mean here');
+  // The circumcircle radius of 999 never reaches the node sizes, so the two `sizeOf` arguments are in the
+  // documented order.
+  for (let at = 0; at < 4; at++) {
+    close(engine.vState.radius.get(at), radii[at], 'node size comes from the radius, not the circumcircle', 1e-3);
+  }
+
+  // Every node is at k-core 2, which is `targetLengthsFor`'s generous-ceiling branch: the target length is
+  // the combined radii plus the SMALLEST of the two radii and the average, and the ceiling adds
+  // `max(4, 0.4 * sqrt(nodeCount))` times that same smallest instead -- 4 at this size. Pinned as values,
+  // because the function is private and its two outputs are otherwise only distinguishable by which is
+  // larger, a relation any positive ceiling factor preserves.
+  //
+  // Checked as a SORTED SET rather than per index: `AdjacencyGraph` is built with edge rewriting, which
+  // orients each edge toward the higher-degree endpoint and is free to reorder them.
+  const lengthsOf = built => {
+    const pairs = [];
+    for (let edge = 0; edge < 4; edge++) {
+      pairs.push([built.eState.targetLength.get(edge), built.eState.maxTargetLength.get(edge)]);
+    }
+    return pairs.sort((a, b) => a[0] - b[0]);
+  };
+  const expected = [[0, 1], [1, 2], [2, 3], [3, 0]].map(([a, b]) => {
+    const combined = radii[a] + radii[b];
+    const smallest = Math.min(radii[a], radii[b], avgRadius);
+    return [combined + smallest, combined + 4 * smallest];
+  }).sort((a, b) => a[0] - b[0]);
+  const actualLengths = lengthsOf(engine);
+  for (let at = 0; at < 4; at++) {
+    close(actualLengths[at][0], expected[at][0], `target length ${at}: combined radii plus the smallest`, 1e-3);
+    close(actualLengths[at][1], expected[at][1], `ceiling ${at}: combined radii plus four times the smallest`, 1e-3);
+  }
+  // Spelled out on the one edge where the average is below BOTH endpoints, since that is the edge the
+  // three-way minimum exists for and the only one where dropping `avgRadius` from it shows.
+  close(actualLengths[3][0], 30 + 40 + avgRadius,
+    'on the 30/40 edge the average radius is the smallest of the three', 1e-3);
+
+  // A periphery endpoint (k-core 1) gets NO ceiling at all, so a leaf can trail arbitrarily far.
+  const peripheral = engineFor({}, { [LayoutProperty.kcore]: mapOf([1, 2, 2, 2]) });
+  const uncapped = [0, 1, 2, 3].filter(edge => peripheral.eState.maxTargetLength.get(edge) === Infinity);
+  assert.strictEqual(uncapped.length, 2, 'both edges touching the peripheral node are uncapped');
+  // While a mid-core pair is capped by `clustering.maxLength` instead of the k-core-2 formula.
+  const midCore = engineFor({}, { [LayoutProperty.kcore]: constant(3) });
+  close(lengthsOf(midCore)[3][1], 30 + 40 + avgRadius * 300,
+    'three-core endpoints are capped by maxLength, not by the node count', 1e-1);
+
+  // The ceiling factor's OTHER branch, which needs more than 100 nodes before `0.4 * sqrt(nodeCount)`
+  // overtakes the floor of 4. Below that threshold the coefficient is unobservable at any radius, so a
+  // second, larger fixture is the only way to pin it -- a 120-node cycle, all radii 10.
+  const bigCycle = graphOf(Array.from({ length: 120 }, (unused, at) => [at, (at + 1) % 120]), 120);
+  const bigEngine = new GroupEngine(
+    { ...FORCE_DIRECTED_DEFAULTS, iterations: { min: 1, max: 100000 } }, bigCycle,
+    { vs: Array.from({ length: 120 }, (unused, at) => at), es: Array.from({ length: 120 }, (unused, at) => at) },
+  );
+  bigEngine.initialize({
+    [LayoutProperty.radius]: constant(10),
+    [LayoutProperty.circumcircle]: constant({ r: 999 }),
+    [LayoutProperty.degree]: constant(2),
+    [LayoutProperty.avgNeighbourDegree]: constant(2),
+    [LayoutProperty.kcore]: constant(2),
+    [LayoutProperty.speed]: constant(1),
+    [LayoutProperty.position2d]: { get: at => ({ x: at, y: 0 }) },
+  }, sizeOf);
+  close(bigEngine.eState.maxTargetLength.get(0), 20 + 10 * 0.4 * Math.sqrt(120),
+    'past a hundred nodes the ceiling factor is 0.4 * sqrt(nodeCount), not the floor of 4', 1e-2);
+
+  // The iteration bounds. A normal run asks for 0.85 of the ideal count as its minimum and the ideal itself
+  // as its maximum; an adaptive one asks for 0.2 and three times the ideal.
+  const wide = { iterations: { min: 1, max: 100000 } };
+  const normalBounds = engineFor(wide).schedule.iter;
+  const adaptiveBounds = engineFor({ ...wide, adaptive: true }).schedule.iter;
+  close(normalBounds.min, 0.85 * normalBounds.ideal, 'a normal run floors at 0.85 of the ideal count', 1e-6);
+  close(normalBounds.max, normalBounds.ideal, 'and caps at the ideal count itself', 1e-6);
+  close(adaptiveBounds.min, 0.2 * adaptiveBounds.ideal, 'an adaptive run starts checking much earlier', 1e-6);
+  close(adaptiveBounds.max, 3 * adaptiveBounds.ideal, 'and is allowed to run three times as long', 1e-6);
+  close(normalBounds.ideal, adaptiveBounds.ideal, 'the ideal count itself does not depend on the mode', 1e-9);
+  // Both are then CLAMPED into the caller's own bounds, which the wide bounds above deliberately do not
+  // exercise -- with room on either side the clamp is a no-op and could be deleted unnoticed. Bounds that
+  // sit entirely above the fitted count force it to show.
+  const clamped = engineFor({ iterations: { min: 50, max: 60 } }).schedule.iter;
+  assert.ok(clamped.ideal < 50, 'the fitted count for a 4-cycle is well below the requested minimum');
+  assert.strictEqual(clamped.min, 50, 'so the minimum is clamped UP into the caller bounds');
+  assert.strictEqual(clamped.max, 50, 'and the maximum with it');
+
+  // The ideal count is fitted from log node count and log of diameter over node count. This graph is a
+  // 4-cycle, so its diameter is 2 and the ratio is 0.5.
+  const logNodes = Math.log(4);
+  const logRatio = Math.log(2 / 4);
+  close(normalBounds.ideal, 0.55 * (44.34 * logNodes + 26.05 * logRatio + 1.16 * logNodes * logRatio),
+    'the fitted iteration count, including its interaction term', 1e-9);
+
+  // Target speed defaults from the same two figures and is otherwise the caller's, verbatim.
+  assert.strictEqual(engineFor({ speed: 7 }).schedule.targetSpeed, 7, 'the caller value when given');
+  // On the 4-cycle the whole expression falls below 1 and the floor takes over, which hides every coefficient
+  // inside it. The 120-cycle clears the floor -- its diameter is 60 -- so the terms are visible there.
+  close(engine.schedule.targetSpeed, 1, 'a tiny graph is floored at a target speed of 1', 1e-12);
+  const bigRatio = Math.log(60 / 120);
+  close(bigEngine.schedule.targetSpeed, 1 + Math.log(1 + 0.005 * 120) + 0.1 * bigRatio,
+    'and a larger one reads the fitted value, both of whose gains matter', 1e-9);
+  assert.ok(bigEngine.schedule.targetSpeed > 1, 'which is above the floor, so the floor is not hiding it');
+
+  // `maxRepulsionBias` reaches the schedule divided by the average radius, so the bias is in units of the
+  // layout scale rather than of pixels.
+  close(engine.schedule.maxRepulsionBias, 0.0065 / avgRadius,
+    'the repulsion bias is normalised by the average radius', 1e-12);
 }
 
 // ============================================================ organic: the five-phase composition
@@ -1301,6 +1907,12 @@ const itemsOf = ids => {
   assert.deepStrictEqual(customLevelMap[0], { 100: 0, 200: 1 });
   assert.deepStrictEqual(customLevelMap[1], { 1: 0, 2: 1, 3: 2 });
   assert.strictEqual(maxLevelNum, 3, 'the count is the DEEPEST component, not the total');
+  // And it is a RUNNING maximum, not the last component's count. Above, the deepest component happens to
+  // come last, which makes `Math.max(maxLevelNum, ...)` and a plain assignment agree. Reversed, they do not.
+  assert.strictEqual(
+    buildLevelIndexMap([{}, {}], { 0: [1, 2, 3], 1: [100, 200] }, false).maxLevelNum, 3,
+    'the deepest component still sets the count when it comes first',
+  );
 }
 {
   // Aligned mode: every distinct value across ALL components is pooled and given one shared index, so a node at
@@ -1429,6 +2041,25 @@ const componentOf = (spec, edges = []) => {
   );
   assert.deepStrictEqual(values, [], 'the simplex path returned, not a single pooled level');
   assert.deepStrictEqual(levels, {}, 'and nothing was seeded from the absent property');
+
+  // The fixture above cannot actually tell that the fallback was TAKEN: `layerComponent` short-circuits on a
+  // component with no edges and returns `[]` having written nothing, which is byte-identical to falling
+  // through with no seeds. So the same component is levelled again WITH an edge, where the simplex path
+  // produces real levels and falling through would produce none. This is what makes `lowest === Infinity`
+  // load-bearing rather than decorative -- `lowest` is read nowhere else in the function.
+  const layered = {};
+  const withEdges = componentOf({ a: undefined, b: undefined, c: undefined });
+  // `links` is what `inferEdgeDirections` reads to orient each edge; one unarrowed link per edge is the
+  // minimum it accepts, and leaves the direction to be deduced rather than asserted.
+  withEdges.edges = [
+    { id: 'e0', id1: 'a', id2: 'b', links: [{ sign: 1 }] },
+    { id: 'e1', id1: 'b', id2: 'c', links: [{ sign: 1 }] },
+  ];
+  const layeredValues = assignCustomLevels('rank', neighbourModel({}), withEdges, layered);
+  assert.ok(layeredValues.length > 1, 'network simplex layered the chain across several levels');
+  assert.ok(layered.a !== undefined && layered.b !== undefined,
+    'and recorded a level for every node, which the property path never would');
+  assert.ok(layered.a < layered.b && layered.b < layered.c, 'in graph order along the chain');
 }
 {
   // Non-finite property values are IGNORED rather than seeded, so a string or a NaN in the user's data does not

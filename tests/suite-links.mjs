@@ -37,15 +37,20 @@ import {
   buildBezierControlPoints, emitBezierLink, emitStraightLink, LABEL_FRACTIONS, placeBezierAnchors,
 } from '../src/linkRendering.js';
 import { emitArcArrowhead, emitArcLink, emitLinkHalos } from '../src/arcLinkRendering.js';
+import { ARROW_AXIS_RATIO, arrowLength } from '../src/arrowheads.js';
+import { backOffForArrowhead, uprightTextAngle } from '../src/linkEndpoints.js';
 import {
   applyOrientationToLevels, assignInternalLinkOffsets, ORIENTATIONS, toNonNegativeNumber,
 } from '../src/internalLinkDetours.js';
 import { createAggregateLinkManager } from '../src/linkAggregation.js';
 import { cubicBezierEase, defaultEase, linearEase } from '../src/bezierEasing.js';
-import { FINE_QUADRATURE, FINE_SAMPLE_COUNT } from '../src/bezierMath.js';
+import {
+  COARSE_QUADRATURE, evaluateAcrossSplit, evaluateCubic, FINE_QUADRATURE, FINE_SAMPLE_COUNT,
+  remapThroughMidpoint,
+} from '../src/bezierMath.js';
 import { LAYER } from '../src/layerStack.js';
 import { INTERNAL_HALO_KEYS } from '../src/styleProperties.js';
-import { STYLE } from '../src/constants.js';
+import { LinkShape, STYLE } from '../src/constants.js';
 
 // ==================================================================================================
 // Harness
@@ -801,6 +806,543 @@ const straightCubic = () => ({ xs: [0, 100 / 3, 200 / 3, 100], ys: [0, 0, 0, 0] 
   assert.strictEqual(measured.joinFraction, 0);
 }
 
+// --------------------------------------------------------------------------------------------------
+// bezierLinkGeometry.js -- the same functions on fixtures that can DISCRIMINATE
+//
+// Everything above this line uses a horizontal curve, a node centred on the curve's own start, no
+// clip-shape list, no inset and either `minProjection` of 0 or a direction of exactly (1, 0). Every
+// one of those makes something invisible:
+//   - `localY` is 0, so the dot product `localX*deltaX + localY*deltaY` cannot see the `y` term and
+//     the NEGATED sine that `endpointClipFractionShrunk` is handed reads the same either way;
+//   - `deltaY` is 0, so `sin` and `cos` are interchangeable;
+//   - `node.y` is 0, so `ys[0] - node.y` and `ys[0] + node.y` agree;
+//   - `dirX`/`dirY` of (1, 0) makes the two projection dot products insensitive to swapping the
+//     components, and `minProjection` of 0 switches the whole floor off;
+//   - `shrink` of 0 removes the inset from both the bounding radius and every circle;
+//   - an absent `_cl` sends `isOutsideNode` down the radius-only branch every time, so the detailed
+//     shape re-test is never executed at all.
+// The fixtures below are diagonal, off-axis, inset, and carry real clip shapes.
+// --------------------------------------------------------------------------------------------------
+
+/**
+ * A 3-4-5 segment aimed at a node whose centre is NOT on it, with a direction for the projection
+ * floor that is neither the segment's own direction nor an axis.
+ *
+ * Segment: from local (-30, -40) by (48, 64), so length 80, sin 0.8, cos 0.6. The far crossing of the
+ * circle of radius 25 about the node centre is at f = 0.9375, landing on (15, 20) -- 25 from the
+ * centre. Every number here is exact in binary, so the assertions are equalities up to 1e-12.
+ */
+const skewClip = (boundingRadius, minProjection, shrink) => clipFractionWithProjectionLimit(
+  boundingRadius, [], minProjection, 0.28, 0.96,
+  -30, -40, 48, 64, 80, 0.8, 0.6, { x: 0, y: 0 }, shrink,
+);
+const skewPointAt = fraction => ({ x: -30 + fraction * 48, y: -40 + fraction * 64 });
+
+{
+  // THE SPECIFICATION OF THE NODE TERM, stated geometrically: the returned fraction names the point
+  // at which the segment leaves the circle of radius `boundingRadius - shrink` about the node centre.
+  // Asserted as a DISTANCE so it does not restate the quadratic, and on a segment that misses the
+  // centre so the dot product has both terms live.
+  const plain = skewClip(25, 0, 0);
+  assert.ok(Math.abs(plain - 0.9375) < 1e-12, `the far crossing (${plain})`);
+  const exit = skewPointAt(plain);
+  assert.ok(Math.abs(Math.hypot(exit.x, exit.y) - 25) < 1e-9, `exactly on the outline (${exit.x}, ${exit.y})`);
+  // The FAR crossing, not the near one: the near crossing of this same circle is at 0.3125, and taking
+  // it would start the link on the wrong side of the node.
+  assert.ok(plain > 0.5, 'the far root, so the link escapes rather than entering');
+  // THE SINE IS PASSED NEGATED. `endpointClipFractionShrunk` rotates by the *negated* segment angle,
+  // so the sign of the `y` half of the dot product is carried by that negation. With the sign wrong
+  // the discriminant here goes negative and the whole crossing disappears -- which only shows up
+  // because the node centre is off the segment's line.
+  assert.ok(Math.abs(skewPointAt(plain).y - 20) < 1e-9, 'and the y component is genuinely non-zero');
+
+  // `shrink` INSETS THE BOUNDING RADIUS, which is how tight mode pulls a link inside the outline. Same
+  // segment, same node, 5px of inset: the crossing moves to the circle of radius 20.
+  const inset = skewClip(25, 0, 5);
+  assert.ok(Math.abs(inset - 0.875) < 1e-12, `the inset crossing (${inset})`);
+  const insetExit = skewPointAt(inset);
+  assert.ok(Math.abs(Math.hypot(insetExit.x, insetExit.y) - 20) < 1e-9, 'on the inset outline, 20 out');
+  assert.ok(inset < plain, 'an inset node is left sooner');
+
+  // THE PROJECTION FLOOR IS A FLOOR ON PROJECTED DISTANCE, not on the fraction. Its whole content is
+  // that the returned point projects to exactly `minProjection` along `(dirX, dirY)`. Asserted that
+  // way rather than as a number, so it pins which vector each dot product uses and in which order --
+  // and the direction here is deliberately not an axis and not the segment's own direction, so
+  // swapping `dirX` for `dirY` in either dot product moves the answer.
+  const floored = skewClip(25, 25, 0);
+  assert.ok(floored > plain, `the floor overrides the node geometry (${floored})`);
+  const flooredExit = skewPointAt(floored);
+  const projected = flooredExit.x * 0.28 + flooredExit.y * 0.96;
+  assert.ok(Math.abs(projected - 25) < 1e-9, `projects to exactly minProjection (${projected})`);
+  // Still a floor: a request the node already satisfies changes nothing, and its own answer no longer
+  // projects to `minProjection`.
+  assert.ok(Math.abs(skewClip(25, 5, 0) - plain) < 1e-12, 'the larger of the two');
+
+  // THE `> 1` GUARD IS STRICT, and the boundary is reachable: a radius of 30 puts the crossing at
+  // exactly f = 1. Strict means the projection floor still gets a say, so a floor beyond the segment
+  // comes back. `>= 1` would return the bare 1 and silently drop a projection request that the
+  // caller made precisely because the node was in the way.
+  assert.strictEqual(skewClip(30, 0, 0), 1, 'the crossing is exactly at the segment end');
+  const atBoundary = skewClip(30, 40, 0);
+  assert.ok(atBoundary > 1.15, `the floor is still applied at fraction exactly 1 (${atBoundary})`);
+}
+{
+  // `findBezierEndpoint` ON A DIAGONAL CURVE THROUGH A NODE NOT AT THE ORIGIN. The 3-4-5 direction
+  // makes `sin` and `cos` distinguishable, and the node centre at (10, 40) makes `ys[0] - node.y`
+  // distinguishable from `ys[0] + node.y`. The exit is still just "25 out along the curve".
+  const node = { x: 10, y: 40, _c: 25 };
+  const xs = [10, 30, 50, 70];
+  const ys = [40, 40 + 80 / 3, 40 + 160 / 3, 120];
+  const lengths = [0];
+  const endpoint = findBezierEndpoint(xs, ys, node, 3, FINE_QUADRATURE, 0, 0, 0, 0, 0, [], lengths);
+  assert.ok(endpoint, 'an exit was found on the diagonal');
+  assert.ok(Math.abs(Math.hypot(endpoint.x - node.x, endpoint.y - node.y) - 25) < 1e-6,
+    `on the node outline (${endpoint.x}, ${endpoint.y})`);
+  // BOTH COORDINATES ARE PINNED SEPARATELY, because on a 3-4-5 diagonal they are different numbers --
+  // which a horizontal curve cannot show. 25 along a (0.6, 0.8) direction is (15, 20) from the centre.
+  assert.ok(Math.abs(endpoint.x - 25) < 1e-6, `x (${endpoint.x})`);
+  assert.ok(Math.abs(endpoint.y - 60) < 1e-6, `y (${endpoint.y})`);
+  assert.ok(Math.abs(endpoint.t - 0.25) < 1e-9, `a quarter of the 100px curve (${endpoint.t})`);
+  // The sweep stopped at the exit rather than running the whole curve.
+  assert.ok(lengths.length < FINE_SAMPLE_COUNT, 'stopped early');
+}
+{
+  // THE ARROW CIRCLE'S RADIUS IS `max(arrowRadius - nodeRadius, 2/3 * arrowRadius)`, and the
+  // observable is exact: the returned endpoint sits on that circle about the tip, so the GAP the
+  // arrowhead gets to occupy IS the radius. Three pairs, chosen so the two branches of the `max` each
+  // win at least once -- with only one pair the two terms are interchangeable and so is the constant.
+  const gapFor = (arrowRadius, nodeRadius) => {
+    const xs = [0, 100 / 3, 200 / 3, 100];
+    const ys = [0, 0, 0, 0];
+    const slots = [];
+    const endpoint = findBezierEndpoint(
+      xs, ys, { x: 0, y: 0, _c: 20 }, nodeRadius, FINE_QUADRATURE, arrowRadius,
+      0, 0, 0, 0, slots, [0],
+    );
+    assert.ok(slots[0], 'a tip was resolved');
+    assert.ok(Math.abs(slots[0].x - 20) < 1e-6, 'and it is on the node outline');
+    return Math.hypot(endpoint.x - slots[0].x, endpoint.y - slots[0].y);
+  };
+  // First branch wins: 10 - 3 = 7 beats 20/3.
+  assert.ok(Math.abs(gapFor(10, 3) - 7) < 1e-6, `${gapFor(10, 3)} should be 7`);
+  // Second branch wins: 10 - 8 = 2 loses to 20/3, so the floor is what keeps a head from vanishing
+  // inside a thick link.
+  assert.ok(Math.abs(gapFor(10, 8) - 20 / 3) < 1e-6, `${gapFor(10, 8)} should be 20/3`);
+  // And a third pair, so the fraction 2/3 is pinned rather than just "some fraction".
+  assert.ok(Math.abs(gapFor(30, 25) - 20) < 1e-6, `${gapFor(30, 25)} should be 20`);
+  assert.ok(gapFor(10, 3) > gapFor(10, 8), 'a fatter link leaves the head less room');
+}
+{
+  // ONCE THE ARROW IS RESOLVED THE SWEEP STOPS. `arrowCircle` is cleared, which is the only thing
+  // still holding the loop open after the node exit was found -- so the length table is short. Leaving
+  // it set would walk all fifty samples, and the table's length is the only place that shows.
+  const xs = [0, 100 / 3, 200 / 3, 100];
+  const ys = [0, 0, 0, 0];
+  const lengths = [0];
+  findBezierEndpoint(xs, ys, { x: 0, y: 0, _c: 20 }, 3, FINE_QUADRATURE, 10, 0, 0, 0, 0, [], lengths);
+  assert.ok(lengths.length < FINE_SAMPLE_COUNT,
+    `the sweep stopped at the arrow, not at the end of the curve (${lengths.length})`);
+  assert.strictEqual(lengths.length, 15, 'exactly as far as the arrow circle reached');
+}
+{
+  // A REAL CLIP-SHAPE LIST, which is the branch `isOutsideNode` exists for. The node is two lobes: the
+  // bounding circle of 25 and a second circle of 15 at x = 50, so the node's actual reach along the
+  // link is 65 -- well past the 25 the bounding radius alone would give.
+  //
+  // Two separate things are being checked at once, and both need the list:
+  //  - the CLIP FRACTION is a max over the shapes, so the exit is at 65 rather than 25;
+  //  - the RE-TEST after a candidate exit consults the union BOUNDS rather than the radius, which is
+  //    what keeps the sweep going through the gap between the lobes. With the radius-only branch
+  //    taken instead, the first candidate at 25 is accepted and the link starts inside the far lobe.
+  const xs = [0, 100 / 3, 200 / 3, 100];
+  const ys = [0, 0, 0, 0];
+  const lengths = [0];
+  const node = { x: 0, y: 0, _c: 25, _cl: [{ cx: 0, cy: 0, r: 25 }, { cx: 50, cy: 0, r: 15 }] };
+  const endpoint = findBezierEndpoint(xs, ys, node, 3, FINE_QUADRATURE, 0, 0, 0, 0, 0, [], lengths);
+  assert.ok(endpoint, 'an exit was found past both lobes');
+  assert.ok(Math.abs(endpoint.x - 65) < 1e-6, `on the far lobe's outline (${endpoint.x})`);
+  assert.ok(Math.abs(endpoint.t - 0.65) < 1e-6, `and its parameter follows (${endpoint.t})`);
+  // The sweep ran a long way -- past the halfway sample -- which is the observable difference between
+  // consulting the bounds and consulting the radius.
+  assert.ok(lengths.length > 30, `the sweep continued through the gap (${lengths.length})`);
+  // A PROJECTION FLOOR APPLIES TO THE RE-TEST TOO, not only to the clip. Asking for 90 of projection
+  // pushes the exit past both lobes to exactly 90, and the re-test is handed the same floor -- so a
+  // re-test that saw 0 instead would report "outside" one sample too early.
+  const projected = findBezierEndpoint(
+    [0, 100 / 3, 200 / 3, 100], [0, 0, 0, 0], node, 3, FINE_QUADRATURE, 0, 90, 1, 0, 0, [], [0],
+  );
+  assert.ok(projected, 'still found');
+  assert.ok(Math.abs(projected.x - 90) < 1e-6, `pushed out to the projection floor (${projected.x})`);
+  // AN EMPTY LIST IS NOT A LIST. `_cl.length > 0` is what sends an empty array down the radius branch.
+  // Checked on a DIAGONAL curve, which is the only way it shows: with an empty list `clipShapeBounds`
+  // returns the radius's circumscribing SQUARE, and on a diagonal the circle's exit is strictly inside
+  // that square -- so the detailed branch would report "still inside" and keep sweeping past an exit it
+  // had already found. On a horizontal curve the exit lands exactly on the square's edge and the two
+  // branches agree, which is why this needs the diagonal fixture.
+  const bareLengths = [0];
+  const bare = findBezierEndpoint(
+    [10, 30, 50, 70], [40, 40 + 80 / 3, 40 + 160 / 3, 120], { x: 10, y: 40, _c: 25, _cl: [] },
+    3, FINE_QUADRATURE, 0, 0, 0, 0, 0, [], bareLengths,
+  );
+  assert.ok(Math.abs(Math.hypot(bare.x - 10, bare.y - 40) - 25) < 1e-6, 'the radius alone decides');
+  assert.ok(Math.abs(bare.t - 0.25) < 1e-6, `and it stops there (${bare.t})`);
+  assert.strictEqual(bareLengths.length, 14, 'the sweep stopped at the circle, not at the square');
+}
+{
+  // A NODE WHOSE CLIP SHAPE REACHES FURTHER THAN IT CLIPS. The lobe is a radius-40 circle offset 30 in
+  // y, so along a horizontal link through y = 0 it only reaches sqrt(40^2 - 30^2) = 26.46 -- but its
+  // BOUNDING BOX reaches x = 40. That splits the two questions the sweep asks:
+  //   - "where does the link leave the shapes?" answers 26.46, and that is the endpoint;
+  //   - "is the link outside the node yet?" consults the union BOUNDS, which still say no.
+  // So the exit is recorded and the sweep KEEPS RUNNING to the end of the curve. That is not a defect
+  // to be tidied: the recorded endpoint is the right one, and it is not overwritten, because the
+  // negative fractions the later samples produce are blocked by the `!endpoint` guard.
+  //
+  // This is the fixture the whole `isOutsideNode` re-test needs. In the two-lobe case above, and in
+  // every horizontal-symmetric fixture, the first in-range fraction is already the final answer, so a
+  // re-test hard-wired to `false` would give the same endpoint.
+  const offsetLobe = (arrowRadius, slots) => {
+    const lengths = [0];
+    const endpoint = findBezierEndpoint(
+      [0, 100 / 3, 200 / 3, 100], [0, 0, 0, 0],
+      { x: 0, y: 0, _c: 10, _cl: [{ cx: 0, cy: 30, r: 40 }] },
+      3, FINE_QUADRATURE, arrowRadius, 0, 0, 0, 0, slots, lengths,
+    );
+    return { endpoint, lengths };
+  };
+  const reach = Math.sqrt(40 * 40 - 30 * 30);
+  const plain = offsetLobe(0, []);
+  assert.ok(Math.abs(plain.endpoint.x - reach) < 1e-9,
+    `the exit is where the link leaves the LOBE (${plain.endpoint.x}, expected ${reach})`);
+  assert.strictEqual(plain.lengths.length, FINE_SAMPLE_COUNT + 1,
+    'and the sweep ran the whole curve, because the bounds never said "outside"');
+  // THE `!endpoint` GUARD IS WHAT PROTECTS THAT ANSWER. Past 26.46 the clip fraction goes negative,
+  // and without the guard it would be clamped to 0 -- which is in range, so every remaining sample
+  // would overwrite the endpoint with its own start and the link would begin near the bounds edge
+  // instead of on the lobe. The guard is only reachable on a fixture where the sweep outlives the exit.
+  assert.ok(plain.endpoint.x < 30, 'not dragged forward to the bounding box');
+  // THE SAME GUARD PROTECTS THE ARROW CIRCLE, which is a separate slot with a separate flag: with an
+  // arrowhead there is no `endpoint` yet at the moment the circle is built, so `!arrowCircle` is the
+  // term doing the work. The tip stays on the lobe and the line still starts one arrow radius past it.
+  const slots = [];
+  const withArrow = offsetLobe(10, slots);
+  assert.ok(Math.abs(slots[0].x - reach) < 1e-9, `the tip is on the lobe (${slots[0].x})`);
+  assert.ok(Math.abs(withArrow.endpoint.x - (reach + 7)) < 1e-9,
+    `and the line starts max(10 - 3, 20/3) = 7 further on (${withArrow.endpoint.x})`);
+  assert.strictEqual(withArrow.lengths.length, FINE_SAMPLE_COUNT + 1, 'again the whole curve');
+}
+{
+  // THE RE-TEST'S `> 1` IS STRICT, AND THE BOUNDARY IS REACHABLE. This node's lobe reaches 38.16 along
+  // the link while its bounding box reaches exactly 40, and the sample grid is 2px -- so at the sample
+  // starting at 38 the bounds ray exits at exactly fraction 1. Strict means "exactly at the edge counts
+  // as outside", so the sweep stops there; `>= 1` would call it still inside and run the remaining
+  // thirty samples for nothing. Same endpoint either way, so the table length is the only observable --
+  // and it is a real one, since `measureBezierMidpoint` sizes its own work from it.
+  const lengths = [0];
+  const endpoint = findBezierEndpoint(
+    [0, 100 / 3, 200 / 3, 100], [0, 0, 0, 0],
+    { x: 0, y: 0, _c: 10, _cl: [{ cx: 0, cy: 12, r: 40 }] },
+    3, FINE_QUADRATURE, 0, 0, 0, 0, 0, [], lengths,
+  );
+  assert.ok(Math.abs(endpoint.x - Math.sqrt(40 * 40 - 12 * 12)) < 1e-9,
+    `on the lobe (${endpoint.x})`);
+  assert.strictEqual(lengths.length, 21, 'the sweep stopped at the sample that reached the bounds edge');
+}
+
+// --------------------------------------------------------------------------------------------------
+// `measureBezierMidpoint` and `trimBezierControlPoints` on a SEVEN-POINT curve
+//
+// Both were previously only exercised on a straight, horizontal, evenly parameterised SINGLE cubic
+// with a symmetric trim. That fixture cannot see:
+//   - the `end === 2` half of every branch, because `xs.length` is always 4;
+//   - the `target > 1` / `source > 1` rebasing, because neither parameter ever exceeds 1;
+//   - the join fraction, because a single cubic has no join and the answer is the constant 0;
+//   - the collapse of a degenerate half, because that only happens on a split curve;
+//   - any of the length-table stitching, because on a straight curve every sample is the same length
+//     and arc length is proportional to the parameter, so the arithmetic that converts between them
+//     is the identity and its terms are interchangeable.
+// The fixture below is a bowed, diagonal, offset curve: seven control points, two cubics of different
+// lengths, and no symmetry in x, in y, or between the halves.
+// --------------------------------------------------------------------------------------------------
+
+/** A point on a curve whose parameter runs 0..1 (four points) or 0..2 (seven). */
+const curveAt = (xs, ys, t) => ({
+  x: evaluateAcrossSplit(evaluateCubic, xs, t),
+  y: evaluateAcrossSplit(evaluateCubic, ys, t),
+});
+
+/**
+ * Arc length between two parameters, by dense sampling.
+ *
+ * Deliberately NOT the module's own quadrature: the module measures with 25 or 50 chords and this
+ * measures with 8000, so the two agree to about 1e-4 relative without one being a restatement of the
+ * other. Every tolerance below is set from that, and every mutant that survived the earlier round
+ * moved the answer by whole percent.
+ */
+const curveArcLength = (xs, ys, from, to, steps = 8000) => {
+  let total = 0;
+  let previous = curveAt(xs, ys, from);
+  for (let step = 1; step <= steps; step++) {
+    const point = curveAt(xs, ys, from + ((to - from) * step) / steps);
+    total += Math.hypot(point.x - previous.x, point.y - previous.y);
+    previous = point;
+  }
+  return total;
+};
+
+/** The bowed diagonal: (0,0) to (200,120) with an offset of 60, so seven points and a real join. */
+const bowedCurve = () => {
+  const built = buildBezierControlPoints(0, 0, 200, 120, undefined, 60);
+  return { xs: [...built.xs], ys: [...built.ys] };
+};
+
+{
+  // `measureBezierMidpoint`'s CONTRACT, stated as the two things it returns and nothing about how:
+  //   - `midpoint` is the parameter that HALVES THE ARC LENGTH of the clipped span, and
+  //   - `joinFraction` is where the join sits along that span, as a fraction of its length.
+  // Both are checked against an independently measured arc length, over a table of clip parameters --
+  // so the length-table stitching, the sample/parameter conversions and the interpolation are all
+  // pinned by their effect rather than by their terms.
+  //
+  // The two length tables are produced exactly as `clipBezierToNodes` produces them: a source sweep,
+  // then a target sweep over the REVERSED arrays, which leaves `xs`/`ys` target-first. The clip
+  // parameters are then supplied independently, which is what makes the table drivable across cases
+  // the node radii alone could not reach.
+  const measured = (targetT, sourceT) => {
+    const { xs, ys } = bowedCurve();
+    const sourceLengths = [0];
+    const targetLengths = [0];
+    findBezierEndpoint(
+      xs, ys, { x: 0, y: 0, _c: 20 }, 3, COARSE_QUADRATURE, 0, 0, 0, 0, 0, [], sourceLengths,
+    );
+    findBezierEndpoint(
+      xs.reverse(), ys.reverse(), { x: 200, y: 120, _c: 45 }, 3, COARSE_QUADRATURE,
+      0, 0, 0, 0, 0, [], targetLengths,
+    );
+    const result = measureBezierMidpoint(
+      xs, ys, COARSE_QUADRATURE, targetLengths, sourceLengths, targetT, sourceT,
+    );
+    return { ...result, xs, ys, sourceLengths, targetLengths };
+  };
+
+  // THE TWO SWEEPS COVER DIFFERENT AMOUNTS OF THE CURVE, which is the whole reason the stitching
+  // exists: the source sweep stopped after nine samples, the target sweep ran the lot. So the target
+  // table has to be extended forwards and then completed from the source table, mirrored.
+  const reference = measured(0.3, 0.5);
+  assert.ok(reference.sourceLengths.length < 15,
+    `the source sweep stopped early (${reference.sourceLengths.length})`);
+  assert.strictEqual(reference.targetLengths.length, FINE_SAMPLE_COUNT + 1,
+    'and the target table comes out complete, one entry per fine sample plus the zero');
+  // It is monotone increasing end to end -- which is what the mirrored second half has to preserve,
+  // since the bisection search below assumes it.
+  for (let index = 1; index < reference.targetLengths.length; index++) {
+    assert.ok(reference.targetLengths[index] > reference.targetLengths[index - 1],
+      `the stitched table increases at ${index}`);
+  }
+  // And its last entry is the whole curve's length, so the mirror lands where the forward pass left
+  // off rather than at some offset from it.
+  const whole = curveArcLength(reference.xs, reference.ys, 0, 2);
+  assert.ok(Math.abs(reference.targetLengths[FINE_SAMPLE_COUNT] - whole) / whole < 1e-3,
+    `the table spans the curve (${reference.targetLengths[FINE_SAMPLE_COUNT]} vs ${whole})`);
+
+  // THE MIDPOINT HALVES THE ARC LENGTH. Five clip pairs: one either side of the join, one straddling
+  // it, one with the target clip PAST the join, one with the source clip past it, and a barely-clipped
+  // pair whose answer is known independently (a curve clipped symmetrically halves at its own join,
+  // because the two halves of a `splitCubic` at 0.5 are equal in length).
+  for (const [targetT, sourceT] of [[0.3, 0.5], [0.6, 0.2], [1.2, 0.3], [0.3, 1.2], [0.05, 0.05]]) {
+    const result = measured(targetT, sourceT);
+    assert.ok(result.midpoint > targetT && result.midpoint < 2 - sourceT,
+      `${targetT}/${sourceT}: inside the clipped span (${result.midpoint})`);
+    const before = curveArcLength(result.xs, result.ys, targetT, result.midpoint);
+    const after = curveArcLength(result.xs, result.ys, result.midpoint, 2 - sourceT);
+    assert.ok(Math.abs(before - after) / (before + after) < 1e-3,
+      `${targetT}/${sourceT}: halves by LENGTH (${before} vs ${after})`);
+  }
+  // The symmetric pair lands on the join, which is parameter 1 -- an answer that does not depend on
+  // the length tables at all and so pins them against a known value rather than against themselves.
+  assert.ok(Math.abs(measured(0.05, 0.05).midpoint - 1) < 1e-6, 'a symmetric clip halves at the join');
+  // A clip only at one end pushes the midpoint the other way, so the midpoint is not simply the join.
+  assert.ok(measured(0.6, 0.2).midpoint > 1, 'clipping the target end pushes the midpoint past the join');
+  assert.ok(measured(0.2, 0.6).midpoint < 1, 'and clipping the source end pulls it back');
+
+  // THE JOIN FRACTION IS A LENGTH FRACTION MEASURED FROM THE TARGET END, and it is reported only when
+  // the clipped span actually STRADDLES the join -- otherwise it is 0, which the caller turns into the
+  // 1 that a single-cubic link carries. Both cases, against the measured length.
+  for (const [targetT, sourceT] of [[0.3, 0.5], [0.6, 0.2]]) {
+    const result = measured(targetT, sourceT);
+    const toJoin = curveArcLength(result.xs, result.ys, targetT, 1);
+    const span = curveArcLength(result.xs, result.ys, targetT, 2 - sourceT);
+    assert.ok(Math.abs(result.joinFraction - toJoin / span) < 1e-4,
+      `${targetT}/${sourceT}: the join sits at ${toJoin / span}, reported ${result.joinFraction}`);
+    assert.ok(result.joinFraction > 0 && result.joinFraction < 1, 'and it is a real interior fraction');
+  }
+  assert.strictEqual(measured(1.2, 0.3).joinFraction, 0, 'the target clip is past the join, so none');
+  assert.strictEqual(measured(0.3, 1.2).joinFraction, 0, 'nor when the source clip is short of it');
+
+  // THE TWO BOUNDS ON THAT TEST ARE ASYMMETRIC, and both edges are reachable. The target side is
+  // INCLUSIVE: a clip landing in the same sample as the join still reports a fraction, which for a
+  // clip exactly AT the join is 0 and for one just past it goes NEGATIVE -- transcribed as found,
+  // and the caller's `1 - joinFraction` then reports a join just outside the drawn span.
+  assert.strictEqual(measured(1.0, 0.3).joinFraction, 0, 'exactly at the join, so zero length to it');
+  assert.ok(measured(1.02, 0.3).joinFraction < 0,
+    `just past the join it goes negative (${measured(1.02, 0.3).joinFraction})`);
+  // The source side is EXCLUSIVE: a source clip landing exactly on the join reports no join at all,
+  // rather than a fraction of 1. A link trimmed back to its own join has nothing of its second half
+  // left, so there is no join inside it.
+  assert.strictEqual(measured(0.3, 1.0).joinFraction, 0, 'a source clip at the join reports none');
+}
+{
+  // `trimBezierControlPoints` CUTS THE CURVE BETWEEN THE TWO CLIP PARAMETERS AND TURNS IT ROUND.
+  // Its three observable outputs are checked against the UNTRIMMED curve, which is the only statement
+  // of intent that does not restate the four rescalings:
+  //   - control point 0 is the SOURCE clip, i.e. the original curve at `end - sourceT`;
+  //   - the last control point is the TARGET clip, the original curve at `targetT`;
+  //   - the returned midpoint names the SAME POINT on the trimmed curve as the supplied midpoint named
+  //     on the original.
+  // The third is the one that pins the whole midpoint chain -- the reflection through `end`, the two
+  // rescalings by `1 - target` and `1 - source`, and the `> 1` rebasing.
+  const trimmed = (targetT, sourceT, midpoint) => {
+    const before = bowedCurve();
+    const { xs, ys } = bowedCurve();
+    const mapped = trimBezierControlPoints(xs, ys, targetT, sourceT, midpoint);
+    return { xs, ys, mapped, before };
+  };
+  const near = (a, b, tolerance, what) => assert.ok(
+    Math.hypot(a.x - b.x, a.y - b.y) < tolerance,
+    `${what}: (${a.x}, ${a.y}) vs (${b.x}, ${b.y})`,
+  );
+
+  for (const [targetT, sourceT, midpoint] of [
+    [0.3, 0.4, 1.0],   // both clips inside their own half: seven points survive
+    [0.6, 0.2, 1.3],   // asymmetric, still seven points
+    [1.3, 0.4, 1.5],   // the target clip is past the join, so the first cubic is dropped
+    [0.3, 1.4, 0.5],   // the source clip is past it, so the other cubic goes
+    [0.3, 0.4, 0.2],   // a midpoint BELOW the target clip, which rescales to above 1
+    [0.3, 0.4, 1.7],   // and one above the source clip, which rescales below 0
+    [1.0, 0.4, 1.5],   // the target clip EXACTLY on the join -- the `> 1` rebasing boundary
+    [0.4, 1.0, 0.5],   // and the source clip exactly on it
+  ]) {
+    const result = trimmed(targetT, sourceT, midpoint);
+    const end = 4 === result.xs.length ? 1 : 2;
+    near(
+      { x: result.xs[0], y: result.ys[0] },
+      curveAt(result.before.xs, result.before.ys, 2 - sourceT),
+      1e-9, `${targetT}/${sourceT}: point 0 is the source clip`,
+    );
+    near(
+      { x: result.xs[result.xs.length - 1], y: result.ys[result.ys.length - 1] },
+      curveAt(result.before.xs, result.before.ys, targetT),
+      1e-9, `${targetT}/${sourceT}: the last point is the target clip`,
+    );
+    near(
+      curveAt(result.xs, result.ys, result.mapped),
+      curveAt(result.before.xs, result.before.ys, midpoint),
+      1e-9, `${targetT}/${sourceT}: midpoint ${midpoint} maps to ${result.mapped}`,
+    );
+    // THE TRIMMED CURVE TRACES THE SAME PATH, not merely the same endpoints. Sampled across the
+    // survivor and matched against a dense sampling of the original: a wrong `splitCubic` half or a
+    // wrong write-back index reproduces the endpoints and bulges away in between.
+    let worst = 0;
+    for (let step = 0; step <= 30; step++) {
+      const point = curveAt(result.xs, result.ys, (end * step) / 30);
+      let best = Infinity;
+      for (let probe = 0; probe <= 2000; probe++) {
+        const reference = curveAt(result.before.xs, result.before.ys, (2 * probe) / 2000);
+        best = Math.min(best, Math.hypot(point.x - reference.x, point.y - reference.y));
+      }
+      worst = Math.max(worst, best);
+    }
+    assert.ok(worst < 0.2, `${targetT}/${sourceT}: still on the original curve (${worst})`);
+  }
+  // Which cases dropped a cubic and which did not, so the `end` bookkeeping is pinned rather than
+  // merely consistent with itself.
+  assert.strictEqual(trimmed(0.3, 0.4, 1.0).xs.length, 7, 'both halves survive an interior trim');
+  assert.strictEqual(trimmed(1.3, 0.4, 1.5).xs.length, 4, 'a target clip past the join drops one');
+  assert.strictEqual(trimmed(0.3, 1.4, 0.5).xs.length, 4, 'and so does a source clip past it');
+}
+{
+  // THE DEGENERATE-HALF COLLAPSE, which only exists on a split curve and so was never reached. A clip
+  // landing all but exactly on the join leaves one half with nothing in it; `collapseDegenerateHalf`
+  // splices it away and reports WHICH half went, and the midpoint has to be remapped differently for
+  // the two answers -- shifted down by one when the FIRST half went, clamped to 1 when the second did.
+  //
+  // The two cases below are the two answers, and the returned values are the clamps firing: exactly 1
+  // and exactly 0. Pinned as strict equalities, because a clamp is only observable at its own bound.
+  const collapse = (targetT, sourceT, midpoint) => {
+    const { xs, ys } = bowedCurve();
+    return { mapped: trimBezierControlPoints(xs, ys, targetT, sourceT, midpoint), length: xs.length };
+  };
+  const secondWent = collapse(0.999, 0.4, 0.5);
+  assert.strictEqual(secondWent.length, 4, 'a target clip on the join collapses a half');
+  assert.strictEqual(secondWent.mapped, 1,
+    'the surviving half is the first, so the midpoint clamps UP to its end');
+  const firstWent = collapse(0.4, 0.999, 1.5);
+  assert.strictEqual(firstWent.length, 4, 'and so does a source clip on it');
+  assert.strictEqual(firstWent.mapped, 0,
+    'the surviving half is the second, so the midpoint shifts down by one and clamps at 0');
+  // THE SHIFT ITSELF, away from the clamp. A midpoint that maps to 2.33 before the collapse comes back
+  // as 1.33: one whole cubic's worth lower, because one whole cubic went. It is still outside [0, 1] --
+  // that midpoint was below the target clip and so outside the drawn span to begin with -- and it is
+  // pinned as found, because without the shift it would be 2.33 and off the curve by twice as much.
+  assert.ok(Math.abs(collapse(0.4, 0.999, 0.2).mapped - 4 / 3) < 1e-12,
+    `shifted down by one whole cubic (${collapse(0.4, 0.999, 0.2).mapped})`);
+  // A clip merely CLOSE to the join does not collapse anything, so the threshold is a real one rather
+  // than "anything near the join".
+  assert.strictEqual(collapse(0.98, 0.4, 0.5).length, 7, 'two per cent short of the join is enough');
+}
+{
+  // A ZERO-RADIUS SOURCE PUTS THE CLIP PARAMETER AT EXACTLY 0, which is the boundary of the
+  // `sourceIndexFromTarget < FINE_SAMPLE_COUNT` test -- the branch that stops the interpolation
+  // reading one past the end of the table. The existing zero-radius case above only checked that the
+  // control points were untouched, so the midpoint it produced was never read; here it is, and on a
+  // symmetric straight curve the answer is 0.5.
+  const xs = [0, 200 / 3, 400 / 3, 200];
+  const ys = [0, 0, 0, 0];
+  const clipped = clipBezierToNodes(
+    xs, ys, nodeAt(0, 0, { _c: 0 }), nodeAt(200, 0, { _c: 0 }),
+    false, false, 0, 0, 0, 0, 0, 200, 3, 0, 0, [],
+  );
+  assert.ok(Math.abs(clipped.midpoint - 0.5) < 1e-9,
+    `an unclipped curve halves at 0.5 (${clipped.midpoint})`);
+  assert.strictEqual(clipped.joinFraction, 1, 'and reports no join');
+}
+{
+  // THE COMPOSED RESULT, on a diagonal bowed link between nodes of DIFFERENT radii -- the fixture the
+  // earlier round showed was missing. The two clips are unequal, the two halves are unequal, and the
+  // curve is symmetric about nothing, so `midpoint` and `joinFraction` are both irrational numbers
+  // that no interchangeable pair of terms can produce by accident.
+  const { xs, ys } = bowedCurve();
+  const source = { x: 0, y: 0, _c: 20 };
+  const target = { x: 200, y: 120, _c: 45 };
+  const slots = [];
+  const clipped = clipBezierToNodes(
+    xs, ys, source, target, false, false, 0, 0, 0, 0, 0,
+    Math.hypot(200, 120), 3, 0, 0, slots,
+  );
+  assert.ok(clipped, 'drawable');
+  assert.strictEqual(xs.length, 7, 'both halves survive');
+  // EACH END ON ITS OWN NODE'S OUTLINE, at that node's own radius -- and the radii differ, so the two
+  // clip terms are not interchangeable here the way they are between two 20px nodes.
+  assert.ok(Math.abs(Math.hypot(xs[0] - source.x, ys[0] - source.y) - 20) < 1e-4,
+    `source end at 20 (${Math.hypot(xs[0], ys[0])})`);
+  assert.ok(Math.abs(Math.hypot(xs[6] - target.x, ys[6] - target.y) - 45) < 1e-4,
+    `target end at 45 (${Math.hypot(xs[6] - 200, ys[6] - 120)})`);
+  // THE MIDPOINT HALVES THE TRIMMED CURVE BY LENGTH. Asserted on the OUTPUT alone, so it holds
+  // whatever the trim did to the parameterisation -- which is the property the emitted curve carries
+  // and the renderer relies on to put a gradient's centre in the visual middle.
+  const before = curveArcLength(xs, ys, 0, clipped.midpoint);
+  const after = curveArcLength(xs, ys, clipped.midpoint, 2);
+  assert.ok(Math.abs(before - after) / (before + after) < 1e-3,
+    `equal halves of the trimmed curve (${before} vs ${after})`);
+  // AND THE EMITTED JOIN FRACTION LOCATES THE JOIN FROM THE SOURCE END. The caller returns
+  // `1 - joinFraction` precisely to turn the target-relative measurement into a source-relative one,
+  // and that flip is only visible when the two are different -- i.e. not on a symmetric fixture.
+  const toJoin = curveArcLength(xs, ys, 0, 1);
+  assert.ok(Math.abs(clipped.joinFraction - toJoin / (before + after)) < 1e-4,
+    `the join is ${toJoin / (before + after)} along, reported ${clipped.joinFraction}`);
+  assert.ok(clipped.joinFraction > 0.5, 'and it is past halfway, because the source clip is smaller');
+}
+
 // ==================================================================================================
 // linkRendering.js -- control points, emitted sequences, label anchors
 // ==================================================================================================
@@ -1082,6 +1624,1054 @@ const straightCubic = () => ({ xs: [0, 100 / 3, 200 / 3, 100], ys: [0, 0, 0, 0] 
     'the two projections sum past 1',
   );
   assert.strictEqual(overshoot.kinds()[0], 'hidden');
+}
+
+// --------------------------------------------------------------------------------------------------
+// linkRendering.js -- the arithmetic the sequence assertions cannot see
+//
+// Everything above this line asserts the SHAPE of what `buildBezierControlPoints` produces (which
+// handle moved, which stayed) and the SEQUENCE the emitters produce. Neither reads the handle's
+// MAGNITUDE, which is a four-term expression with two caps; neither exercises tight mode at all; and
+// the label angle is only ever checked as "0 when no angle was asked for".
+// --------------------------------------------------------------------------------------------------
+{
+  // THE HANDLE LENGTH IS `min(0.5 + (45 / |dx|) * min(|dy| / 80, 1), 1) * dx`, and the three fixtures
+  // below are chosen so that each of its parts is separately responsible for the answer:
+  //
+  //  - 100 across by 50 down: neither cap binds. 0.5 + 0.45 * 0.625 = 0.78125, so the handle is 78.125
+  //    and the two handles CROSS at 78.125 and 21.875. Every constant is live in this one number.
+  //  - 100 across by 200 down: the INNER cap binds, because |dy| / 80 exceeds 1. 0.5 + 0.45 = 0.95.
+  //  - 50 across by 200 down: the OUTER cap binds, because 0.5 + 45/50 is 1.4. The handle becomes the
+  //    whole span, so both handles land on the far ends and the curve is as blunt as it can get.
+  //
+  // Asserted as exact equalities. The suite's existing check -- that the handles cross -- holds for all
+  // three, and for a dozen wrong formulas besides.
+  assert.deepStrictEqual(buildBezierControlPoints(0, 0, 100, 50, 'horizontal', 0).xs,
+    [0, 78.125, 21.875, 100], 'neither cap binds');
+  assert.deepStrictEqual(buildBezierControlPoints(0, 0, 100, 200, 'horizontal', 0).xs,
+    [0, 95, 5, 100], 'the cross-axis term caps at 1');
+  assert.deepStrictEqual(buildBezierControlPoints(0, 0, 50, 200, 'horizontal', 0).xs,
+    [0, 50, 0, 50], 'and the whole fraction caps at 1');
+  // THE VERTICAL CASE IS THE EXACT TRANSPOSE, which is only checkable with |dx| != |dy| -- on a square
+  // fixture the two formulas are the same expression. Same three cases, axes swapped.
+  assert.deepStrictEqual(buildBezierControlPoints(0, 0, 50, 100, 'vertical', 0).ys,
+    [0, 78.125, 21.875, 100]);
+  assert.deepStrictEqual(buildBezierControlPoints(0, 0, 200, 100, 'vertical', 0).ys,
+    [0, 95, 5, 100]);
+  assert.deepStrictEqual(buildBezierControlPoints(0, 0, 200, 50, 'vertical', 0).ys,
+    [0, 50, 0, 50]);
+  // And the cross axis is pinned at the ends in each, so "transpose" means transpose rather than
+  // "something moved on the other axis too".
+  assert.deepStrictEqual(buildBezierControlPoints(0, 0, 50, 100, 'vertical', 0).xs, [0, 0, 50, 50]);
+  assert.deepStrictEqual(buildBezierControlPoints(0, 0, 100, 50, 'horizontal', 0).ys, [0, 0, 50, 50]);
+  // A RIGHT-TO-LEFT LINK, so the `Math.abs` around the divisor is live. Without it a negative `dx`
+  // makes the whole term negative and the handles land at 78.125 and 21.875 the WRONG WAY ROUND -- a
+  // curve that still crosses, still has its endpoints right, and bows the opposite way. Every fixture
+  // above runs left to right, where `abs` is the identity.
+  assert.deepStrictEqual(buildBezierControlPoints(100, 0, 0, 50, 'horizontal', 0).xs,
+    [100, 21.875, 78.125, 0], 'the same handle length, mirrored');
+  assert.deepStrictEqual(buildBezierControlPoints(0, 100, 50, 0, 'vertical', 0).ys,
+    [100, 21.875, 78.125, 0], 'and the same on the other axis');
+
+  // THE SIGN OF THE BOW. The existing fan assertions all compare MAGNITUDES or check that a +/- pair
+  // is symmetric, so they hold with the displacement negated -- every link would bow the wrong way and
+  // the fan would still look like a fan. A positive offset on a left-to-right horizontal link bows to
+  // NEGATIVE y, i.e. upward in screen coordinates. Pinned as the value, not the direction, so the 0.45
+  // and the sign are one assertion.
+  assert.strictEqual(buildBezierControlPoints(0, 0, 100, 0, undefined, 40).ys[3], -18,
+    'a positive offset bows to negative y');
+  assert.strictEqual(buildBezierControlPoints(0, 0, 100, 0, undefined, -40).ys[3], 18);
+  // On a top-left to bottom-right diagonal the perpendicular points up and to the right, so x gains and
+  // y loses. Again pinned as signed values: the existing diagonal check measures only the magnitude
+  // across the link, which is sign-blind.
+  const diagonal = buildBezierControlPoints(0, 0, 100, 100, undefined, 40);
+  assert.ok(diagonal.xs[3] > 50, `x moved forward (${diagonal.xs[3]})`);
+  assert.ok(diagonal.ys[3] < 50, `and y back (${diagonal.ys[3]})`);
+}
+{
+  // TIGHT MODE, which nothing above reaches. It pushes each end OUTWARD past the node boundary by a
+  // quarter of the CLIPPING width -- not the drawn width -- so the link's stroke sits flush against an
+  // outline the node paints itself, instead of leaving the usual hairline gap.
+  //
+  // Measured as a difference against the same link with tight off. That is exact: with no arrowheads
+  // `trimLinkEnds` does not read `options.tight` at all, so the clipped endpoints are identical and the
+  // whole difference is the tight offset. A diagonal link between nodes of different radii, so the two
+  // ends are not interchangeable and the offset has a live component on both axes.
+  const tightEnds = (over = {}) => {
+    const source = nodeAt(0, 0, { _c: 20, ...over.source });
+    const target = nodeAt(200, 120, { _c: 45, ...over.target });
+    const emitter = recordingEmitter();
+    emitStraightLink(
+      emitter, 'L', source, target, false, false, 0, 0, 0, '#f00', undefined,
+      6, 1, 'solid', false, undefined, undefined, viewOptions(),
+      options({ tight: over.tight }), true, over.clippingWidth,
+    );
+    const [x1, y1, x2, y2] = emitter.of('line')[0].args;
+    return { x1, y1, x2, y2 };
+  };
+  const loose = tightEnds({ tight: false });
+  const tight = tightEnds({ tight: true });
+  const direction = {
+    x: (loose.x2 - loose.x1) / Math.hypot(loose.x2 - loose.x1, loose.y2 - loose.y1),
+    y: (loose.y2 - loose.y1) / Math.hypot(loose.x2 - loose.x1, loose.y2 - loose.y1),
+  };
+  // BOTH ENDS MOVE OUTWARD -- the source backwards, the target forwards -- by 0.25 * 6 = 1.5.
+  assert.ok(Math.abs((loose.x1 - tight.x1) - 1.5 * direction.x) < 1e-9,
+    `the source end moved back by a quarter of the width (${loose.x1 - tight.x1})`);
+  assert.ok(Math.abs((loose.y1 - tight.y1) - 1.5 * direction.y) < 1e-9, 'on both axes');
+  assert.ok(Math.abs((tight.x2 - loose.x2) - 1.5 * direction.x) < 1e-9,
+    `and the target end forward by the same (${tight.x2 - loose.x2})`);
+  assert.ok(Math.abs((tight.y2 - loose.y2) - 1.5 * direction.y) < 1e-9);
+  // IT IS THE CLIPPING WIDTH, NOT THE DRAWN WIDTH. A halo is drawn much wider than the link it
+  // surrounds but must be inset as though it were the link, so the two are separate parameters. Here
+  // the drawn width stays at 6 while the clipping width is 24, and the offset quadruples -- which also
+  // pins the factor of 0.25 against, say, 0.5.
+  const wide = tightEnds({ tight: true, clippingWidth: 24 });
+  const wideLoose = tightEnds({ tight: false, clippingWidth: 24 });
+  assert.ok(Math.abs((wideLoose.x1 - wide.x1) - 6 * direction.x) < 1e-9,
+    `a quarter of 24 (${wideLoose.x1 - wide.x1})`);
+  // A NODE THAT PAINTS NOTHING GETS NO OFFSET, because there is no outline to sit against. Both ends
+  // land exactly where the untightened link did.
+  const blank = { b: undefined, c: undefined };
+  const unpainted = tightEnds({ tight: true, source: blank, target: blank });
+  assert.strictEqual(unpainted.x1, loose.x1, 'nothing painted, nothing to clear');
+  assert.strictEqual(unpainted.x2, loose.x2);
+  // AN OPEN COMBO TAKES A DIFFERENT ALLOWANCE: its own border width rather than a fraction of the
+  // link's, since that is the only thing it paints at its boundary. Three cases, because the fallback
+  // chain has three outcomes -- an explicit width, an unset one that takes the shared default of 1,
+  // and no style object at all, which is 0 rather than the default.
+  const combo = extra => tightEnds({
+    tight: true,
+    source: { b: undefined, c: undefined, _combo: { open: true }, ...extra },
+    target: blank,
+  });
+  const explicit = combo({ oc: { bw: 9 } });
+  assert.ok(Math.abs((loose.x1 - explicit.x1) - 9 * direction.x) < 1e-9,
+    `the combo's own border width (${loose.x1 - explicit.x1})`);
+  const defaulted = combo({ oc: {} });
+  assert.ok(Math.abs((loose.x1 - defaulted.x1) - 1 * direction.x) < 1e-9,
+    `an unset border width takes the default of 1 (${loose.x1 - defaulted.x1})`);
+  const styleless = combo({});
+  assert.strictEqual(styleless.x1, loose.x1, 'and no style object at all is 0, not the default');
+  // The open-combo allowance is NOT the tight offset: a 9px border is not a quarter of anything here,
+  // so the two branches are genuinely different code rather than the same number twice.
+  assert.ok(Math.abs(loose.x1 - explicit.x1) > Math.abs(loose.x1 - tight.x1) * 5,
+    'and the two branches produce different distances');
+}
+{
+  // AN ABSENT MIDDLE POSITION STILL CONSUMES ITS SLOT in `placeBezierAnchors`. The existing case has
+  // both end positions present, so slots 0, 1, 2 come out consecutive whether the counter advances on
+  // every key or only on the placed ones. With `t1` absent and `t2` present the two differ: the real
+  // answer is slots 0 and 2, and a counter that only advanced on placement would say 0 and 1 -- which
+  // would put a label's glyphs in a sibling's row the moment the sibling disappeared.
+  const emitter = recordingEmitter();
+  const label = { pos: { t: {}, t1: {}, t2: {} }, present: { t1: false, t2: true } };
+  placeBezierAnchors(emitter, 'B', [0, 10, 20, 30], [0, 0, 0, 0], 1, 0.5, label, {});
+  assert.deepStrictEqual(emitter.of('anchor').map(call => call.args[4]), [0, 2],
+    'the absent position keeps its slot');
+  assert.deepStrictEqual(emitter.of('anchor').map(call => call.args[1]), [15, 25.5],
+    'and the two placed positions are `t` and `t2`');
+  assert.deepStrictEqual(label.pos.t1, {}, 'the absent one untouched');
+}
+{
+  // `labelAlongLink` ROTATES THE ANCHOR TO THE CURVE'S TANGENT, and then makes it UPRIGHT. Three
+  // things are stacked there and each needs its own case:
+  //
+  //  - the tangent is `atan2(dy, dx)` in that order. On a 2:1 diagonal the two orders give 0.4636 and
+  //    1.1071, so the fixture has to be off 45 degrees.
+  //  - the angle is rounded to FOURTEEN decimal places before the upright fold. That looks cosmetic;
+  //    it is what stops a tangent that is a hair over the quarter-turn tolerance flipping when the
+  //    mathematically identical one just under it does not.
+  //  - `uprightTextAngle` folds anything pointing leftwards by half a turn, so label text never reads
+  //    upside down. A right-to-left link is the only way to see it: its raw tangent is -2.678 and the
+  //    upright answer is +0.4636, the same as its left-to-right mirror.
+  const angleFor = (endX, endY) => {
+    const emitter = recordingEmitter();
+    placeBezierAnchors(
+      emitter, 'B', [0, endX / 3, (2 * endX) / 3, endX], [0, endY / 3, (2 * endY) / 3, endY],
+      1, 0.5, { pos: { t: {} }, present: {} }, { labelAlongLink: true },
+    );
+    return emitter.of('anchor')[0].args[3];
+  };
+  assert.strictEqual(angleFor(100, 50), 0.46364760900081,
+    'atan2(dy, dx) rounded to fourteen places');
+  assert.ok(Math.abs(angleFor(100, 50) - Math.atan2(50, 100)) < 1e-13, 'which is the real tangent');
+  assert.ok(Math.abs(angleFor(100, 50) - Math.atan2(100, 50)) > 0.6, 'and not the arguments the other way');
+  // The right-to-left mirror folds onto the same angle, which is the whole point of the fold.
+  assert.ok(Math.abs(angleFor(-100, -50) - angleFor(100, 50)) < 1e-12,
+    `folded upright (${angleFor(-100, -50)})`);
+  assert.ok(Math.abs(Math.atan2(-50, -100) + 2.677945044588987) < 1e-12,
+    'even though its raw tangent is well outside the quarter turn');
+  // A horizontal link has a tangent of exactly 0, and 0 SKIPS the fold entirely -- so it stays 0
+  // rather than being pushed to PI. That guard is what keeps the commonest link in a chart level.
+  assert.strictEqual(angleFor(100, 0), 0, 'a level link stays level');
+  // Straight up is exactly the quarter turn, which the tolerance leaves alone.
+  assert.strictEqual(angleFor(0, 100), 1.5707963267949);
+}
+
+// --------------------------------------------------------------------------------------------------
+// emitStraightLink on a fixture that is not symmetric about anything
+//
+// The `straight()` harness above uses a horizontal link between two identical nodes whose MODEL and
+// SCREEN coordinates agree, at scale 1 and unzoom 1, with equal minimum trims and `clippingWidth`
+// defaulted to `width`. Against it:
+//   - `sourceNode.x` and `sourceNode._sx` are interchangeable, so which of the two each expression
+//     reads cannot be observed;
+//   - `scale` and `viewOptions.unzoom` are both 1, and `arrowLength` multiplies by one and adds the
+//     other, so they are interchangeable and so is `ARROW_AXIS_RATIO`;
+//   - `clippingWidth` equals `width`, so every one of the four places that choose between them agrees;
+//   - `minSourceTrim` equals `minTargetTrim`, so swapping them is invisible;
+//   - the two nodes have the same radius, so the two ends are interchangeable;
+//   - both arrowheads are always on or both off, so the guards that pick one end cannot be told from
+//     the guards that pick both.
+// Below: a diagonal link, model coordinates that disagree with screen coordinates, radii of 20 and 45,
+// scale 2 against unzoom 3, a clipping width of 40 against a drawn width of 2, and one arrowhead.
+// --------------------------------------------------------------------------------------------------
+
+/** Screen at the origin, model somewhere else entirely. Radius 20. */
+const skewSource = (over = {}) => ({ x: 7, y: -11, _sx: 0, _sy: 0, _c: 20, b: '#000', c: '#fff', ...over });
+/** Screen at (200, 120), model at (140, 220) -- a different direction from the screen one. Radius 45. */
+const skewTarget = (over = {}) => ({ x: 140, y: 220, _sx: 200, _sy: 120, _c: 45, b: '#000', c: '#fff', ...over });
+
+/** Emits a straight link with every argument settable, and returns the emitter. */
+const skewLink = (over = {}) => {
+  const emitter = recordingEmitter();
+  const settings = {
+    source: skewSource(), target: skewTarget(), a1: false, a2: false,
+    minSource: 0, minTarget: 0, offset: 0, colour2: undefined, width: 2, scale: 1, unzoom: 1,
+    label: undefined, emitArrows: true, clippingWidth: undefined, opts: {}, ...over,
+  };
+  emitStraightLink(
+    emitter, 'L', settings.source, settings.target, settings.a1, settings.a2,
+    settings.minSource, settings.minTarget, settings.offset,
+    '#f00', settings.colour2, settings.width, settings.scale, 'solid', false, undefined,
+    settings.label, { unzoom: settings.unzoom },
+    options({ tight: settings.tight, ...settings.opts }),
+    settings.emitArrows, settings.clippingWidth,
+  );
+  return emitter;
+};
+const lineEnds = emitter => {
+  const [x1, y1, x2, y2] = emitter.of('line')[0].args;
+  return { x1, y1, x2, y2 };
+};
+/**
+ * The angle an arrowhead was emitted at, recovered from the triangle.
+ *
+ * `emitArrowhead` does not pass the angle through: it places the two base corners at
+ * `angle + PI +/- ARROW_HALF_ANGLE` from the tip. So the direction from the base MIDPOINT to the tip is
+ * the angle itself, and that is the only thing downstream can see -- which makes it the right thing to
+ * assert, and it is why the angle is only ever observable MODULO A FULL TURN.
+ */
+const headAngle = (triangle) => {
+  const args = triangle.args;
+  return Math.atan2(args[5] - (args[1] + args[3]) / 2, args[4] - (args[0] + args[2]) / 2);
+};
+
+{
+  // MODEL COORDINATES AND SCREEN COORDINATES ARE DIFFERENT THINGS, and this function reads both.
+  // The line is clipped and drawn in SCREEN space -- so both ends land at their own node's radius from
+  // the node's SCREEN position, and the radii differ.
+  const plain = lineEnds(skewLink());
+  const source = skewSource();
+  const target = skewTarget();
+  assert.ok(Math.abs(Math.hypot(plain.x1 - source._sx, plain.y1 - source._sy) - 20) < 1e-6,
+    `the source end is 20 from the source's SCREEN position (${plain.x1}, ${plain.y1})`);
+  assert.ok(Math.abs(Math.hypot(plain.x2 - target._sx, plain.y2 - target._sy) - 45) < 1e-6,
+    'and the target end 45 from the target\'s');
+  // Not from the model positions, which are 24 and 118 away -- so the two are genuinely distinguished.
+  assert.ok(Math.hypot(plain.x1 - source.x, plain.y1 - source.y) > 21, 'not the model position');
+
+  // THE LABEL ANGLE IS COMPUTED FROM THE MODEL COORDINATES, unlike everything else here. Recorded as
+  // behaviour rather than endorsed: a label rotated to the model direction on a link drawn along the
+  // screen direction is visibly askew whenever the two differ. The two angles here are 1.048 and 0.540,
+  // so the fixture distinguishes them; the symmetric fixture above cannot.
+  const label = { pos: { t: {}, t1: {}, t2: {} }, present: { t1: false, t2: true } };
+  const along = skewLink({ label, opts: { labelAlongLink: true } });
+  const modelAngle = uprightTextAngle(+Math.atan2(target.y - source.y, target.x - source.x).toFixed(14));
+  const screenAngle = uprightTextAngle(+Math.atan2(target._sy - source._sy, target._sx - source._sx).toFixed(14));
+  assert.ok(Math.abs(modelAngle - screenAngle) > 0.5, 'the two directions really differ');
+  for (const anchor of along.of('anchor')) {
+    assert.strictEqual(anchor.args[3], modelAngle, 'every anchor takes the MODEL direction');
+  }
+  // AND AN ABSENT MIDDLE POSITION STILL CONSUMES ITS SLOT, here too -- `t1` is absent and `t2` present,
+  // so the slots are 0 and 2. Same property as `placeBezierAnchors`, separate code.
+  assert.deepStrictEqual(along.of('anchor').map(call => call.args[4]), [0, 2]);
+  // The label positions are the fractions along the DRAWN line, which is in screen space -- so the two
+  // coordinate systems are used for different things within one call.
+  assert.ok(Math.abs(label.pos.t.lx - (plain.x1 + 0.5 * (plain.x2 - plain.x1))) < 1e-9, 'midpoint in x');
+  assert.ok(Math.abs(label.pos.t.ly - (plain.y1 + 0.5 * (plain.y2 - plain.y1))) < 1e-9, 'and in y');
+  assert.ok(Math.abs(label.pos.t2.lx - (plain.x1 + 0.85 * (plain.x2 - plain.x1))) < 1e-9, '85% along');
+
+  // THE GLYPH TANGENT GOES THE OTHER WAY: it is taken from the SCREEN delta, unrotated and
+  // unnormalised-then-normalised. So within one function the label angle uses the model and the glyph
+  // tangent uses the screen. Both are pinned, because either could plausibly be the other.
+  const glyphLabel = { pos: { t: {} }, present: {} };
+  skewLink({ label: glyphLabel, opts: { glyphsAlongLink: true } });
+  const screenLength = Math.hypot(target._sx - source._sx, target._sy - source._sy);
+  assert.ok(Math.abs(glyphLabel.pos.t.tdx - (target._sx - source._sx) / screenLength) < 1e-12,
+    `the tangent is the SCREEN unit vector (${glyphLabel.pos.t.tdx})`);
+  assert.ok(Math.abs(glyphLabel.pos.t.tdy - (target._sy - source._sy) / screenLength) < 1e-12);
+  assert.strictEqual(glyphLabel.pos.t.tangent, Math.atan2(target._sy - source._sy, target._sx - source._sx),
+    'and the tangent angle agrees with it, not with the model direction');
+  assert.strictEqual(glyphLabel.pos.t.R, 0, 'straight, not bent');
+  // ON A LEVEL LINK the y delta is zero, and the degenerate-fallback guard is an `&&` -- so a level link
+  // keeps its real tangent of (1, 0) rather than being diverted onto the diagonal fallback. An `||`
+  // there would tilt the glyphs on every horizontal link in the chart.
+  const levelLabel = { pos: { t: {} }, present: {} };
+  skewLink({
+    source: nodeAt(0, 0, { _c: 20 }), target: nodeAt(200, 0, { _c: 20 }),
+    label: levelLabel, opts: { glyphsAlongLink: true },
+  });
+  assert.strictEqual(levelLabel.pos.t.tdx, 1, 'a level link runs along +x');
+  assert.strictEqual(levelLabel.pos.t.tdy, 0, 'with no y component at all');
+  assert.strictEqual(levelLabel.pos.t.tangent, 0);
+  // THE UPRIGHT FOLD ON THE LABEL ANGLE needs a MODEL direction pointing leftwards, which the fixture
+  // above does not have -- its model angle of 1.048 is inside the quarter-turn tolerance, so the fold
+  // is the identity there and dropping it entirely would go unnoticed. Here the target's model position
+  // is to the LEFT of the source's, so the raw tangent is about -2.09 and the fold brings it to +1.05.
+  const leftward = { pos: { t: {} }, present: {} };
+  skewLink({
+    target: skewTarget({ x: -120, y: -230 }), label: leftward, opts: { labelAlongLink: true },
+  });
+  const raw = Math.atan2(-230 - source.y, -120 - source.x);
+  assert.ok(raw < -2, `the raw model tangent points down and left (${raw})`);
+  assert.ok(Math.abs(skewLink({
+    target: skewTarget({ x: -120, y: -230 }), label: { pos: { t: {} }, present: {} },
+    opts: { labelAlongLink: true },
+  }).of('anchor')[0].args[3] - (raw + Math.PI)) < 1e-12, 'and the emitted angle is folded upright');
+  // THE GLYPH LENGTH FLOOR of 0.0001, which sits in the gap between it and the 0.00001 below which
+  // `trimLinkEnds` calls the endpoints coincident. A link 0.00005 across is therefore drawn AND floored:
+  // the tangent comes out at 0.5 rather than 1, because the delta is divided by the floor and not by
+  // its own length. Reachable, so recorded rather than assumed dead.
+  const subPixel = { pos: { t: {} }, present: {} };
+  skewLink({
+    source: node({ x: 0, y: 0, _sx: 0, _sy: 0, _c: 0 }),
+    target: node({ x: 0.00005, y: 0, _sx: 0.00005, _sy: 0, _c: 0 }),
+    label: subPixel, opts: { glyphsAlongLink: true },
+  });
+  assert.strictEqual(subPixel.pos.t.tdx, 0.5, 'divided by the floor, not by the real length');
+  assert.strictEqual(subPixel.pos.t.tdy, 0, 'and the tangent is no longer a unit vector');
+}
+{
+  // THE TWO MINIMUM TRIMS ARE PER-END, so swapping them moves both ends. Asserted with one of them at
+  // 0.3 and the other at 0, which is the only arrangement that can tell them apart.
+  const source = skewSource();
+  const target = skewTarget();
+  const atSource = lineEnds(skewLink({ minSource: 0.3 }));
+  const atTarget = lineEnds(skewLink({ minTarget: 0.3 }));
+  // 30% of the SCREEN span from the source's screen position, since the trim is a fraction of the link.
+  assert.ok(Math.abs(atSource.x1 - 0.3 * (target._sx - source._sx)) < 1e-9,
+    `the source end is 30% along (${atSource.x1})`);
+  assert.ok(Math.abs(atSource.y1 - 0.3 * (target._sy - source._sy)) < 1e-9);
+  // The forced trim overrode the node's own 20px clip, which would have been about 11.6%.
+  assert.ok(atSource.x1 > 40, 'well past where the node alone would have put it');
+  // And the other end is untouched by it, so the two are not one shared value.
+  assert.strictEqual(atSource.x2, lineEnds(skewLink()).x2);
+  assert.ok(Math.abs(atTarget.x2 - (target._sx - 0.3 * (target._sx - source._sx))) < 1e-9,
+    `the target end is 30% back (${atTarget.x2})`);
+  assert.strictEqual(atTarget.x1, lineEnds(skewLink()).x1);
+}
+{
+  // `clippingWidth` VERSUS `width`, which is the split a halo pass depends on: a halo is drawn much
+  // wider than the link it surrounds but must be CLIPPED as though it were the link, or it starts
+  // inside the node.
+  //
+  // The clip only reads the thickness when the node has BOX clip shapes -- for a bare bounding radius
+  // the trim is `radius / length` and the band width never enters. So this needs a node with a `_cl`
+  // box, which is also why no fixture above could see it: they all clip against a radius alone.
+  const boxed = () => skewSource({ _cl: [{ x1: -30, y1: -8, x2: 30, y2: 8 }] });
+  const thin = lineEnds(skewLink({ source: boxed(), width: 2, clippingWidth: 2 }));
+  const thick = lineEnds(skewLink({ source: boxed(), width: 2, clippingWidth: 40 }));
+  assert.ok(thick.x1 > thin.x1 + 5,
+    `a wider clipping band leaves the box later (${thin.x1} -> ${thick.x1})`);
+  // The DRAWN width is unaffected, which is the whole point of the split.
+  assert.strictEqual(skewLink({ source: boxed(), width: 2, clippingWidth: 40 }).of('line')[0].args[6], 2,
+    'still drawn at 2');
+  // And passing no clipping width defaults it to the drawn width, so the ordinary caller is unaffected.
+  assert.strictEqual(lineEnds(skewLink({ source: boxed(), width: 2 })).x1, thin.x1);
+  assert.ok(Math.abs(lineEnds(skewLink({ source: boxed(), width: 40 })).x1 - thick.x1) < 1e-9,
+    'and a link drawn at 40 clips as though it were 40');
+}
+{
+  // ONE ARROWHEAD, NOT TWO. Every arrowhead case above has both ends armed, which cannot tell
+  // `hasSourceArrow || hasTargetArrow` from `&&`, nor which end each block belongs to.
+  const sourceOnly = skewLink({ a1: true, width: 4, scale: 2, unzoom: 3, colour2: '#00f' });
+  assert.deepStrictEqual(sourceOnly.kinds(), ['line', 'triangle'], 'one head');
+  const targetOnly = skewLink({ a2: true, width: 4, scale: 2, unzoom: 3, colour2: '#00f' });
+  assert.deepStrictEqual(targetOnly.kinds(), ['line', 'triangle']);
+  const bare = lineEnds(skewLink({ width: 4, scale: 2, unzoom: 3 }));
+
+  // THE TIP GOES WHERE THE UNARMED END WOULD HAVE BEEN -- on the node boundary -- and the LINE is
+  // pulled back from it. So the head occupies the span the line gave up, and the other end is left
+  // exactly where it was.
+  const sourceHead = sourceOnly.of('triangle')[0];
+  assert.ok(Math.abs(sourceHead.args[4] - bare.x1) < 1e-9, `the tip is the unbacked end (${sourceHead.args[4]})`);
+  assert.ok(Math.abs(sourceHead.args[5] - bare.y1) < 1e-9);
+  assert.strictEqual(lineEnds(sourceOnly).x2, bare.x2, 'and the far end did not move');
+  const targetHead = targetOnly.of('triangle')[0];
+  assert.ok(Math.abs(targetHead.args[4] - bare.x2) < 1e-9, 'the same at the target end');
+  assert.strictEqual(lineEnds(targetOnly).x1, bare.x1);
+
+  // THE BACK-OFF IS `ARROW_AXIS_RATIO * arrowLength(width, scale, unzoom, arrows)`, fed to
+  // `backOffForArrowhead` with the DRAWN width. Checked against those two functions directly rather
+  // than against a transcribed number: both have their own coverage, so using them as the reference
+  // pins which arguments this function supplies and in which order -- and `scale` of 2 against `unzoom`
+  // of 3 is what makes the two argument slots distinguishable, since `arrowLength` multiplies by one
+  // and adds the other.
+  const axis = ARROW_AXIS_RATIO * arrowLength(4, 2, 3, 'normal');
+  const expected = backOffForArrowhead(bare.x1, bare.y1, bare.x2, bare.y2, axis, 4);
+  assert.ok(Math.abs(lineEnds(sourceOnly).x1 - expected.x) < 1e-9,
+    `backed off to ${expected.x}, got ${lineEnds(sourceOnly).x1}`);
+  assert.ok(Math.abs(lineEnds(sourceOnly).y1 - expected.y) < 1e-9);
+  // The ratio is genuinely applied: dropping it would move the end by another 15%.
+  assert.ok(axis < arrowLength(4, 2, 3, 'normal') * 0.95, 'the axis is shorter than the arrowhead');
+  // THE ARROWHEAD IS SIZED BY THE DRAWN WIDTH, NOT THE CLIPPING WIDTH -- both the axis length and the
+  // overlap that `backOffForArrowhead` adds back. A halo clipped as though it were a 40px link must
+  // still tuck under the 4px link's arrowhead, or it would end well short of it. Only visible with the
+  // two widths different AND an arrowhead present, which no other case has together.
+  const haloed = skewLink({ a1: true, width: 4, scale: 2, unzoom: 3, clippingWidth: 12 });
+  const haloedBare = lineEnds(skewLink({ width: 4, scale: 2, unzoom: 3, clippingWidth: 12 }));
+  const haloedExpected = backOffForArrowhead(
+    haloedBare.x1, haloedBare.y1, haloedBare.x2, haloedBare.y2, axis, 4,
+  );
+  assert.ok(Math.abs(lineEnds(haloed).x1 - haloedExpected.x) < 1e-9,
+    `still backed off by the 4px head (${lineEnds(haloed).x1} vs ${haloedExpected.x})`);
+  // Sized by 12 instead, the axis would be a third longer and the overlap twice as big.
+  assert.ok(ARROW_AXIS_RATIO * arrowLength(12, 2, 3, 'normal') > 1.3 * axis,
+    'so the two are far apart');
+
+  // THE HEADS POINT IN OPPOSITE DIRECTIONS. The target head takes the link direction; the source head
+  // takes it plus half a turn, so it points back out of the source node. Only observable modulo a full
+  // turn, because `emitArrowhead` uses the angle solely through `cos` and `sin`.
+  const direction = Math.atan2(bare.y2 - bare.y1, bare.x2 - bare.x1);
+  assert.ok(Math.abs(headAngle(targetHead) - direction) < 1e-9,
+    `the target head follows the link (${headAngle(targetHead)} vs ${direction})`);
+  assert.ok(Math.abs(Math.abs(headAngle(sourceHead) - direction) - Math.PI) < 1e-9,
+    `and the source head opposes it (${headAngle(sourceHead)})`);
+  // Not the transposed tangent either, which on this diagonal is a different angle.
+  assert.ok(Math.abs(headAngle(targetHead) - Math.atan2(bare.x2 - bare.x1, bare.y2 - bare.y1)) > 0.4,
+    'and it is atan2(dy, dx), not the other way round');
+
+  // `emitArrows` OF FALSE SUPPRESSES THE TRIANGLES BUT NOT THE BACK-OFF. That is the halo pass: the
+  // halo has to stop where the link stops, but must not draw a second arrowhead over the real one.
+  const suppressed = skewLink({ a1: true, a2: true, emitArrows: false, width: 4, scale: 2, unzoom: 3 });
+  assert.deepStrictEqual(suppressed.kinds(), ['line'], 'no heads');
+  assert.ok(lineEnds(suppressed).x1 > bare.x1 + 1, 'but the line is still backed off at the source');
+  assert.ok(lineEnds(suppressed).x2 < bare.x2 - 1, 'and at the target');
+  // Suppressing them one at a time, so the two `emitArrows &&` guards are separately live.
+  assert.deepStrictEqual(skewLink({ a1: true, emitArrows: false }).kinds(), ['line']);
+  assert.deepStrictEqual(skewLink({ a2: true, emitArrows: false }).kinds(), ['line']);
+}
+{
+  // TIGHT MODE, ONE END AT A TIME. The block above measures it with both nodes painting, which cannot
+  // tell `sourcePaints || targetPaints` from `&&`, nor which node each flag was read from.
+  const blank = { b: undefined, c: undefined };
+  const ends = over => lineEnds(skewLink({ width: 6, tight: true, ...over }));
+  const loose = lineEnds(skewLink({ width: 6 }));
+  const both = ends({});
+  // Only the source paints: only the source end moves.
+  const sourceOnly = ends({ target: skewTarget(blank) });
+  assert.strictEqual(sourceOnly.x1, both.x1, 'the source end is inset as before');
+  assert.strictEqual(sourceOnly.x2, loose.x2, 'and the target end is not, since it paints nothing');
+  // The mirror, which is what shows the two flags are read from their own nodes.
+  const targetOnly = ends({ source: skewSource(blank) });
+  assert.strictEqual(targetOnly.x1, loose.x1);
+  assert.strictEqual(targetOnly.x2, both.x2);
+  // AN ARROWHEAD TAKES PRECEDENCE over the inset at its own end -- the head already occupies that
+  // space. So with a source arrow the source end is backed off, not inset, and the target end is still
+  // inset. Checked as "moved the other way", since the two adjustments have opposite signs.
+  const armed = ends({ a1: true });
+  assert.ok(armed.x1 > loose.x1 + 5, `the source end moved inward for the head (${armed.x1})`);
+  assert.strictEqual(armed.x2, both.x2, 'while the target end is still inset outward');
+  // AN OPEN COMBO AT THE TARGET, which is the mirror of the source case pinned above -- the two are
+  // separate blocks and either could have been written against the wrong node.
+  const combo = ends({
+    source: skewSource(blank),
+    target: skewTarget({ ...blank, _combo: { open: true }, oc: { bw: 9 } }),
+  });
+  const direction = {
+    x: (loose.x2 - loose.x1) / Math.hypot(loose.x2 - loose.x1, loose.y2 - loose.y1),
+    y: (loose.y2 - loose.y1) / Math.hypot(loose.x2 - loose.x1, loose.y2 - loose.y1),
+  };
+  assert.ok(Math.abs((combo.x2 - loose.x2) - 9 * direction.x) < 1e-9,
+    `outward by the combo's border width (${combo.x2 - loose.x2})`);
+  assert.ok(Math.abs((combo.y2 - loose.y2) - 9 * direction.y) < 1e-9);
+  const comboDefault = ends({
+    source: skewSource(blank),
+    target: skewTarget({ ...blank, _combo: { open: true }, oc: {} }),
+  });
+  assert.ok(Math.abs((comboDefault.x2 - loose.x2) - 1 * direction.x) < 1e-9,
+    'and an unset width takes the default of 1 here too');
+
+  // THE LENGTH FLOOR of 0.001 under the direction vector. Reachable only on a link a fraction of a
+  // pixel long, which two zero-radius nodes half a pixel apart provide: the squared length is 0.25, so
+  // a floor of 1 would bind and halve the unit direction, insetting by 0.75 instead of 1.5.
+  const shortSource = node({ x: 0, y: 0, _sx: 0, _sy: 0, _c: 0 });
+  const shortTarget = node({ x: 0.5, y: 0, _sx: 0.5, _sy: 0, _c: 0 });
+  const short = lineEnds(skewLink({
+    source: shortSource, target: shortTarget, width: 6, tight: true,
+  }));
+  assert.strictEqual(short.x1, -1.5, 'a unit direction survives a half-pixel link');
+  assert.strictEqual(short.x2, 2, 'at both ends');
+}
+
+// --------------------------------------------------------------------------------------------------
+// emitBezierLink -- everything past the primitive sequence
+//
+// The three cases above assert the sequence (`['bezier']`, `['hidden', 'bezier', 'anchor' x3]`), the
+// colour pass-through, and that the endpoints land on two EQUAL radii. They pass no arrowheads, no
+// label, no projection fractions, no scale other than 1, no separate clipping width and no tight
+// option -- which leaves the projection arithmetic, the join-drop decision, both arrowhead slots, the
+// label parameters and the whole tight path unobserved.
+// --------------------------------------------------------------------------------------------------
+
+/** Source at the origin with radius 20; target at (200, 120) with radius 45. Screen equals model. */
+const bezierSource = (over = {}) => nodeAt(0, 0, { _c: 20, b: '#000', c: '#fff', ...over });
+const bezierTarget = (over = {}) => nodeAt(200, 120, { _c: 45, b: '#000', c: '#fff', ...over });
+/** The unit vector from source centre to target centre, which is the projection direction. */
+const bezierDirection = () => {
+  const length = Math.hypot(200, 120);
+  return { x: 200 / length, y: 120 / length };
+};
+
+/** Emits a bezier link with every argument settable, and returns the emitter plus the curve. */
+const bezierLink = (over = {}) => {
+  const emitter = recordingEmitter();
+  const settings = {
+    source: bezierSource(), target: bezierTarget(), a1: false, a2: false,
+    sourceProjection: 0, targetProjection: 0, offset: 0, colour2: undefined,
+    width: 4, scale: 1, unzoom: 1, label: undefined, emitArrows: true,
+    tight: false, orientation: undefined, ...over,
+  };
+  const drawn = emitBezierLink(
+    emitter, 'B', settings.source, settings.target, settings.a1, settings.a2,
+    settings.sourceProjection, settings.targetProjection, settings.offset,
+    '#f00', settings.colour2, settings.width, settings.scale, 'solid', false, undefined,
+    settings.label, { unzoom: settings.unzoom }, options({ tight: settings.tight }),
+    settings.emitArrows, settings.clippingWidth ?? settings.width, settings.orientation,
+  );
+  return { emitter, drawn, curve: emitter.of('bezier')[0] && emitter.of('bezier')[0].args[0] };
+};
+/** The last control point of an emitted curve. */
+const curveEnd = curve => ({ x: curve.xs[curve.xs.length - 1], y: curve.ys[curve.ys.length - 1] });
+/**
+ * The largest distance from any point of `curve` to the nearest point of the reference curve over
+ * `[from, to]`. Used to identify WHICH half of a split curve survived a join drop -- the endpoints
+ * alone cannot say, because both halves start or end at the join.
+ */
+const pathDeviation = (curve, reference, from, to) => {
+  const end = 4 === curve.xs.length ? 1 : 2;
+  let worst = 0;
+  for (let step = 0; step <= 30; step++) {
+    const point = curveAt(curve.xs, curve.ys, (end * step) / 30);
+    let best = Infinity;
+    for (let probe = 0; probe <= 3000; probe++) {
+      const other = curveAt(reference.xs, reference.ys, from + ((to - from) * probe) / 3000);
+      best = Math.min(best, Math.hypot(point.x - other.x, point.y - other.y));
+    }
+    worst = Math.max(worst, best);
+  }
+  return worst;
+};
+
+{
+  // THE TWO ENDS LAND ON THEIR OWN NODE'S OUTLINE, at radii that DIFFER -- 20 and 45. The existing case
+  // uses two 20px nodes, where the source and target clip terms are interchangeable.
+  //
+  // The bezier clip measures against each node's MODEL position (`node.x`, `node.y`), while the curve
+  // itself is built from the SCREEN positions. Here the two agree, which is the only configuration in
+  // which the result is meaningful -- recorded because it is a real constraint on the caller, not an
+  // accident of the fixture.
+  const { curve, drawn } = bezierLink();
+  assert.strictEqual(drawn, true);
+  assert.strictEqual(curve.xs.length, 4, 'no offset, so a single cubic');
+  assert.ok(Math.abs(Math.hypot(curve.xs[0], curve.ys[0]) - 20) < 1e-4,
+    `the source end is 20 out (${curve.xs[0]}, ${curve.ys[0]})`);
+  const end = curveEnd(curve);
+  assert.ok(Math.abs(Math.hypot(end.x - 200, end.y - 120) - 45) < 1e-4,
+    `and the target end 45 out (${end.x}, ${end.y})`);
+  // The midpoint halves the trimmed curve by LENGTH -- pinned here as well as in the geometry module,
+  // because this is the value the renderer actually receives.
+  const before = curveArcLength(curve.xs, curve.ys, 0, curve.midpoint);
+  const after = curveArcLength(curve.xs, curve.ys, curve.midpoint, 1);
+  assert.ok(Math.abs(before - after) / (before + after) < 1e-3, `equal halves (${before}, ${after})`);
+  // THE DRAWN WIDTH IS `width`, EVEN WHEN THE CLIPPING WIDTH DIFFERS. Same halo split as the straight
+  // emitter, and the same reason for pinning it.
+  const haloed = bezierLink({ width: 4, clippingWidth: 12 });
+  assert.strictEqual(haloed.emitter.of('bezier')[0].args[3], 4, 'drawn at 4, clipped as 12');
+}
+{
+  // WHICH COORDINATE SPACE EACH TERM READS. Four separate reads are involved and the fixture above,
+  // where model and screen agree, makes all four interchangeable:
+  //   - the curve's ENDS come from `_sx`/`_sy`, the screen positions;
+  //   - `centreDistance` comes from `x`/`y`, the model positions;
+  //   - the projection DIRECTION also comes from the model positions;
+  //   - and the clip itself measures against the model positions inside `findBezierEndpoint`.
+  // Here the screen positions are a NON-UNIFORM transform of the model ones -- so the model direction
+  // and the screen direction differ, which a plain zoom could not show, since a uniform scaling leaves
+  // the unit vector alone.
+  const source = { x: 10, y: 6, _sx: 20, _sy: 12, _c: 20, b: '#000', c: '#fff' };
+  const target = { x: 100, y: 70, _sx: 200, _sy: 60, _c: 30, b: '#000', c: '#fff' };
+  const skewed = bezierLink({ source, target });
+  assert.strictEqual(skewed.drawn, true, 'still drawable');
+  // THE CURVE IS BUILT FROM THE SCREEN POSITIONS. Before clipping it runs (20,12) to (200,60); the trim
+  // only shortens it, so it stays inside that box and its far end is on the line toward (200,60) rather
+  // than toward the model (100,60).
+  const end = curveEnd(skewed.curve);
+  // The curve's slope is the SCREEN slope of 48/180 = 0.267, not the model slope of 0.6 -- so which of
+  // the two pairs the ends were built from is visible in the shape itself.
+  assert.ok(Math.abs((end.y - skewed.curve.ys[0]) / (end.x - skewed.curve.xs[0]) - 48 / 180) < 1e-6,
+    'the curve runs along the SCREEN chord');
+  // Pinned as values too, because every one of the four reads moves these numbers. THE TARGET END IS
+  // EXACTLY ITS SCREEN POSITION -- the target's clip circle sits at its MODEL position, which is nowhere
+  // near this curve, so nothing is trimmed there at all. That makes `_sy` versus `y` visible directly:
+  // 60 rather than 70.
+  assert.ok(Math.abs(skewed.curve.xs[0] - 28.2425976) < 1e-4, `start x (${skewed.curve.xs[0]})`);
+  assert.ok(Math.abs(skewed.curve.ys[0] - 14.1980260) < 1e-4, `start y (${skewed.curve.ys[0]})`);
+  assert.strictEqual(end.x, 200, 'the target end is its screen x');
+  assert.strictEqual(end.y, 60, 'and its screen y, not its model y of 70');
+  // WITH A PROJECTION REQUEST the model-space terms come alive: `centreDistance` is the MODEL distance
+  // of 110.4, not the screen distance of 186.3, so the same fraction asks for a much shorter push.
+  const projected = bezierLink({ source, target, sourceProjection: 0.3, targetProjection: 0.3 });
+  assert.strictEqual(projected.drawn, true);
+  const modelDistance = Math.hypot(100 - 10, 70 - 6);
+  const screenDistance = Math.hypot(200 - 20, 60 - 12);
+  assert.ok(screenDistance > modelDistance * 1.6, 'the two distances are far apart');
+  const modelDirection = { x: (100 - 10) / modelDistance, y: (70 - 6) / modelDistance };
+  const projectedStart = {
+    x: projected.curve.xs[0] - source.x, y: projected.curve.ys[0] - source.y,
+  };
+  assert.ok(Math.abs(
+    projectedStart.x * modelDirection.x + projectedStart.y * modelDirection.y
+    - Math.max(0.3 * modelDistance - 0.5 * 5, 0),
+  ) < 1e-6, 'the floor is measured along the MODEL direction, from the MODEL centre');
+  // And the SCREEN distance would have asked for a much longer push, so the check discriminates which
+  // distance was used even though it cannot separate the two directions here.
+  assert.ok(Math.abs(
+    projectedStart.x * modelDirection.x + projectedStart.y * modelDirection.y
+    - Math.max(0.3 * screenDistance - 0.5 * 5, 0),
+  ) > 20, 'the screen distance would have pushed 20px further');
+}
+{
+  // THE OFFSET IS SCALED BEFORE USE, and `offset * scale` is the ONLY way the two enter -- so three
+  // pairs that multiply to the same product must produce byte-identical curves. That is a stronger
+  // statement than "a bigger offset bows further" and it pins the multiplication against both dropping
+  // `scale` and dividing by it.
+  const reference = bezierLink({ offset: 30, scale: 2 }).curve;
+  for (const [offset, scale] of [[60, 1], [15, 4], [120, 0.5]]) {
+    const other = bezierLink({ offset, scale }).curve;
+    assert.deepStrictEqual(other.xs, reference.xs, `offset ${offset} at scale ${scale} matches 30 x 2`);
+    assert.deepStrictEqual(other.ys, reference.ys);
+  }
+  // And halving the product really does change the curve, so the check above is not vacuous.
+  assert.notDeepStrictEqual(bezierLink({ offset: 30, scale: 1 }).curve.xs, reference.xs);
+  // AN ABSENT OFFSET IS ZERO, not `NaN`. `emitArcLink` degrades to this function with a literal 0, but
+  // the ordinary bezier call site passes whatever the link carries -- which may be nothing.
+  for (const absent of [undefined, null, 0, '']) {
+    const curve = bezierLink({ offset: absent }).curve;
+    assert.strictEqual(curve.xs.length, 4, `offset ${absent} draws a plain cubic`);
+    assert.ok(Number.isFinite(curve.midpoint), 'and a usable midpoint');
+    assert.deepStrictEqual(curve.xs, bezierLink({ offset: 0 }).curve.xs);
+  }
+  // The scaled offset makes seven points, and the bow really is perpendicular to the link.
+  const bowed = bezierLink({ offset: 30, scale: 2 }).curve;
+  assert.strictEqual(bowed.xs.length, 7, 'an offset curve keeps both halves');
+  assert.ok(bowed.joinFraction > 0 && bowed.joinFraction < 1, 'and reports a real join');
+
+  // THE ORIENTATION IS PASSED THROUGH, and it changes the curve's DEPARTURE DIRECTION -- which is what
+  // it is for: a layered layout wants links to leave a node along the layer axis regardless of where the
+  // other end is. With `horizontal` the tangent at the source end is level; with no orientation it
+  // follows the straight line to the target, whose slope here is 0.6.
+  const tangentSlope = (curve) => {
+    const a = curveAt(curve.xs, curve.ys, 0);
+    const b = curveAt(curve.xs, curve.ys, 0.02);
+    return (b.y - a.y) / (b.x - a.x);
+  };
+  assert.ok(Math.abs(tangentSlope(bezierLink({ orientation: 'horizontal' }).curve)) < 0.2,
+    `horizontal leaves level (${tangentSlope(bezierLink({ orientation: 'horizontal' }).curve)})`);
+  assert.ok(Math.abs(tangentSlope(bezierLink().curve) - 0.6) < 0.05,
+    `and no orientation follows the chord (${tangentSlope(bezierLink().curve)})`);
+  assert.notDeepStrictEqual(
+    bezierLink({ orientation: 'horizontal' }).curve.xs, bezierLink().curve.xs,
+    'so the two are different curves',
+  );
+  assert.ok(Math.abs(tangentSlope(bezierLink({ orientation: 'vertical' }).curve)) > 2,
+    'and vertical leaves much more steeply');
+}
+{
+  // THE PROJECTION FLOOR, which is the whole reason `sourceProjectionFraction` exists: the link must
+  // leave its node having travelled at least that far ALONG THE CENTRE-TO-CENTRE DIRECTION, so that a
+  // bundle of curves fanning out of one node separates before it starts to bend.
+  //
+  // The observable is exact and does not restate the code: the emitted endpoint projects onto the
+  // direction at exactly `max(fraction * centreDistance - 0.5 * (clippingWidth + 1), 0)`. That one
+  // equation carries the fraction, the centre distance, the half, the `+ 1` on the node radius, and the
+  // floor -- so each is separately falsifiable.
+  const direction = bezierDirection();
+  const centreDistance = Math.hypot(200, 120);
+  const projectionOf = (over) => {
+    const { curve } = bezierLink({ offset: 30, ...over });
+    const end = curveEnd(curve);
+    return {
+      source: curve.xs[0] * direction.x + curve.ys[0] * direction.y,
+      target: (200 - end.x) * direction.x + (120 - end.y) * direction.y,
+      curve,
+    };
+  };
+  const expected = (fraction, clippingWidth) => Math.max(
+    fraction * centreDistance - 0.5 * (clippingWidth + 1), 0,
+  );
+  // Equal fractions at the default width: both ends land on their floor.
+  const even = projectionOf({ sourceProjection: 0.3, targetProjection: 0.3, width: 4 });
+  assert.ok(Math.abs(even.source - expected(0.3, 4)) < 1e-6,
+    `the source end projects to ${expected(0.3, 4)}, got ${even.source}`);
+  assert.ok(Math.abs(even.target - expected(0.3, 4)) < 1e-6, 'and so does the target end');
+  // A DIFFERENT CLIPPING WIDTH moves both floors, which is how `nodeRadius = clippingWidth + 1` shows.
+  const wide = projectionOf({ sourceProjection: 0.35, targetProjection: 0.35, width: 4, clippingWidth: 12 });
+  assert.ok(Math.abs(wide.source - expected(0.35, 12)) < 1e-6,
+    `a 12px clipping width gives a floor of ${expected(0.35, 12)}, got ${wide.source}`);
+  assert.ok(Math.abs(wide.target - expected(0.35, 12)) < 1e-6);
+  assert.ok(Math.abs(wide.source - expected(0.35, 4)) > 3, 'and the two widths really differ');
+  // THE TWO FRACTIONS ARE PER-END. With the source asked for 0.3 and the target for almost nothing, the
+  // source lands on its floor and the target falls back to its own 45px radius -- which is larger than
+  // the floor it was given, so the floor loses. Both halves of that are pinned.
+  const lopsided = projectionOf({ sourceProjection: 0.3, targetProjection: 0.02, width: 4 });
+  assert.ok(Math.abs(lopsided.source - expected(0.3, 4)) < 1e-6, 'the source still on its floor');
+  assert.ok(Math.abs(lopsided.target - 44.29886256921894) < 1e-6,
+    `the target on its own outline instead (${lopsided.target})`);
+  assert.ok(lopsided.target > expected(0.02, 4) + 40, 'the floor it was given being far smaller');
+  // THE FLOOR AT ZERO. A fraction of 0 makes the projection request 0, which switches the whole floor
+  // off -- and so does any fraction small enough that the half-radius allowance eats it. Without the
+  // `Math.max`, a NEGATIVE request would be a live one, and `0 === minProjection` would no longer
+  // short-circuit; the end would be dragged BACKWARDS rather than left on its outline.
+  const none = projectionOf({ sourceProjection: 0, targetProjection: 0.3, width: 4 });
+  assert.ok(Math.abs(none.source - 19.610755923) < 1e-6,
+    `the source falls back to its own 20px outline (${none.source})`);
+  assert.ok(Math.abs(none.target - expected(0.3, 4)) < 1e-6, 'while the target keeps its floor');
+  // ONE NON-ZERO FRACTION IS ENOUGH to switch the direction vector on -- the guard is an `||`. With an
+  // `&&` the direction would be (0, 0) here and the source's floor would divide by zero.
+  const onlySource = projectionOf({ sourceProjection: 0.2, targetProjection: 0, width: 4 });
+  assert.ok(Math.abs(onlySource.source - expected(0.2, 4)) < 1e-6,
+    `a source-only request still works (${onlySource.source})`);
+  assert.ok(Number.isFinite(onlySource.curve.midpoint), 'and the curve is finite');
+
+  // THE TWO FRACTIONS TOGETHER MAY NOT EXCEED THE WHOLE LINK, and the rejection is a HIDDEN link rather
+  // than nothing -- so the link keeps its identity and its three anchors across the visibility
+  // boundary. A pair that just clears the guard is still rejected downstream, because two floors
+  // summing to the whole centre distance leave nothing between them; so the guard is an early exit for
+  // a case the geometry would reject anyway, and it is the SEQUENCE that is worth pinning here.
+  const overshoot = bezierLink({ sourceProjection: 0.7, targetProjection: 0.7, offset: 30 });
+  assert.strictEqual(overshoot.drawn, false, 'a sum of 1.4 is rejected');
+  assert.deepStrictEqual(overshoot.emitter.kinds(), ['hidden', 'bezier', 'anchor', 'anchor', 'anchor']);
+  // Requests that clear it comfortably are drawn, so the guard is not simply always-on.
+  assert.strictEqual(
+    bezierLink({ sourceProjection: 0.3, targetProjection: 0.3, offset: 30 }).drawn, true,
+  );
+}
+{
+  // THE JOIN-DROP DECISION. When the join of a two-cubic curve is unusable against one of its endpoint
+  // nodes, that half is spliced away and a single cubic is drawn instead -- and WHICH half goes depends
+  // on which end complained. The two cases below are the two answers, and they are told apart by which
+  // half of the original curve the survivor traces, not by its endpoints: both halves meet at the join,
+  // so the endpoints alone are ambiguous.
+  const original = buildBezierControlPoints(0, 0, 200, 120, undefined, 30);
+  const fromSource = bezierLink({ sourceProjection: 0.6, targetProjection: 0.3, offset: 30 });
+  // `drawn` FIRST. Splicing the wrong half leaves a curve the clip then rejects outright, and the
+  // rejection path emits a DEGENERATE curve of four zeroes -- which has the right length and sits at the
+  // origin, so it satisfies a length check and a path check against a curve that starts at the origin.
+  // Without this the wrong-half mutant walks straight through both.
+  assert.strictEqual(fromSource.drawn, true, 'still drawable after the drop');
+  const sourceComplains = fromSource.curve;
+  assert.strictEqual(sourceComplains.xs.length, 4, 'a half went');
+  assert.ok(pathDeviation(sourceComplains, original, 1, 2) < 0.5,
+    'the SECOND half survived, so the source end dropped the first');
+  assert.ok(pathDeviation(sourceComplains, original, 0, 1) > 10,
+    'and it is definitely not the first');
+  const fromTarget = bezierLink({ sourceProjection: 0.3, targetProjection: 0.6, offset: 30 });
+  assert.strictEqual(fromTarget.drawn, true);
+  const targetComplains = fromTarget.curve;
+  assert.strictEqual(targetComplains.xs.length, 4);
+  assert.ok(pathDeviation(targetComplains, original, 0, 1) < 0.5,
+    'the FIRST half survived, so the target end dropped the second');
+  assert.ok(pathDeviation(targetComplains, original, 1, 2) > 10);
+  // THE TWO TESTS READ THEIR OWN END'S PROJECTION. Here the source is asked for 0.6 and the target for
+  // 0.1 -- so only the source's join is unusable. Reading the target's 0.1 instead would find nothing
+  // wrong and keep both halves.
+  const sourceOnly = bezierLink({ sourceProjection: 0.6, targetProjection: 0.1, offset: 30 });
+  assert.strictEqual(sourceOnly.drawn, true);
+  assert.strictEqual(sourceOnly.curve.xs.length, 4, 'the source alone is enough to drop a half');
+  assert.ok(pathDeviation(sourceOnly.curve, original, 1, 2) < 0.5, 'and it is the first half that went');
+  const targetOnlyDrop = bezierLink({ sourceProjection: 0.1, targetProjection: 0.6, offset: 30 });
+  assert.strictEqual(targetOnlyDrop.drawn, true);
+  assert.strictEqual(targetOnlyDrop.curve.xs.length, 4, 'and the target alone likewise');
+  assert.ok(pathDeviation(targetOnlyDrop.curve, original, 0, 1) < 0.5, 'dropping the second half');
+  // Moderate requests at both ends keep BOTH halves, so the drop is a real decision rather than
+  // something that fires whenever a projection is asked for at all.
+  assert.strictEqual(
+    bezierLink({ sourceProjection: 0.3, targetProjection: 0.3, offset: 30 }).curve.xs.length, 7,
+    'both halves survive a symmetric request',
+  );
+  // ONLY ONE HALF IS EVER DROPPED. The two tests are chained with `else if`, so a curve whose join
+  // offends both ends keeps the second half rather than being spliced twice into nothing. Checked with
+  // requests that each individually drop a half.
+  const bothComplain = bezierLink({ sourceProjection: 0.5, targetProjection: 0.4, offset: 30 });
+  assert.strictEqual(bothComplain.drawn, true, 'still drawable');
+  assert.ok(bothComplain.curve.xs.length >= 4, 'and it still has a cubic left');
+  // THE DROP ONLY APPLIES TO A SPLIT CURVE. The length test is `7 === xs.length`; on a four-point array
+  // `xs[3]` is the curve's own END rather than a join, and splicing three points off a cubic leaves one.
+  // The three requests below all make that end unusable, so a test that fired on four points would
+  // destroy the curve -- and all three still come back as intact, drawable cubics.
+  for (const [sourceProjection, targetProjection] of [[0.3, 0.3], [0.6, 0.3], [0.7, 0.2]]) {
+    const plainWithProjection = bezierLink({ sourceProjection, targetProjection });
+    assert.strictEqual(plainWithProjection.drawn, true, `${sourceProjection}/${targetProjection} drawn`);
+    assert.strictEqual(plainWithProjection.curve.xs.length, 4, 'a plain cubic is left alone');
+    assert.ok(Number.isFinite(plainWithProjection.curve.midpoint), 'with a usable midpoint');
+    // And it really is the clipped link rather than the degenerate placeholder.
+    assert.ok(plainWithProjection.curve.xs[0] > 1, `and a real start (${plainWithProjection.curve.xs[0]})`);
+  }
+}
+{
+  // BOTH ARROWHEAD SLOTS, filled from the two ends. The slots are POSITIONAL -- slot 0 is the source and
+  // slot 1 the target -- and the existing case emits no arrowheads at all, so nothing pins that.
+  const both = bezierLink({ a1: true, a2: true, width: 4, scale: 2, unzoom: 3, colour2: '#00f' });
+  assert.deepStrictEqual(both.emitter.kinds(), ['bezier', 'triangle', 'triangle']);
+  const heads = both.emitter.of('triangle');
+  // THE TIPS ARE AT THE TWO ENDS, each on its own node's outline -- 20 and 45, so they are not
+  // interchangeable. Both coordinates are pinned SEPARATELY: a distance from a node at the origin is
+  // symmetric in x and y, so it cannot see the two swapped.
+  assert.ok(Math.abs(Math.hypot(heads[0].args[4], heads[0].args[5]) - 20) < 1e-4,
+    `the source tip is on the source outline (${heads[0].args[4]}, ${heads[0].args[5]})`);
+  assert.ok(Math.abs(heads[0].args[4] - 17.149858514250884) < 1e-6, `tip x (${heads[0].args[4]})`);
+  assert.ok(Math.abs(heads[0].args[5] - 10.289915108550531) < 1e-6, `tip y (${heads[0].args[5]})`);
+  assert.ok(heads[0].args[4] > heads[0].args[5] + 5, 'and x and y are genuinely different numbers');
+  assert.ok(Math.abs(Math.hypot(heads[1].args[4] - 200, heads[1].args[5] - 120) - 45) < 1e-4,
+    'and the target tip on the target\'s');
+  assert.ok(Math.abs(heads[1].args[4] - 161.4128183429355) < 1e-6, 'target tip x');
+  assert.ok(Math.abs(heads[1].args[5] - 96.8476910057613) < 1e-6, 'target tip y');
+
+  // THE ARROWHEAD'S OWN CIRCLE IS SIZED FROM `ARROW_AXIS_RATIO * arrowLength(width, scale, unzoom)`,
+  // and the observable is exact: the curve's endpoint sits on that circle about the tip, so the GAP is
+  // `max(axis - nodeRadius, 2/3 * axis)` -- the same rule the geometry module applies. Checked against
+  // the real `arrowLength`, with `scale` of 2 against `unzoom` of 3 so its second and third arguments
+  // are distinguishable, and a node radius of `width + 1 = 5`.
+  const axis = ARROW_AXIS_RATIO * arrowLength(4, 2, 3, 'normal');
+  const expectedGap = Math.max(axis - 5, (2 * axis) / 3);
+  const sourceGap = Math.hypot(both.curve.xs[0] - heads[0].args[4], both.curve.ys[0] - heads[0].args[5]);
+  assert.ok(Math.abs(sourceGap - expectedGap) < 1e-6,
+    `the source head gets ${expectedGap} of curve, got ${sourceGap}`);
+  const targetTail = curveEnd(both.curve);
+  const targetGap = Math.hypot(targetTail.x - heads[1].args[4], targetTail.y - heads[1].args[5]);
+  assert.ok(Math.abs(targetGap - expectedGap) < 1e-6, 'and so does the target head');
+  // Dropping the ratio would ask for 15% more, and reading `unzoom` as the scale would ask for a
+  // different amount again -- both far outside the tolerance above.
+  assert.ok(Math.abs(arrowLength(4, 2, 3, 'normal') - axis) > 5, 'the ratio is a real reduction');
+  assert.ok(Math.abs(arrowLength(4, 3, 2, 'normal') - arrowLength(4, 2, 3, 'normal')) > 5,
+    'and the two argument slots are not interchangeable');
+  // Their ids, colours and shape. `LinkShape.Bezier`, not `Line`: a renderer positions a head
+  // differently depending on the body it terminates.
+  assert.ok(heads[0].args[10].endsWith('a1'));
+  assert.ok(heads[1].args[10].endsWith('a2'));
+  assert.strictEqual(heads[0].args[6], '#f00');
+  assert.strictEqual(heads[1].args[6], '#00f', 'the target head takes the second colour');
+  assert.strictEqual(heads[0].args[12], heads[1].args[12], 'both are the same shape');
+  assert.notStrictEqual(heads[0].args[12], LinkShape.Line, 'and it is not the straight-link shape');
+  assert.strictEqual(heads[0].args[12], LinkShape.Bezier);
+  // A single-colour link gives both heads that colour, via the `colour2 || colour` fallback.
+  const single = bezierLink({ a1: true, a2: true, width: 4, scale: 2, unzoom: 3 });
+  assert.strictEqual(single.emitter.of('triangle')[1].args[6], '#f00');
+  // THE ANGLES POINT OUT OF THEIR OWN NODES, so they are roughly opposite. Recovered from the triangle
+  // the same way as for the straight emitter, and each is checked against the curve's own tangent at
+  // that end rather than against a transcribed number.
+  const angleAt = triangle => Math.atan2(
+    triangle.args[5] - (triangle.args[1] + triangle.args[3]) / 2,
+    triangle.args[4] - (triangle.args[0] + triangle.args[2]) / 2,
+  );
+  const link = Math.atan2(120, 200);
+  assert.ok(Math.abs(Math.abs(angleAt(heads[0]) - link) - Math.PI) < 0.2,
+    `the source head points back out of the source (${angleAt(heads[0])})`);
+  assert.ok(Math.abs(angleAt(heads[1]) - link) < 0.2,
+    `and the target head along the link (${angleAt(heads[1])})`);
+  // ONE ARROWHEAD FILLS ONE SLOT, and it is the slot for its own end. With only a target arrow the
+  // single triangle carries the `a2` suffix, so the guards read their own slot.
+  const targetOnly = bezierLink({ a2: true, width: 4, scale: 2, unzoom: 3 });
+  assert.deepStrictEqual(targetOnly.emitter.kinds(), ['bezier', 'triangle']);
+  assert.ok(targetOnly.emitter.of('triangle')[0].args[10].endsWith('a2'), 'the target slot');
+  const sourceOnly = bezierLink({ a1: true, width: 4, scale: 2, unzoom: 3 });
+  assert.ok(sourceOnly.emitter.of('triangle')[0].args[10].endsWith('a1'), 'and the source slot');
+  // THE ARROWHEAD RESERVES CURVE, and `emitArrows` of false gives that space back -- the halo pass wants
+  // the body clipped to the same span, but the halo is drawn under the real link's head rather than
+  // under one of its own. So the space is reserved only when a head is actually going to be drawn.
+  const suppressed = bezierLink({ a1: true, a2: true, width: 4, scale: 2, unzoom: 3, emitArrows: false });
+  assert.deepStrictEqual(suppressed.emitter.kinds(), ['bezier'], 'no heads');
+  assert.ok(Math.abs(suppressed.curve.xs[0] - bezierLink({ width: 4 }).curve.xs[0]) < 1e-9,
+    'and the curve reaches the outline as though there were none');
+  assert.ok(both.curve.xs[0] > suppressed.curve.xs[0] + 20,
+    `while the armed curve starts well short of it (${both.curve.xs[0]})`);
+  // THE PRE-CLIP TRIM IS TOLD THERE ARE NO ARROWHEADS, always. `trimLinkEnds` reserves room for the
+  // heads it is told about, scaled up again when both ends are armed -- and on a short link that
+  // reservation is what decides visibility. Told the truth, the 25px link below would be suppressed;
+  // told `false, false`, it is drawn and the arrowhead geometry gets its own say afterwards. So the two
+  // decisions are deliberately not stacked, and this is the length at which that shows.
+  const short = bezierLink({
+    source: nodeAt(0, 0, { _c: 2, b: '#000', c: '#fff' }),
+    target: nodeAt(25, 0, { _c: 2, b: '#000', c: '#fff' }),
+    a1: true, a2: true, width: 2,
+  });
+  assert.strictEqual(short.drawn, true, 'a 25px link with two heads is drawn');
+  assert.deepStrictEqual(short.emitter.kinds(), ['bezier', 'triangle', 'triangle']);
+  // Shorter still and the arrowhead geometry rejects it -- so the link is genuinely near the limit and
+  // the case above is not simply a comfortable one.
+  assert.strictEqual(bezierLink({
+    source: nodeAt(0, 0, { _c: 2, b: '#000', c: '#fff' }),
+    target: nodeAt(20, 0, { _c: 2, b: '#000', c: '#fff' }),
+    a1: true, a2: true, width: 2,
+  }).drawn, false, 'at 20px there is no room for the heads');
+}
+{
+  // FIVE DECISIONS THAT ONLY SHOW ON A LINK NEAR ITS VISIBILITY LIMIT. Each one is a boundary that a
+  // comfortable fixture cannot reach, and each was found by a mutant that survived everything above.
+  // They are grouped because they share the same shape of fixture: a 25px link between tiny nodes, where
+  // every allowance is a large fraction of the whole.
+  const tiny = (x, y, over = {}) => nodeAt(x, y, { _c: 1, b: '#000', c: '#fff', ...over });
+
+  // 1. THE PRE-CLIP TRIM USES THE CLIPPING WIDTH. It only matters for a node with BOX clip shapes,
+  //    because a bare radius trims by `radius / length` with no band involved. Here both nodes carry
+  //    boxes longer than the link, and a 40px clipping band leaves nothing: the link is suppressed. Read
+  //    as the drawn width instead, the same link is comfortably visible.
+  const boxedSource = tiny(0, 0, { _cl: [{ x1: -30, y1: -8, x2: 30, y2: 8 }] });
+  const boxedTarget = tiny(25, 30, { _cl: [{ x1: -60, y1: -3, x2: 60, y2: 3 }] });
+  assert.strictEqual(
+    bezierLink({ source: boxedSource, target: boxedTarget, width: 2, clippingWidth: 40, a1: true, a2: true }).drawn,
+    false, 'a 40px clipping band across two long boxes leaves nothing',
+  );
+  assert.strictEqual(
+    bezierLink({ source: boxedSource, target: boxedTarget, width: 2, clippingWidth: 2, a1: true, a2: true }).drawn,
+    true, 'while a 2px one is fine -- so the clipping width, not the drawn width, decides',
+  );
+
+  // 2. THE PRE-CLIP TRIM IS TOLD THERE ARE NO ARROWHEADS. Told the truth it would reserve
+  //    `1.5 x ARROW_AXIS_RATIO x arrowLength` for the pair and suppress this link; the arrowhead
+  //    geometry downstream makes its own, less pessimistic, decision and keeps it.
+  assert.strictEqual(
+    bezierLink({ source: tiny(0, 0), target: tiny(25, 0), width: 2, clippingWidth: 12, a1: true, a2: true }).drawn,
+    true, 'a 25px link clipped as 12px still fits two heads',
+  );
+
+  // 3. THE PROJECTION SUM GUARD IS STRICT. Two fractions of 0.5 sum to exactly 1 and ARE allowed --
+  //    which is precisely the case a symmetric fan of two produces, so `>= 1` would suppress the
+  //    commonest fanned pair in a chart. (On roomier fixtures the geometry rejects such a pair anyway,
+  //    which is why this needs a link whose own clipping is negligible.)
+  assert.strictEqual(
+    bezierLink({
+      source: tiny(0, 0), target: tiny(25, 0), width: 2, clippingWidth: 40,
+      a1: true, a2: true, sourceProjection: 0.5, targetProjection: 0.5,
+    }).drawn,
+    true, 'exactly 1 between them is allowed',
+  );
+  // 4. AND IT IS THEIR SUM. A source fraction of 1 against a target fraction of 0.2 sums to 1.2 and is
+  //    rejected -- while their DIFFERENCE is 0.8, which would have passed.
+  assert.strictEqual(
+    bezierLink({
+      source: tiny(0, 0), target: tiny(25, 0), width: 2, clippingWidth: 12, offset: 200,
+      sourceProjection: 1, targetProjection: 0.2,
+    }).drawn,
+    false, 'a sum of 1.2 is rejected though the difference is 0.8',
+  );
+
+  // 5. THE SOURCE PROJECTION IS FLOORED AT ZERO. With no projection requested the subtraction of half
+  //    the node radius would make the request NEGATIVE -- and a negative request is not zero: it stops
+  //    `clipFractionWithProjectionLimit` short-circuiting, and with the direction vector also zero the
+  //    projection term becomes a division by zero. The floor is what keeps that off. Only visible on a
+  //    link short enough that half a node radius is a meaningful fraction of it, and bowed enough that
+  //    the curve leaves the node twice.
+  const floored = bezierLink({ source: tiny(0, 0), target: tiny(25, -80), width: 1, offset: 30 });
+  assert.strictEqual(floored.drawn, true);
+  assert.strictEqual(floored.curve.xs.length, 7);
+  assert.ok(Math.abs(floored.curve.xs[0] - -0.24776088716042127) < 1e-9,
+    `the floored request leaves the start here (${floored.curve.xs[0]})`);
+  assert.ok(Math.abs(floored.curve.ys[0] - -0.9688212130179031) < 1e-9, 'and here in y');
+  assert.ok(Math.abs(floored.curve.joinFraction - 0.5) < 1e-9,
+    `with a symmetric join (${floored.curve.joinFraction})`);
+
+  // 6. THE HALF-DROP TEST IS FOR SEVEN-POINT CURVES ONLY, and on a four-point one it is a no-op rather
+  //    than a disaster -- so the only trace it leaves when mis-targeted is a shifted MIDPOINT, from a
+  //    half that should have been dropped before the clip and instead collapsed after it. About a
+  //    thousandth of the curve, which is why nothing looser than an exact pin catches it.
+  const dropped = bezierLink({
+    source: tiny(0, 0), target: tiny(25, 0), width: 1, offset: 80, targetProjection: 0.8,
+  });
+  assert.strictEqual(dropped.drawn, true);
+  assert.strictEqual(dropped.curve.xs.length, 4, 'one half left');
+  assert.ok(Math.abs(dropped.curve.midpoint - 0.5779912465739656) < 1e-9,
+    `dropped before the clip, not collapsed after it (${dropped.curve.midpoint})`);
+}
+{
+  // TIGHT MODE ON THE BEZIER PATH goes through `tightModeInset`, which returns the node radius --
+  // `clippingWidth + 1` -- rather than the quarter-width the straight emitter uses. So the two emitters
+  // inset by different amounts, and each is pinned against its own formula.
+  const loose = bezierLink({ width: 4 }).curve;
+  const tight = bezierLink({ width: 4, tight: true }).curve;
+  assert.ok(tight.xs[0] < loose.xs[0] - 4, `the source end reaches inside the node (${tight.xs[0]})`);
+  assert.ok(curveEnd(tight).x > curveEnd(loose).x + 4, 'and so does the target end');
+  // A wider clipping width insets further, which is how the `clippingWidth + 1` shows here.
+  const wide = bezierLink({ width: 4, clippingWidth: 12, tight: true }).curve;
+  assert.ok(wide.xs[0] < tight.xs[0] - 5, `a 12px clip insets further (${wide.xs[0]})`);
+  // AN ARROWHEAD AT ONE END SUPPRESSES THE INSET AT THAT END ONLY. The head already occupies the space.
+  const armed = bezierLink({ width: 4, tight: true, a1: true }).curve;
+  const armedLoose = bezierLink({ width: 4, a1: true }).curve;
+  assert.ok(armed.xs[0] > loose.xs[0], 'the source end is pulled back for the head, not pushed in');
+  // EXACTLY where it would be without tight mode at all, which is the statement that the inset was
+  // suppressed rather than merely outweighed. `tightModeInset` is handed `hasSourceArrow` for the source
+  // end; handed `hasTargetArrow` instead it would inset an armed end and leave an unarmed one alone.
+  assert.ok(Math.abs(armed.xs[0] - armedLoose.xs[0]) < 1e-9,
+    `no inset at the armed end (${armed.xs[0]} vs ${armedLoose.xs[0]})`);
+  assert.ok(Math.abs(armed.ys[0] - armedLoose.ys[0]) < 1e-9);
+  assert.ok(Math.abs(curveEnd(armed).x - curveEnd(tight).x) < 1e-9,
+    'while the target end is inset exactly as before');
+  // A node that paints nothing gets no inset even under tight, so the two nodes are read separately.
+  const blank = { b: undefined, c: undefined };
+  const half = bezierLink({
+    width: 4, tight: true, source: bezierSource(blank),
+  }).curve;
+  assert.ok(Math.abs(half.xs[0] - loose.xs[0]) < 1e-9, 'the unpainted source is not inset');
+  assert.ok(Math.abs(curveEnd(half).x - curveEnd(tight).x) < 1e-9, 'and the painted target still is');
+}
+{
+  // THE LABEL ANCHORS ON A SPLIT CURVE. `placeBezierAnchors` is handed an end parameter of 1 for a plain
+  // cubic and 2 for a split one, plus the curve's own midpoint -- and the three label fractions are
+  // remapped THROUGH that midpoint, so the middle label sits at the visual centre rather than at half
+  // the parameter. On a plain cubic the two end parameters are close enough to be interchangeable; on a
+  // split curve they are not.
+  const label = { pos: { t: {}, t1: {}, t2: {} }, present: { t1: true, t2: true } };
+  const { curve, emitter } = bezierLink({ offset: 30, label });
+  assert.strictEqual(curve.xs.length, 7, 'a split curve');
+  assert.deepStrictEqual(emitter.of('anchor').map(call => call.args[4]), [0, 1, 2]);
+  // Each anchor is the curve evaluated at the remapped fraction, using the real `remapThroughMidpoint`
+  // as the reference -- so this pins the end parameter, the midpoint and the fraction table together
+  // without restating the remap.
+  for (const [key, slot] of [['t', 0], ['t1', 1], ['t2', 2]]) {
+    const parameter = remapThroughMidpoint(2, curve.midpoint, LABEL_FRACTIONS[key]);
+    const point = curveAt(curve.xs, curve.ys, parameter);
+    assert.ok(Math.abs(emitter.of('anchor')[slot].args[1] - point.x) < 1e-9,
+      `${key} sits at parameter ${parameter} (${emitter.of('anchor')[slot].args[1]} vs ${point.x})`);
+    assert.ok(Math.abs(emitter.of('anchor')[slot].args[2] - point.y) < 1e-9, `${key} in y`);
+  }
+  // THE MIDDLE LABEL IS AT THE VISUAL MIDDLE, which on this asymmetric curve is NOT parameter 1.
+  assert.ok(Math.abs(curve.midpoint - 1) > 1e-3, `the midpoint is off the join (${curve.midpoint})`);
+  const midpoint = curveAt(curve.xs, curve.ys, curve.midpoint);
+  assert.ok(Math.abs(label.pos.t.lx - midpoint.x) < 1e-9, 'and `t` is on it');
+  // A PLAIN CUBIC TAKES AN END PARAMETER OF 1, so the same fractions land at different places -- and an
+  // end parameter of 2 on a four-point array would evaluate past the end of it.
+  const plainLabel = { pos: { t: {}, t1: {}, t2: {} }, present: { t1: true, t2: true } };
+  const plain = bezierLink({ label: plainLabel });
+  for (const [key, slot] of [['t', 0], ['t1', 1], ['t2', 2]]) {
+    const parameter = remapThroughMidpoint(1, plain.curve.midpoint, LABEL_FRACTIONS[key]);
+    const point = curveAt(plain.curve.xs, plain.curve.ys, parameter);
+    assert.ok(Math.abs(plain.emitter.of('anchor')[slot].args[1] - point.x) < 1e-9, `plain ${key} in x`);
+    assert.ok(Math.abs(plain.emitter.of('anchor')[slot].args[2] - point.y) < 1e-9, `plain ${key} in y`);
+  }
+  assert.ok(Number.isFinite(plainLabel.pos.t2.lx), 'and nothing evaluated off the end of the array');
 }
 
 // ==================================================================================================
@@ -1726,6 +3316,240 @@ const withSolidMiddle = () => [
   // exactly the deviation: a different metric over a different population.
   assert.ok(tie(2).m0.off < 0, 'the endpoint edge count decides the tie');
 }
+// --------------------------------------------------------------------------------------------------
+// internalLinkDetours.js -- the cases the fixtures above cannot reach
+//
+// `detourFixture` always passes an explicit orientation, always puts `id1` at a LOWER `orderPos` than
+// `id2`, always gives its bundle members a `sign` of 1 and no existing `off`, and always sizes the
+// level gaps so the fan step lands on one of its two extremes -- the full 40 or the 10px floor. So the
+// default parameter, the reversed-endpoint case, the pre-sort and the fan-step division are all
+// invisible.
+// --------------------------------------------------------------------------------------------------
+
+/** A detour call with full control over the link record, rather than `detourFixture`'s fixed shape. */
+const detour = ({
+  vertices, link, levelGaps = [100, 200, 300], orientation, baseGap = 100, level = 1,
+}) => {
+  const itemsById = {};
+  vertices.forEach(vertex => { itemsById[vertex.id] = vertex; });
+  const byComponentAndLevel = { c0: [] };
+  byComponentAndLevel.c0[level] = { vertices: vertices.map(vertex => vertex.id) };
+  const offsets = {};
+  const record = {
+    id: 'L', c: 'c0', level, id1: vertices[0].id, id2: vertices[vertices.length - 1].id, ...link,
+  };
+  if (orientation === undefined) {
+    // Omitted entirely, so the default parameter is what supplies it.
+    assignInternalLinkOffsets(
+      [record], byComponentAndLevel, itemsById, undefined, baseGap, offsets, levelGaps,
+    );
+  } else {
+    assignInternalLinkOffsets(
+      [record], byComponentAndLevel, itemsById, orientation, baseGap, offsets, levelGaps,
+    );
+  }
+  return offsets;
+};
+
+{
+  // THE ORIENTATION DEFAULTS TO `down`. Every fixture above passes one explicitly, so the default was
+  // never exercised -- and it decides the SIDE, which is the sign of every offset the function writes.
+  // A default of `up` would mirror every same-level detour in a graph whose caller left it out.
+  const defaulted = detour({
+    vertices: withSolidMiddle(), link: { links: [{ id: 'm0', sign: 1 }] },
+  });
+  assert.strictEqual(defaulted.m0.off, 47, 'the default is `down`, so the offset is positive');
+  const explicit = detour({
+    vertices: withSolidMiddle(), orientation: 'down', link: { links: [{ id: 'm0', sign: 1 }] },
+  });
+  assert.strictEqual(defaulted.m0.off, explicit.m0.off, 'and it agrees with passing `down`');
+}
+{
+  // A LINK WHOSE `id1` SITS AFTER ITS `id2`. Two things happen and both need this fixture:
+  //  - `from`/`to` are SORTED, so the walk over the nodes in between still runs. Taking the positions
+  //    in the order given would make `from > to`, the loop would never execute, `allDummies` would stay
+  //    true and NO OFFSET WOULD BE WRITTEN AT ALL for a perfectly ordinary link.
+  //  - the SIDE comes from which way round they are, so this link bows the opposite way. That is what
+  //    keeps two links between the same pair, recorded in opposite directions, from overlapping.
+  const reversed = detour({
+    vertices: withSolidMiddle(), orientation: 'down',
+    link: { id1: 'b', id2: 'a', links: [{ id: 'm0', sign: 1 }] },
+  });
+  assert.ok('m0' in reversed, 'an offset is written -- the span is measured either way round');
+  assert.strictEqual(reversed.m0.off, -47, 'and it bows the other way');
+  // Same magnitude, so this is a reflection rather than a different route.
+  const forward = detour({
+    vertices: withSolidMiddle(), orientation: 'down',
+    link: { id1: 'a', id2: 'b', links: [{ id: 'm0', sign: 1 }] },
+  });
+  assert.strictEqual(reversed.m0.off, -forward.m0.off);
+}
+{
+  // THE WIDEST NODE IN THE WAY WINS, not the last one. Two solid nodes between the endpoints with the
+  // wider one FIRST: every fixture above has at most one solid node, where "widest" and "last" agree.
+  const offsets = detour({
+    vertices: [
+      vertex('a', { orderPos: 0 }),
+      vertex('wide', { orderPos: 1, r: 25 }),
+      vertex('narrow', { orderPos: 2, r: 10 }),
+      vertex('b', { orderPos: 3, x: 200 }),
+    ],
+    orientation: 'down', link: { links: [{ id: 'm0', sign: 1 }] },
+  });
+  assert.strictEqual(offsets.m0.off, 25 + 20 + 2, 'the 25 wins, not the 10 that came after it');
+  // And the other way round, so it is not simply "the first one".
+  const otherWay = detour({
+    vertices: [
+      vertex('a', { orderPos: 0 }),
+      vertex('narrow', { orderPos: 1, r: 10 }),
+      vertex('wide', { orderPos: 2, r: 25 }),
+      vertex('b', { orderPos: 3, x: 200 }),
+    ],
+    orientation: 'down', link: { links: [{ id: 'm0', sign: 1 }] },
+  });
+  assert.strictEqual(otherWay.m0.off, 47, 'order does not matter, only width');
+}
+{
+  // THE TIE-BREAK SUMS BOTH ENDPOINTS. The fixture above loads edges onto the FIRST endpoint only, so
+  // "the sum of the two" and "the first one" agree. Here the lopsided counts sit on the SECOND endpoint,
+  // which is the half that fixture cannot see.
+  const tieOn = (which) => detour({
+    vertices: [
+      vertex('a', {
+        orderPos: 0,
+        parentEdges: 'from' === which ? [{ numLinks: 1 }, { numLinks: 1 }] : [],
+        childEdges: [],
+      }),
+      vertex('mid', { orderPos: 1, r: 25, parentEdges: [{ numLinks: 3 }], childEdges: [{ numLinks: 3 }] }),
+      vertex('b', {
+        orderPos: 2, x: 200,
+        parentEdges: 'to' === which ? [{ numLinks: 1 }, { numLinks: 1 }] : [],
+        childEdges: [],
+      }),
+    ],
+    orientation: 'down', link: { links: [{ id: 'm0', sign: 1 }] },
+  });
+  assert.ok(tieOn('none').m0.off > 0, 'no endpoint edges at all keeps the default side');
+  assert.ok(tieOn('from').m0.off < 0, 'edges on the first endpoint flip it');
+  assert.ok(tieOn('to').m0.off < 0, 'and so do edges on the SECOND endpoint alone');
+  // The child count is summed over both endpoints too, and it is the one that decides against the
+  // parent count -- so loading child edges onto the second endpoint keeps the default side.
+  const childOnTo = detour({
+    vertices: [
+      vertex('a', { orderPos: 0, parentEdges: [{ numLinks: 1 }], childEdges: [] }),
+      vertex('mid', { orderPos: 1, r: 25, parentEdges: [{ numLinks: 3 }], childEdges: [{ numLinks: 3 }] }),
+      vertex('b', {
+        orderPos: 2, x: 200, parentEdges: [], childEdges: [{ numLinks: 1 }, { numLinks: 1 }],
+      }),
+    ],
+    orientation: 'down', link: { links: [{ id: 'm0', sign: 1 }] },
+  });
+  assert.ok(childOnTo.m0.off > 0,
+    'two child edges on the second endpoint outweigh one parent edge on the first');
+  // AND THE CHILD COUNT IS SUMMED OVER BOTH ENDPOINTS TOO. Here the child edges are on the FIRST
+  // endpoint and the parent edges on the SECOND, so the two counts tie at 2 each and the default side
+  // stands. Counting only the second endpoint's children would make it 0 against 2 and flip it -- the
+  // mirror of the case above, and the only arrangement that separates the two halves of the sum.
+  const split = detour({
+    vertices: [
+      vertex('a', { orderPos: 0, parentEdges: [], childEdges: [{ numLinks: 1 }, { numLinks: 1 }] }),
+      vertex('mid', { orderPos: 1, r: 25, parentEdges: [{ numLinks: 3 }], childEdges: [{ numLinks: 3 }] }),
+      vertex('b', { orderPos: 2, x: 200, parentEdges: [{ numLinks: 1 }, { numLinks: 1 }], childEdges: [] }),
+    ],
+    orientation: 'down', link: { links: [{ id: 'm0', sign: 1 }] },
+  });
+  assert.ok(split.m0.off > 0,
+    'two child edges on the first endpoint tie with two parent edges on the second');
+}
+{
+  // A LEVEL GAP OF ZERO IS A REAL GAP. The fallback to the largest gap uses `??`, which fires only for
+  // an ABSENT entry -- so a level whose gap is genuinely 0 caps the detour at 0 rather than falling back
+  // to the whole graph's largest. With `||` there instead, a collapsed level would produce the widest
+  // possible detour, which is the opposite of what a zero gap asks for.
+  const collapsed = detour({
+    vertices: withSolidMiddle(), orientation: 'down', levelGaps: [0, 200, 300],
+    link: { links: [{ id: 'm0', sign: 1 }] },
+  });
+  assert.strictEqual(collapsed.m0.off, 0, 'a zero gap caps the detour at nothing');
+  // The absent case still falls back, so the `??` is doing its job at the other end. Level 0 has no
+  // previous gap, so `levelGaps[-1]` is undefined and the largest gap of 300 is used.
+  const topLevel = detour({
+    vertices: withSolidMiddle(), orientation: 'down', level: 0, levelGaps: [0, 200, 300],
+    link: { links: [{ id: 'm0', sign: 1 }] },
+  });
+  assert.strictEqual(topLevel.m0.off, 47, 'and an absent gap falls back to half of 300');
+}
+{
+  // THE FAN STEP SHRINKS TO FIT, and the arithmetic of the shrink is only visible when the result lands
+  // BETWEEN the preferred 40 and the 10px floor. Every fan fixture above lands on one extreme or the
+  // other, where `(cap - offset) / fanned` is indistinguishable from half a dozen other expressions.
+  //
+  // Here: three members, a base offset of 47, and a level gap of 200 so the cap is 100. The preferred
+  // step would put the third member at 127, past the cap -- so the step becomes (100 - 47) / 2 = 26.5,
+  // and the last member lands exactly ON the cap. That single number carries `fanned = length - 1`, the
+  // division by `fanned` rather than by the member count, the subtraction in that order, and the fact
+  // that the base offset is part of the overflow test.
+  const fanned = detour({
+    vertices: withSolidMiddle(), orientation: 'down', levelGaps: [200, 200, 300],
+    link: { links: [{ id: 'm0', sign: 1 }, { id: 'm1', sign: 1 }, { id: 'm2', sign: 1 }] },
+  });
+  assert.deepStrictEqual(
+    [fanned.m0.off, fanned.m1.off, fanned.m2.off], [47, 73.5, 100],
+    'the step is exactly (cap - offset) / (members - 1)',
+  );
+  assert.strictEqual(fanned.m2.off, 100, 'and the outermost member lands on the cap, not past it');
+  // FOUR members over the same cap gives (100 - 47) / 3, so the divisor really is one less than the
+  // count -- two data points, because a single one cannot separate `n - 1` from `n` scaled.
+  const four = detour({
+    vertices: withSolidMiddle(), orientation: 'down', levelGaps: [200, 200, 300],
+    link: {
+      links: [{ id: 'm0', sign: 1 }, { id: 'm1', sign: 1 }, { id: 'm2', sign: 1 }, { id: 'm3', sign: 1 }],
+    },
+  });
+  const step = 53 / 3;
+  assert.ok(Math.abs(four.m1.off - (47 + step)) < 1e-12, `a step of ${step} (${four.m1.off})`);
+  assert.ok(Math.abs(four.m3.off - 100) < 1e-12, 'and again exactly on the cap');
+  // TWO members over a cap the preferred step already fits: no shrink, so the step stays 40.
+  const roomy = detour({
+    vertices: withSolidMiddle(), orientation: 'down', levelGaps: [200, 200, 300],
+    link: { links: [{ id: 'm0', sign: 1 }, { id: 'm1', sign: 1 }] },
+  });
+  assert.deepStrictEqual([roomy.m0.off, roomy.m1.off], [47, 87], 'the preferred 40 survives');
+}
+{
+  // THE BUNDLE IS PRE-SORTED BY WHERE ITS MEMBERS ALREADY SIT, so the fan comes out monotonic across
+  // repeated passes rather than reshuffling. The key is `off * sign` -- the SIGNED position, not the
+  // magnitude -- and a member with no offset yet sorts to the end.
+  //
+  // Every fixture above gives its members a `sign` of 1 and no `off`, so every key is `Infinity` and the
+  // sort is a no-op. Here the three keys are -50, 10 and 100, deliberately not in array order, and one
+  // member has no offset at all.
+  const offsets = detour({
+    vertices: withSolidMiddle(), orientation: 'down', levelGaps: [400, 400, 400],
+    link: {
+      // Array order chosen so the comparator's two operands are NOT symmetric under dropping one
+      // side's `sign`: with `low` first, reading `a.off` alone reorders the first two.
+      links: [
+        { id: 'low', sign: 1, off: 10 },
+        { id: 'high', sign: 1, off: 100 },
+        { id: 'negative', sign: -1, off: 50 },
+        { id: 'fresh', sign: 1 },
+      ],
+    },
+  });
+  // Fan index 0 goes to the member whose signed position is lowest, which is the one with `sign` of -1
+  // -- so the sort really multiplies rather than reading `off` alone.
+  assert.strictEqual(offsets.negative.off, -47, 'the negative member is placed first, at the base offset');
+  assert.strictEqual(offsets.low.off, 87, 'then the one at 10');
+  assert.strictEqual(offsets.high.off, 127, 'then the one at 100');
+  assert.strictEqual(offsets.fresh.off, 167, 'and the member with no offset yet goes last');
+  // Stated as an ordering too, so the intent survives a change of fixture: the fan indices follow the
+  // signed positions.
+  assert.ok(Math.abs(offsets.negative.off) < Math.abs(offsets.low.off));
+  assert.ok(Math.abs(offsets.low.off) < Math.abs(offsets.high.off));
+  assert.ok(Math.abs(offsets.high.off) < Math.abs(offsets.fresh.off));
+}
+
 {
   // `applyOrientationToLevels` walks every level of every component and transforms the vertices in
   // place. Under `down` -- the orientation the layout computes in -- it is the identity, which is the

@@ -430,6 +430,61 @@ const bridgedTriangles = () => modelOf(['a1', 'a2', 'a3', 'b1', 'b2', 'b3'], [
     { a: 0, b: 0, c: 0 });
 }
 {
+  // ORDER OF SETTLEMENT. Brandes' backward sweep is only correct if the forward sweep settles nodes
+  // in non-decreasing distance, because the dependency of a node must be complete before its
+  // predecessors are credited. The three-node weighted fixture above cannot show that: every node
+  // is settled before any relaxation can shorten it, so the frontier is never re-ordered and
+  // `takeClosest` could pop, shift or pick at random with the same result.
+  //
+  // This graph forces the re-ordering. `s -> a` costs 10 but `s -> b -> a` costs 2, so `a` enters
+  // the frontier at distance 10 alongside `b` at distance 1. Only by taking the CLOSEST does `b`
+  // settle first and shorten `a` before `a` is expanded; take the farthest and `a` is settled at 10,
+  // re-entered at 2, and appears in the settle order twice, double-crediting the backward sweep.
+  const reordering = modelOf(['s', 'a', 'b', 't'], [
+    { id: 'sa', id1: 's', id2: 'a', d: { cost: 10 } },
+    { id: 'sb', id1: 's', id2: 'b', d: { cost: 1 } },
+    { id: 'ba', id1: 'b', id2: 'a', d: { cost: 1 } },
+    { id: 'at', id1: 'a', id2: 't', d: { cost: 1 } },
+  ]);
+  // The cheap route makes the graph behave as the path s-b-a-t: `b` is between {s} and {a,t}, `a` is
+  // between {s,b} and {t}. The expensive direct `s-a` link is on no shortest path at all.
+  assert.deepStrictEqual(
+    collect(done => betweenness(reordering, { value: 'cost', normalization: 'unnormalized' }, done)),
+    { s: 0, a: 2, b: 2, t: 0 });
+  // Cross-checked against the distances the same relaxation must produce, so a wrong settle order is
+  // caught on the forward sweep too and not only through the accumulated scores.
+  assert.deepStrictEqual(distances(reordering, 's', { value: 'cost' }), { s: 0, b: 1, a: 2, t: 3 });
+}
+{
+  // A MISSING WEIGHT is not a missing edge. `linkWeight` yields NaN when `opts.value` names a field
+  // the link has no `d` bag for, and `costBetween` then falls back to 1 on an undirected graph
+  // (Infinity on a directed one) rather than treating the pair as unreachable. That fallback is the
+  // only place the constant 1 appears, and no other fixture reaches it: every weighted graph above
+  // gives every link a weight.
+  //
+  // Costs are chosen so the fallback's exact VALUE decides the answer. Via `b` the route costs
+  // 1 + (fallback) = 2, against 1.5 direct, so `b` is on no shortest path. Were the fallback 0 the
+  // two-hop route would win at 1 and `b` would carry the only path between `a` and `c`.
+  const partiallyWeighted = modelOf(['a', 'b', 'c'], [
+    { id: 'ac', id1: 'a', id2: 'c', d: { cost: 1.5 } },
+    { id: 'ab', id1: 'a', id2: 'b', d: { cost: 1 } },
+    { id: 'bc', id1: 'b', id2: 'c' },
+  ]);
+  assert.deepStrictEqual(
+    collect(done => betweenness(partiallyWeighted,
+      { value: 'cost', normalization: 'unnormalized' }, done)),
+    { a: 0, b: 0, c: 0 });
+  assert.deepStrictEqual(distances(partiallyWeighted, 'a', { value: 'cost' }),
+    { a: 0, b: 1, c: 1.5 }, 'the direct link wins at 1.5 against 1 + the fallback 1');
+  // RECORDED AS FOUND, because it is a genuine divergence between two modules that both claim to
+  // measure shortest paths. `shortestPath.js`'s dijkstra has no such fallback: a NaN weight makes the
+  // link unfollowable outright, so from `b` it reaches `c` the long way round at 1 + 1.5 = 2.5 rather
+  // than across the unweighted link at 1. `betweenness.js` therefore works on a slightly denser graph
+  // than `distances` does on identical input, and only `betweenness` is asserted above.
+  assert.deepStrictEqual(distances(partiallyWeighted, 'b', { value: 'cost' }),
+    { b: 0, a: 1, c: 2.5 });
+}
+{
   // Directed: `a -> b -> c` gives `b` one path, and unlike the undirected case there is no halving,
   // since each path is only counted from one end.
   const chain = modelOf(['a', 'b', 'c'], [
@@ -439,6 +494,149 @@ const bridgedTriangles = () => modelOf(['a1', 'a2', 'a3', 'b1', 'b2', 'b3'], [
   assert.deepStrictEqual(
     collect(done => betweenness(chain, { directed: true, normalization: 'unnormalized' }, done)),
     { a: 0, b: 1, c: 0 });
+}
+{
+  // DIRECTED *AND* WEIGHTED, which is the only combination in which `costBetween`'s argument order is
+  // observable. On an undirected graph the cost of a pair is the same read either way, and on the
+  // unweighted directed chain above every cost collapses to Infinity if the arguments are swapped —
+  // and Infinity still satisfies the `distances[neighbour] === viaCurrent` branch, so the shortest-path
+  // DAG is rebuilt identically and the scores do not move. Here a finite direct link competes with a
+  // finite two-hop route, so losing the weights changes the answer.
+  const directedWeighted = modelOf(['a', 'b', 'c'], [
+    { id: 'ab', id1: 'a', id2: 'b', a2: true, d: { cost: 1 } },
+    { id: 'bc', id1: 'b', id2: 'c', a2: true, d: { cost: 1 } },
+    { id: 'ac', id1: 'a', id2: 'c', a2: true, d: { cost: 1 } },
+  ]);
+  // The direct `a -> c` link costs 1 against 2 through `b`, so `b` is on no shortest path at all —
+  // which is what makes the score zero informative rather than vacuous.
+  assert.deepStrictEqual(
+    collect(done => betweenness(directedWeighted,
+      { directed: true, value: 'cost', normalization: 'unnormalized' }, done)),
+    { a: 0, b: 0, c: 0 });
+  // Raise the direct link's cost above the detour and `b` becomes the only route, same topology.
+  const detour = modelOf(['a', 'b', 'c'], [
+    { id: 'ab', id1: 'a', id2: 'b', a2: true, d: { cost: 1 } },
+    { id: 'bc', id1: 'b', id2: 'c', a2: true, d: { cost: 1 } },
+    { id: 'ac', id1: 'a', id2: 'c', a2: true, d: { cost: 5 } },
+  ]);
+  assert.deepStrictEqual(
+    collect(done => betweenness(detour,
+      { directed: true, value: 'cost', normalization: 'unnormalized' }, done)),
+    { a: 0, b: 1, c: 0 });
+  // DIRECTED *ENDPOINTS*. The plain score is invariant under reversing every arrow — the sum runs over
+  // ordered pairs, so swapping the direction of the whole graph just relabels which pair contributes.
+  // `endpoints` is not invariant, because `scores[source] += settled.length - 1` counts how many nodes
+  // the source REACHED, and out-reachability is not in-reachability. This is the only assertion in the
+  // file that can see the difference between a digraph and its reverse.
+  assert.deepStrictEqual(
+    collect(done => betweenness(detour,
+      { directed: true, value: 'cost', endpoints: true, normalization: 'unnormalized' }, done)),
+    { a: 2, b: 3, c: 2 },
+    '`a` reaches two nodes and is an endpoint of none; `c` reaches nothing but is an endpoint twice');
+}
+{
+  // TIED SHORTEST PATHS. Every betweenness fixture above has a unique shortest path between each
+  // pair, so `pathCounts` never rises above 1 and the whole share-of-the-path-count arithmetic —
+  // `pathCounts[neighbour] += pathCounts[current]` and `(1 + dependency) / pathCounts` — is
+  // indistinguishable from a plain assignment. A diamond gives `t` two equally short routes, so each
+  // interior node carries exactly half of the s-to-t path.
+  const diamond = modelOf(['s', 'x', 'y', 't'], [
+    { id: 'sx', id1: 's', id2: 'x' }, { id: 'sy', id1: 's', id2: 'y' },
+    { id: 'xt', id1: 'x', id2: 't' }, { id: 'yt', id1: 'y', id2: 't' },
+  ]);
+  assert.deepStrictEqual(
+    collect(done => betweenness(diamond, { normalization: 'unnormalized' }, done)),
+    { s: 0.5, x: 0.5, y: 0.5, t: 0.5 },
+    'two tied routes split the credit, so every score is fractional — a diamond is a 4-cycle, so all '
+    + 'four nodes are symmetric and `s` sits on the tied x-to-y routes exactly as `t` does');
+  // Widen it to three parallel middles: each now carries a third, so the denominator is genuinely the
+  // path count and not a hard-coded 2.
+  const wide = modelOf(['s', 'x', 'y', 'z', 't'], [
+    { id: 'sx', id1: 's', id2: 'x' }, { id: 'sy', id1: 's', id2: 'y' },
+    { id: 'sz', id1: 's', id2: 'z' },
+    { id: 'xt', id1: 'x', id2: 't' }, { id: 'yt', id1: 'y', id2: 't' },
+    { id: 'zt', id1: 'z', id2: 't' },
+  ]);
+  assert.deepStrictEqual(
+    collect(done => betweenness(wide, { normalization: 'unnormalized' }, done)),
+    { s: 1.5, x: 1 / 3, y: 1 / 3, z: 1 / 3, t: 0.5 * 3 },
+    'and `s`/`t` each take half of each of the three x-y-z pairs, so 1.5 — three different '
+    + 'denominators (3 and 2) in one answer, which a hard-coded share cannot reproduce');
+}
+{
+  // `dependency[current] += pathCounts[current] * share` — the FACTOR, not just the share. Every
+  // fixture above has predecessors whose own path count is 1, so multiplying by it is invisible. Here
+  // the diamond's meeting point `m` is reached two ways, so `pathCounts[m]` is 2, and `m` is itself a
+  // predecessor of the tail `t`. Dropping the factor halves `m`'s dependency.
+  const diamondWithTail = modelOf(['s', 'x', 'y', 'm', 't'], [
+    { id: 'sx', id1: 's', id2: 'x' }, { id: 'sy', id1: 's', id2: 'y' },
+    { id: 'xm', id1: 'x', id2: 'm' }, { id: 'ym', id1: 'y', id2: 'm' },
+    { id: 'mt', id1: 'm', id2: 't' },
+  ]);
+  assert.deepStrictEqual(
+    collect(done => betweenness(diamondWithTail, { normalization: 'unnormalized' }, done)),
+    { s: 0.5, x: 1, y: 1, m: 3.5, t: 0 },
+    '`m` is a cut vertex for `t` and also splits the tied s-to-m routes, so its score is not an '
+    + 'integer — the only fixture here where a predecessor carries a path count above 1');
+  // The `endpoints` accumulator carries its own copy of the same arithmetic, so it needs the same
+  // fixture: the two blocks are duplicated in the module and a mutant in one is not caught by the other.
+  assert.deepStrictEqual(
+    collect(done => betweenness(diamondWithTail,
+      { endpoints: true, normalization: 'unnormalized' }, done)),
+    { s: 4.5, x: 5, y: 5, m: 7.5, t: 4 });
+}
+{
+  // `resolveTraversalOptions` IS CALLED, and it is not decorative: it validates `direction` and every
+  // link weight before any sweep starts. Betweenness builds its own `traversal` object and never reads
+  // `settings.direction`, so deleting the call changes no score on any valid input — these two throws
+  // are the only observable consequence, and both were unasserted.
+  const negative = modelOf(['a', 'b'], [{ id: 'ab', id1: 'a', id2: 'b', d: { cost: -1 } }]);
+  assert.throws(() => betweenness(negative, { value: 'cost' }, () => {}),
+    /Link Weight must be Positive/, 'a negative weight is rejected up front, not silently traversed');
+  assert.throws(() => betweenness(pathGraph(), { direction: 'sideways' }, () => {}),
+    /opts direction property should be either 'from', 'to' or 'any'/);
+}
+{
+  // TWO CACHES, ONE SWEEP. `adjacency` is read from the cache keyed by `settings`, while `costBetween`
+  // reads the cache keyed by the narrower `traversal` object — which carries `all` but not
+  // `aggregateLinks`. The two keys therefore coincide for every ordinary call, and only an aggregate
+  // link can pull them apart. Recorded because it is faithful to the artifact and easy to "tidy" into
+  // one cache.
+  //
+  // Here the aggregate link `ac` short-circuits the underlying path `a-b-c`. With
+  // `aggregateLinks: 'toplevel'` the traversed graph is the single `a-c` link, so `b` is isolated and
+  // on nothing; read the underlying cache instead and `b` would score 1.
+  const aggregated = modelOf(['a', 'b', 'c'], [
+    { id: 'ab', id1: 'a', id2: 'b', _parentAggregate: true },
+    { id: 'bc', id1: 'b', id2: 'c', _parentAggregate: true },
+    { id: 'ac', id1: 'a', id2: 'c', _isAggregate: true },
+  ]);
+  assert.deepStrictEqual(
+    collect(done => betweenness(aggregated,
+      { aggregateLinks: 'toplevel', normalization: 'unnormalized' }, done)),
+    { a: 0, b: 0, c: 0 }, 'the aggregate link is the only edge, so nothing lies between anything');
+  // The same graph read the default way is the path, which is what makes the above discriminating.
+  assert.deepStrictEqual(
+    collect(done => betweenness(aggregated, { normalization: 'unnormalized' }, done)),
+    { a: 0, b: 1, c: 0 });
+}
+{
+  // `combos` IS FORCED to 'toplevel', whatever the caller asked. Betweenness is only defined over the
+  // top-level graph, and no other fixture here has a child node at all, so without this the override
+  // could be deleted unnoticed. With `combos: 'all'` honoured, the child would appear in the score map
+  // and in `nodeCount`; it must not.
+  const nested = modelOf(['a', 'b', 'c'], [
+    { id: 'ab', id1: 'a', id2: 'b' }, { id: 'bc', id1: 'b', id2: 'c' },
+  ]);
+  nested.getNodes().kid = { id: 'kid', parentId: 'a', x: 0, y: 0 };
+  nested.clearCache();
+  assert.deepStrictEqual(
+    collect(done => betweenness(nested, { combos: 'all', normalization: 'unnormalized' }, done)),
+    { a: 0, b: 1, c: 0 }, 'the child node is absent from the result entirely');
+  // The model does see the child when asked directly, so the fixture is not vacuous.
+  const seen = [];
+  nested.eachNode({ combos: 'all' }, node => seen.push(node.id));
+  assert.deepStrictEqual(seen.sort(), ['a', 'b', 'c', 'kid']);
 }
 {
   // Degenerate: empty graph, single node, and a self-loop-only graph. A loop is not an edge, so it
@@ -458,6 +656,24 @@ const bridgedTriangles = () => modelOf(['a1', 'a2', 'a3', 'b1', 'b2', 'b3'], [
   ]);
   const scores = collect(done => betweenness(split, { normalization: 'unnormalized' }, done));
   assert.deepStrictEqual(scores, { a: 0, b: 1, c: 0, d: 0, e: 0 });
+
+  // The claim about the 2-node component is now ASSERTED, not just stated. The `<= 2` guard is what
+  // makes it hold: at size exactly 2 the factor would be `1 / ((2-1) * (2-2))` = Infinity, and
+  // `0 * Infinity` is NaN, so relaxing the guard to `< 2` poisons `d` and `e` rather than leaving
+  // them at zero. The comment above used to assert nothing at all.
+  assert.deepStrictEqual(collect(done => betweenness(split, {}, done)),
+    { a: 0, b: 2 / 2, c: 0, d: 0, e: 0 },
+    'the 3-node component divides by (3-1)(3-2) = 2; the 2-node one is left alone at zero');
+}
+{
+  // The same boundary for `chart`, which reads the WHOLE graph's node count rather than a component's.
+  // A 2-node graph is the exact size at which the guard fires; one node fewer or more does not test it.
+  const pair = modelOf(['a', 'b'], [{ id: 'ab', id1: 'a', id2: 'b' }]);
+  assert.deepStrictEqual(collect(done => betweenness(pair, { normalization: 'chart' }, done)),
+    { a: 0, b: 0 }, 'exactly two nodes: no scaling, and no 1/0 leaking in as NaN');
+  // Three nodes is the first size that does scale, so the guard is a boundary and not a disable.
+  assert.deepStrictEqual(
+    collect(done => betweenness(pathGraph(), { normalization: 'chart' }, done)).b, 4 / 6);
 }
 
 // --- eigenCentrality: stochastic, so ordering only -----------------------------------------------
@@ -676,7 +892,16 @@ const bridgedTriangles = () => modelOf(['a1', 'a2', 'a3', 'b1', 'b2', 'b3'], [
   assert.deepStrictEqual(api.shortestPaths('a', 'c', {}).one, ['a', 'b', 'c']);
   assert.deepStrictEqual(api.neighbours('a', {}), { nodes: ['b'], links: ['ab'] });
   assert.strictEqual(api.clusters({}).length, 1, 'one path, one community');
-  assert.deepStrictEqual(Object.keys(api.eigenCentrality({})).sort(), ['a', 'b', 'c']);
+  // `eigenCentrality` is stochastic, so this cannot be an exact comparison — but a key list alone does
+  // not identify the measure, since every centrality here returns a map keyed by node id. Two
+  // scale-free properties do: eigen scores are L1-normalised and then multiplied by the component size,
+  // so they sum to the node count, whereas pageRank sums to 1. Without this the wiring could hand back
+  // any of the other measures.
+  const eigen = api.eigenCentrality({});
+  assert.deepStrictEqual(Object.keys(eigen).sort(), ['a', 'b', 'c']);
+  assert.ok(Math.abs(Object.values(eigen).reduce((sum, value) => sum + value, 0) - 3) < 1e-6,
+    'the three scores sum to the component size, which is eigenCentrality`s scaling and no other`s');
+  assert.ok(eigen.b > eigen.a && eigen.b > eigen.c, 'and the middle of a path leads');
   assert.deepStrictEqual(api.kCores({}), { maximumK: 1, values: { a: 1, b: 1, c: 1 } });
   // pageRank is stochastic-free but iterative; the middle node of a path must lead.
   const rank = api.pageRank({});
@@ -738,6 +963,63 @@ const bridgedTriangles = () => modelOf(['a1', 'a2', 'a3', 'b1', 'b2', 'b3'], [
   assert.strictEqual(nul.privateSetProperties(), undefined);
   asyncChecks.push(nul.betweenness().then(scores => assert.deepStrictEqual(scores, {})));
   asyncChecks.push(nul.closeness().then(scores => assert.deepStrictEqual(scores, {})));
+}
+
+{
+  // OPTIONS ARE PASSED THROUGH. Every call in the block above hands `{}` to the API, so for nine of
+  // these methods the `opts` parameter could have been dropped from the delegation entirely and no
+  // assertion in the file would have noticed. `{}` and `undefined` are the same thing to
+  // `applyDefaults`, which is exactly why the omission is invisible. Each method below is called with
+  // an option that moves its answer.
+  const api = createGraphAnalysis(
+    {
+      a: { id: 'a' }, b: { id: 'b' }, c: { id: 'c' },
+      ghost: { id: 'ghost', hi: true },
+    },
+    {
+      ab: { id: 'ab', id1: 'a', id2: 'b' },
+      bc: { id: 'bc', id1: 'b', id2: 'c' },
+      cghost: { id: 'cghost', id1: 'c', id2: 'ghost', hi: true },
+    },
+    createEventBus(), null);
+
+  // `all` reaches the hidden node and its hidden link; the default view stops at `c`.
+  assert.deepStrictEqual(Object.keys(api.degrees({ all: true })).sort(),
+    ['a', 'b', 'c', 'ghost']);
+  assert.deepStrictEqual(Object.keys(api.degrees({})).sort(), ['a', 'b', 'c']);
+  assert.deepStrictEqual(api.distances('a', { all: true }), { a: 0, b: 1, c: 2, ghost: 3 });
+  assert.deepStrictEqual(api.distances('a', {}), { a: 0, b: 1, c: 2 });
+  assert.deepStrictEqual(Object.keys(api.kCores({ all: true }).values).sort(),
+    ['a', 'b', 'c', 'ghost']);
+  assert.deepStrictEqual(Object.keys(api.kCores({}).values).sort(), ['a', 'b', 'c']);
+  assert.deepStrictEqual(Object.keys(api.pageRank({ all: true })).sort(),
+    ['a', 'b', 'c', 'ghost']);
+  assert.deepStrictEqual(Object.keys(api.pageRank({})).sort(), ['a', 'b', 'c']);
+  assert.deepStrictEqual(Object.keys(api.eigenCentrality({ all: true })).sort(),
+    ['a', 'b', 'c', 'ghost']);
+  assert.deepStrictEqual(api.shortestPaths('a', 'ghost', { all: true }).one,
+    ['a', 'b', 'c', 'ghost']);
+  // DEFECT PINNED, not repaired. A hidden endpoint is addressable either way, because id validation
+  // reads the raw node map rather than the filtered view — but it is only *reachable* with `all`.
+  // Without it the target is unreachable AND unvalidated, and the result is neither an error nor the
+  // documented unreachable shape: it is a one-element path consisting of the target alone, with an
+  // `undefined` distance. Compare the `split` fixture in the shortestPaths section, where an
+  // unreachable but *visible* target correctly yields empty lists and Infinity.
+  assert.deepStrictEqual(api.shortestPaths('a', 'ghost', {}),
+    { onePath: ['ghost'], one: ['ghost'], items: ['ghost'], distance: undefined });
+
+  // Two measures take a more characteristic option than `all`.
+  assert.deepStrictEqual(api.neighbours('a', { hops: 2 }), { nodes: ['b', 'c'], links: ['ab', 'bc'] });
+  assert.deepStrictEqual(api.neighbours('a', {}), { nodes: ['b'], links: ['ab'] });
+  assert.strictEqual(api.clusters({ factor: 10 }).length, 3, 'maximum resolution: three singletons');
+  assert.strictEqual(api.clusters({}).length, 1);
+
+  // `betweenness` is the async one; `endpoints` is used rather than `normalization` because on a
+  // 3-path the default component normalisation happens to give the same score as `unnormalized`.
+  asyncChecks.push(api.betweenness({ endpoints: true, normalization: 'unnormalized' })
+    .then(scores => assert.deepStrictEqual(scores, { a: 2, b: 3, c: 2 })));
+  asyncChecks.push(api.betweenness({ normalization: 'unnormalized' })
+    .then(scores => assert.deepStrictEqual(scores, { a: 0, b: 1, c: 0 })));
 }
 
 // --- standaloneAnalysis: measures with no chart ---------------------------------------------------
@@ -831,11 +1113,136 @@ const bridgedTriangles = () => modelOf(['a1', 'a2', 'a3', 'b1', 'b2', 'b3'], [
   assert.deepStrictEqual(separationOf(0, 1), [0, 1], 'same cluster: the nodes as given');
   assert.deepStrictEqual(separationOf(0, 4), [1, 4], 'adjacent clusters: the narrowest bridge edge');
 
+  // The bridge is the NARROWEST edge between the pair — but this fixture cannot show that, because it
+  // is symmetric: both mesh edges crossing the 190-unit gap are the same length, so keeping the widest
+  // instead gives the same answer. See the asymmetric pair immediately below.
+
   // `findClusters` is the same computation without the condensed graph, and is idempotent.
   const direct = clustering.findClusters(radii, 1, 0);
   assert.strictEqual(direct.cc.countGroups(), 2);
   assert.deepStrictEqual([...direct.edgeStats], [deviation, mean]);
   assert.strictEqual(direct.separations.length, 12, 'one gap per Urquhart mesh edge');
+}
+{
+  // ADAPTIVE DENSITY, which is the whole claim of the module and which the two-squares fixture above
+  // cannot check: there, both halves are equally tight, so every vertex's local average gap equals
+  // every other's and the per-endpoint scaling `cutoff * (mean / localAverage)` is the same number
+  // everywhere. Any mutant that mis-accumulates `incidentGap` — keeping only the last gap rather than
+  // the running total, or crediting one endpoint and not the other — leaves a *uniform* error, which
+  // a uniform fixture cannot see.
+  //
+  // A dense 3x3 grid plus three loosely scattered points does discriminate. The grid's local averages
+  // are small and the outliers' are large, so the two limits differ per edge, and the answer depends
+  // on both endpoints' totals being right.
+  const mixed = [
+    [0, 0], [6, 1], [12, 0], [1, 6], [7, 7], [13, 6], [0, 12], [6, 13], [12, 12],
+    [300, 0], [400, 40], [350, 120],
+  ];
+  const clustering = dbscan(0, undefined, true);
+  assert.strictEqual(
+    clustering.build(coords(mixed.map(p => p[0])), coords(mixed.map(p => p[1]))), null);
+  const found = clustering.findClusters(ConstantPropertyMap.fromSize(mixed.length, 1), 1, 0);
+  assert.deepStrictEqual([...found.edgeStats], [127.26670868917249, 87.23373111925623]);
+  assert.strictEqual(found.cc.countGroups(), 4,
+    'the grid holds together as one cluster and each scattered point stands alone');
+  assert.deepStrictEqual(mixed.map((unused, at) => found.cc.get(at)),
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 10, 11],
+    'exactly which points merge is what a per-vertex accumulation error changes');
+}
+{
+  // BOTH ENDPOINTS' LIMITS, and each with its OWN degree. The survival test is a conjunction of two
+  // separately scaled limits, and every fixture above is symmetric enough that the two agree: drop the
+  // `to` half of the conjunction, drop the `mean / localTo` scaling from it, or compute `localTo` with
+  // the `from` vertex's degree, and the answer does not move. These two fixtures are asymmetric in
+  // exactly the way that matters — a tight square joined to a loose rectangle, and a tight pair beside
+  // a scattered cloud, so the mesh has vertices of different degree AND different local density facing
+  // each other across the same edge.
+  const lopsided = [
+    [0, 0], [4, 0], [0, 4], [4, 4],
+    [120, 0], [180, 0], [120, 60], [180, 60],
+  ];
+  const uneven = dbscan(0, undefined, true);
+  assert.strictEqual(
+    uneven.build(coords(lopsided.map(p => p[0])), coords(lopsided.map(p => p[1]))), null);
+  const radii = ConstantPropertyMap.fromSize(lopsided.length, 1);
+  const memberships = deviations => lopsided.map(
+    (unused, at) => uneven.findClusters(radii, deviations, 0).cc.get(at));
+
+  // One deviation of slack: the two blocks stay apart. Testing only the `from` limit merges them.
+  assert.deepStrictEqual(memberships(1), [0, 0, 0, 0, 4, 4, 4, 4]);
+  // Two deviations: still two blocks. Using the wrong vertex's degree for `localTo`, or dropping the
+  // scaling from `limitTo` altogether, collapses them into one here.
+  assert.deepStrictEqual(memberships(2), [0, 0, 0, 0, 4, 4, 4, 4]);
+  // No slack at all fragments the loose block completely while the tight one survives — the clearest
+  // single reading of "the cutoff is relative to local density", and it needs both limits to be right.
+  assert.deepStrictEqual(memberships(0), [0, 0, 0, 0, 4, 5, 6, 7]);
+
+  const pairPlusCloud = [[0, 0], [3, 1], [60, 0], [63, 2], [61, 40], [2, 41], [30, 20]];
+  const cloud = dbscan(0, undefined, true);
+  assert.strictEqual(
+    cloud.build(coords(pairPlusCloud.map(p => p[0])), coords(pairPlusCloud.map(p => p[1]))), null);
+  // A fractional `deviations` puts the cutoff between the mean and mean-plus-one-deviation, which is
+  // the only setting under which `mean + deviation * deviations` and `deviation + mean * deviations`
+  // differ — at 1 the two expressions are the same sum, and at 0 they are rarely decisive. Four
+  // clusters, with the central point joining the tight pair rather than standing alone.
+  assert.deepStrictEqual(
+    pairPlusCloud.map((unused, at) => cloud.findClusters(
+      ConstantPropertyMap.fromSize(pairPlusCloud.length, 1), 0.5, 0).cc.get(at)),
+    [0, 0, 2, 2, 4, 5, 0]);
+}
+{
+  // THE DEFAULT ARGUMENTS. Every other call in this file passes `deviations` and `minCutoff`
+  // explicitly, so `= 0` on either could be any value at all. Both defaults are read here, on
+  // fixtures whose answer moves if either changes.
+  //
+  // A chain of growing gaps: at `deviations = 0` the cutoff is the mean gap, and the fourth point
+  // separates. Allow one standard deviation and it does not, so the default is pinned to 0 rather
+  // than merely to "small".
+  const chain = [[0, 0], [10, 1], [20, -1], [55, 2], [120, -2], [230, 1], [400, 0]];
+  const growing = dbscan(0, undefined, true);
+  growing.build(coords(chain.map(p => p[0])), coords(chain.map(p => p[1])));
+  const radii = ConstantPropertyMap.fromSize(chain.length, 1);
+  assert.deepStrictEqual(growing.findClusters(radii).cc.countGroups(), 4, 'deviations defaults to 0');
+  assert.deepStrictEqual(growing.findClusters(radii, 1, 0).cc.countGroups(), 3,
+    'one deviation of slack merges a boundary, so the default is not just any small number');
+
+  // `minCutoff` defaults to 0, i.e. no floor. Its effect is only visible where the mean gap is *below*
+  // the floor, since the cutoff is `max(minCutoff, ...)`; every other fixture here has gaps in the
+  // tens or hundreds, so a default of 1 would be swallowed by the `max`. Here the radii leave gaps of
+  // 0.1 along each side of a square, and a floor of 1 would hold the whole square together instead of
+  // fragmenting it.
+  const square = [[0, 0], [10, 0], [0, 10], [10, 10]];
+  const tight = dbscan(0, undefined, true);
+  tight.build(coords(square.map(p => p[0])), coords(square.map(p => p[1])));
+  const nearlyTouching = ConstantPropertyMap.fromSize(4, 4.95);
+  assert.strictEqual(tight.findClusters(nearlyTouching).cc.countGroups(), 4,
+    'no floor: a uniform mesh fragments completely, as the module documents');
+  assert.strictEqual(tight.findClusters(nearlyTouching, 0, 1).cc.countGroups(), 1,
+    'a floor of 1 against gaps of 0.1 keeps every edge, so the default of 0 is load-bearing');
+}
+{
+  // THE NARROWEST BRIDGE, on a pair of clusters joined by two mesh edges of DIFFERENT length. The right
+  // square is taller than the left one, so the lower crossing (10,0)-(200,0) is shorter than the upper
+  // (10,10)-(200,40). `evaluate` must keep the shorter one. Two mutants live here and neither is visible
+  // on a symmetric fixture: reversing the comparison keeps the wider edge, and dropping the `- 1` from
+  // `bridgeEdges.push(edgeId) - 1` stores an index one past the entry, so the incumbent read back is
+  // `undefined`, every comparison against it is false, and the first edge seen is kept regardless.
+  const twoWidths = [
+    [0, 0], [10, 0], [0, 10], [10, 10],
+    [200, 0], [210, 0], [200, 40], [210, 40],
+  ];
+  const clustering = dbscan(0, undefined, true);
+  assert.strictEqual(
+    clustering.build(coords(twoWidths.map(p => p[0])), coords(twoWidths.map(p => p[1]))), null);
+  const [deviation, mean] = clustering.evaluate(
+    ConstantPropertyMap.fromSize(twoWidths.length, 1), 1, 0);
+  assert.deepStrictEqual([deviation, mean], [78.00599911456078, 62.78334600275213]);
+  assert.deepStrictEqual(twoWidths.map((unused, at) => clustering.clusters.get(at)),
+    [0, 0, 0, 0, 4, 4, 4, 4], 'still two clusters, so only the bridge choice is under test');
+
+  const separationOf = clustering.separations();
+  assert.deepStrictEqual(separationOf(0, 4), [1, 4],
+    'the shorter of the two crossings; keeping the wider would answer [3, 6]');
 }
 {
   // A lone far-off point. dbscan has no separate noise label — an outlier becomes its own
@@ -880,6 +1287,16 @@ const bridgedTriangles = () => modelOf(['a1', 'a2', 'a3', 'b1', 'b2', 'b3'], [
   const three = [];
   assert.strictEqual(instance.triangulate([0, 1, 2], xs, ys, three), null);
   assert.deepStrictEqual(three, [0, 1, 2], 'three points are already a triangle');
+
+  // THE BOUNDARY IS AT THREE, and taking the fast path is not merely a shortcut. `triangulateSubset`
+  // SORTS the order array in place and emits its own canonical winding, so routing three points
+  // through it would both rewrite the caller's array and change the emitted order. An already-sorted
+  // input like the case above cannot see either effect; a reversed one sees both.
+  const reversed = [2, 1, 0];
+  const backwards = [];
+  assert.strictEqual(instance.triangulate(reversed, xs, ys, backwards), null);
+  assert.deepStrictEqual(backwards, [2, 1, 0], 'the caller`s vertex order is emitted verbatim');
+  assert.deepStrictEqual(reversed, [2, 1, 0], 'and the caller`s array is left alone');
 
   const two = [];
   instance.triangulate([1, 2], xs, ys, two);
@@ -926,8 +1343,59 @@ const bridgedTriangles = () => modelOf(['a1', 'a2', 'a3', 'b1', 'b2', 'b3'], [
   full.build(xs, ys);
   const urquhart = new Dbscan(0, undefined, true);
   urquhart.build(xs, ys);
+  // EXACT counts, not `>=`. The inequality was satisfied by 0 >= 0, so a mutant that emitted no
+  // triangles at all for a four-point group — the `count <= 3` boundary moved to `<= 4`, where the
+  // switch's `default` falls through and pushes nothing — walked straight through this block, and
+  // through every other four-point fixture in the file, because they all count *components* or
+  // *vertices* and an empty mesh still has four of each.
+  //
+  // A square's Delaunay triangulation is two triangles: four sides plus the shared diagonal, listed
+  // once per triangle, so six edges. Urquhart drops each triangle's longest edge, which is the
+  // diagonal in both, leaving the four sides.
+  assert.strictEqual(full.mesh.countEdges(), 6, 'the full triangulation of a square');
+  assert.strictEqual(urquhart.mesh.countEdges(), 4, 'Urquhart drops the diagonal from both triangles');
   assert.ok(full.mesh.countEdges() >= urquhart.mesh.countEdges());
   assert.strictEqual(full.mesh.countVertices(), 4);
+  assert.strictEqual(urquhart.mesh.countVertices(), 4);
+}
+{
+  // THE CLUSTER-PAIR KEY. `evaluate` packs an unordered pair of cluster ids into one number as
+  // `min + 2^26 * max`. Nothing above can see the stride: with two or three clusters whose ids are
+  // 0, 4 and 8, almost any stride separates every pair. A collision needs the SMALLER id of one pair
+  // to reach or exceed the stride, so it takes many clusters with large representative ids.
+  //
+  // Eleven points on a circle, each given a radius large enough to overlap its neighbours, is the
+  // shortest route there: all gaps clamp to zero, the local-average scaling is 0/0, every edge fails
+  // the NaN comparison, and each point becomes its own cluster — so the cluster ids are exactly the
+  // vertex ids 0..10. The pairs {8,9} and {0,10} then collide under any stride of 8 (8 + 8*9 = 80 =
+  // 0 + 8*10), while under 2^26 they stay distinct, and each pair's bridge edge is its own.
+  const ring = [];
+  for (let at = 0; at < 11; at++) {
+    const angle = (2 * Math.PI * at) / 11;
+    ring.push([Math.round(1000 * Math.cos(angle)), Math.round(1000 * Math.sin(angle))]);
+  }
+  const clustering = dbscan(0, undefined, true);
+  assert.strictEqual(
+    clustering.build(coords(ring.map(p => p[0])), coords(ring.map(p => p[1]))), null);
+  const [deviation, mean] = clustering.evaluate(ConstantPropertyMap.fromSize(11, 5000), 1, 0);
+  assert.deepStrictEqual([deviation, mean], [0, 0], 'total overlap: every gap clamps to zero');
+  assert.strictEqual(clustering.clusters.countGroups(), 11, 'eleven singleton clusters, ids 0..10');
+  assert.deepStrictEqual(ring.map((unused, at) => clustering.clusters.get(at)),
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+
+  const separationOf = clustering.separations();
+  // Both colliding pairs are adjacent in the condensed graph and each must resolve to its OWN mesh
+  // edge. Share one slot and one of these two comes back as the other pair's endpoints.
+  assert.deepStrictEqual(separationOf(8, 9), [9, 8]);
+  assert.deepStrictEqual(separationOf(0, 10), [10, 0]);
+  assert.deepStrictEqual(separationOf(0, 1), [1, 0], 'a small-id pair is unaffected either way');
+
+  // DEFECT PINNED, not repaired. Two clusters that are NOT adjacent take the widest-gap walk, which
+  // seeds `widest = 0` and only replaces the bridge on a strictly greater length. Every gap here is
+  // zero, so no candidate ever wins, `bridge` stays at the -1 that `isAdjacent` returned, and
+  // `edgeMap.get(-1)` is undefined. The function returns a pair of undefineds rather than throwing or
+  // reporting the split. Recorded as found; a caller cannot distinguish it from a missing cluster.
+  assert.deepStrictEqual(separationOf(3, 7), [undefined, undefined]);
 }
 
 // --- linkedList: insert and remove ordering -------------------------------------------------------

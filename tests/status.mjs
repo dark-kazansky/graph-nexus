@@ -86,6 +86,8 @@ const [artifactPorted, artifactTotal] = portingNumbers[1]
 const progressText = readFileSync('PROGRESS.md', 'utf8');
 let mutantsRun = 0;
 let mutantsExplained = 0;
+/** Survivors neither killed nor argued equivalent — see the note where this is parsed. */
+let mutantsUnresolved = 0;
 let mutationRows = 0;
 for (const line of progressText.split('\n')) {
   const cells = line.split('|').map(cell => cell.trim());
@@ -97,8 +99,16 @@ for (const line of progressText.split('\n')) {
   if (!count) continue;
   mutationRows += 1;
   mutantsRun += Number(count[1]);
-  const explained = verdict.match(/(\d+)\s+(?:equivalent|dead code)/);
+  const explained = verdict.match(/(\d+)\s+(?:equivalent|dead code|unobservable|unseparated)/);
   if (explained) mutantsExplained += Number(explained[1]);
+  // A survivor that is NOT explained. Until this was added, `killPct` was computed as
+  // `(run - explained) / run`, which silently counted every unexplained survivor as a kill — so a row
+  // reading "58, 5 equivalent + 7 unresolved" reported 91% killed when the true figure was 79%. That is
+  // the same failure the coverage audit made twice and this file warns about below: a metric that can
+  // recognise evidence of success and not evidence of failure. `unresolved` is the word to use in a
+  // verdict cell for a survivor that is neither killed nor argued away.
+  const unresolved = verdict.match(/(\d+)\s+unresolved/);
+  if (unresolved) mutantsUnresolved += Number(unresolved[1]);
 }
 
 // --- assemble ------------------------------------------------------------------------------------
@@ -129,7 +139,7 @@ const functionsAccounted = functionsPorted + decidedFunctions;
 const functionPct = pct(functionsAccounted, portingFunctions);
 const moduleCoveragePct = pct(covered.size, moduleFiles.length);
 const lineCoveragePct = pct(coveredLines, totalModuleLines);
-const killPct = pct(mutantsRun - mutantsExplained, mutantsRun);
+const killPct = pct(mutantsRun - mutantsExplained - mutantsUnresolved, mutantsRun);
 
 const rows = [
   ['Reconstruction — artifact lines accounted for', reconstructionPct,
@@ -177,8 +187,11 @@ const block = [
   // Neither this script nor any audit can tell the two groups apart, so the honest figure is the count and
   // the honest claim is that the evidence varies.
   `| Mutation testing | **${commas(mutantsRun)}** mutants across the ${mutationRows} modules whose runs are `
-    + `tabulated below, **${show(killPct)}** killed; the other ${mutantsExplained} were proved equivalent or `
-    + `dead code. The other ${covered.size - mutationRows} covered modules have **not** been mutation-tested `
+    + `tabulated below, **${show(killPct)}** killed; ${mutantsExplained} were proved equivalent or `
+    + `dead code${mutantsUnresolved
+      ? `, and **${mutantsUnresolved} survived unexplained** — neither killed nor argued away, listed as `
+        + '`unresolved` in the rows below'
+      : ''}. The other ${covered.size - mutationRows} covered modules have **not** been mutation-tested `
     + 'under the current protocol: some were tested under the earlier one, which deleted the suite afterwards '
     + 'and left its evidence as prose in `GAPS.md`, and the rest carry a suite but no mutation evidence. '
     + 'Nothing here can tell those two groups apart — treat the distinction as unknown per module |',

@@ -123,7 +123,8 @@
     "test:links": "node tests/suite-links.mjs",
     "test:layoutinfra": "node tests/suite-layout-infra.mjs",
     "test:itemschart": "node tests/suite-items-chart.mjs",
-    "test:map": "node tests/suite-map.mjs"
+    "test:map": "node tests/suite-map.mjs",
+    "rank-unmeasured": "node tests/rank-unmeasured.mjs"
   },
   "devDependencies": {
     "acorn": "8.14.0"
