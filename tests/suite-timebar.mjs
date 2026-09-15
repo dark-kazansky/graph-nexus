@@ -1,0 +1,2043 @@
+/**
+ * Persisted suite for the time bar region:
+ *
+ *   src/timebarOptions.js     option store, zoom-rate ladder, histogram hit points, layer set
+ *   src/timebarDrawing.js     frame painting and histogram / smooth-area aggregation
+ *   src/timebarModel.js       ranges, tick generation, item load / merge / remove, aggregates
+ *   src/timebarController.js  the public range/zoom/playback facade over the model
+ *   src/timebarPointer.js     pointer, key, gesture and wheel handlers
+ *   src/timebarComponent.js   the component wiring (import-only; see LIMITATION)
+ *   src/canvasSmoothArea.js   the canvas painter for the smooth-area primitive
+ *
+ * Ground rules this suite holds itself to:
+ *
+ *  - **No wall clock.** Every timestamp is an explicit `Date.UTC(...)`. The region contains two
+ *    deliberately-dropped time bombs; nothing here reintroduces a dependency on "now".
+ *  - **Zone independence.** The model is UTC throughout. The only zone-sensitive surface is the
+ *    controller's `range()` getter, which hands out `Date`s whose *local* fields spell the UTC
+ *    instant. That is asserted relationally (local getters vs `getUTC*` of the source instant),
+ *    so the suite passes in any host zone.
+ *  - **Drawing is asserted structurally.** The renderer and the 2D context are recording doubles;
+ *    assertions are on the call *sequence* and the load-bearing arguments, never on pixels.
+ *
+ * Behaviours that look wrong until you see the caller, and are pinned here on purpose:
+ *
+ *  1. `setOptions` is silent. Unknown keys are dropped, invalid values are dropped, and nothing
+ *     is reported. Nested defaults *merge* rather than replace.
+ *  2. The `rates` ladder is ordered and the model's rate search walks it with `<`, so ascending
+ *     `max` is load-bearing, not cosmetic.
+ *  3. `buildHistogram` always runs one bar past the range end so each bar can read its
+ *     successor's x. `count` is therefore one *less* than `bars.length`.
+ *  4. `drawSmoothArea` strokes before it fills. Reversing that changes the rendering.
+ *  5. Five tick formatters are erased from the artifact and are injected seams that *throw*.
+ *     The default (unsupplied) rows must stay loud.
+ *
+ * Run: node tests/suite-timebar.mjs
+ */
+import assert from 'node:assert';
+
+import {
+  createTimebarOptions,
+  histogramBarHitPoint,
+  histogramLineHitPoint,
+  createSmoothAreaEmitter,
+  createTimebarLayers,
+  normaliseTimebarLineId,
+  TIMEBAR_BAR_LINE_ID,
+  TIMEBAR_LAYER_DEFINITIONS,
+  TIMEBAR_LINE_ID_PATTERN,
+  TimebarLayer,
+} from '../src/timebarOptions.js';
+import {
+  SELECTION_LINE_ID_SEPARATOR,
+  SMOOTH_SAMPLES_PER_BAR,
+  accumulateSmoothArea,
+  buildGaussianKernel,
+  buildHistogram,
+  buildSmoothArea,
+  collectGroupValues,
+  createEmptyTotals,
+  createTimeBarDrawing,
+  drawHistogramBars,
+  drawSelectionArea,
+  drawSelectionAreas,
+  drawSelectionLine,
+  drawSelectionLines,
+  drawSmoothAreaHistogram,
+  rangeHasMarkedItem,
+  recordSelectionValues,
+  sampleSmoothTotals,
+} from '../src/timebarDrawing.js';
+import { createTimebarModel } from '../src/timebarModel.js';
+import { createTimebarController } from '../src/timebarController.js';
+import * as pointer from '../src/timebarPointer.js';
+import { throwDestroyed } from '../src/timebarComponent.js';
+import { drawSmoothArea } from '../src/canvasSmoothArea.js';
+import { PathCommand } from '../src/constants.js';
+import { CATEGORY_PALETTE, TIME_UNIT, darkenPalette } from '../src/dateFormat.js';
+
+/* ------------------------------------------------------------------ harness */
+
+/** A recording primitive-layer double. Every renderer method just logs its arguments. */
+function createRecordingRenderer() {
+  const calls = [];
+  const record = name => (...args) => calls.push([name, ...args]);
+  return {
+    calls,
+    names: () => calls.map(call => call[0]),
+    rect: record('rect'),
+    line: record('line'),
+    text: record('text'),
+    circle: record('circle'),
+    image: record('image'),
+    smoothArea: record('smoothArea'),
+    setLayer: record('setLayer'),
+  };
+}
+
+/**
+ * A recording 2D context double. Property *writes* are recorded in sequence alongside the method
+ * calls, because `drawSmoothArea`'s ordering of style writes against `stroke`/`fill` is exactly
+ * what this suite is checking.
+ */
+function createRecordingContext() {
+  const calls = [];
+  const context = {};
+  ['beginPath', 'moveTo', 'lineTo', 'closePath', 'stroke', 'fill'].forEach(name => {
+    context[name] = (...args) => calls.push([name, ...args]);
+  });
+  ['strokeStyle', 'fillStyle', 'lineWidth'].forEach(name => {
+    Object.defineProperty(context, name, {
+      set(value) {
+        calls.push([name, value]);
+      },
+    });
+  });
+  context.calls = calls;
+  context.names = () => calls.map(call => call[0]);
+  return context;
+}
+
+/** A recording pair of event buses, shaped like the real ones. */
+function createRecordingBuses(legacyReturns = false) {
+  const modern = [];
+  const legacy = [];
+  return {
+    modern,
+    legacy,
+    events: {
+      fire: (name, payload) => modern.push([name, payload]),
+      privateFire: name => modern.push([name]),
+    },
+    legacyEvents: {
+      trigger: (...args) => {
+        legacy.push(args);
+        return legacyReturns;
+      },
+    },
+  };
+}
+
+const IMAGE_STORE = {
+  get: () => ({ im: { width: 12, height: 12 } }),
+  hasPendingImages: () => false,
+  destroy: () => {},
+  createImageLookup: () => ({}),
+};
+
+/** JAN 2020 fixtures. Every instant is explicit UTC — never derived from the clock. */
+const JAN_01 = Date.UTC(2020, 0, 1);
+const JAN_05 = Date.UTC(2020, 0, 5);
+const JAN_06 = Date.UTC(2020, 0, 6);
+const JAN_07 = Date.UTC(2020, 0, 7);
+const JAN_09 = Date.UTC(2020, 0, 9);
+const JAN_20 = Date.UTC(2020, 0, 20);
+const JAN_31 = Date.UTC(2020, 0, 31);
+const FEB_01 = Date.UTC(2020, 1, 1);
+
+const ITEMS = [
+  { id: 'a', dt: JAN_05 },
+  { id: 'b', dt: [JAN_06, JAN_09], v: [2, 3] },
+  { id: 'c', dt: { dt1: JAN_07, dt2: JAN_20 } },
+];
+
+/**
+ * A model wired over a fresh option store, sized and ranged. `inMainBarOrHistogram` is an erased
+ * seam in the artifact, so the harness supplies the obvious geometry test.
+ */
+function createHarness({ load = true, options } = {}) {
+  const buses = createRecordingBuses();
+  const settings = createTimebarOptions();
+  if (options) settings.setOptions(options);
+  const model = createTimebarModel(buses.events, buses.legacyEvents, settings, {
+    buildHistogram,
+    buildSmoothArea,
+    inMainBarOrHistogram: (x, y) => x >= 0 && x <= 600 && y >= 0 && y < 34,
+    applyOptionUpdates: () => 'applied',
+  });
+  model.setSize(600, 100);
+  model.setInner(JAN_01, JAN_31);
+  if (load) model.load({ items: ITEMS });
+  return { ...buses, settings, model };
+}
+
+/* ============================================================ timebarOptions */
+
+// --- defaults --------------------------------------------------------------------------------
+{
+  const settings = createTimebarOptions();
+  const options = settings.getOptions();
+  // The shipped surface. `maxRange` is the string 'auto', not an object — the validator has a
+  // dedicated branch for it and callers test it by identity (`!== 'auto'`).
+  assert.strictEqual(options.maxRange, 'auto');
+  assert.strictEqual(options.minRange, 3e3);
+  assert.deepStrictEqual(options.minScale, { units: 'sec', value: 1 });
+  assert.strictEqual(options.sliders, 'fixed');
+  assert.strictEqual(options.type, 'histogram');
+  assert.strictEqual(options.fontSize, 12);
+  assert.strictEqual(options.controlBarTheme, 'light');
+  assert.strictEqual(options.playSpeed, 60);
+  assert.deepStrictEqual(options.heightChange, { animate: true, time: 200 });
+  // `getOptions` strips underscore-prefixed keys, so `_area` / `_showShadowCanvas` are private.
+  assert.ok(!('_area' in options), '_area is private');
+  assert.ok(!('_showShadowCanvas' in options), '_showShadowCanvas is private');
+  // ...but they are present on the live bag, which is what the renderer reads.
+  assert.deepStrictEqual(settings.options._area, { stdDev: 7 });
+}
+{
+  const settings = createTimebarOptions();
+  // The renderer reads these directly off the store; they are not options and cannot be set.
+  assert.deepStrictEqual(settings.baseRangeLimits, { max: 315576e7, min: 3e3 });
+  assert.deepStrictEqual(settings.bars.major, { height: 19, textbase: 3, tickHeight: 10 });
+  assert.deepStrictEqual(settings.bars.minor, { height: 17, textbase: 0, tickHeight: 8 });
+  assert.strictEqual(settings.bars.defaultFontSize, 12, 'fontSizeFactor divides by this');
+  assert.deepStrictEqual(settings.grip, { lines: 2, space: 4, length: 14, margin: 2 });
+  assert.strictEqual(settings.controlbar.height, 30);
+  assert.deepStrictEqual(settings.histogram, { dy: 2, topdy: 16, bardx: 1, minwidth: 11 });
+  assert.deepStrictEqual(settings.selection, { maxNumber: 3, reducingFactor: 0.75, dotsize: 3.5 });
+  // Fixed keeps half the view either side, free only a fifth — the two slider modes.
+  assert.strictEqual(settings.fixedSideFactor, 0.5);
+  assert.strictEqual(settings.freeSideFactor, 0.2);
+}
+{
+  const settings = createTimebarOptions();
+  // `getOptions` deep-clones: mutating the returned bag must not reach the store.
+  const snapshot = settings.getOptions();
+  snapshot.histogram.colour = '#000000';
+  snapshot.sliders = 'free';
+  assert.strictEqual(settings.options.histogram.colour, '#d0d0d0');
+  assert.strictEqual(settings.options.sliders, 'fixed');
+}
+
+// --- setOptions: silent, per-key, merging ----------------------------------------------------
+{
+  const settings = createTimebarOptions();
+  // Unknown keys are dropped without complaint, and without being added to the bag.
+  settings.setOptions({ notAnOption: 1, backColour: '#123456' });
+  assert.ok(!('notAnOption' in settings.options));
+  assert.strictEqual(settings.options.backColour, '#123456');
+  // An unparseable colour is discarded and the previous value survives.
+  settings.setOptions({ backColour: 'definitely not a colour' });
+  assert.strictEqual(settings.options.backColour, '#123456');
+  // Non-strings are rejected too, by the same rule.
+  settings.setOptions({ sliderColour: 42 });
+  assert.strictEqual(settings.options.sliderColour, 'rgba(255, 255, 255, 0.6)');
+}
+{
+  const settings = createTimebarOptions();
+  // Nested objects MERGE. Setting one histogram colour must not blank the other three.
+  settings.setOptions({ histogram: { colour: '#101010' } });
+  assert.deepStrictEqual(settings.options.histogram, {
+    colour: '#101010',
+    highlightColour: '#a9a9a9',
+    markColour: '#ea7378',
+    markHiColour: '#e03038',
+  });
+  // A bad colour inside the nested object rejects the whole merged value, siblings included.
+  settings.setOptions({ histogram: { colour: 'nope', markColour: '#ffffff' } });
+  assert.strictEqual(settings.options.histogram.colour, '#101010');
+  assert.strictEqual(settings.options.histogram.markColour, '#ea7378');
+}
+{
+  const settings = createTimebarOptions();
+  // maxRange takes 'auto' or a {value, units} pair whose units are in the accepted list.
+  settings.setOptions({ maxRange: { value: 2, units: 'day' } });
+  assert.deepStrictEqual(settings.options.maxRange, { value: 2, units: 'day' });
+  settings.setOptions({ maxRange: { value: 2, units: 'milli' } });
+  assert.deepStrictEqual(settings.options.maxRange, { value: 2, units: 'day' }, 'milli is not accepted');
+  settings.setOptions({ maxRange: { value: 0, units: 'day' } });
+  assert.deepStrictEqual(settings.options.maxRange, { value: 2, units: 'day' }, '0 is falsy, rejected');
+  settings.setOptions({ maxRange: 'anything-else' });
+  assert.deepStrictEqual(settings.options.maxRange, { value: 2, units: 'day' });
+  settings.setOptions({ maxRange: 'auto' });
+  assert.strictEqual(settings.options.maxRange, 'auto');
+}
+{
+  const settings = createTimebarOptions();
+  // minScale merges against the current value first, so a units-only update keeps the value.
+  settings.setOptions({ minScale: { units: 'hour' } });
+  assert.deepStrictEqual(settings.options.minScale, { units: 'hour', value: 1 });
+  settings.setOptions({ controlBarTheme: 'dark' });
+  assert.strictEqual(settings.options.controlBarTheme, 'dark');
+  settings.setOptions({ controlBarTheme: 'neon' });
+  assert.strictEqual(settings.options.controlBarTheme, 'dark', 'only light|dark');
+}
+{
+  const settings = createTimebarOptions();
+  // The two font keys take their own path: they FALL BACK instead of being rejected.
+  settings.setOptions({ fontFamily: 'Comic Sans MS, cursive' });
+  assert.strictEqual(settings.options.fontFamily, 'Comic Sans MS');
+  settings.setOptions({ fontFamily: 99 });
+  assert.strictEqual(settings.options.fontFamily, 'sans-serif', 'non-string resets to the fallback');
+  // fontSize is coerced with unary `+`, so a numeric string is accepted.
+  settings.setOptions({ fontSize: '20' });
+  assert.strictEqual(settings.options.fontSize, 20);
+  settings.setOptions({ fontSize: 0 });
+  assert.strictEqual(settings.options.fontSize, 20, 'must be > 0');
+  settings.setOptions({ fontSize: -4 });
+  assert.strictEqual(settings.options.fontSize, 20);
+  settings.setOptions({ fontSize: 'large' });
+  assert.strictEqual(settings.options.fontSize, 20, 'NaN is not finite');
+}
+{
+  const settings = createTimebarOptions();
+  // Non-objects, arrays, Dates and null are all no-ops rather than errors.
+  const before = settings.getOptions();
+  [null, undefined, 7, 'sliders', [1, 2], new Date(JAN_01)].forEach(value => {
+    settings.setOptions(value);
+  });
+  assert.deepStrictEqual(settings.getOptions(), before);
+}
+{
+  const settings = createTimebarOptions();
+  // `groups` writes through to the two COMPUTED palettes, which is what the bar renderer reads.
+  assert.deepStrictEqual(settings.computedGroupColours, CATEGORY_PALETTE);
+  assert.deepStrictEqual(settings.computedGroupHiColours, darkenPalette(CATEGORY_PALETTE));
+  settings.setOptions({ groups: { groupBy: 'kind', categories: ['x', 2], colours: ['#ff0000'] } });
+  assert.strictEqual(settings.options.groups.groupBy, 'kind');
+  assert.deepStrictEqual(settings.options.groups.categories, ['x', 2], 'strings and numbers');
+  assert.deepStrictEqual(settings.computedGroupColours, ['#ff0000']);
+  // hiColours are not supplied, so they track a darkened copy of the computed palette.
+  assert.deepStrictEqual(settings.computedGroupHiColours, darkenPalette(['#ff0000']));
+  // One bad colour rejects the whole palette.
+  settings.setOptions({ groups: { colours: ['#00ff00', 'not-a-colour'] } });
+  assert.deepStrictEqual(settings.computedGroupColours, ['#ff0000']);
+  // null restores the built-in palette.
+  settings.setOptions({ groups: { colours: null } });
+  assert.deepStrictEqual(settings.computedGroupColours, CATEGORY_PALETTE);
+  // A bad categories entry is rejected wholesale.
+  settings.setOptions({ groups: { categories: ['ok', { bad: true }] } });
+  assert.deepStrictEqual(settings.options.groups.categories, ['x', 2]);
+}
+
+// --- the zoom-rate ladder --------------------------------------------------------------------
+{
+  const settings = createTimebarOptions();
+  const rates = settings.rates;
+  assert.strictEqual(rates.length, 32);
+  // LOAD-BEARING: the model's `rateIndexForTimeRate` scans for the first row whose `max` exceeds
+  // the scale and stops. A non-ascending `max` would make rows unreachable.
+  for (let index = 1; index < rates.length; index++) {
+    assert.ok(rates[index].max > rates[index - 1].max, `rates[${index}].max ascends`);
+  }
+  assert.strictEqual(rates[0].max, 6);
+  assert.strictEqual(rates[rates.length - 1].max, Infinity, 'the ladder must terminate');
+}
+{
+  const rates = createTimebarOptions().rates;
+  // The major tick is never finer than the minor one: same unit with a larger-or-equal step, or a
+  // coarser unit. `rateIndexForUnit` relies on the minor units being non-decreasing too.
+  rates.forEach((rate, index) => {
+    assert.ok(rate.major.units >= rate.minor.units, `row ${index} major unit is not finer`);
+    if (rate.major.units === rate.minor.units) {
+      assert.ok(rate.major.by >= rate.minor.by, `row ${index} major step is not finer`);
+    }
+    assert.ok(rate.major.by > 0 && rate.minor.by > 0, `row ${index} steps are positive`);
+    if (index > 0) {
+      assert.ok(rates[index].minor.units >= rates[index - 1].minor.units,
+        `row ${index} minor unit does not go backwards`);
+    }
+  });
+  // The ladder spans the whole unit range it is allowed to: seconds at the bottom, years at the top.
+  assert.strictEqual(rates[0].minor.units, TIME_UNIT.sec);
+  assert.strictEqual(rates[rates.length - 1].major.units, TIME_UNIT.year);
+}
+{
+  // The five erased tick formatters are seams that THROW; a silent fallback would render wrong
+  // labels. Row 0's major formatter is `majorTickFormatter`.
+  const unsupplied = createTimebarOptions();
+  assert.throws(() => unsupplied.rates[0].major.f(JAN_01), /majorTickFormatter/);
+  assert.throws(() => unsupplied.rates[0].minor.f(JAN_01), /minorSecondsTickFormatter/);
+  assert.throws(() => unsupplied.rates[6].minor.f(JAN_01), /minorTimeTickFormatter/);
+  assert.throws(() => unsupplied.rates[22].major.f(JAN_01), /decadeTickFormatter/);
+  assert.throws(() => unsupplied.rates[25].major.f(JAN_01), /halfCenturyTickFormatter/);
+  // Injected formatters are used verbatim, and the same function fills every row of its slot.
+  const injected = createTimebarOptions({ majorTickFormatter: t => `M${t}` });
+  assert.strictEqual(injected.rates[0].major.f(7), 'M7');
+  assert.strictEqual(injected.rates[13].major.f(7), 'M7');
+}
+{
+  const settings = createTimebarOptions();
+  // `displayTime` dispatches on the shape of the second argument: a pattern goes to the UTC
+  // formatter, a function is called directly. This is how `rates` rows can hold either.
+  assert.strictEqual(settings.displayTime(JAN_05, 'yyyy-MM-dd'), '2020-01-05');
+  assert.strictEqual(settings.displayTime(JAN_05, timestamp => `#${timestamp}`), `#${JAN_05}`);
+  // The week/month/quarter rows carry pattern strings; check one of each still formats in UTC.
+  assert.strictEqual(settings.displayTime(JAN_05, settings.rates[15].major.f), 'January 2020');
+  assert.strictEqual(settings.displayTime(JAN_05, settings.rates[16].major.f), 'Q1  2020');
+  // formatYearSpan is inclusive of both ends: a 10-year span reads 2020 - 2029.
+  assert.strictEqual(settings.formatYearSpan(JAN_01, 10), '2020 - 2029');
+  assert.strictEqual(settings.formatYearSpan(JAN_01, 1), '2020 - 2020', 'a one-year span repeats');
+}
+{
+  const settings = createTimebarOptions();
+  // The week-span major label, whose branches depend on the locale order and on whether the week
+  // crosses a month or a year boundary. All three branches, mdy then dmy.
+  const weekSpan = settings.rates[14].major.f;
+  assert.strictEqual(weekSpan(Date.UTC(2020, 0, 6)), 'Jan 6 - 12, 2020', 'same month');
+  assert.strictEqual(weekSpan(Date.UTC(2020, 0, 27)), 'Jan 27 - Feb 2, 2020', 'crosses a month');
+  assert.strictEqual(weekSpan(Date.UTC(2019, 11, 30)), 'Dec 30, 2019 - Jan 5, 2020', 'crosses a year');
+  settings.setOptions({ locale: { order: 'dmy' } });
+  assert.strictEqual(weekSpan(Date.UTC(2020, 0, 6)), '6 - 12 Jan 2020', 'day-first same month');
+  // The minor week label under a month major is just the day numbers.
+  assert.strictEqual(settings.rates[15].minor.f(Date.UTC(2020, 0, 6)), '6 - 12');
+}
+
+// --- histogram hit points --------------------------------------------------------------------
+{
+  const layout = { x1: 0, x2: 100, histogram: { ybase: 50, maxbarh: 40, maxselh: 30 } };
+  const histogram = {
+    count: 2,
+    bars: [
+      { x: 0, mark: false, groupValues: [2, 2], value: 4 },
+      { x: 40, mark: true, groupValues: [1], value: 1 },
+      { x: 80, mark: false, groupValues: [0], value: 0 },
+    ],
+    maxvalue: 4,
+    maxselvalue: 3,
+    hasSel: [true],
+    selvalues: [[1, 2, 3]],
+  };
+  // x=20 lands in bar 0 ([0,40)); the reported point is the bar CENTRE-top, not the probe x.
+  const hit = histogramBarHitPoint(histogram, layout, TIMEBAR_BAR_LINE_ID, 0, 20, 30);
+  assert.strictEqual(hit.x, 20, 'centre of [0,40)');
+  assert.strictEqual(hit.y, 10, 'ybase 50 - floor(40 * 4/4)');
+  assert.strictEqual(hit.v, 4);
+  // yOffset 30 is 20px above the baseline; group 0 covers the bottom half of a 40px bar, so the
+  // accumulated height reaches the target inside group 0.
+  assert.strictEqual(hit.groupIndex, 0);
+  assert.deepStrictEqual(hit.groupValues, [2, 2]);
+  // A probe higher up the same bar resolves to the upper band.
+  assert.strictEqual(histogramBarHitPoint(histogram, layout, TIMEBAR_BAR_LINE_ID, 0, 20, 10).groupIndex, 1);
+  // A marked bar has no group bands at all — the group fields stay undefined.
+  const marked = histogramBarHitPoint(histogram, layout, TIMEBAR_BAR_LINE_ID, 0, 60, 45);
+  assert.strictEqual(marked.groupIndex, undefined);
+  assert.strictEqual(marked.groupValues, undefined);
+}
+{
+  const layout = { x1: 0, x2: 100, histogram: { ybase: 50, maxbarh: 40, maxselh: 30 } };
+  const histogram = {
+    count: 2,
+    bars: [{ x: 0, value: 4 }, { x: 40, value: 1 }, { x: 80, value: 0 }],
+    maxvalue: 4,
+    maxselvalue: 3,
+    selvalues: [[1, 2, 3]],
+  };
+  // A selection line reads `selvalues` / `maxselvalue` / `maxselh`, and sits 5px higher than the
+  // value alone would put it so the dot clears the bar top.
+  const hit = histogramBarHitPoint(histogram, layout, '_tbLine0', 0, 20, 0);
+  assert.strictEqual(hit.v, 1);
+  assert.strictEqual(hit.y, 50 - Math.floor((30 * 1) / 3) - 5);
+  assert.strictEqual(hit.groupIndex, undefined, 'selection bars have no stacking');
+}
+{
+  const layout = { x1: 0, x2: 100, histogram: { ybase: 50, maxbarh: 40 } };
+  const histogram = { count: 2, bars: [{ x: 0, value: 4 }, { x: 40, value: 1 }, { x: 80, value: 0 }], maxvalue: 4 };
+  // The line form reports the probe x unchanged (no bar centring) and always group 0.
+  const hit = histogramLineHitPoint(histogram, layout, '_tbBar', 20, 0);
+  assert.deepStrictEqual(hit, { x: 20, y: 10, v: 4, groupIndex: 0, groupValues: [4] });
+  // Note the call shape differs from `histogramBarHitPoint`: x is the FOURTH argument here.
+  assert.strictEqual(histogramLineHitPoint(histogram, layout, '_tbBar', 50, 0).v, 1);
+}
+
+// --- layers and line ids ---------------------------------------------------------------------
+{
+  // TIMEBAR is the content layer and always redraws — the whole bar repaints when the range moves.
+  assert.deepStrictEqual(TIMEBAR_LAYER_DEFINITIONS, {
+    TIMEBAR: { alwaysUpdate: true, isContentLayer: true },
+  });
+  // OVERLAYS is deliberately absent from the definitions and takes the defaults.
+  assert.ok(!('OVERLAYS' in TIMEBAR_LAYER_DEFINITIONS));
+  assert.deepStrictEqual({ ...TimebarLayer }, { TIMEBAR: 'TIMEBAR', OVERLAYS: 'OVERLAYS' });
+  assert.ok(Object.isFrozen(TimebarLayer));
+}
+{
+  const layers = createTimebarLayers();
+  // `smoothArea` is captured during construction, so it is already live for the first caller.
+  assert.strictEqual(typeof layers.smoothArea, 'function');
+  assert.strictEqual(typeof layers.hasPath, 'function');
+  // `removeAllItems` is the layer REBUILD, not a targeted clear.
+  assert.strictEqual(typeof layers.removeAllItems, 'function');
+  assert.doesNotThrow(() => layers.removeAllItems());
+}
+{
+  const emitted = [];
+  const allocated = [];
+  const emitSmoothArea = createSmoothAreaEmitter(
+    primitive => emitted.push(primitive),
+    (itemId, type) => {
+      const primitive = { itemId, type };
+      allocated.push(primitive);
+      return primitive;
+    },
+  );
+  const segments = [{ type: PathCommand.MoveTo, value: [0, 0] }];
+  emitSmoothArea(segments, '#ff0000', '#0000ff', 2, true, '_tbBar');
+  assert.strictEqual(emitted.length, 1);
+  const primitive = emitted[0];
+  assert.strictEqual(primitive, allocated[0], 'the allocator owns the primitive; it is recycled');
+  assert.strictEqual(primitive.itemId, '_tbBar');
+  assert.strictEqual(primitive.lineWidth, 2);
+  assert.strictEqual(primitive.lineColour, '#ff0000');
+  assert.strictEqual(primitive.fillColour, '#0000ff');
+  assert.deepStrictEqual(primitive.custom, { closed: true, segments });
+  assert.ok(Array.isArray(primitive.webglLineColour), 'channels are cached alongside the colour');
+  // Re-emitting with the same colours must not recompute the cached channel arrays: the guard is
+  // what keeps a steady chart from re-parsing colours every frame.
+  const cachedLine = primitive.webglLineColour;
+  emitSmoothArea(segments, '#ff0000', '#0000ff', 3, false, '_tbBar');
+  assert.strictEqual(emitted[1].webglLineColour, cachedLine, 'unchanged colour keeps its channels');
+  assert.strictEqual(emitted[1].lineWidth, 3, 'lineWidth is unconditional');
+}
+{
+  // Every per-selection line id collapses to one key; everything else is untouched.
+  assert.strictEqual(normaliseTimebarLineId('_tbLine0'), '_tbLine');
+  assert.strictEqual(normaliseTimebarLineId('_tbLineA'), '_tbLine');
+  assert.strictEqual(normaliseTimebarLineId('_tbBar'), '_tbBar');
+  assert.strictEqual(normaliseTimebarLineId('_tbleft'), '_tbleft');
+  // `_tbLine` with nothing after it does NOT match: the pattern requires a trailing character.
+  assert.strictEqual(normaliseTimebarLineId('_tbLine'), '_tbLine');
+  assert.ok(!TIMEBAR_LINE_ID_PATTERN.test('_tbLine'));
+  // Falsy ids pass straight through rather than throwing.
+  assert.strictEqual(normaliseTimebarLineId(null), null);
+  assert.strictEqual(normaliseTimebarLineId(''), '');
+  assert.strictEqual(TIMEBAR_BAR_LINE_ID, '_tbBar');
+}
+
+/* ============================================================ timebarDrawing */
+
+const DRAW_LAYOUT = { x1: 0, x2: 100, histogram: { ybase: 50, maxbarh: 40, maxselh: 30 } };
+
+function drawFixture() {
+  return {
+    count: 2,
+    bars: [
+      { x: 0, mark: false, groupValues: [2, 2], value: 4 },
+      { x: 40, mark: true, groupValues: [1], value: 1 },
+      { x: 80, mark: false, groupValues: [0], value: 0 },
+    ],
+    maxvalue: 4,
+    maxselvalue: 3,
+    hasSel: [true, false, false],
+    selvalues: [[1, 2, 3], [], []],
+  };
+}
+
+// --- module constants ------------------------------------------------------------------------
+{
+  // The separator is a literal from the artifact and is parsed back out of hit-test ids, so its
+  // identity matters, not just its presence.
+  assert.strictEqual(SELECTION_LINE_ID_SEPARATOR, '\u2704');
+  assert.strictEqual(`_tbLine0${SELECTION_LINE_ID_SEPARATOR}17`.split(SELECTION_LINE_ID_SEPARATOR)[1], '17');
+  // The sub-sample rate is shared between the sampler and the kernel builder; they must agree.
+  assert.strictEqual(SMOOTH_SAMPLES_PER_BAR, 8);
+  assert.deepStrictEqual(createEmptyTotals(), { startTotals: [0], endTotals: [0] });
+  // A fresh record each call — the buckets are mutated in place per group.
+  assert.notStrictEqual(createEmptyTotals(), createEmptyTotals());
+}
+
+// --- drawHistogramBars -----------------------------------------------------------------------
+{
+  const settings = createTimebarOptions();
+  const renderer = createRecordingRenderer();
+  drawHistogramBars(renderer, drawFixture(), settings, DRAW_LAYOUT, { x: -1, y: -1 }, value => value);
+  // Three rects: two stacked segments for bar 0, one solid rect for the marked bar 1. Bar 2 has
+  // value 0 and is skipped entirely — that is the `total > 0` guard, not a rounding accident.
+  assert.deepStrictEqual(renderer.names(), ['rect', 'rect', 'rect']);
+  const [first, second, third] = renderer.calls;
+  // `bardx` is 1, so each bar is inset a pixel either side of its own x and its successor's.
+  assert.deepStrictEqual(first.slice(1, 5), [1, 30, 39, 50], 'group 0 fills the bottom half');
+  assert.deepStrictEqual(second.slice(1, 5), [1, 10, 39, 30], 'group 1 stacks on top of it');
+  // The LAST group in the stack takes the plain histogram colour; earlier groups take the palette.
+  assert.strictEqual(first[7], settings.computedGroupColours[0]);
+  assert.strictEqual(second[7], settings.options.histogram.colour);
+  // The marked bar is one rect in the mark colour, spanning the full bar height.
+  assert.deepStrictEqual(third.slice(1, 5), [41, 40, 79, 50]);
+  assert.strictEqual(third[7], settings.options.histogram.markColour);
+  // Every rect is filled and tagged with the aggregate line id, which is what the hit test reads.
+  renderer.calls.forEach(call => {
+    assert.strictEqual(call[8], true, 'filled');
+    assert.strictEqual(call[9], TIMEBAR_BAR_LINE_ID);
+  });
+}
+{
+  const settings = createTimebarOptions();
+  const renderer = createRecordingRenderer();
+  // A pointer inside bar 0's box swaps in the highlight palette for that bar only.
+  drawHistogramBars(renderer, drawFixture(), settings, DRAW_LAYOUT, { x: 20, y: 40 }, value => value);
+  assert.strictEqual(renderer.calls[0][7], settings.computedGroupHiColours[0]);
+  assert.strictEqual(renderer.calls[1][7], settings.options.histogram.highlightColour);
+  assert.strictEqual(renderer.calls[2][7], settings.options.histogram.markColour, 'other bars unhighlighted');
+  // Hovering the marked bar picks its own highlight colour.
+  const marked = createRecordingRenderer();
+  drawHistogramBars(marked, drawFixture(), settings, DRAW_LAYOUT, { x: 50, y: 45 }, value => value);
+  assert.strictEqual(marked.calls[2][7], settings.options.histogram.markHiColour);
+}
+{
+  const settings = createTimebarOptions();
+  // The height easing is applied to the MAX, not to each bar: doubling the eased max halves every
+  // bar. A zero eased max falls back to 1 rather than dividing by zero.
+  const eased = createRecordingRenderer();
+  drawHistogramBars(eased, drawFixture(), settings, DRAW_LAYOUT, { x: -1, y: -1 }, () => 8);
+  assert.deepStrictEqual(eased.calls[0].slice(1, 5), [1, 40, 39, 50], 'half the height of max 4');
+  const zeroed = createRecordingRenderer();
+  const flat = { ...drawFixture(), maxvalue: 0 };
+  assert.doesNotThrow(() => drawHistogramBars(zeroed, flat, settings, DRAW_LAYOUT, { x: -1, y: -1 }, () => 0));
+  assert.strictEqual(zeroed.calls.length, 3, 'a zero max still paints, clamped to maxbarh');
+}
+
+// --- drawSmoothAreaHistogram -----------------------------------------------------------------
+{
+  const settings = createTimebarOptions();
+  const renderer = createRecordingRenderer();
+  const areaData = { count: 3, bars: [{ x: 10, value: 2 }, { x: 20, value: 4 }, { x: 30, value: 1 }], maxvalue: 4 };
+  drawSmoothAreaHistogram(renderer, areaData, settings, DRAW_LAYOUT, { x: -1, y: -1 }, value => value);
+  assert.deepStrictEqual(renderer.names(), ['smoothArea'], 'one primitive for the whole area');
+  const [, path, lineColour, fillColour, lineWidth, closed, itemId] = renderer.calls[0];
+  assert.strictEqual(closed, true, 'the area primitive is closed');
+  assert.strictEqual(itemId, TIMEBAR_BAR_LINE_ID);
+  assert.strictEqual(lineWidth, 1.3);
+  assert.strictEqual(lineColour, settings.options.area.colour);
+  assert.notStrictEqual(fillColour, lineColour, 'the fill is the line colour at reduced alpha');
+  // The path starts at the right-hand baseline, runs left along it, then walks the bars.
+  assert.strictEqual(path[0].type, PathCommand.MoveTo);
+  assert.deepStrictEqual(path[0].value, [DRAW_LAYOUT.x2, 50]);
+  assert.deepStrictEqual(path[1].value, [DRAW_LAYOUT.x1, 50], 'the baseline is the first edge');
+  path.slice(1).forEach(segment => assert.strictEqual(segment.type, PathCommand.LineTo));
+  // The path returns to its own start point, so the outline closes on itself.
+  assert.deepStrictEqual(path[path.length - 1].value, path[0].value);
+  // The bar run between the baseline and the closing point is strictly increasing in x.
+  const barRun = path.slice(2, -1);
+  assert.strictEqual(barRun.length, areaData.count);
+  barRun.forEach((segment, index) => {
+    if (index > 0) {
+      assert.ok(segment.value[0] > barRun[index - 1].value[0], `bar ${index} x increases`);
+    }
+    assert.ok(segment.value[1] <= 50, 'never below the baseline');
+    assert.ok(segment.value[1] >= 50 - DRAW_LAYOUT.histogram.maxbarh, 'never above the bar box');
+  });
+  // The tallest bar reaches the top of the box; the shortest is held one pixel clear of the base.
+  assert.strictEqual(barRun[1].value[1], 10);
+  assert.strictEqual(path[path.length - 2].value[1], 50 - Math.max(1, (40 * 1) / 4));
+}
+
+// --- selection overlays ----------------------------------------------------------------------
+{
+  const settings = createTimebarOptions();
+  settings.selection.colour0 = 'rgb(114, 179, 0)';
+  const renderer = createRecordingRenderer();
+  drawSelectionLine(renderer, drawFixture(), settings, DRAW_LAYOUT, 0, `_tbLine0${SELECTION_LINE_ID_SEPARATOR}1`, v => v);
+  // One line plus one dot per bar, interleaved, so the dots land over their own segment.
+  assert.deepStrictEqual(renderer.names(), ['line', 'circle', 'line', 'circle']);
+  // Points sit at the bar CENTRE: bar 0's x is 0 and half a bar is 20.
+  assert.deepStrictEqual(renderer.calls[0].slice(1, 5), [20, 40, 60, 30]);
+  assert.strictEqual(renderer.calls[0][5], settings.selection.colour0);
+  assert.strictEqual(renderer.calls[0][8], '_tbLine0', 'segments carry the bare line id');
+  // Dot ids carry the bar index after the separator, which is how the hover is resolved back.
+  assert.strictEqual(renderer.calls[1][8], `_tbLine0${SELECTION_LINE_ID_SEPARATOR}0`);
+  assert.strictEqual(renderer.calls[3][8], `_tbLine0${SELECTION_LINE_ID_SEPARATOR}1`);
+  // The HOVERED dot is filled with the line colour; the others with the background, i.e. hollow.
+  assert.strictEqual(renderer.calls[1][6], settings.options.backColour);
+  assert.strictEqual(renderer.calls[3][6], settings.selection.colour0);
+  assert.strictEqual(renderer.calls[1][3], settings.selection.dotsize);
+}
+{
+  const settings = createTimebarOptions();
+  const renderer = createRecordingRenderer();
+  // `hasSel[1]` is false, so index 1 paints nothing at all.
+  drawSelectionLine(renderer, drawFixture(), settings, DRAW_LAYOUT, 1, null, v => v);
+  assert.deepStrictEqual(renderer.calls, []);
+}
+{
+  const settings = createTimebarOptions();
+  const painted = [];
+  const histogram = drawFixture();
+  histogram.hasSel = [true, true, true];
+  histogram.selvalues = [[1, 2], [1, 2], [1, 2]];
+  const renderer = createRecordingRenderer();
+  // Record which selection index each line call belongs to, via its line id.
+  drawSelectionLines(renderer, histogram, settings, DRAW_LAYOUT, 1, null, v => v);
+  renderer.calls.filter(call => call[0] === 'line').forEach(call => painted.push(call[8]));
+  // Every slot up to `selection.maxNumber` is drawn, and the ACTIVE one is drawn LAST so it lands
+  // on top. Slot 1 therefore appears only at the end, not in its natural position.
+  assert.deepStrictEqual(painted, ['_tbLine0', '_tbLine0', '_tbLine2', '_tbLine2', '_tbLine1', '_tbLine1']);
+  // A null active index means no repeat pass.
+  const noActive = createRecordingRenderer();
+  drawSelectionLines(noActive, histogram, settings, DRAW_LAYOUT, null, null, v => v);
+  const ids = noActive.calls.filter(call => call[0] === 'line').map(call => call[8]);
+  assert.deepStrictEqual(ids, ['_tbLine0', '_tbLine0', '_tbLine1', '_tbLine1', '_tbLine2', '_tbLine2']);
+}
+{
+  const settings = createTimebarOptions();
+  settings.selection.colour0 = '#00ff00';
+  const renderer = createRecordingRenderer();
+  const areaData = {
+    count: 2,
+    bars: [{ x: 10, value: 1 }, { x: 20, value: 3 }],
+    hasSel: [true, false, false],
+    selvalues: [[1, 3], [], []],
+    maxselvalue: 3,
+  };
+  drawSelectionArea(renderer, areaData, settings, DRAW_LAYOUT, 0, null, v => v);
+  const [, path, colour, fill, lineWidth, closed, itemId] = renderer.calls[0];
+  // The selection area is NOT closed and has no fill — it is a stroked outline over the histogram.
+  assert.strictEqual(closed, false);
+  assert.strictEqual(fill, undefined);
+  assert.strictEqual(lineWidth, 2.5);
+  assert.strictEqual(colour, '#00ff00');
+  assert.strictEqual(itemId, '_tbLine0');
+  // It starts at the LEFT baseline (unlike the aggregate area, which starts at the right) and
+  // finishes back on the baseline at the right.
+  assert.deepStrictEqual(path[0].value, [DRAW_LAYOUT.x1, 50]);
+  assert.deepStrictEqual(path[path.length - 1].value, [DRAW_LAYOUT.x2, 50]);
+  const xs = path.map(segment => segment.value[0]);
+  xs.forEach((x, index) => {
+    if (index > 0) assert.ok(x > xs[index - 1], `path x is monotone at ${index}`);
+  });
+  // Areas honour the same active-last ordering as the lines.
+  const all = createRecordingRenderer();
+  const multi = { ...areaData, hasSel: [true, true, true], selvalues: [[1, 3], [1, 3], [1, 3]] };
+  drawSelectionAreas(all, multi, settings, DRAW_LAYOUT, 0, null, v => v);
+  assert.deepStrictEqual(all.calls.map(call => call[6]), ['_tbLine1', '_tbLine2', '_tbLine0']);
+}
+
+// --- aggregation -----------------------------------------------------------------------------
+{
+  // `collectGroupValues` reads startTotals at the END index against endTotals at the START index:
+  // an item counts as present in a bar if it starts before the bar ends and ends after it begins.
+  const values = collectGroupValues(visit => {
+    visit({ startTotals: [0, 3, 7], endTotals: [0, 1, 2] });
+    visit({ startTotals: [0, 5, 5], endTotals: [0, 0, 4] });
+    // A group with no items contributes NOTHING — it is skipped, not pushed as 0. The bar
+    // renderer indexes the palette by position, so a skipped group shifts the colours.
+    visit({ startTotals: [], endTotals: [] });
+  }, 0, 2);
+  assert.deepStrictEqual(values, [7, 5]);
+  assert.deepStrictEqual(collectGroupValues(visit => visit({ startTotals: [0, 3], endTotals: [0, 1] }), 1, 0), [-1],
+    'a reversed span can go negative; nothing clamps it');
+}
+{
+  const histogram = { selvalues: [[], []], maxselvalue: 0 };
+  const forEachSelection = visit => {
+    visit({ startTotals: [0, 4], endTotals: [0, 1] }, 0);
+    visit(null, 1);
+  };
+  recordSelectionValues(forEachSelection, histogram, 0, 0, 1, false);
+  assert.deepStrictEqual(histogram.selvalues[0], [4]);
+  assert.deepStrictEqual(histogram.selvalues[1], [], 'a null selection writes nothing');
+  assert.strictEqual(histogram.maxselvalue, 4);
+  // LOAD-BEARING: the trailing bar (the partial one past the range end) is written but is excluded
+  // from the max, so the y-scale is not driven by a half-empty bucket.
+  recordSelectionValues(visit => visit({ startTotals: [0, 99], endTotals: [0, 0] }, 0), histogram, 1, 0, 1, true);
+  assert.strictEqual(histogram.selvalues[0][1], 99);
+  assert.strictEqual(histogram.maxselvalue, 4, 'trailing bar does not raise the max');
+}
+{
+  // Marks are either a bare instant, matched half-open `[start, end)`, or a `{dt1, dt2}` span,
+  // matched by strict overlap. Anything else is treated as the bare form.
+  assert.strictEqual(rangeHasMarkedItem([JAN_05], JAN_05, JAN_06), true, 'start is inclusive');
+  assert.strictEqual(rangeHasMarkedItem([JAN_06], JAN_05, JAN_06), false, 'end is exclusive');
+  assert.strictEqual(rangeHasMarkedItem([new Date(JAN_05)], JAN_05, JAN_06), true, 'Dates count as bare');
+  assert.strictEqual(rangeHasMarkedItem([{ dt1: JAN_01, dt2: JAN_06 }], JAN_05, JAN_07), true, 'overlap');
+  assert.strictEqual(rangeHasMarkedItem([{ dt1: JAN_01, dt2: JAN_05 }], JAN_05, JAN_07), false, 'touching is not overlap');
+  // A half-open span is ignored: both ends must be present.
+  assert.strictEqual(rangeHasMarkedItem([{ dt1: JAN_01 }], JAN_05, JAN_07), false);
+  assert.strictEqual(rangeHasMarkedItem([], JAN_05, JAN_07), false);
+  // `some` short-circuits, so one hit among many is enough.
+  assert.strictEqual(rangeHasMarkedItem([JAN_01, JAN_05, JAN_20], JAN_05, JAN_06), true);
+}
+{
+  const settings = createTimebarOptions();
+  const histogram = { bars: [], hasSel: [], selvalues: [], count: 0, maxvalue: 0, maxselvalue: 0 };
+  const config = { histogram: { units: TIME_UNIT.day, by: 1 } };
+  // A three-item day histogram over Jan 5 - Jan 7, with x = time in whole days for readability.
+  const events = [JAN_05, JAN_06, JAN_06, JAN_07];
+  const timeToEventIndex = time => events.filter(at => at < time).length;
+  // Instantaneous events are counted in both prefix sums, so a bar's value is the plain difference.
+  const totals = { startTotals: [0, 1, 2, 3, 4], endTotals: [0, 1, 2, 3, 4] };
+  buildHistogram(
+    histogram,
+    { t1: JAN_05, t2: JAN_07 },
+    config,
+    timeToEventIndex,
+    time => (time - JAN_05) / 864e5,
+    visit => visit(totals),
+    visit => {
+      visit({ startTotals: [0, 1, 1, 1, 1], endTotals: [0, 0, 0, 0, 0] }, 0);
+      visit(null, 1);
+    },
+    [JAN_06],
+  );
+  // The loop runs one bar PAST t2 so each bar can read its successor's x, so count is bars-1.
+  assert.strictEqual(histogram.bars.length, 4);
+  assert.strictEqual(histogram.count, 3);
+  assert.deepStrictEqual(histogram.bars.map(bar => bar.x), [0, 1, 2, 3]);
+  assert.deepStrictEqual(histogram.bars.map(bar => bar.value), [1, 2, 1, 0]);
+  // Only the Jan 6 bucket overlaps the mark.
+  assert.deepStrictEqual(histogram.bars.map(bar => bar.mark), [false, true, false, false]);
+  assert.strictEqual(histogram.maxvalue, 2);
+  // `hasSel` is written per visited slot, so its length follows the iterator, not `maxNumber`.
+  assert.deepStrictEqual(histogram.hasSel, [true, false]);
+  assert.strictEqual(histogram.selvalues[0].length, 4);
+  // The first bar is snapped DOWN to the histogram bucket boundary, so t1 need not be aligned.
+  const unaligned = { bars: [], hasSel: [], selvalues: [], count: 0, maxvalue: 0, maxselvalue: 0 };
+  buildHistogram(unaligned, { t1: JAN_05 + 1234, t2: JAN_06 }, config, timeToEventIndex,
+    time => time, visit => visit(totals), () => {}, []);
+  assert.strictEqual(unaligned.bars[0].x, JAN_05, 'truncated to the day boundary');
+  assert.strictEqual(settings.options.type, 'histogram', 'the histogram form is the default');
+}
+{
+  // The sampler pads either side of the range by the kernel's reach so the convolution has data
+  // at the edges, and steps by sampleInterval / samplesPerBar.
+  const events = [JAN_05, JAN_06];
+  const timeToEventIndex = time => events.filter(at => at < time).length;
+  const totals = { startTotals: [0, 1, 2], endTotals: [0, 0, 1] };
+  const samples = sampleSmoothTotals(864e5, 1, 4, { t1: JAN_05, t2: JAN_06 }, timeToEventIndex, visit => visit(totals));
+  const step = 864e5 / 4;
+  // from = t1 - 864e5, to = t2 + 864e5: a 3-day span at quarter-day steps, plus the overshoot bar.
+  assert.strictEqual(samples.length, 3 * 4 + 2);
+  assert.strictEqual(samples[0].t, JAN_05 - 864e5 + step, 'the first sample is one step past `from`');
+  samples.forEach((sample, index) => {
+    if (index > 0) assert.strictEqual(sample.t - samples[index - 1].t, step, 'uniform sampling');
+    assert.ok(sample.solidValue >= 0);
+  });
+  // The last sample is the first one past `to`, so the loop always overshoots by one.
+  assert.ok(samples[samples.length - 1].t > JAN_06 + 864e5);
+}
+{
+  const kernel = buildGaussianKernel(8, 2 * 4 * 4, 3);
+  // 2 * halfWidth weights, peaking at the halfWidth index (offset 0 => exp(0) => 1).
+  assert.strictEqual(kernel.length, 6);
+  assert.strictEqual(kernel[3], 1, 'the peak is exactly 1, unnormalised');
+  for (let index = 1; index <= 3; index++) {
+    assert.ok(kernel[index] > kernel[index - 1], `rises to the peak at ${index}`);
+  }
+  assert.ok(kernel[4] < kernel[3], 'and falls after it');
+  // The kernel is NOT symmetric about its own array: index 3 is the peak, so there are 3 weights
+  // below it and only 2 above. That asymmetry is the artifact's, and the consumer indexes by
+  // `i - centre + halfWidthSamples`, which is why it does not matter.
+  assert.strictEqual(kernel[2], kernel[4], 'equidistant offsets weigh the same');
+  kernel.forEach(weight => assert.ok(weight > 0 && weight <= 1));
+}
+{
+  const settings = createTimebarOptions();
+  const events = [JAN_05, JAN_06, JAN_07];
+  const timeToEventIndex = time => events.filter(at => at < time).length;
+  const totals = { startTotals: [0, 1, 2, 3], endTotals: [0, 1, 2, 3] };
+  const emitted = [];
+  let finalised;
+  accumulateSmoothArea(
+    settings,
+    { t1: JAN_05, t2: JAN_07 },
+    { timeRate: 864e5 },
+    timeToEventIndex,
+    time => (time - JAN_05) / 864e5,
+    visit => visit(totals),
+    (barIndex, x, value) => emitted.push({ barIndex, x, value }),
+    (count, maxValue) => {
+      finalised = { count, maxValue };
+    },
+  );
+  // Same one-past-the-end convention as the histogram: `count` is one less than the bars emitted.
+  // The loop stops only once a bar starts past t2, so a two-interval range emits four bars.
+  assert.strictEqual(emitted.length, 4);
+  assert.strictEqual(finalised.count, emitted.length - 1);
+  assert.deepStrictEqual(emitted.map(bar => bar.barIndex), [0, 1, 2, 3]);
+  assert.deepStrictEqual(emitted.map(bar => bar.x), [0, 1, 2, 3], 'x is monotone in bar index');
+  emitted.forEach(bar => assert.ok(Number.isFinite(bar.value), 'the convolution stays finite'));
+  // The final bar is the overshoot and is excluded from the max, exactly like the trailing
+  // histogram bar, so the y-scale is never set by the partial bucket.
+  assert.strictEqual(
+    finalised.maxValue,
+    Math.max(...emitted.slice(0, 3).map(bar => bar.value)),
+  );
+}
+{
+  const settings = createTimebarOptions();
+  const events = [JAN_05, JAN_06, JAN_07];
+  const timeToEventIndex = time => events.filter(at => at < time).length;
+  const groupTotals = { startTotals: [0, 1, 2, 3], endTotals: [0, 1, 2, 3] };
+  const selectionTotals = { startTotals: [0, 1, 1, 1], endTotals: [0, 1, 1, 1] };
+  const areaData = { bars: [], count: 0, hasSel: [], selvalues: [], maxvalue: 0, maxselvalue: 0 };
+  buildSmoothArea(
+    areaData,
+    settings,
+    { t1: JAN_05, t2: JAN_07 },
+    { timeRate: 864e5 },
+    timeToEventIndex,
+    time => (time - JAN_05) / 864e5,
+    visit => visit(groupTotals),
+    visit => {
+      visit(selectionTotals, 0);
+      visit(null, 1);
+      visit(null, 2);
+    },
+  );
+  assert.deepStrictEqual(areaData.hasSel, [true, false, false]);
+  assert.strictEqual(areaData.count, areaData.bars.length - 1);
+  assert.deepStrictEqual(areaData.bars.map(bar => bar.x), [0, 1, 2, 3]);
+  // Each live selection gets its own convolution pass over its own totals only.
+  assert.strictEqual(areaData.selvalues[0].length, areaData.bars.length);
+  assert.deepStrictEqual(areaData.selvalues[1], [], 'a null selection is primed but not filled');
+  assert.ok(areaData.maxselvalue > 0 && areaData.maxselvalue <= areaData.maxvalue,
+    'a subset of the items cannot exceed the aggregate');
+}
+{
+  // `createTimeBarDrawing` is a factory over the image cache and only exposes `generate`. Painting
+  // a whole frame needs a text-measuring context, a live model and a control-bar image set, so
+  // LIMITATION: only the factory shape is pinned here; `generate` is exercised through the
+  // per-primitive painters above.
+  const drawing = createTimeBarDrawing(IMAGE_STORE);
+  assert.deepStrictEqual(Object.keys(drawing), ['generate']);
+  assert.strictEqual(drawing.generate.length, 7, '(controller, model, context, renderer, options, pointer, hoveredId)');
+}
+
+/* ============================================================== timebarModel */
+
+// --- bounds and sizing -----------------------------------------------------------------------
+{
+  const { model, settings } = createHarness({ load: false });
+  const bounds = model.getBounds();
+  // The layout stacks bottom-up: control bar, major scale, minor scale, then the histogram box.
+  assert.strictEqual(bounds.height, 100);
+  assert.strictEqual(bounds.width, 600);
+  assert.strictEqual(bounds.bars.major.y2, 100 - settings.controlbar.height);
+  assert.strictEqual(bounds.bars.major.y1, bounds.bars.major.y2 - settings.bars.major.height);
+  assert.strictEqual(bounds.bars.minor.y2, bounds.bars.major.y1, 'the bars abut exactly');
+  assert.strictEqual(bounds.bars.minor.y1, bounds.bars.minor.y2 - settings.bars.minor.height);
+  assert.strictEqual(bounds.histogram.ybase, bounds.bars.minor.y1 - settings.histogram.dy);
+  assert.strictEqual(bounds.histogram.maxbarh, bounds.histogram.ybase - settings.histogram.topdy);
+  // Selection overlays are deliberately shorter than the bars so they read as an overlay.
+  assert.strictEqual(bounds.histogram.maxselh, bounds.histogram.maxbarh * settings.selection.reducingFactor);
+  assert.strictEqual(bounds.x1, 0);
+  assert.strictEqual(bounds.x2, 600);
+}
+{
+  const { model, settings } = createHarness({ load: false });
+  // fontSizeFactor is the whole mechanism by which the bars scale with the font.
+  assert.strictEqual(model.fontSizeFactor(), 1);
+  settings.setOptions({ fontSize: 24 });
+  model.setSize(600, 100);
+  assert.strictEqual(model.fontSizeFactor(), 2);
+  assert.strictEqual(model.getBounds().bars.major.y1, 100 - 30 - 19 * 2, 'bar heights double');
+  // Hiding a scale bar collapses it to zero height rather than leaving a gap.
+  settings.setOptions({ scale: { showMinor: false } });
+  model.setSize(600, 100);
+  const bounds = model.getBounds();
+  assert.strictEqual(bounds.bars.minor.y1, bounds.bars.minor.y2);
+  // Hiding the control bar returns its 30px to the histogram.
+  settings.setOptions({ showControlBar: false });
+  model.setSize(600, 100);
+  assert.strictEqual(model.getBounds().bars.major.y2, 100);
+}
+{
+  const { model } = createHarness({ load: false });
+  // getClickedBar is a pure y test against the bar bands, with histogram as the fall-through.
+  assert.strictEqual(model.getClickedBar(0), 'histogram');
+  assert.strictEqual(model.getClickedBar(33), 'histogram');
+  assert.strictEqual(model.getClickedBar(34), 'minor');
+  assert.strictEqual(model.getClickedBar(50), 'minor');
+  assert.strictEqual(model.getClickedBar(51), 'major');
+  assert.strictEqual(model.getClickedBar(9999), 'major', 'unbounded above');
+}
+
+// --- range arithmetic, all UTC ---------------------------------------------------------------
+{
+  const { model, settings } = createHarness({ load: false });
+  // The inner range is exactly what was asked for; the outer range pads it by fixedSideFactor
+  // either side. 30 days padded by half is 15 days each way.
+  assert.deepStrictEqual(model.getInnerRange(), { t1: JAN_01, t2: JAN_31 });
+  const span = JAN_31 - JAN_01;
+  assert.deepStrictEqual(model.getOuterRange(), {
+    t1: JAN_01 - span * settings.fixedSideFactor,
+    t2: JAN_31 + span * settings.fixedSideFactor,
+  });
+  // timeRate is milliseconds per pixel over the OUTER range: 60 days across 600px.
+  assert.strictEqual(model.getTimeRate(), (span * 2) / 600);
+  // ttox / xtot are exact inverses, and x1 maps to the outer start (not the inner one).
+  assert.strictEqual(model.ttox(model.getOuterRange().t1), 0);
+  assert.strictEqual(model.ttox(model.getOuterRange().t2), 600);
+  assert.strictEqual(model.xtot(0), model.getOuterRange().t1);
+  [0, 137, 300, 599].forEach(x => {
+    assert.strictEqual(model.ttox(model.xtot(x)), x, `round trip at x=${x}`);
+  });
+  // The inner range sits centred in the view, at a quarter and three quarters.
+  assert.strictEqual(model.ttox(JAN_01), 150);
+  assert.strictEqual(model.ttox(JAN_31), 450);
+}
+{
+  const { model, settings } = createHarness({ load: false, options: { sliders: 'none' } });
+  model.setInner(JAN_01, JAN_31);
+  // With no sliders the outer range IS the inner range: no padding, so no drag headroom.
+  assert.deepStrictEqual(model.getOuterRange(), { t1: JAN_01, t2: JAN_31 });
+  assert.strictEqual(settings.options.sliders, 'none');
+  assert.strictEqual(model.ttox(JAN_01), 0);
+}
+{
+  const { model } = createHarness({ load: false });
+  // setOuter moves only the visible range, leaving the selection alone — that is how a slider
+  // drag repaints without changing what is selected.
+  model.setOuter(JAN_01, FEB_01);
+  assert.deepStrictEqual(model.getInnerRange(), { t1: JAN_01, t2: JAN_31 });
+  assert.deepStrictEqual(model.getOuterRange(), { t1: JAN_01, t2: FEB_01 });
+}
+{
+  const { model } = createHarness({ load: false });
+  // nextPage is month-aware: when BOTH ends already sit on a month boundary it steps by whole
+  // months, so a January page becomes February and not "January plus 31 days".
+  model.setInner(JAN_01, FEB_01);
+  assert.deepStrictEqual(model.nextPage('forward'), { t1: FEB_01, t2: Date.UTC(2020, 2, 1) });
+  assert.deepStrictEqual(model.nextPage('back'), { t1: Date.UTC(2019, 11, 1), t2: JAN_01 });
+  // A three-month page steps three months, across the year boundary and into a leap February.
+  model.setInner(Date.UTC(2019, 11, 1), Date.UTC(2020, 2, 1));
+  assert.deepStrictEqual(model.nextPage('forward'), { t1: Date.UTC(2020, 2, 1), t2: Date.UTC(2020, 5, 1) });
+  // Off a month boundary it falls back to a plain span shift.
+  model.setInner(JAN_05, JAN_07);
+  assert.deepStrictEqual(model.nextPage('forward'), { t1: JAN_07, t2: JAN_09 });
+  assert.deepStrictEqual(model.nextPage('back'), { t1: Date.UTC(2020, 0, 3), t2: JAN_05 });
+  // Anything other than 'back' is forward; the direction is a sign, not an enum.
+  assert.deepStrictEqual(model.nextPage(undefined), model.nextPage('forward'));
+}
+{
+  const { model, settings } = createHarness({ load: false });
+  // limitInnerRange clamps a candidate to the size limits. maxRange caps the span, and the
+  // candidate is re-centred on its own midpoint when asked to.
+  settings.setOptions({ maxRange: { value: 10, units: 'day' } });
+  const wide = model.limitInnerRange(JAN_01, FEB_01, true);
+  const tenDays = 10 * 864e5;
+  assert.strictEqual(wide.t2 - wide.t1, tenDays, 'clamped to 10 days');
+  assert.strictEqual((wide.t1 + wide.t2) / 2, (JAN_01 + FEB_01) / 2, 'centred on the candidate');
+  // Without `centreOnCandidate` the clamp centres on the CURRENT range instead, which is what
+  // keeps a zoom anchored where the user is looking.
+  const anchored = model.limitInnerRange(JAN_01, FEB_01, false);
+  assert.strictEqual(anchored.t2 - anchored.t1, tenDays);
+  assert.strictEqual((anchored.t1 + anchored.t2) / 2, (JAN_01 + JAN_31) / 2);
+  // A span below the minimum is grown, not rejected.
+  settings.setOptions({ maxRange: 'auto', minScale: { units: 'day', value: 1 } });
+  const narrow = model.limitInnerRange(JAN_05, JAN_05 + 10, true);
+  assert.ok(narrow.t2 - narrow.t1 > 10, 'grown to the minimum');
+  assert.strictEqual((narrow.t1 + narrow.t2) / 2, JAN_05 + 5, 'still centred');
+}
+{
+  const { model } = createHarness();
+  // The data spans Jan 5 to Jan 20 (the open interval's end), plus the exclusive +1 on t2.
+  assert.deepStrictEqual(model.dataRange(), { t1: JAN_05, t2: JAN_20 + 1 });
+  // A range entirely past the data is SHIFTED back onto it rather than clamped, which preserves
+  // the span the caller asked for.
+  const past = model.limitInnerRange(Date.UTC(2021, 0, 1), Date.UTC(2021, 0, 11), true);
+  assert.strictEqual(past.t2 - past.t1, 10 * 864e5, 'span preserved');
+  assert.strictEqual(past.t1, JAN_20 + 1, 'shifted back to the data end');
+  const before = model.limitInnerRange(Date.UTC(2019, 0, 1), Date.UTC(2019, 0, 11), true);
+  assert.strictEqual(before.t2, JAN_05, 'shifted forward to the data start');
+}
+{
+  const { model, settings } = createHarness();
+  // getSideLimits reports how far one slider edge may travel. In 'fixed' mode each side keeps a
+  // 10% inset, so the sliders can never be dragged onto each other.
+  const t1Limits = model.getSideLimits('t1');
+  const t2Limits = model.getSideLimits('t2');
+  assert.ok(t1Limits.min < t1Limits.max, 't1 has room to move');
+  assert.ok(t2Limits.min < t2Limits.max, 't2 has room to move');
+  // t1 may not pass the data end and t2 may not precede the data start.
+  assert.ok(t1Limits.max <= model.dataRange().t2);
+  assert.ok(t2Limits.min >= model.dataRange().t1);
+  // The maximum span limit binds both sides symmetrically.
+  assert.ok(t1Limits.min >= model.getInnerRange().t2 - 315576e7);
+  assert.strictEqual(settings.options.sliders, 'fixed');
+}
+
+// --- loading, merging, removing --------------------------------------------------------------
+{
+  const { model } = createHarness({ load: false });
+  const limited = model.load({ items: ITEMS });
+  // `load` returns the clamped inner range, which the controller then applies.
+  assert.deepStrictEqual(limited, { t1: JAN_01, t2: JAN_31 });
+  const items = model.privateGetItems();
+  // Three records flatten into five events: two instants, two instants from the array form, and
+  // ONE open interval which becomes a pair of events pointing at each other via `other`.
+  assert.strictEqual(items.length, 5);
+  assert.deepStrictEqual(items.map(item => item.id), ['a', 'b', 'c', 'b', 'c']);
+  assert.deepStrictEqual(items.map(item => item.t), [JAN_05, JAN_06, JAN_07, JAN_09, JAN_20]);
+  // Sorted by time. An instant has `t === other`; an interval start has `other > t`.
+  items.forEach((item, index) => {
+    if (index > 0) assert.ok(item.t >= items[index - 1].t, 'sorted ascending');
+  });
+  assert.strictEqual(items[0].other, items[0].t, 'an instant points at itself');
+  assert.strictEqual(items[2].other, JAN_20, 'the interval start points at its end');
+  assert.strictEqual(items[4].other, JAN_07, 'and the end points back at the start');
+  // The per-date `v` array is applied positionally.
+  assert.strictEqual(items[1].v, 2);
+  assert.strictEqual(items[3].v, 3);
+  assert.strictEqual(items[0].v, 1, 'a missing value defaults to 1');
+  assert.ok(model.hasItems());
+}
+{
+  const { model } = createHarness({ load: false });
+  // Malformed input is rejected loudly, unlike the option store. All three messages are
+  // `load:`-prefixed, which is how the caller distinguishes them from `mark:` failures.
+  assert.throws(() => model.load({ items: [{ id: 'x', dt: 'not a date' }] }), /load: invalid date/);
+  assert.throws(() => model.load({ items: [{ id: 'x', dt: JAN_05, v: ['two'] }] }), /must be numeric/);
+  assert.throws(() => model.load({ items: [{ id: 'x', dt: {} }] }), /must have a dt1 or dt2/);
+  assert.throws(() => model.load({ items: [{ id: 'x', dt: { dt1: JAN_20, dt2: JAN_05 } }] }), /must be after/);
+  // Records without an id or without a dt are skipped silently rather than throwing.
+  model.load({ items: [{ dt: JAN_05 }, { id: 'no-dt' }, 'garbage', null] });
+  assert.strictEqual(model.privateGetItems().length, 0);
+  assert.ok(!model.hasItems());
+  assert.strictEqual(model.dataRange(), undefined, 'no data, no range');
+}
+{
+  const { model } = createHarness();
+  // A merge whose items all post-date the loaded set is a concat, not a re-sort — but the result
+  // must be indistinguishable either way, so assert the ordering, not the branch.
+  model.merge([{ id: 'd', dt: Date.UTC(2020, 0, 25) }]);
+  assert.strictEqual(model.privateGetItems().length, 6);
+  assert.strictEqual(model.dataRange().t2, Date.UTC(2020, 0, 25) + 1);
+  // A merge that interleaves takes the sorted-merge path.
+  model.merge([{ id: 'e', dt: JAN_06 }]);
+  const times = model.privateGetItems().map(item => item.t);
+  times.forEach((time, index) => {
+    if (index > 0) assert.ok(time >= times[index - 1], 'still sorted after an interleaved merge');
+  });
+  // A merge that entirely precedes the data prepends.
+  model.merge([{ id: 'f', dt: JAN_01 }]);
+  assert.strictEqual(model.privateGetItems()[0].id, 'f');
+  // An empty merge is a no-op, aggregates untouched.
+  const before = model.privateGetItems().length;
+  model.merge([]);
+  assert.strictEqual(model.privateGetItems().length, before);
+}
+{
+  const { model } = createHarness();
+  // removeItem drops EVERY event carrying the id, so an open interval goes in one call.
+  model.removeItem('c');
+  assert.deepStrictEqual(model.privateGetItems().map(item => item.id), ['a', 'b', 'b']);
+  assert.strictEqual(model.dataRange().t2, JAN_09 + 1, 'the data range shrinks with it');
+  model.removeItem(['a', 'b']);
+  assert.strictEqual(model.privateGetItems().length, 0);
+  // Removing an unknown id is a no-op.
+  assert.doesNotThrow(() => model.removeItem('nope'));
+}
+
+// --- id counts and lookups -------------------------------------------------------------------
+{
+  const { model } = createHarness();
+  // The counts cover the INNER range. `b` contributes twice (two separate instants), `c` once.
+  assert.deepStrictEqual(model.getIdcounts(), { a: 1, b: 2, c: 1 });
+  // Narrowing the inner range walks the counts incrementally rather than rebuilding them; the
+  // result must still match a from-scratch count.
+  model.setInner(JAN_06, JAN_07);
+  assert.deepStrictEqual(model.getIdcounts(), { a: 0, b: 1, c: 0 });
+  model.setInner(JAN_01, JAN_31);
+  assert.deepStrictEqual(model.getIdcounts(), { a: 1, b: 2, c: 1 }, 'and back again, exactly');
+}
+{
+  const { model } = createHarness();
+  // getIds walks the half-open span and includes intervals still open at its start.
+  assert.deepStrictEqual(model.getIds(JAN_05, JAN_06).sort(), ['a']);
+  assert.deepStrictEqual(model.getIds(JAN_01, JAN_31).sort(), ['a', 'b', 'c']);
+  // Jan 10 - Jan 15 contains no events at all, but `c`'s interval is open across it.
+  assert.deepStrictEqual(model.getIds(Date.UTC(2020, 0, 10), Date.UTC(2020, 0, 15)), ['c']);
+  // Dates and timestamps are both accepted; both ends are required. A `Date`'s LOCAL calendar
+  // fields are read as UTC, so `new Date(2020, 0, 5)` is JAN_05 in every host zone — passing
+  // `new Date(JAN_05)` instead would shift the span by the host offset.
+  assert.deepStrictEqual(model.getIds(new Date(2020, 0, 5), new Date(2020, 0, 6)), ['a']);
+  assert.throws(() => model.getIds(JAN_05), /both dt1 and dt2/);
+  assert.throws(() => model.getIds(null, JAN_06), /both dt1 and dt2/);
+}
+{
+  const { model } = createHarness();
+  // getRangeForIds spans the event times of the requested ids only.
+  assert.deepStrictEqual(model.getRangeForIds('a'), { t1: JAN_05, t2: JAN_05 });
+  assert.deepStrictEqual(model.getRangeForIds('b'), { t1: JAN_06, t2: JAN_09 });
+  assert.deepStrictEqual(model.getRangeForIds(['a', 'c']), { t1: JAN_05, t2: JAN_20 });
+  assert.strictEqual(model.getRangeForIds('unknown'), undefined);
+  assert.strictEqual(model.getRangeForIds([]), undefined);
+}
+
+// --- ticks, snapping, aggregates -------------------------------------------------------------
+{
+  const { model } = createHarness();
+  const majorTicks = [];
+  model.eachTick('major', (t1, t2, x1, x2) => {
+    majorTicks.push({ t1, t2, x1, x2 });
+    return false;
+  });
+  assert.ok(majorTicks.length > 1, 'the outer range spans several major ticks');
+  // Ticks tile the outer range with no gaps and no overlaps, and start on a truncated boundary.
+  majorTicks.forEach((tick, index) => {
+    assert.ok(tick.t2 > tick.t1, 'each tick has positive width');
+    assert.strictEqual(tick.x1, model.ttox(tick.t1), 'x is derived from the same mapping');
+    if (index > 0) assert.strictEqual(tick.t1, majorTicks[index - 1].t2, 'contiguous');
+  });
+  assert.ok(majorTicks[0].t1 <= model.getOuterRange().t1, 'the first tick covers the range start');
+  assert.ok(majorTicks[majorTicks.length - 1].t2 > model.getOuterRange().t2, 'and the last covers the end');
+  // The visitor can stop the walk by returning true — `findRange` relies on this.
+  let visited = 0;
+  model.eachTick('minor', () => {
+    visited++;
+    return true;
+  });
+  assert.strictEqual(visited, 1);
+}
+{
+  const { model } = createHarness();
+  // findRange resolves a pixel to the tick interval containing it, on the bar implied by y.
+  const found = model.findRange(300, 5);
+  assert.strictEqual(found.bar, 'histogram', 'y=5 is above both scale bars');
+  assert.ok(found.t1 <= model.xtot(300) && found.t2 > model.xtot(300), 'the interval contains the probe');
+  // The bar can be forced, which is how the hovered-cell highlight picks the major row.
+  assert.strictEqual(model.findRange(300, 5, 'major').bar, 'major');
+  const major = model.findRange(300, 60);
+  assert.strictEqual(major.bar, 'major');
+  assert.ok(major.t2 - major.t1 >= found.t2 - found.t1, 'the major interval is never finer');
+}
+{
+  const { model } = createHarness();
+  // Snapping grows a range out to whole histogram buckets and is idempotent — that fixed point is
+  // what stops the range creeping outward on every redraw.
+  const snapped = model.fitHistogramBarsExactly({ t1: JAN_05 + 1234, t2: JAN_07 - 4321 });
+  assert.ok(snapped.t1 <= JAN_05 + 1234 && snapped.t2 >= JAN_07 - 4321, 'only ever grows');
+  assert.deepStrictEqual(model.fitHistogramBarsExactly(snapped), snapped, 'idempotent');
+}
+{
+  const { model, settings } = createHarness();
+  // forEachGroup visits the catch-all bucket even with no grouping configured: that single bucket
+  // is what an ungrouped histogram is built from.
+  const ungrouped = [];
+  model.forEachGroup(totals => ungrouped.push(totals));
+  assert.strictEqual(ungrouped.length, 1);
+  assert.strictEqual(ungrouped[0].startTotals.length, 6, 'prefix sums are one longer than the items');
+  assert.strictEqual(ungrouped[0].startTotals[0], 0, 'prefix sums start at zero');
+  // With groups configured, each category gets its own bucket and the catch-all comes LAST — the
+  // bar renderer relies on that order when it colours the top segment.
+  settings.setOptions({ groups: { groupBy: 'kind', categories: ['x', 'y'] } });
+  model.load({
+    items: [
+      { id: 'p', dt: JAN_05, d: { kind: 'x' } },
+      { id: 'q', dt: JAN_06, d: { kind: 'y' } },
+      { id: 'r', dt: JAN_07, d: { kind: 'z' } },
+    ],
+  });
+  const grouped = [];
+  model.forEachGroup(totals => grouped.push(totals));
+  assert.strictEqual(grouped.length, 3, 'two categories plus the catch-all');
+  // Each item lands in exactly one bucket: totals across the buckets sum to the item count.
+  const finalTotals = grouped.map(totals => totals.startTotals[totals.startTotals.length - 1]);
+  assert.deepStrictEqual(finalTotals, [1, 1, 1]);
+  assert.strictEqual(finalTotals.reduce((sum, value) => sum + value), 3);
+}
+{
+  const { model, settings } = createHarness();
+  // forEachSelection always visits exactly `maxNumber` slots, hole or not, so the drawing code can
+  // index `selvalues` by slot without a bounds check.
+  const visits = [];
+  model.forEachSelection((selection, index) => visits.push([selection, index]));
+  assert.strictEqual(visits.length, settings.selection.maxNumber);
+  assert.deepStrictEqual(visits.map(visit => visit[1]), [0, 1, 2]);
+  visits.forEach(visit => assert.strictEqual(visit[0], undefined, 'empty before any selection'));
+  // A selection fills its slot, gets a colour, and reports its ids back.
+  const applied = model.selection([{ index: 1, id: ['a', 'b'] }]);
+  assert.deepStrictEqual(applied[1].sort(), ['a', 'b']);
+  assert.strictEqual(typeof settings.selection.colour1, 'string', 'the slot gets a default colour');
+  const filled = [];
+  model.forEachSelection(selection => filled.push(!!selection));
+  assert.deepStrictEqual(filled, [false, true, false]);
+  // A supplied colour is honoured; an unparseable one falls back to the default.
+  model.selection([{ index: 0, id: 'a', c: 'rgb(1, 2, 3)' }]);
+  assert.strictEqual(settings.selection.colour0, 'rgb(1, 2, 3)');
+  model.selection([{ index: 2, id: 'a', c: 'not-a-colour' }]);
+  assert.strictEqual(settings.selection.colour2, 'rgb(178, 38, 9)');
+  // An empty array clears every slot.
+  assert.deepStrictEqual(model.selection([]), [], 'cleared');
+}
+{
+  const { model } = createHarness();
+  // Marks are cloned in, so the caller cannot mutate the model's copy afterwards.
+  const source = [{ dt1: JAN_05, dt2: JAN_07 }];
+  const stored = model.mark(source);
+  assert.deepStrictEqual(stored, source);
+  assert.notStrictEqual(stored[0], source[0], 'deep-cloned');
+  source[0].dt2 = JAN_20;
+  assert.strictEqual(model.mark(null)[0].dt2, JAN_07, 'null is a getter, not a clear');
+  // An empty array IS the clear.
+  assert.deepStrictEqual(model.mark([]), []);
+  // Half-open marks are accepted; a reversed one is rejected with a `mark:`-prefixed error.
+  assert.deepStrictEqual(model.mark([{ dt1: JAN_05 }]), [{ dt1: JAN_05 }]);
+  assert.throws(() => model.mark([{ dt1: JAN_20, dt2: JAN_05 }]), /mark: TimePeriod dt2 time/);
+  assert.throws(() => model.mark([{}]), /must have a dt1 or dt2/);
+  // A bare instant is stored as-is, not wrapped.
+  assert.deepStrictEqual(model.mark([JAN_05]), [JAN_05]);
+}
+{
+  const { model, modern } = createHarness();
+  // The histogram and smooth-area caches are lazy and are invalidated by a range change.
+  const first = model.getHistogram();
+  assert.strictEqual(model.getHistogram(), first, 'the same object is handed back');
+  assert.ok(first.count > 0);
+  assert.strictEqual(first.bars.length, first.count + 1, 'one bar past the end, as built');
+  assert.ok(first.maxvalue > 0, 'the loaded items produce a non-zero max');
+  const area = model.getSmoothArea();
+  assert.strictEqual(area.bars.length, area.count + 1);
+  // Every range change asks for a redraw; that is the only channel the model has to the scheduler.
+  const redrawsBefore = modern.filter(entry => entry[0] === 'redraw').length;
+  // The cache object is reused across rebuilds, so a snapshot has to be taken by value.
+  const snapshot = first.bars.map(bar => bar.x);
+  model.setInner(JAN_05, JAN_07);
+  assert.ok(modern.filter(entry => entry[0] === 'redraw').length > redrawsBefore);
+  assert.notDeepStrictEqual(model.getHistogram().bars.map(bar => bar.x), snapshot,
+    'rebuilt after the range moved');
+}
+{
+  const { model, modern, legacy } = createHarness();
+  // `change` is throttled and de-duplicated on the range, so a repeat with an unmoved range is
+  // silent. Both buses see it, the legacy one with no arguments beyond the name.
+  model.setInner(JAN_06, JAN_09);
+  model.triggerTimeBarChanged('range');
+  const changes = modern.filter(entry => entry[0] === 'change');
+  assert.strictEqual(changes.length, 1);
+  assert.deepStrictEqual(changes[0][1], { type: 'range' });
+  assert.deepStrictEqual(legacy.filter(args => args[0] === 'change'), [['change']]);
+  model.triggerTimeBarChanged('range');
+  assert.strictEqual(modern.filter(entry => entry[0] === 'change').length, 1, 'same range, no repeat');
+}
+{
+  const { model } = createHarness();
+  // offsetRanges shifts the selection and reports whether anything actually moved. `keepStart`
+  // holds t1 still, which is how the extend-while-playing mode grows the range.
+  const before = { ...model.getInnerRange() };
+  assert.strictEqual(model.offsetRanges(864e5, false), true);
+  assert.strictEqual(model.getInnerRange().t1, before.t1 + 864e5);
+  assert.strictEqual(model.getInnerRange().t2 - model.getInnerRange().t1, before.t2 - before.t1,
+    'a plain offset preserves the span');
+  const shifted = { ...model.getInnerRange() };
+  model.offsetRanges(864e5, true);
+  // DEFECT (pinned, not fixed): `keepStart` does not truly pin t1. The grown span exceeds the
+  // auto max (twice the data span), so `limitInnerRange` re-centres it and nudges t1 by the
+  // floor/ceil rounding — one millisecond here. Only the intent is asserted.
+  assert.ok(Math.abs(model.getInnerRange().t1 - shifted.t1) <= 1, 'keepStart holds t1 to within the rounding');
+  assert.ok(model.getInnerRange().t2 > shifted.t2, 'and grows the span');
+  // A zero offset changes nothing and says so.
+  assert.strictEqual(model.offsetRanges(0, false), false);
+}
+{
+  const { model } = createHarness();
+  // setInnerRangeSide moves one edge without going through the clamp, and fires the boundary
+  // events. Dragging t2 out to the data end reports `end`.
+  const buses = createRecordingBuses();
+  const settings = createTimebarOptions();
+  const solo = createTimebarModel(buses.events, buses.legacyEvents, settings, {
+    buildHistogram,
+    buildSmoothArea,
+    inMainBarOrHistogram: () => true,
+  });
+  solo.setSize(600, 100);
+  solo.setInner(JAN_05, JAN_07);
+  solo.load({ items: ITEMS });
+  solo.setInnerRangeSide('t2', JAN_31);
+  assert.strictEqual(solo.getInnerRange().t2, JAN_31, 'written straight through');
+  assert.deepStrictEqual(buses.modern.filter(entry => entry[0] === 'end'), [['end', { type: 'data' }]]);
+  assert.ok(buses.legacy.some(args => args[0] === 'end' && args[1] === 'data'));
+  assert.strictEqual(model.getInnerRange().t2, JAN_31, 'the shared harness is untouched');
+}
+{
+  // The two erased seams must stay loud rather than silently doing nothing.
+  const buses = createRecordingBuses();
+  const bare = createTimebarModel(buses.events, buses.legacyEvents, createTimebarOptions(), {});
+  assert.throws(() => bare.inMainBarOrHistogram(1, 1), /inMainBarOrHistogram.*erased/s);
+  bare.setSize(600, 100);
+  assert.throws(() => bare.updateOptions({}, {}), /applyOptionUpdates.*erased/s);
+  // The injected versions are used, and `updateOptions` returns the seam's result.
+  const { model } = createHarness({ load: false });
+  assert.strictEqual(model.inMainBarOrHistogram(10, 10), true);
+  assert.strictEqual(model.inMainBarOrHistogram(10, 60), false, 'the scale bars are not the histogram');
+  assert.strictEqual(model.updateOptions({}, {}), 'applied');
+}
+
+/* ========================================================= timebarController */
+
+/**
+ * A controller over the harness model. No canvas is attached, so this exercises the range /
+ * zoom / playback arithmetic and the facade shape — LIMITATION: `draw`, `privateInit`,
+ * `setContainer` and `hittest` all need a real canvas and a shadow-canvas render source, and are
+ * not reachable from here.
+ */
+function createControllerHarness(harnessOptions) {
+  const harness = createHarness(harnessOptions);
+  const controller = createTimebarController(
+    harness.events,
+    harness.legacyEvents,
+    harness.model,
+    createTimeBarDrawing(IMAGE_STORE),
+    harness.settings,
+    IMAGE_STORE,
+    { applyZoomStep: (...args) => args, getWidgets: () => 'widgets' },
+  );
+  return { ...harness, controller };
+}
+
+{
+  const { controller, settings } = createControllerHarness();
+  // The facade hands out the LIVE settings object, which is how the pointer handlers reach the
+  // slider mode without a second reference.
+  assert.strictEqual(controller.getConfig(), settings);
+  assert.strictEqual(controller.isPlaying(), false);
+  assert.strictEqual(controller.isPlayingExtend(), false);
+  assert.strictEqual(controller.isPlayingFixed(), false, 'not playing at all yet');
+  assert.strictEqual(controller.getActiveDragger(), null);
+  assert.strictEqual(controller.selectionRegExp(), TIMEBAR_LINE_ID_PATTERN);
+  // The two image tables are theme pairs over the same eight buttons.
+  const light = controller.imageNames();
+  const dark = controller.imageNamesDM();
+  assert.deepStrictEqual(Object.keys(light), Object.keys(dark));
+  assert.strictEqual(Object.keys(light).length, 8);
+  assert.strictEqual(light.play, 'TBPlay.png');
+  assert.strictEqual(dark.play, 'TBPlayDM.png');
+  Object.keys(light).forEach(name => {
+    assert.strictEqual(dark[name], light[name].replace('.png', 'DM.png'), `${name} pairs up`);
+  });
+  // The injected seams are used verbatim.
+  assert.strictEqual(controller.getWidgets(), 'widgets');
+}
+{
+  // The unsupplied seams must throw rather than no-op: the artifact preserves only the direction
+  // sign of zoomIn/zoomOut, so a silent default would zoom by an invented amount.
+  const harness = createHarness();
+  const bare = createTimebarController(
+    harness.events, harness.legacyEvents, harness.model,
+    createTimeBarDrawing(IMAGE_STORE), harness.settings, IMAGE_STORE,
+  );
+  assert.throws(() => bare.getWidgets(), /getWidgets.*erased/s);
+  assert.throws(() => bare.doClickAction('_tbzoomin'), /applyZoomStep.*erased/s);
+}
+{
+  const { controller, model } = createControllerHarness();
+  // ZONE-INDEPENDENT: the getter hands out `Date`s whose LOCAL fields spell the UTC instant the
+  // model holds. Asserted relationally, never against a fixed instant.
+  const { dt1, dt2 } = controller.range();
+  const inner = model.getInnerRange();
+  [[dt1, inner.t1], [dt2, inner.t2]].forEach(([date, timestamp]) => {
+    const source = new Date(timestamp);
+    assert.strictEqual(date.getFullYear(), source.getUTCFullYear());
+    assert.strictEqual(date.getMonth(), source.getUTCMonth());
+    assert.strictEqual(date.getDate(), source.getUTCDate());
+    assert.strictEqual(date.getHours(), source.getUTCHours());
+    assert.strictEqual(date.getMinutes(), source.getUTCMinutes());
+    assert.strictEqual(date.getMilliseconds(), source.getUTCMilliseconds());
+  });
+  // The getter is selected by `arguments.length === 0`, so the round trip through the setter form
+  // reproduces the same instants regardless of the host zone.
+  controller.range(dt1, dt2, { animate: false });
+  assert.deepStrictEqual(model.getInnerRange(), inner);
+}
+{
+  const { controller } = createControllerHarness();
+  // Both ends are required, and both must be a valid Date or an INTEGER timestamp.
+  assert.throws(() => controller.range(JAN_01), /both dt1 and dt2/);
+  assert.throws(() => controller.range(JAN_01, null), /both dt1 and dt2/);
+  assert.throws(() => controller.range('2020-01-01', JAN_31), /must be dates, timestamps/);
+  assert.throws(() => controller.range(JAN_01 + 0.5, JAN_31), /must be dates, timestamps/);
+  assert.throws(() => controller.range(new Date(NaN), JAN_31), /must be dates, timestamps/);
+  // Passing an explicit undefined still takes the SETTER path, because the test is on
+  // `arguments.length`, not on the value.
+  assert.throws(() => controller.range(undefined, undefined), /both dt1 and dt2/);
+}
+{
+  const { controller, model } = createControllerHarness();
+  // The setter clamps through the model, so a span past the limits comes back reduced rather than
+  // being applied as given.
+  controller.range(JAN_05, JAN_07, { animate: false });
+  const applied = model.getInnerRange();
+  assert.ok(applied.t1 <= JAN_05 && applied.t2 >= JAN_07, 'the requested span is covered');
+  // The setter returns undefined; only the zero-argument form answers with a range.
+  assert.strictEqual(controller.range(JAN_05, JAN_07, { animate: false }), undefined);
+  assert.ok(controller.range().dt1 instanceof Date);
+  // midSlidersTime is the plain midpoint and is the anchor a keyboard or button zoom uses.
+  assert.strictEqual(controller.midSlidersTime(), (applied.t1 + applied.t2) / 2);
+}
+{
+  const { controller, model } = createControllerHarness();
+  model.setInner(JAN_01, JAN_31);
+  const before = { ...model.getInnerRange() };
+  const span = before.t2 - before.t1;
+  // A positive direction sign zooms IN, which shrinks the span by the ratio. Anchored on the
+  // midpoint, both edges move inward by the same amount.
+  controller.zoomOnTimeSlot(1, controller.midSlidersTime(), 0.5, { animate: false });
+  const zoomedIn = model.getInnerRange();
+  assert.ok(zoomedIn.t2 - zoomedIn.t1 < span, 'zoomed in');
+  assert.ok(Math.abs((zoomedIn.t1 + zoomedIn.t2) / 2 - (before.t1 + before.t2) / 2) <= 1,
+    'the anchor stays put, to the rounding');
+  // A negative sign zooms out by the reciprocal, so it undoes the step.
+  controller.zoomOnTimeSlot(-1, controller.midSlidersTime(), 0.5, { animate: false });
+  const zoomedOut = model.getInnerRange();
+  assert.ok(Math.abs(zoomedOut.t2 - zoomedOut.t1 - span) <= 2, 'back to the original span');
+  // Anchoring on t1 pins the left edge instead of the centre.
+  model.setInner(JAN_01, JAN_31);
+  controller.zoomOnTimeSlot(1, model.getInnerRange().t1, 0.5, { animate: false });
+  assert.strictEqual(model.getInnerRange().t1, before.t1, 'the anchored edge does not move');
+  assert.ok(model.getInnerRange().t2 < before.t2);
+}
+{
+  const { controller, model, settings, modern } = createControllerHarness();
+  // Playback state is the controller's, and `playingExtend` lives on the shared settings so the
+  // model can consult it when deciding whether to fire boundary events.
+  controller.play();
+  assert.strictEqual(controller.isPlaying(), true);
+  assert.strictEqual(controller.isPlayingFixed(), true);
+  assert.strictEqual(controller.isPlayingExtend(), false);
+  controller.pause();
+  assert.strictEqual(controller.isPlaying(), false);
+  controller.play({ extend: true });
+  assert.strictEqual(settings.playingExtend, true);
+  assert.strictEqual(controller.isPlayingExtend(), true);
+  assert.strictEqual(controller.isPlayingFixed(), false);
+  controller.pause();
+  // The click actions route to the same playback entry points.
+  controller.doClickAction('_tbplay');
+  assert.strictEqual(controller.isPlaying(), true);
+  assert.strictEqual(settings.playingExtend, false, '_tbplay clears extend');
+  controller.doClickAction('_tbpause');
+  assert.strictEqual(controller.isPlaying(), false);
+  controller.doClickAction('_tbplayextend');
+  assert.strictEqual(settings.playingExtend, true, '_tbplayextend sets it');
+  controller.pause();
+  // An unknown id is silently ignored rather than throwing — the id set is a membership test.
+  assert.doesNotThrow(() => controller.doClickAction('_tbnothing'));
+  assert.ok(modern.length > 0, 'the buses saw the playback traffic');
+  assert.ok(model.getInnerRange().t1 <= model.getInnerRange().t2);
+}
+{
+  const { controller, model } = createControllerHarness();
+  // `_tbfit` fits the range to the data and snaps it to whole histogram bars.
+  model.setInner(JAN_01, JAN_31);
+  controller.doClickAction('_tbfit');
+  const fitted = model.getInnerRange();
+  const data = model.dataRange();
+  assert.ok(fitted.t1 <= data.t1 && fitted.t2 >= data.t2, 'the data is inside the fitted range');
+  // With no data at all the fit is a no-op rather than an error.
+  const empty = createControllerHarness({ load: false });
+  assert.doesNotThrow(() => empty.controller.doClickAction('_tbfit'));
+}
+{
+  const { controller, model } = createControllerHarness();
+  // A drag only starts for a draggable id. Anything else leaves the dragger unset, which is what
+  // makes the pointer handlers' `getActiveDragger()` guard meaningful.
+  controller.createDragger({ id: null, x: 10, y: 10 });
+  assert.strictEqual(controller.getActiveDragger(), null);
+  controller.createDragger({ id: '_tbunknown', x: 10, y: 10 });
+  assert.strictEqual(controller.getActiveDragger(), null, 'no factory, no dragger');
+  // The histogram body IS draggable: it pans the range, so its drag type is the hand.
+  controller.createDragger({ id: '_tbBar', x: 10, y: 10 });
+  const dragger = controller.getActiveDragger();
+  assert.strictEqual(dragger.type, 'hand');
+  assert.strictEqual(typeof dragger.dragMove, 'function');
+  assert.strictEqual(typeof dragger.endDrag, 'function');
+  controller.stopDrag();
+  assert.strictEqual(controller.getActiveDragger(), null, 'stopDrag clears it');
+  // `stopDrag` with no drag in flight is a no-op rather than an error.
+  assert.doesNotThrow(() => controller.stopDrag());
+  assert.ok(model.hasItems());
+}
+
+/* =========================================================== timebarPointer */
+
+/**
+ * A double for the whole `TimeBarInputContext`. Every controller and model member the handlers
+ * touch is recorded, so a handler can be asserted by the calls it makes.
+ */
+function createPointerContext(overrides = {}) {
+  const calls = [];
+  const record = (name, result) => (...args) => {
+    calls.push([name, ...args]);
+    return typeof result === 'function' ? result(...args) : result;
+  };
+  const state = {
+    activeDragger: null,
+    prevented: false,
+    legacyConsumed: false,
+    sliders: 'fixed',
+    playing: false,
+    inBar: true,
+    ...overrides,
+  };
+  const context = {
+    calls,
+    state,
+    events: {
+      fire: (name, payload) => {
+        calls.push(['fire', name, payload]);
+        if (state.prevented) payload.preventDefault();
+      },
+      privateFire: name => calls.push(['privateFire', name]),
+    },
+    legacyEvents: {
+      trigger: (...args) => {
+        calls.push(['legacy', ...args]);
+        return state.legacyConsumed;
+      },
+    },
+    model: {
+      inMainBarOrHistogram: record('inMainBarOrHistogram', () => state.inBar),
+      findRange: record('findRange', (x) => ({ t1: x * 10, t2: x * 10 + 100 })),
+      limitInnerRange: record('limitInnerRange', (t1, t2) => ({ t1, t2 })),
+      xtot: record('xtot', x => x * 10),
+      ttox: record('ttox', t => t / 10),
+      getInnerRange: record('getInnerRange', () => ({ t1: 1000, t2: 5000 })),
+      setInner: record('setInner'),
+      triggerTimeBarChanged: record('triggerTimeBarChanged'),
+    },
+    controller: {
+      getPointerEventInfo: record('getPointerEventInfo', () => ({ type: 'histogram', index: 3, value: 7 })),
+      getActiveDragger: () => state.activeDragger,
+      createDragger: record('createDragger'),
+      stopDrag: record('stopDrag'),
+      doClickAction: record('doClickAction'),
+      getConfig: () => ({
+        options: { sliders: state.sliders, showExtend: false, showPlay: true },
+        playingExtend: state.playingExtend === undefined ? false : state.playingExtend,
+        doubleClickZoomTime: 500,
+        doubleClickZoomTimeFree: 250,
+      }),
+      animateInnerTo: record('animateInnerTo'),
+      drawButtonHighlight: record('drawButtonHighlight'),
+      highlightAt: record('highlightAt'),
+      clearHighlight: record('clearHighlight'),
+      setCursorByType: record('setCursorByType'),
+      triggerHover: record('triggerHover'),
+      isPlaying: () => state.playing,
+      play: record('play'),
+      pause: record('pause'),
+      midSlidersTime: record('midSlidersTime', () => 3000),
+      zoomOnTimeSlot: record('zoomOnTimeSlot'),
+    },
+    names: () => calls.map(call => call[0] === 'fire' || call[0] === 'legacy' ? `${call[0]}:${call[1]}` : call[0]),
+  };
+  return context;
+}
+
+const POINTER_EVENT = {
+  id: '_tbplay',
+  x: 40,
+  y: 10,
+  button: 0,
+  isPrimary: true,
+  pointerType: 'mouse',
+  pointerId: 1,
+  modifierKeys: {},
+  dragging: { started: false },
+};
+
+{
+  const context = createPointerContext();
+  pointer.handleClick(POINTER_EVENT, context);
+  // A click fires on the modern bus first, THEN runs the chart's own response, so a listener can
+  // veto the button press.
+  assert.deepStrictEqual(context.names(), ['getPointerEventInfo', 'fire:click', 'doClickAction']);
+  assert.strictEqual(context.calls[2][1], '_tbplay', 'the id drives the action');
+}
+{
+  const prevented = createPointerContext({ prevented: true });
+  pointer.handleClick(POINTER_EVENT, prevented);
+  assert.ok(!prevented.names().includes('doClickAction'), 'preventDefault suppresses the action');
+  // A click that merely ENDS a drag is swallowed whole — the drag already was the interaction.
+  const dragging = createPointerContext({ activeDragger: {} });
+  pointer.handleClick({ ...POINTER_EVENT, dragging: { started: true } }, dragging);
+  assert.deepStrictEqual(dragging.calls, []);
+  // A dragger that never started does not swallow it.
+  const unstarted = createPointerContext({ activeDragger: {} });
+  pointer.handleClick(POINTER_EVENT, unstarted);
+  assert.ok(unstarted.names().includes('fire:click'));
+  // A non-primary pointer, or one with no id, fires but does nothing.
+  const secondary = createPointerContext();
+  pointer.handleClick({ ...POINTER_EVENT, isPrimary: false }, secondary);
+  assert.ok(!secondary.names().includes('doClickAction'));
+  const idless = createPointerContext();
+  pointer.handleClick({ ...POINTER_EVENT, id: null }, idless);
+  assert.ok(!idless.names().includes('doClickAction'));
+}
+{
+  const context = createPointerContext();
+  const suppressed = pointer.handleContextMenu(POINTER_EVENT, context);
+  // The LEGACY bus is triggered before the modern one here, with the payload spread out
+  // positionally in a fixed order.
+  assert.deepStrictEqual(context.names(), ['getPointerEventInfo', 'legacy:contextmenu', 'fire:context-menu']);
+  assert.deepStrictEqual(context.calls[1].slice(1, 5), ['contextmenu', 'histogram', 3, 7]);
+  assert.strictEqual(context.calls[1].length, 11, 'name plus nine positional fields');
+  // The return value is the veto flag `bindTimeBarInput` uses to swallow the following click.
+  assert.strictEqual(suppressed, false);
+  const vetoed = createPointerContext({ prevented: true });
+  assert.strictEqual(pointer.handleContextMenu(POINTER_EVENT, vetoed), true);
+}
+{
+  const context = createPointerContext();
+  pointer.handleDoubleClick({ ...POINTER_EVENT, x: 40, y: 10 }, context);
+  // The range under the pointer is found, clamped, then animated to — the clamp is why a
+  // double-click near the data edge does not scroll off it.
+  assert.deepStrictEqual(context.names(), [
+    'getPointerEventInfo', 'fire:double-click', 'legacy:dblclick',
+    'inMainBarOrHistogram', 'findRange', 'limitInnerRange', 'animateInnerTo',
+  ]);
+  assert.deepStrictEqual(context.calls[5].slice(1), [400, 500, true], 'centred on the candidate');
+  assert.deepStrictEqual(context.calls[6].slice(1), [400, 500, { time: 500 }]);
+  // Free sliders use the shorter duration.
+  const free = createPointerContext({ sliders: 'free' });
+  pointer.handleDoubleClick(POINTER_EVENT, free);
+  assert.deepStrictEqual(free.calls[free.calls.length - 1][3], { time: 250 });
+  // Either veto, or a pointer outside the bar, stops the zoom.
+  const prevented = createPointerContext({ prevented: true });
+  pointer.handleDoubleClick(POINTER_EVENT, prevented);
+  assert.ok(!prevented.names().includes('animateInnerTo'));
+  const consumed = createPointerContext({ legacyConsumed: true });
+  pointer.handleDoubleClick(POINTER_EVENT, consumed);
+  assert.ok(!consumed.names().includes('animateInnerTo'));
+  const outside = createPointerContext({ inBar: false });
+  pointer.handleDoubleClick(POINTER_EVENT, outside);
+  assert.ok(!outside.names().includes('findRange'));
+}
+{
+  // The three drag handlers are thin: start delegates, move forwards to the dragger and asks for a
+  // repaint, end stops. A move with no dragger does neither.
+  const start = createPointerContext();
+  pointer.handleDragStart(POINTER_EVENT, start);
+  assert.deepStrictEqual(start.names(), ['createDragger']);
+  const moves = [];
+  const move = createPointerContext({ activeDragger: { dragMove: event => moves.push(event) } });
+  pointer.handleDragMove(POINTER_EVENT, move);
+  assert.strictEqual(moves.length, 1);
+  // A drag move asks for a repaint on the PRIVATE bus only — it is not a public event.
+  assert.deepStrictEqual(move.names(), ['privateFire']);
+  assert.strictEqual(move.calls[0][1], 'redraw');
+  const idle = createPointerContext();
+  pointer.handleDragMove(POINTER_EVENT, idle);
+  assert.deepStrictEqual(idle.calls, [], 'no dragger, no redraw');
+  const end = createPointerContext();
+  pointer.handleDragEnd(POINTER_EVENT, end);
+  assert.deepStrictEqual(end.names(), ['stopDrag']);
+}
+{
+  // The gesture extent is ordered low-to-high whichever pointer came first.
+  assert.deepStrictEqual(pointer.pointerPairXExtent([{ x: 3 }, { x: 9 }]), { xmin: 3, xmax: 9 });
+  assert.deepStrictEqual(pointer.pointerPairXExtent([{ x: 9 }, { x: 3 }]), { xmin: 3, xmax: 9 });
+  assert.deepStrictEqual(pointer.pointerPairXExtent([{ x: 5 }, { x: 5 }]), { xmin: 5, xmax: 5 });
+}
+{
+  const context = createPointerContext();
+  const zoom = pointer.createGestureZoom({ pointers: [{ x: 100 }, { x: 200 }] }, context);
+  context.calls.length = 0;
+  // Pinching OUT (a wider span) scales the captured time range down: the same times now cover
+  // more pixels, so the visible range narrows.
+  zoom.change({ pointers: [{ x: 50 }, { x: 250 }] });
+  const setInner = context.calls.find(call => call[0] === 'setInner');
+  assert.ok(setInner, 'a pinch reports a new range');
+  assert.strictEqual(setInner[3], true, 'centred on the candidate');
+  assert.ok(setInner[2] - setInner[1] > 0, 'the range stays ordered');
+  // A pinch also reports the change, so the chart follows the gesture live.
+  assert.ok(context.names().includes('triggerTimeBarChanged'));
+  assert.strictEqual(context.calls.find(call => call[0] === 'triggerTimeBarChanged')[1], 'range');
+  // A degenerate gesture (both pointers together) is ignored rather than dividing by zero.
+  context.calls.length = 0;
+  zoom.change({ pointers: [{ x: 77 }, { x: 77 }] });
+  assert.ok(!context.names().includes('setInner'));
+}
+{
+  const context = createPointerContext({ sliders: 'free' });
+  const zoom = pointer.createGestureZoom({ pointers: [{ x: 100 }, { x: 200 }] }, context);
+  context.calls.length = 0;
+  // With free sliders each edge follows its OWN pointer in pixel space, and no change event is
+  // reported — the slider drag is not a range change until it ends.
+  zoom.change({ pointers: [{ x: 90 }, { x: 220 }] });
+  const setInner = context.calls.find(call => call[0] === 'setInner');
+  assert.ok(setInner);
+  assert.ok(!context.names().includes('triggerTimeBarChanged'));
+  // Inner range was 1000..5000, i.e. x 100..500; the pointers moved -10 and +20.
+  assert.strictEqual(setInner[1], (100 - 10) * 10);
+  assert.strictEqual(setInner[2], (500 + 20) * 10);
+}
+{
+  const context = createPointerContext();
+  // The gesture is module-level state: start stops any drag, change routes to the live gesture,
+  // and end clears it so a later change is a no-op.
+  pointer.handleGestureStart({ pointers: [{ x: 10 }, { x: 20 }] }, context);
+  assert.ok(context.names().includes('stopDrag'), 'a gesture cancels a drag');
+  context.calls.length = 0;
+  pointer.handleGestureChange({ pointers: [{ x: 5 }, { x: 30 }] });
+  assert.ok(context.names().includes('setInner'), 'the captured context is still in force');
+  pointer.handleGestureEnd();
+  context.calls.length = 0;
+  assert.doesNotThrow(() => pointer.handleGestureChange({ pointers: [{ x: 1 }, { x: 2 }] }));
+  assert.deepStrictEqual(context.calls, [], 'after gestureend, changes are dropped');
+}
+{
+  const keyEvent = { keyCode: 32, modifierKeys: { consistentCtrl: false, shift: false } };
+  const context = createPointerContext();
+  pointer.handleKeyDown(keyEvent, context);
+  // Space toggles playback, and only once the chart reports a playback state at all.
+  assert.deepStrictEqual(context.names(), ['fire:key-down', 'play']);
+  assert.deepStrictEqual(context.calls[1][1], { extend: false }, 'showExtend false, showPlay true');
+  const playing = createPointerContext({ playing: true });
+  pointer.handleKeyDown(keyEvent, playing);
+  assert.deepStrictEqual(playing.names(), ['fire:key-down', 'pause']);
+  // Any modifier, or any other key, leaves playback alone.
+  [
+    { keyCode: 32, modifierKeys: { consistentCtrl: true, shift: false } },
+    { keyCode: 32, modifierKeys: { consistentCtrl: false, shift: true } },
+    { keyCode: 13, modifierKeys: { consistentCtrl: false, shift: false } },
+  ].forEach(event => {
+    const guarded = createPointerContext();
+    pointer.handleKeyDown(event, guarded);
+    assert.deepStrictEqual(guarded.names(), ['fire:key-down']);
+  });
+  // A preventDefault on key-down suppresses the toggle too.
+  const prevented = createPointerContext({ prevented: true });
+  pointer.handleKeyDown(keyEvent, prevented);
+  assert.deepStrictEqual(prevented.names(), ['fire:key-down']);
+  // `playingExtend: null` means the chart has no playback state yet, so nothing happens.
+  const unready = createPointerContext({ playingExtend: null });
+  pointer.handleKeyDown(keyEvent, unready);
+  assert.deepStrictEqual(unready.names(), ['fire:key-down']);
+  // key-up only fires; it has no chart response at all.
+  const up = createPointerContext();
+  pointer.handleKeyUp(keyEvent, up);
+  assert.deepStrictEqual(up.names(), ['fire:key-up']);
+  assert.strictEqual(up.calls[0][2].keyCode, 32, 'the payload carries the key');
+}
+{
+  const context = createPointerContext();
+  pointer.handlePointerDown(POINTER_EVENT, context);
+  // The legacy bus has no pointer-down: a MOUSE reports `click` there, ahead of any real click.
+  assert.deepStrictEqual(context.names(), ['getPointerEventInfo', 'fire:pointer-down', 'legacy:click']);
+  const touch = createPointerContext();
+  pointer.handlePointerDown({ ...POINTER_EVENT, pointerType: 'touch' }, touch);
+  assert.deepStrictEqual(touch.names()[2], 'legacy:touchdown');
+  // The RIGHT button is not forwarded to the legacy bus at all — that is what stops a
+  // right-click reading as a legacy click.
+  const right = createPointerContext();
+  pointer.handlePointerDown({ ...POINTER_EVENT, button: 2 }, right);
+  assert.deepStrictEqual(right.names(), ['getPointerEventInfo', 'fire:pointer-down']);
+}
+{
+  const context = createPointerContext();
+  pointer.handlePointerMove(POINTER_EVENT, context);
+  // Inside the bar: highlight, cursor, button highlight, hover — in that order.
+  assert.deepStrictEqual(context.names(), [
+    'getPointerEventInfo', 'fire:pointer-move', 'inMainBarOrHistogram', 'highlightAt',
+    'setCursorByType', 'drawButtonHighlight', 'triggerHover',
+  ]);
+  assert.strictEqual(context.calls[4][1], 'histogram', 'the cursor follows the hit type');
+  // Outside the bar the highlight is CLEARED. This is the branch the artifact had corrupted into
+  // a discarded `getPointerEventInfo` call.
+  const outside = createPointerContext({ inBar: false });
+  pointer.handlePointerMove(POINTER_EVENT, outside);
+  assert.ok(outside.names().includes('clearHighlight'));
+  assert.ok(!outside.names().includes('highlightAt'));
+  // While a dragger owns the cursor, the move handler leaves it alone.
+  const dragging = createPointerContext({ activeDragger: {} });
+  pointer.handlePointerMove(POINTER_EVENT, dragging);
+  assert.ok(!dragging.names().includes('setCursorByType'));
+  assert.ok(dragging.names().includes('triggerHover'), 'hover still fires');
+  // A non-primary pointer fires the event and stops there.
+  const secondary = createPointerContext();
+  pointer.handlePointerMove({ ...POINTER_EVENT, isPrimary: false }, secondary);
+  assert.deepStrictEqual(secondary.names(), ['getPointerEventInfo', 'fire:pointer-move']);
+  // pointer-up is fire-only.
+  const up = createPointerContext();
+  pointer.handlePointerUp(POINTER_EVENT, up);
+  assert.deepStrictEqual(up.names(), ['getPointerEventInfo', 'fire:pointer-up']);
+}
+{
+  const context = createPointerContext();
+  let nativePrevented = false;
+  const wheelInput = {
+    x: 40,
+    y: 10,
+    deltaX: 0,
+    deltaY: -3,
+    deltaMode: 0,
+    modifierKeys: {},
+    wheelEvent: { preventDefault: () => { nativePrevented = true; } },
+  };
+  pointer.handleWheel(wheelInput, context);
+  // The legacy bus sees the INVERTED vertical delta, and only when there is one.
+  const legacy = context.calls.find(call => call[0] === 'legacy');
+  assert.deepStrictEqual(legacy.slice(1), ['mousewheel', 3, 40, 10]);
+  assert.strictEqual(nativePrevented, true, 'the native scroll is cancelled');
+  // Fixed sliders zoom about the pointer's own time; the zoom ratio is fixed at 0.65.
+  assert.ok(context.names().includes('xtot'));
+  const zoom = context.calls.find(call => call[0] === 'zoomOnTimeSlot');
+  assert.deepStrictEqual(zoom.slice(1), [3, 400, 0.65, { animate: true }]);
+  // Free sliders zoom about the mid-slider time instead, so the sliders stay put.
+  const free = createPointerContext({ sliders: 'free' });
+  pointer.handleWheel({ ...wheelInput, wheelEvent: { preventDefault: () => {} } }, free);
+  assert.ok(free.names().includes('midSlidersTime'));
+  assert.strictEqual(free.calls.find(call => call[0] === 'zoomOnTimeSlot')[2], 3000);
+  // A purely horizontal wheel touches the legacy bus not at all, and does not zoom.
+  const horizontal = createPointerContext();
+  pointer.handleWheel({ ...wheelInput, deltaY: 0, deltaX: 5, wheelEvent: { preventDefault: () => {} } }, horizontal);
+  assert.ok(!horizontal.names().some(name => name.startsWith('legacy')));
+  assert.ok(!horizontal.names().includes('zoomOnTimeSlot'));
+  // Either veto stops the zoom, and leaves the native scroll alone.
+  let stillNative = false;
+  const prevented = createPointerContext({ prevented: true });
+  pointer.handleWheel({ ...wheelInput, wheelEvent: { preventDefault: () => { stillNative = true; } } }, prevented);
+  assert.ok(!prevented.names().includes('zoomOnTimeSlot'));
+  assert.strictEqual(stillNative, false, 'a vetoed wheel keeps the page scroll');
+  const consumed = createPointerContext({ legacyConsumed: true });
+  pointer.handleWheel({ ...wheelInput, wheelEvent: { preventDefault: () => {} } }, consumed);
+  assert.ok(!consumed.names().includes('zoomOnTimeSlot'));
+  // Outside the bar the wheel is accepted and swallowed, but does not zoom.
+  const outside = createPointerContext({ inBar: false });
+  pointer.handleWheel({ ...wheelInput, wheelEvent: { preventDefault: () => {} } }, outside);
+  assert.ok(!outside.names().includes('zoomOnTimeSlot'));
+}
+{
+  const context = createPointerContext();
+  const bound = {};
+  pointer.bindTimeBarInput({ on: (name, handler) => { bound[name] = handler; } }, context);
+  // Every input the time bar responds to is wired, including the two gesture handlers that arrive
+  // without a context.
+  assert.deepStrictEqual(Object.keys(bound).sort(), [
+    'click', 'contextmenu', 'doubleclick', 'dragend', 'dragmove', 'dragstart', 'gesturechange',
+    'gestureend', 'gesturestart', 'keydown', 'keyup', 'pointercancel', 'pointerdown',
+    'pointermove', 'pointerup', 'wheel',
+  ]);
+  // A cancelled pointer just stops the drag.
+  bound.pointercancel();
+  assert.deepStrictEqual(context.names(), ['stopDrag']);
+  // DEFECT (pinned, not fixed): the click gate is INVERTED relative to its own name. The binder
+  // assigns `clickWanted = handleContextMenu(...)`, and that return value is `defaultPrevented`.
+  // So a context menu somebody HANDLED lets the following click through, while an UNHANDLED one
+  // swallows it — the opposite of the documented intent. Both directions are pinned as found.
+  const handled = createPointerContext({ prevented: true });
+  const wiredHandled = {};
+  pointer.bindTimeBarInput({ on: (name, handler) => { wiredHandled[name] = handler; } }, handled);
+  wiredHandled.contextmenu(POINTER_EVENT);
+  handled.calls.length = 0;
+  wiredHandled.click(POINTER_EVENT);
+  assert.ok(handled.names().includes('fire:click'), 'a handled context menu does NOT gate the click');
+
+  const unhandled = createPointerContext();
+  const wired = {};
+  pointer.bindTimeBarInput({ on: (name, handler) => { wired[name] = handler; } }, unhandled);
+  wired.contextmenu(POINTER_EVENT);
+  unhandled.calls.length = 0;
+  wired.click(POINTER_EVENT);
+  assert.deepStrictEqual(unhandled.calls, [], 'an unhandled context menu swallows the next click');
+  // A pointerdown re-arms the flag unconditionally, which is the recovery path.
+  wired.pointerdown(POINTER_EVENT);
+  unhandled.calls.length = 0;
+  wired.click(POINTER_EVENT);
+  assert.ok(unhandled.names().includes('fire:click'), 'pointerdown re-arms it');
+  // Drag and gesture handlers are limited to the primary pointer.
+  const secondary = createPointerContext();
+  const secondaryBound = {};
+  pointer.bindTimeBarInput({ on: (name, handler) => { secondaryBound[name] = handler; } }, secondary);
+  ['dragstart', 'dragmove', 'dragend'].forEach(name => {
+    secondary.calls.length = 0;
+    secondaryBound[name]({ ...POINTER_EVENT, isPrimary: false });
+    assert.deepStrictEqual(secondary.calls, [], `${name} ignores secondary pointers`);
+  });
+  pointer.handleGestureEnd();
+}
+
+/* ========================================================= canvasSmoothArea */
+
+{
+  const context = createRecordingContext();
+  drawSmoothArea(context, {
+    segments: [
+      { type: PathCommand.MoveTo, value: [0, 50] },
+      { type: PathCommand.LineTo, value: [10, 20] },
+      { type: PathCommand.LineTo, value: [20, 30] },
+      // An unrecognised segment is SKIPPED, not thrown on: the segment list comes from user data.
+      { type: 'wat', value: [99, 99] },
+    ],
+    closed: true,
+    stroke: { width: 2, colour: 'rgb(255, 0, 0)', opacity: 0.5 },
+    fill: { colour: 'rgb(0, 0, 255)', opacity: 0.25 },
+  });
+  // LOAD-BEARING ORDER: stroke THEN fill. A canvas stroke straddles the path, so filling
+  // afterwards covers its inner half; reversing these two changes the rendering.
+  assert.deepStrictEqual(context.names(), [
+    'beginPath', 'moveTo', 'lineTo', 'lineTo', 'closePath',
+    'strokeStyle', 'lineWidth', 'fillStyle', 'stroke', 'fill',
+  ]);
+  assert.deepStrictEqual(context.calls[1].slice(1), [0, 50]);
+  assert.deepStrictEqual(context.calls[3].slice(1), [20, 30]);
+  // Colour and opacity are combined into one rgba by `fade`.
+  assert.strictEqual(context.calls[5][1], 'rgba(255,0,0,0.5)');
+  assert.strictEqual(context.calls[6][1], 2);
+  assert.strictEqual(context.calls[7][1], 'rgba(0,0,255,0.25)');
+}
+{
+  // An unclosed, unfilled primitive: no closePath, no fillStyle, no fill.
+  const context = createRecordingContext();
+  drawSmoothArea(context, {
+    segments: [{ type: PathCommand.MoveTo, value: [1, 2] }, { type: PathCommand.LineTo, value: [3, 4] }],
+    closed: false,
+    stroke: { width: 1, colour: 'rgb(0, 0, 0)', opacity: 1 },
+  });
+  assert.deepStrictEqual(context.names(), ['beginPath', 'moveTo', 'lineTo', 'strokeStyle', 'lineWidth', 'stroke']);
+  // An empty segment list still begins and strokes a path, which is a harmless no-op paint.
+  const empty = createRecordingContext();
+  drawSmoothArea(empty, { segments: [], closed: false, stroke: { width: 1, colour: 'rgb(0,0,0)', opacity: 1 } });
+  assert.deepStrictEqual(empty.names(), ['beginPath', 'strokeStyle', 'lineWidth', 'stroke']);
+}
+{
+  // The aggregate area primitive the time bar emits round-trips through the canvas painter: the
+  // path built by `drawSmoothAreaHistogram` is exactly what `drawSmoothArea` can trace.
+  const settings = createTimebarOptions();
+  const renderer = createRecordingRenderer();
+  drawSmoothAreaHistogram(
+    renderer,
+    { count: 2, bars: [{ x: 10, value: 2 }, { x: 20, value: 4 }], maxvalue: 4 },
+    settings, DRAW_LAYOUT, { x: -1, y: -1 }, value => value,
+  );
+  const [, segments, , , , closed] = renderer.calls[0];
+  const context = createRecordingContext();
+  drawSmoothArea(context, {
+    segments,
+    closed,
+    stroke: { width: 1.3, colour: 'rgb(32, 32, 200)', opacity: 0.67 },
+    fill: { colour: 'rgb(32, 32, 200)', opacity: 0.2 },
+  });
+  // One moveTo for the start, a lineTo for every other segment, and the close.
+  assert.strictEqual(context.names().filter(name => name === 'moveTo').length, 1);
+  assert.strictEqual(context.names().filter(name => name === 'lineTo').length, segments.length - 1);
+  assert.ok(context.names().includes('closePath'));
+}
+
+/* ========================================================= timebarComponent */
+
+{
+  // LIMITATION: `createTimebarComponent` needs a DOM element, a canvas API and a `PointerInput`,
+  // none of which exist under plain node, and every other member of the module is private to the
+  // factory. Only the destroyed-poison sentinel is reachable, so that is what is pinned. The
+  // module is still imported so the coverage audit sees the path.
+  assert.strictEqual(typeof throwDestroyed, 'function');
+  assert.throws(() => throwDestroyed(), /Time bar has been destroyed/);
+  // It ignores its arguments: `destroy` installs the SAME function over every public member,
+  // whatever that member's own signature was.
+  assert.throws(() => throwDestroyed('load', { items: [] }), /Time bar has been destroyed/);
+  assert.strictEqual(throwDestroyed.length, 0);
+}
+
+console.log('suite-timebar: all assertions passed');

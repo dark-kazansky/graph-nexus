@@ -1,0 +1,3131 @@
+/**
+ * Persisted suite for the canvas rendering stack.
+ *
+ * Fourteen modules, one pipeline. A primitive is *built* (`primitiveFactory`), *placed* in a layer
+ * (`primitiveLayers`, `itemLayerScope`), *walked* (`drawLoop`, gated by `drawScheduler`), *converted*
+ * into a draw command (`shapeRendering`, `rectRendering`, `arcRendering`, `bezierRendering`,
+ * `glyphRendering`, `primitiveRenderers`) and finally *replayed* onto a 2D context
+ * (`canvasRenderer`, `canvas2dBackend`, `backgroundPaint`).
+ *
+ * The load-bearing property of the last stage is not any single coordinate — it is the **order** of the
+ * calls. Canvas is a state machine: a `fill` before its `fillStyle` paints the previous colour, a
+ * missing `restore` leaks a rotation into every later shape, a `stroke` before `closePath` leaves a
+ * shape open. None of that shows up as a wrong number anywhere. So the backend is driven through a
+ * recording `CanvasRenderingContext2D` double that captures every method call *and* every state
+ * assignment in one ordered list, and the assertions are made on that sequence: save/restore balance,
+ * transform-before-clear, path-command order, fill before stroke.
+ *
+ * What is asserted structurally rather than numerically, and why:
+ *
+ *  - **Layer ordering and z-order.** `primitiveLayers` never sorts anything. Render order *is* linked
+ *    list order, and a layer is a pair of sentinels in that list, so inserting into an earlier layer
+ *    after a later one still draws first. That is the whole design, and it is invisible unless the walk
+ *    order is asserted directly.
+ *  - **The scheduler coalescing requests.** Three `redraw()` calls before a frame produce one repaint,
+ *    and an idle scheduler produces no repaint at all. Both halves matter: coalescing without the idle
+ *    check paints continuously.
+ *  - **The primitive factory's call shape.** Every builder is `(…fields, id, …) -> allocate(id, type)`
+ *    then `emit(primitive)`, exactly once. The recycling design in `primitiveLayers` depends on it, and
+ *    a builder that allocated twice or emitted zero times would still draw correctly on the first frame.
+ *  - **Degenerate geometry does not throw.** Zero radius, zero-size rect, coincident bezier control
+ *    points. These arise from real charts at extreme zoom, and a throw inside a draw loop kills the
+ *    whole frame rather than one shape.
+ *
+ * Defects are pinned as found and never corrected in `src/`; each is marked DEFECT PINNED below.
+ *
+ * Partial coverage, declared up front:
+ *  - `glyphRendering.emitGlyph`'s *text* branch calls `emitLinkLabel` (`linkPrimitives.js`), which pulls
+ *    in the whole label layout stack. The other three dispatch branches are covered; the text branch is
+ *    exercised only for its `emitter.circle` call shape via the row walk. Noted at the site.
+ *  - `canvas2dBackend.drawImage` is driven with an inline element (`src.type !== 'url'`) and with a
+ *    URL against an image-store double. Real `HTMLImageElement` decoding is out of reach here.
+ *  - `primitiveLayers.drawShadowCanvas` is exercised end to end, but `createOffscreenContext` needs a
+ *    `document`, so a minimal DOM double is installed for it.
+ *
+ * Run: node tests/suite-rendering.mjs
+ */
+import assert from 'node:assert';
+
+/* -------------------------------------------------------------------- DOM doubles */
+
+/**
+ * A minimal `document` + `window`, installed before anything that measures text or creates an
+ * offscreen canvas. `textMeasurement.probeLineHeight` lays a span out in the DOM, and
+ * `canvasRenderer.createOffscreenContext` calls `document.createElement('canvas')`.
+ */
+const installDom = () => {
+  const created = [];
+  globalThis.document = {
+    createElement(tag) {
+      if (tag === 'canvas') {
+        const canvas = { tagName: 'CANVAS', width: 0, height: 0, style: {} };
+        canvas.getContext = () => recordingContext({ canvas });
+        created.push(canvas);
+        return canvas;
+      }
+      // The measurement probe span. `offsetHeight` is what `probeLineHeight` reads.
+      return { tagName: tag.toUpperCase(), style: {}, innerText: '', className: '', offsetHeight: 30 };
+    },
+    body: { appendChild() {}, removeChild() {} },
+    getElementById: () => null,
+  };
+  globalThis.window = { getComputedStyle: () => ({ getPropertyValue: () => '"x"' }) };
+  return created;
+};
+
+/* ------------------------------------------------------- the recording 2D context */
+
+/** Context properties whose assignment is part of the observable draw sequence. */
+const RECORDED_STATE = new Set([
+  'fillStyle', 'strokeStyle', 'lineWidth', 'lineCap', 'lineJoin', 'lineDashOffset',
+  'globalAlpha', 'font', 'textAlign', 'textBaseline', 'imageSmoothingQuality',
+  'globalCompositeOperation',
+]);
+
+/** Methods recorded by name and arguments. */
+const RECORDED_METHODS = [
+  'save', 'restore', 'beginPath', 'closePath', 'moveTo', 'lineTo', 'bezierCurveTo', 'quadraticCurveTo',
+  'arc', 'arcTo', 'rect', 'stroke', 'fill', 'fillRect', 'strokeRect', 'clearRect', 'clip',
+  'setTransform', 'transform', 'translate', 'rotate', 'scale', 'setLineDash', 'drawImage', 'fillText',
+];
+
+/**
+ * A `CanvasRenderingContext2D` double that records every call and every state assignment into one
+ * ordered list.
+ *
+ * State assignments are recorded through a `Proxy` set trap rather than per-property setters, so a
+ * property the source starts writing that this suite did not anticipate shows up as a plain value read
+ * back correctly, and the recorded set is explicit (`RECORDED_STATE`).
+ */
+function recordingContext({ canvas = { width: 200, height: 100 } } = {}) {
+  const calls = [];
+  const gradients = [];
+
+  const target = {
+    canvas,
+    calls,
+    gradients,
+    /** Just the ordered names, which is what most sequence assertions want. */
+    names: () => calls.map(call => call.name),
+    /** Ordered names filtered to a subset, for asserting relative order only. */
+    orderOf: wanted => calls.map(call => call.name).filter(name => wanted.includes(name)),
+    /** Every recorded call of one name. */
+    callsTo: name => calls.filter(call => call.name === name),
+    /** First recorded value assigned to a state property. */
+    firstSet: prop => (calls.find(call => call.name === `set:${prop}`) || {}).args,
+    /** Every value assigned to a state property, in order. */
+    setsOf: prop => calls.filter(call => call.name === `set:${prop}`).map(call => call.args[0]),
+    indexOf: name => calls.map(call => call.name).indexOf(name),
+    lastIndexOf: name => calls.map(call => call.name).lastIndexOf(name),
+    measureText: text => ({ width: `${text}`.length * 6 }),
+    createLinearGradient(x0, y0, x1, y1) {
+      calls.push({ name: 'createLinearGradient', args: [x0, y0, x1, y1] });
+      const gradient = {
+        isGradient: true,
+        from: { x: x0, y: y0 },
+        to: { x: x1, y: y1 },
+        stops: [],
+        addColorStop(offset, colour) {
+          gradient.stops.push({ offset, colour });
+        },
+      };
+      gradients.push(gradient);
+      return gradient;
+    },
+  };
+
+  for (const name of RECORDED_METHODS) {
+    target[name] = (...args) => {
+      calls.push({ name, args });
+    };
+  }
+
+  return new Proxy(target, {
+    set(object, prop, value) {
+      if (RECORDED_STATE.has(prop)) calls.push({ name: `set:${prop}`, args: [value] });
+      object[prop] = value;
+      return true;
+    },
+  });
+}
+
+/**
+ * Asserts that a recorded sequence is save/restore balanced and never dips below zero.
+ *
+ * An unbalanced context is the single most damaging rendering defect there is: the leak is silent on
+ * the shape that caused it and corrupts every shape drawn afterwards.
+ */
+const assertBalanced = (context, why) => {
+  let depth = 0;
+  for (const call of context.calls) {
+    if (call.name === 'save') depth++;
+    if (call.name === 'restore') {
+      depth--;
+      assert.ok(depth >= 0, `${why}: restore without a matching save`);
+    }
+  }
+  assert.strictEqual(depth, 0, `${why}: ${depth} unbalanced save(s)`);
+};
+
+installDom();
+
+/* ------------------------------------------------------------------- the imports */
+
+import {
+  addGradientStop, applyDash, createGradient, drawCircle, drawImage, drawRect, drawRoundedRect,
+  drawText, drawTriangle, resetDash, resolveStyle, strokeArc, strokeBezier, strokeLine, strokePath,
+} from '../src/canvas2dBackend.js';
+import {
+  CANVAS_2D_HANDLERS, clearCanvas, compositeCanvas, createOffscreenContext, drawToCanvas,
+} from '../src/canvasRenderer.js';
+import { drawLayers, setPrimitiveRenderer } from '../src/drawLoop.js';
+import { createDrawScheduler, DEFAULT_REDRAW_QUALITY } from '../src/drawScheduler.js';
+import {
+  applyCssGradient, paintBackgroundColour, paintBackgroundGradient,
+} from '../src/backgroundPaint.js';
+import { createPrimitiveLayers, EXTRAS_LIST_ID } from '../src/primitiveLayers.js';
+import {
+  makeArcBuilder, makeBezierBuilder, makeCircleBuilder, makeImageBuilder, makeLineBuilder,
+  makeRectBuilder, makeTextBuilder, makeTriangleBuilder,
+} from '../src/primitiveFactory.js';
+import {
+  createUnboundedViewport, PRIMITIVE_RENDERERS, renderPrimitive, renderText, renderTriangle,
+} from '../src/primitiveRenderers.js';
+import {
+  buildRoundedRectPath, renderCircle, resolveBorderWidth, resolveFillAndStroke,
+} from '../src/shapeRendering.js';
+import { rectBounds, renderCustomShape, renderImage, renderLine, renderRect } from '../src/rectRendering.js';
+import {
+  arcGradient, buildArcSegments, interpolateColourRamp, pointOnCircle, renderArc,
+} from '../src/arcRendering.js';
+import {
+  buildBezierGradients, buildTangentGradient, projectOntoRay, renderBezier,
+} from '../src/bezierRendering.js';
+import { emitFontIcon, emitGlyph, emitGlyphRow, ICON_BOX_FACTOR } from '../src/glyphRendering.js';
+import { withItemLayer } from '../src/itemLayerScope.js';
+import { measureText } from '../src/textMeasurement.js';
+import { PrimitiveType, AreaType, STYLE } from '../src/constants.js';
+import { NAMED_COLORS } from '../src/color.js';
+import { LAYER } from '../src/layerStack.js';
+
+/* ------------------------------------------------------------- shared fixtures */
+
+/** A shape list double: what every renderer reads off `itemPrimitives`. */
+const itemOf = (over = {}) => ({
+  bg: false, gh: false, isHitTested: true, hiddenByGenerator: false,
+  positionIndex: [-1, -1, -1], ...over,
+});
+
+/** Collects emitted draw commands. */
+const collector = () => {
+  const commands = [];
+  const emit = command => commands.push(command);
+  emit.commands = commands;
+  emit.types = () => commands.map(command => command.type);
+  return emit;
+};
+
+/** The unbounded viewport, which is what every offscreen and export path uses. */
+const view = createUnboundedViewport(1);
+
+// =========================================================== canvas2dBackend: dashing
+{
+  // A dash longer than a pixel gets BUTT caps, so the dash length is exactly what was solved for.
+  const context = recordingContext();
+  applyDash(context, { dash: 6, gap: 3 });
+  assert.strictEqual(context.setsOf('lineCap')[0], 'butt');
+  assert.deepStrictEqual(context.callsTo('setLineDash')[0].args[0], [6, 3]);
+}
+{
+  // A dot -- 1px or less -- gets ROUND caps, so it renders as a circle rather than a tiny square.
+  // The boundary is `> 1`, so exactly 1 is a dot.
+  const context = recordingContext();
+  applyDash(context, { dash: 1, gap: 2 });
+  assert.strictEqual(context.setsOf('lineCap')[0], 'round');
+  const smaller = recordingContext();
+  applyDash(smaller, { dash: 0.5, gap: 2 });
+  assert.strictEqual(smaller.setsOf('lineCap')[0], 'round');
+}
+{
+  // The dash pattern array is MODULE-LEVEL and reused, so `setLineDash` receives the same array
+  // object every time. Pinned because it means a caller must not retain it.
+  const context = recordingContext();
+  applyDash(context, { dash: 4, gap: 2 });
+  applyDash(context, { dash: 8, gap: 4 });
+  const [first, second] = context.callsTo('setLineDash');
+  assert.strictEqual(first.args[0], second.args[0], 'one shared array');
+  assert.deepStrictEqual(second.args[0], [8, 4], 'holding the latest pattern');
+}
+{
+  // DEFECT PINNED (GAPS.md §2): `resetDash` is a complete, obviously-correct dash reset wrapped in a
+  // constant-folded `if (0)`. It does NOTHING. Consequence: a dashed draw leaks its pattern and its
+  // round lineCap onto whatever is drawn next. Asserted as a total absence of calls, so flipping
+  // `DASH_RESET_ENABLED` fails here and forces the change to be deliberate.
+  const context = recordingContext();
+  resetDash(context);
+  assert.deepStrictEqual(context.calls, [], 'resetDash is dead');
+}
+
+// ================================================= canvas2dBackend: styles and gradients
+{
+  // A gradient style becomes a real `createLinearGradient` with its stops added in order, faded by
+  // each stop's own opacity.
+  const context = recordingContext();
+  const gradient = createGradient(context, {
+    direction: { start: { x: 0, y: 0 }, end: { x: 10, y: 20 } },
+    stops: [{ offset: 0, colour: 'rgb(255,0,0)', opacity: 1 }, { offset: 1, colour: 'rgb(0,0,255)', opacity: 0.5 }],
+  });
+  assert.deepStrictEqual(context.callsTo('createLinearGradient')[0].args, [0, 0, 10, 20]);
+  assert.strictEqual(gradient.stops.length, 2);
+  assert.strictEqual(gradient.stops[0].offset, 0);
+  assert.strictEqual(gradient.stops[0].colour, 'rgb(255,0,0)', 'opacity 1 leaves the colour alone');
+  assert.strictEqual(gradient.stops[1].colour, 'rgba(0,0,255,0.5)', 'and 0.5 folds into the alpha');
+}
+{
+  // `addGradientStop` on its own, since it is exported and used directly.
+  const stops = [];
+  addGradientStop({ addColorStop: (offset, colour) => stops.push([offset, colour]) },
+    { offset: 0.25, colour: 'rgb(0,255,0)', opacity: 0.5 });
+  assert.deepStrictEqual(stops, [[0.25, 'rgba(0,255,0,0.5)']]);
+}
+{
+  // `resolveStyle` dispatches on `type`: a gradient object for 'gradient', a faded colour STRING
+  // otherwise. The context only accepts those two, so a third shape would fail at paint time.
+  const context = recordingContext();
+  const solid = resolveStyle(context, { type: 'solid', colour: 'rgb(1,2,3)', opacity: 0.5 });
+  assert.strictEqual(solid, 'rgba(1,2,3,0.5)');
+  const gradient = resolveStyle(context, {
+    type: 'gradient', direction: { start: { x: 0, y: 0 }, end: { x: 1, y: 1 } },
+    stops: [{ offset: 0, colour: 'rgb(0,0,0)', opacity: 1 }],
+  });
+  assert.strictEqual(gradient.isGradient, true);
+}
+
+// ============================================================ canvas2dBackend: strokes
+{
+  // ONE SUB-PATH PER ARC SEGMENT, in the order beginPath -> strokeStyle -> arc -> stroke. Sharing a
+  // path across segments would stroke the earlier ones again with the later one's style.
+  const context = recordingContext();
+  strokeArc(context, {
+    strokeWidth: 3, x: 10, y: 20, r: 5,
+    segments: [
+      { offset: 0, startAngle: 0, endAngle: 1, strokeStyle: { type: 'solid', colour: 'rgb(1,0,0)', opacity: 1 } },
+      { offset: 5, startAngle: 1, endAngle: 2, strokeStyle: { type: 'solid', colour: 'rgb(0,1,0)', opacity: 1 } },
+    ],
+  });
+  assert.deepStrictEqual(context.orderOf(['beginPath', 'set:strokeStyle', 'arc', 'stroke']),
+    ['beginPath', 'set:strokeStyle', 'arc', 'stroke', 'beginPath', 'set:strokeStyle', 'arc', 'stroke']);
+  assert.strictEqual(context.setsOf('lineWidth')[0], 3);
+  // The arc's own centre and radius are shared; only the angles vary per segment.
+  assert.deepStrictEqual(context.callsTo('arc')[0].args, [10, 20, 5, 0, 1, false]);
+  assert.deepStrictEqual(context.callsTo('arc')[1].args, [10, 20, 5, 1, 2, false]);
+  assertBalanced(context, 'strokeArc');
+}
+{
+  // DASH CONTINUITY ACROSS SEGMENTS: the per-segment `lineDashOffset` is `segment.offset` plus the
+  // command's base offset, which is what keeps one pattern running across sub-arcs of a two-colour
+  // arc rather than restarting at each join.
+  const context = recordingContext();
+  strokeArc(context, {
+    dashing: { dash: 4, gap: 2, dashOffset: 100 }, strokeWidth: 2, x: 0, y: 0, r: 10,
+    segments: [
+      { offset: 0, startAngle: 0, endAngle: 1, strokeStyle: { type: 'solid', colour: 'rgb(0,0,0)', opacity: 1 } },
+      { offset: 7, startAngle: 1, endAngle: 2, strokeStyle: { type: 'solid', colour: 'rgb(0,0,0)', opacity: 1 } },
+    ],
+  });
+  assert.deepStrictEqual(context.setsOf('lineDashOffset'), [100, 107]);
+  // And the dash is applied BEFORE the first beginPath, so no segment is stroked undashed.
+  assert.ok(context.indexOf('setLineDash') < context.indexOf('beginPath'));
+}
+{
+  // ZERO RADIUS does not throw and is passed through rather than skipped -- the backend draws what it
+  // is given, and culling is the renderers' job.
+  const context = recordingContext();
+  assert.doesNotThrow(() => strokeArc(context, {
+    strokeWidth: 1, x: 0, y: 0, r: 0,
+    segments: [{ offset: 0, startAngle: 0, endAngle: 0, strokeStyle: { type: 'solid', colour: 'rgb(0,0,0)', opacity: 1 } }],
+  }));
+  assert.strictEqual(context.callsTo('arc')[0].args[2], 0);
+}
+{
+  // A BEZIER WITH ONE STYLE SPANNING BOTH HALVES is one continuous stroke: a single beginPath, a
+  // single moveTo, two bezierCurveTo, one stroke. The second segment carries no `strokeStyle`, which
+  // is the signal to continue the current path rather than open a new one.
+  const context = recordingContext();
+  strokeBezier(context, {
+    strokeWidth: 2,
+    segments: [
+      { strokeStyle: { type: 'solid', colour: 'rgb(0,0,0)', opacity: 1 }, offset: 0, xs: [0, 1, 2, 3], ys: [0, 1, 2, 3] },
+      { offset: 10, xs: [3, 4, 5, 6], ys: [3, 4, 5, 6] },
+    ],
+  });
+  assert.deepStrictEqual(context.orderOf(['beginPath', 'moveTo', 'bezierCurveTo', 'stroke', 'closePath']),
+    ['beginPath', 'moveTo', 'bezierCurveTo', 'bezierCurveTo', 'stroke', 'closePath']);
+  // `bezierCurveTo` takes control points 1..3; index 0 is the current point from `moveTo`.
+  assert.deepStrictEqual(context.callsTo('bezierCurveTo')[0].args, [1, 1, 2, 2, 3, 3]);
+  assertBalanced(context, 'strokeBezier one style');
+}
+{
+  // TWO STYLES become two strokes, and the previous one is CLOSED OFF FIRST:
+  // stroke -> closePath -> beginPath -> strokeStyle -> moveTo. Switching `strokeStyle` without that
+  // would restroke the first half in the second half's colour.
+  const context = recordingContext();
+  strokeBezier(context, {
+    dashing: { dash: 4, gap: 2, dashOffset: 0 }, strokeWidth: 2,
+    segments: [
+      { strokeStyle: { type: 'solid', colour: 'rgb(1,0,0)', opacity: 1 }, offset: 0, xs: [0, 1, 2, 3], ys: [0, 0, 0, 0] },
+      { strokeStyle: { type: 'solid', colour: 'rgb(0,0,1)', opacity: 1 }, offset: 9, xs: [3, 4, 5, 6], ys: [0, 0, 0, 0] },
+    ],
+  });
+  assert.deepStrictEqual(
+    context.orderOf(['beginPath', 'set:strokeStyle', 'moveTo', 'bezierCurveTo', 'stroke', 'closePath']),
+    ['beginPath', 'set:strokeStyle', 'moveTo', 'bezierCurveTo',
+      'stroke', 'closePath', 'beginPath', 'set:strokeStyle', 'moveTo', 'bezierCurveTo',
+      'stroke', 'closePath']);
+  // The second style's dash phase is its own offset, so the pattern continues across the join.
+  assert.deepStrictEqual(context.setsOf('lineDashOffset'), [0, 9]);
+}
+{
+  // COINCIDENT CONTROL POINTS -- a degenerate curve collapsed to a point -- do not throw, and the
+  // command is still issued. Real charts produce these for zero-length self-links at low zoom.
+  const context = recordingContext();
+  assert.doesNotThrow(() => strokeBezier(context, {
+    strokeWidth: 1,
+    segments: [{ strokeStyle: { type: 'solid', colour: 'rgb(0,0,0)', opacity: 1 }, offset: 0, xs: [5, 5, 5, 5], ys: [5, 5, 5, 5] }],
+  }));
+  assert.deepStrictEqual(context.callsTo('bezierCurveTo')[0].args, [5, 5, 5, 5, 5, 5]);
+  assertBalanced(context, 'degenerate bezier');
+}
+{
+  // A straight line: beginPath -> strokeStyle -> moveTo -> lineTo -> stroke -> closePath.
+  const context = recordingContext();
+  strokeLine(context, {
+    strokeWidth: 4, strokeStyle: { type: 'solid', colour: 'rgb(0,0,0)', opacity: 1 },
+    start: { x: 1, y: 2 }, end: { x: 3, y: 4 },
+  });
+  assert.deepStrictEqual(context.names(),
+    ['set:lineWidth', 'beginPath', 'set:strokeStyle', 'moveTo', 'lineTo', 'stroke', 'closePath']);
+  assert.deepStrictEqual(context.callsTo('moveTo')[0].args, [1, 2]);
+  assert.deepStrictEqual(context.callsTo('lineTo')[0].args, [3, 4]);
+}
+{
+  // A ZERO-LENGTH LINE is emitted unchanged. Canvas draws nothing for it, which is the desired
+  // outcome, but it must not throw or be special-cased into a dot.
+  const context = recordingContext();
+  assert.doesNotThrow(() => strokeLine(context, {
+    strokeWidth: 1, strokeStyle: { type: 'solid', colour: 'rgb(0,0,0)', opacity: 1 },
+    start: { x: 7, y: 7 }, end: { x: 7, y: 7 },
+  }));
+  assert.deepStrictEqual(context.callsTo('lineTo')[0].args, [7, 7]);
+}
+{
+  // `strokePath` maps its three segment types onto exactly three context calls, and an 'A' becomes
+  // `arcTo(tangentX, tangentY, x, y, radius)` -- corner point first, which is the form the rounded-rect
+  // path builder emits. Getting that argument order wrong bends every dashed border inside out.
+  const context = recordingContext();
+  strokePath(context, {
+    stroke: { width: 2, colour: 'rgb(0,0,0)', opacity: 1 },
+    isClosed: true,
+    segments: [
+      { type: 'M', x: 0, y: 0 },
+      { type: 'L', x: 10, y: 0 },
+      { type: 'A', x: 10, y: 5, radius: 5, initialTangentTo: { x: 12, y: 0 } },
+    ],
+  });
+  assert.deepStrictEqual(context.callsTo('arcTo')[0].args, [12, 0, 10, 5, 5]);
+  // `closePath` before `stroke`, so the outline is shut before it is painted.
+  assert.ok(context.indexOf('closePath') < context.indexOf('stroke'));
+}
+{
+  // An OPEN path does not close, and a missing radius on an 'A' defaults to 0 rather than passing
+  // `undefined` into `arcTo` (which would throw in a real context).
+  const context = recordingContext();
+  strokePath(context, {
+    stroke: { width: 1, colour: 'rgb(0,0,0)', opacity: 1 },
+    isClosed: false,
+    segments: [{ type: 'M', x: 0, y: 0 }, { type: 'A', x: 1, y: 1, initialTangentTo: { x: 1, y: 0 } }],
+  });
+  assert.strictEqual(context.callsTo('closePath').length, 0);
+  assert.strictEqual(context.callsTo('arcTo')[0].args[4], 0);
+}
+
+// ============================================================ canvas2dBackend: shapes
+{
+  // FILL BEFORE STROKE, with the path closed before either. Stroking first then filling would paint
+  // the fill over the inner half of the stroke and halve every border's apparent width.
+  const context = recordingContext();
+  drawCircle(context, {
+    fill: { colour: 'rgb(255,0,0)', opacity: 1 },
+    stroke: { width: 2, colour: 'rgb(0,0,0)', opacity: 1 },
+    x: 5, y: 5, r: 10,
+  });
+  assert.deepStrictEqual(context.orderOf(['beginPath', 'arc', 'closePath', 'fill', 'stroke']),
+    ['beginPath', 'arc', 'closePath', 'fill', 'stroke']);
+  // Full circle, anticlockwise flag false.
+  const [, , radius, from, to, anticlockwise] = context.callsTo('arc')[0].args;
+  assert.strictEqual(radius, 10);
+  assert.strictEqual(from, 0);
+  assert.ok(Math.abs(to - 2 * Math.PI) < 1e-12);
+  assert.strictEqual(anticlockwise, false);
+}
+{
+  // `fillStyle` IS SET EVEN WITH NO FILL, to transparent, so a stale style from a previous shape
+  // cannot leak in. And with no fill, `fill()` is not called.
+  const context = recordingContext();
+  drawCircle(context, { stroke: { width: 1, colour: 'rgb(0,0,0)', opacity: 1 }, x: 0, y: 0, r: 3 });
+  assert.strictEqual(context.setsOf('fillStyle')[0], NAMED_COLORS.transparent);
+  assert.strictEqual(context.callsTo('fill').length, 0);
+  assert.strictEqual(context.callsTo('stroke').length, 1);
+}
+{
+  // A zero-width stroke is NOT stroked -- the guard is `stroke.width > 0` -- and a zero radius does
+  // not throw. Both arise at extreme zoom-out.
+  const context = recordingContext();
+  drawCircle(context, { fill: { colour: 'rgb(0,0,0)', opacity: 1 }, stroke: { width: 0, colour: 'rgb(0,0,0)', opacity: 1 }, x: 0, y: 0, r: 0 });
+  assert.strictEqual(context.callsTo('stroke').length, 0, 'zero-width stroke skipped');
+  assert.strictEqual(context.callsTo('fill').length, 1, 'but the fill still happens');
+  assert.strictEqual(context.callsTo('arc')[0].args[2], 0);
+}
+{
+  // An UNROTATED rect: fillRect then strokeRect, both with width/height derived from the corners.
+  // No save/restore, because there is no transform to undo.
+  const context = recordingContext();
+  drawRect(context, {
+    x1: 10, y1: 20, x2: 40, y2: 60,
+    fill: { type: 'solid', colour: 'rgb(255,0,0)', opacity: 1 },
+    stroke: { width: 2, colour: 'rgb(0,0,0)', opacity: 1 },
+  });
+  assert.deepStrictEqual(context.callsTo('fillRect')[0].args, [10, 20, 30, 40]);
+  assert.deepStrictEqual(context.callsTo('strokeRect')[0].args, [10, 20, 30, 40]);
+  assert.ok(context.indexOf('fillRect') < context.indexOf('strokeRect'), 'fill before stroke');
+  assert.strictEqual(context.callsTo('save').length, 0);
+}
+{
+  // A ZERO-SIZE RECT is emitted with zero width and height rather than being skipped or inverted.
+  const context = recordingContext();
+  assert.doesNotThrow(() => drawRect(context, {
+    x1: 5, y1: 5, x2: 5, y2: 5, fill: { type: 'solid', colour: 'rgb(0,0,0)', opacity: 1 },
+  }));
+  assert.deepStrictEqual(context.callsTo('fillRect')[0].args, [5, 5, 0, 0]);
+}
+{
+  // ROTATION: save -> translate(origin) -> rotate(angle) ... -> restore. Translate before rotate, so
+  // the shape turns about its anchor rather than about the canvas origin.
+  const context = recordingContext();
+  drawRect(context, {
+    x1: -5, y1: -5, x2: 5, y2: 5,
+    rotation: { origin: { x: 100, y: 50 }, angle: 0.5 },
+    fill: { type: 'solid', colour: 'rgb(0,0,0)', opacity: 1 },
+  });
+  assert.deepStrictEqual(context.orderOf(['save', 'translate', 'rotate', 'fillRect', 'restore']),
+    ['save', 'translate', 'rotate', 'fillRect', 'restore']);
+  assert.deepStrictEqual(context.callsTo('translate')[0].args, [100, 50]);
+  assert.deepStrictEqual(context.callsTo('rotate')[0].args, [0.5]);
+  assertBalanced(context, 'rotated rect');
+}
+{
+  // CORRUPTION FIX PINNED (GAPS.md §2): the artifact's `cornerRadii.some(t => e > 0)` compared the
+  // command object to zero, so NO rect was ever drawn rounded and `drawRoundedRect` was unreachable.
+  // A positive radius must route to the rounded path -- four `arcTo` calls and no `fillRect`.
+  const context = recordingContext();
+  drawRect(context, {
+    x1: 0, y1: 0, x2: 20, y2: 10, cornerRadii: [4, 4, 4, 4],
+    fill: { type: 'solid', colour: 'rgb(0,0,0)', opacity: 1 },
+    stroke: { width: 1, colour: 'rgb(0,0,0)', opacity: 1 },
+  });
+  assert.strictEqual(context.callsTo('arcTo').length, 4, 'routed to the rounded path');
+  assert.strictEqual(context.callsTo('fillRect').length, 0, 'and not to the square one');
+}
+{
+  // ALL-ZERO radii stay square: `some(r => r > 0)` is false, so the cheap path is used. A version that
+  // merely tested for the array's presence would send every rect through `arcTo`.
+  const context = recordingContext();
+  drawRect(context, {
+    x1: 0, y1: 0, x2: 20, y2: 10, cornerRadii: [0, 0, 0, 0],
+    fill: { type: 'solid', colour: 'rgb(0,0,0)', opacity: 1 },
+  });
+  assert.strictEqual(context.callsTo('arcTo').length, 0);
+  assert.strictEqual(context.callsTo('fillRect').length, 1);
+  // And ONE positive corner is enough to round the whole rect.
+  const mixed = recordingContext();
+  drawRect(mixed, {
+    x1: 0, y1: 0, x2: 20, y2: 10, cornerRadii: [0, 0, 3, 0],
+    fill: { type: 'solid', colour: 'rgb(0,0,0)', opacity: 1 },
+  });
+  assert.strictEqual(mixed.callsTo('arcTo').length, 4);
+}
+{
+  // A ROTATED ROUNDED rect restores exactly once -- `drawRect` returns early into `drawRoundedRect`,
+  // which owns the restore on that path. This is the exact shape of bug the early `return` invites:
+  // two restores, or none.
+  const context = recordingContext();
+  drawRect(context, {
+    x1: -5, y1: -5, x2: 5, y2: 5, cornerRadii: [2, 2, 2, 2],
+    rotation: { origin: { x: 0, y: 0 }, angle: 1 },
+    fill: { type: 'solid', colour: 'rgb(0,0,0)', opacity: 1 },
+  });
+  assert.strictEqual(context.callsTo('save').length, 1);
+  assert.strictEqual(context.callsTo('restore').length, 1);
+  assertBalanced(context, 'rotated rounded rect');
+}
+{
+  // The rounded path runs CLOCKWISE FROM THE TOP-LEFT, with radii ordered TL, TR, BR, BL. The start
+  // point is `x1 + radii[0]` along the top edge, and the four `arcTo` corner points are the rect's
+  // corners in that order. Reordering the radii array silently rounds the wrong corners.
+  const context = recordingContext();
+  drawRoundedRect(context, { cornerRadii: [1, 2, 3, 4], stroke: { width: 0.2, colour: 'rgb(0,0,0)', opacity: 1 } },
+    'rgb(255,0,0)', { x1: 0, y1: 0, x2: 100, y2: 50 });
+  assert.deepStrictEqual(context.callsTo('moveTo')[0].args, [1, 0]);
+  assert.deepStrictEqual(context.callsTo('arcTo').map(call => call.args), [
+    [100, 0, 100, 2, 2],
+    [100, 50, 97, 50, 3],
+    [0, 50, 0, 46, 4],
+    [0, 0, 1, 0, 1],
+  ]);
+  assert.deepStrictEqual(context.orderOf(['beginPath', 'closePath', 'fill', 'stroke']),
+    ['beginPath', 'closePath', 'fill', 'stroke']);
+  // A sub-pixel stroke on a curve antialiases away to nothing, so the width is floored at 1.
+  assert.strictEqual(context.setsOf('lineWidth')[0], 1);
+}
+{
+  // No fill style means no `fill()`, but the stroke still happens -- an outline-only rounded rect.
+  const context = recordingContext();
+  drawRoundedRect(context, { cornerRadii: [2, 2, 2, 2], stroke: { width: 3, colour: 'rgb(0,0,0)', opacity: 1 } },
+    undefined, { x1: 0, y1: 0, x2: 10, y2: 10 });
+  assert.strictEqual(context.callsTo('fill').length, 0);
+  assert.strictEqual(context.callsTo('stroke').length, 1);
+  assert.strictEqual(context.setsOf('lineWidth')[0], 3, 'a width above 1 is not floored');
+}
+{
+  // Text: the font is applied, then the colour and alignment, and the baseline is forced to 'middle'
+  // LAST -- `applyFont` itself sets 'bottom', so the order is what makes a label centre on its anchor.
+  const context = recordingContext();
+  drawText(context, {
+    x: 10, y: 20, size: 12, isBold: true, fontFamily: 'Arial',
+    colour: { colour: 'rgb(0,0,0)', opacity: 0.5 }, textAlign: 'center', text: 'hello',
+  });
+  assert.deepStrictEqual(context.setsOf('textBaseline'), ['bottom', 'middle']);
+  assert.ok(context.indexOf('set:font') < context.lastIndexOf('set:textBaseline'));
+  assert.strictEqual(context.setsOf('textAlign')[0], 'center');
+  assert.strictEqual(context.setsOf('fillStyle')[0], 'rgba(0,0,0,0.5)');
+  assert.deepStrictEqual(context.callsTo('fillText')[0].args, ['hello', 10, 20]);
+  assert.match(context.setsOf('font')[0], /bold 12px/);
+}
+{
+  // Rotated text is balanced, and the rotation is applied BEFORE `fillText` -- text drawn then rotated
+  // would not move at all.
+  const context = recordingContext();
+  drawText(context, {
+    x: 0, y: 0, size: 10, isBold: false, fontFamily: 'Arial', colour: { colour: 'rgb(0,0,0)', opacity: 1 },
+    textAlign: 'left', text: 'x', rotation: { origin: { x: 5, y: 6 }, angle: 0.25 },
+  });
+  assert.ok(context.indexOf('rotate') < context.indexOf('fillText'));
+  assertBalanced(context, 'rotated text');
+}
+{
+  // A triangle traces moveTo -> lineTo -> lineTo -> lineTo(back to start) -> closePath, then fills
+  // before stroking. The explicit fourth point is not redundant: it mitres the join at the first
+  // vertex like the other two, which `closePath` alone does not do for a stroked path.
+  const context = recordingContext();
+  drawTriangle(context, {
+    x1: 0, y1: 0, x2: 10, y2: 0, x3: 5, y3: 10,
+    fill: { colour: 'rgb(255,0,0)', opacity: 1 },
+    stroke: { width: 0.5, colour: 'rgb(0,0,0)', opacity: 1 },
+  });
+  assert.deepStrictEqual(context.orderOf(['beginPath', 'moveTo', 'lineTo', 'closePath', 'fill', 'stroke']),
+    ['beginPath', 'moveTo', 'lineTo', 'lineTo', 'lineTo', 'closePath', 'fill', 'stroke']);
+  assert.deepStrictEqual(context.callsTo('lineTo')[2].args, [0, 0], 'back to the first vertex');
+  assert.strictEqual(context.setsOf('lineWidth')[0], 1, 'floored at 1 like the rounded rect');
+}
+{
+  // SUB-PIXEL TRIANGLES ARE SKIPPED. The test is on the first edge only, and it is a disjunction, so a
+  // triangle wide enough OR tall enough is drawn. There are a great many arrowheads and a sub-pixel one
+  // renders as a smudge, so skipping is both cheaper and cleaner.
+  const tiny = recordingContext();
+  drawTriangle(tiny, { x1: 0, y1: 0, x2: 0.5, y2: 0.5, x3: 0.2, y3: 0.9, fill: { colour: 'rgb(0,0,0)', opacity: 1 } });
+  assert.deepStrictEqual(tiny.calls, [], 'nothing drawn at all');
+
+  const wide = recordingContext();
+  drawTriangle(wide, { x1: 0, y1: 0, x2: 2, y2: 0, x3: 1, y3: 0.5, fill: { colour: 'rgb(0,0,0)', opacity: 1 } });
+  assert.strictEqual(wide.callsTo('fill').length, 1, 'wide enough is enough');
+
+  const tall = recordingContext();
+  drawTriangle(tall, { x1: 0, y1: 0, x2: 0, y2: 2, x3: 0.5, y3: 1, fill: { colour: 'rgb(0,0,0)', opacity: 1 } });
+  assert.strictEqual(tall.callsTo('fill').length, 1, 'and so is tall enough');
+}
+{
+  // A SKIPPED triangle still balances its save/restore when rotated -- the early exit is inside the
+  // rotation block, not around it. Getting this wrong leaks a rotation into the rest of the frame,
+  // which is the worst possible failure for the most numerous primitive in the chart.
+  const context = recordingContext();
+  drawTriangle(context, {
+    x1: 0, y1: 0, x2: 0.1, y2: 0.1, x3: 0.2, y3: 0.2,
+    rotation: { origin: { x: 3, y: 4 }, angle: 1 }, fill: { colour: 'rgb(0,0,0)', opacity: 1 },
+  });
+  assert.strictEqual(context.callsTo('save').length, 1);
+  assert.strictEqual(context.callsTo('restore').length, 1);
+  assertBalanced(context, 'skipped rotated triangle');
+}
+{
+  // A triangle's stroke needs a COLOUR as well as a width -- `stroke.colour &&` -- unlike the rect,
+  // which checks only the width. Recorded as observed asymmetry.
+  const context = recordingContext();
+  drawTriangle(context, {
+    x1: 0, y1: 0, x2: 10, y2: 0, x3: 5, y3: 5,
+    fill: { colour: 'rgb(0,0,0)', opacity: 1 }, stroke: { width: 2 },
+  });
+  assert.strictEqual(context.callsTo('stroke').length, 0);
+}
+
+// ============================================================= canvas2dBackend: images
+{
+  // `globalAlpha` is SAVED AND RESTORED rather than reset to 1, because the caller may already have
+  // set an alpha for the whole layer. Asserted as the pair of assignments, in order.
+  const context = recordingContext();
+  context.globalAlpha = 0.25;
+  drawImage(context, { src: { type: 'el', el: 'IMG' }, x1: 0, y1: 0, x2: 10, y2: 20, alpha: 0.5 });
+  assert.deepStrictEqual(context.setsOf('globalAlpha'), [0.25, 0.5, 0.25], 'restored, not reset to 1');
+  // `drawImage(el, x, y, width, height)` -- the last two are sizes, not corners.
+  assert.deepStrictEqual(context.callsTo('drawImage')[0].args, ['IMG', 0, 0, 10, 20]);
+  assert.strictEqual(context.setsOf('imageSmoothingQuality')[0], 'high');
+}
+{
+  // A URL source is resolved through the image store, with the specifier passed along. An image that
+  // has NOT LOADED yet draws nothing and, crucially, does not touch `globalAlpha` either -- a later
+  // frame will draw it.
+  const asked = [];
+  const store = { getHTMLElement: (url, specifier) => { asked.push([url, specifier]); return null; } };
+  const context = recordingContext();
+  drawImage(context, { src: { type: 'url', url: 'a.png' }, specifier: '2x', x1: 0, y1: 0, x2: 1, y2: 1, alpha: 1 }, store);
+  assert.deepStrictEqual(asked, [['a.png', '2x']]);
+  assert.deepStrictEqual(context.calls, [], 'nothing drawn, no state touched');
+}
+{
+  // A rotated image is balanced, and the alpha restore happens AFTER the transform restore, so the
+  // saved alpha is not itself part of the saved transform state.
+  const context = recordingContext();
+  drawImage(context, {
+    src: { type: 'el', el: 'IMG' }, x1: 0, y1: 0, x2: 4, y2: 4, alpha: 1,
+    rotation: { origin: { x: 2, y: 2 }, angle: 0.5 },
+  });
+  assert.deepStrictEqual(context.orderOf(['save', 'translate', 'rotate', 'drawImage', 'restore']),
+    ['save', 'translate', 'rotate', 'drawImage', 'restore']);
+  assert.ok(context.lastIndexOf('set:globalAlpha') > context.indexOf('restore'));
+  assertBalanced(context, 'rotated image');
+}
+
+// ================================================================= canvasRenderer
+{
+  // The handler table is the whole dispatch surface of the 2D backend: nine types, one function each.
+  // Pinned by name, because a missing entry means that primitive silently never draws.
+  assert.deepStrictEqual(Object.keys(CANVAS_2D_HANDLERS).sort(),
+    ['arc', 'bezier', 'circle', 'image', 'line', 'path', 'rectangle', 'text', 'triangle']);
+  assert.strictEqual(CANVAS_2D_HANDLERS[PrimitiveType.arc], strokeArc);
+  assert.strictEqual(CANVAS_2D_HANDLERS[PrimitiveType.circle], drawCircle);
+  assert.strictEqual(CANVAS_2D_HANDLERS[PrimitiveType.rectangle], drawRect);
+  assert.strictEqual(CANVAS_2D_HANDLERS[PrimitiveType.bezier], strokeBezier);
+  assert.strictEqual(CANVAS_2D_HANDLERS.path, strokePath);
+  // 'path' is NOT in `PrimitiveType` -- it is produced only when a dashed border is decomposed into
+  // runs, so it exists in the handler table but not in the primitive enum.
+  assert.strictEqual(Object.values(PrimitiveType).includes('path'), false);
+}
+{
+  // CLEARING RESETS THE TRANSFORM FIRST. `clearRect` is transformed like any other drawing operation,
+  // so under a pan or zoom, clearing "the whole canvas" in user space would miss part of it. The order
+  // save -> setTransform(identity) -> clearRect -> restore is the entire content of the function.
+  const context = recordingContext({ canvas: { width: 640, height: 480 } });
+  clearCanvas(context);
+  assert.deepStrictEqual(context.names(), ['save', 'setTransform', 'clearRect', 'restore']);
+  assert.deepStrictEqual(context.callsTo('setTransform')[0].args, [1, 0, 0, 1, 0, 0]);
+  // Device pixels, from the canvas's own width/height -- not from any viewport.
+  assert.deepStrictEqual(context.callsTo('clearRect')[0].args, [0, 0, 640, 480]);
+  assertBalanced(context, 'clearCanvas');
+}
+{
+  // Compositing sets the alpha, draws the whole source canvas at 1:1, then returns alpha to 1 -- so a
+  // partially transparent background does not dim the foreground drawn after it.
+  const context = recordingContext();
+  compositeCanvas(context, { width: 300, height: 150 }, 0.4);
+  assert.deepStrictEqual(context.setsOf('globalAlpha'), [0.4, 1]);
+  assert.deepStrictEqual(context.callsTo('drawImage')[0].args.slice(1), [0, 0, 300, 150]);
+  assert.ok(context.indexOf('drawImage') > context.indexOf('set:globalAlpha'));
+}
+{
+  // The offscreen accumulator is sized BEFORE `getContext`, which matters: setting width or height on a
+  // canvas resets its context state, so sizing afterwards would discard whatever was configured.
+  const context = createOffscreenContext(123, 45);
+  assert.strictEqual(context.canvas.width, 123);
+  assert.strictEqual(context.canvas.height, 45);
+}
+
+/**
+ * A primitive source: `forEach(onPrimitive, onLayerChange)` is the shape the draw loop drives.
+ * `flags` is passed through verbatim, which is what distinguishes "this layer is background" from
+ * "background-ness changed here".
+ */
+const sourceOf = groups => ({
+  forEach(onPrimitive, onLayerChange) {
+    for (const { layer, flags, primitives } of groups) {
+      onLayerChange(layer, flags);
+      for (const primitive of primitives) onPrimitive(primitive);
+    }
+  },
+});
+
+/** Installs a renderer stub for the duration of `body`, then restores the real one. */
+const withStubRenderer = (stub, body) => {
+  setPrimitiveRenderer(stub);
+  try {
+    return body();
+  } finally {
+    setPrimitiveRenderer();
+  }
+};
+
+/** A renderer stub that forwards each primitive straight to the canvas API as a draw command. */
+const forwardingRenderer = (primitive, viewport, isShadow, layer, bgOpacity, ghOpacity, drawPrimitive) => {
+  drawPrimitive(primitive.command);
+};
+
+{
+  // `drawToCanvas` CLEARS THE ACCUMULATOR UP FRONT but not the main context -- the caller may want to
+  // keep the previous frame for an incremental draw. Two different lifetimes, one function.
+  const main = recordingContext();
+  const background = recordingContext();
+  withStubRenderer(forwardingRenderer, () => {
+    drawToCanvas(sourceOf([]), main, background, undefined, {}, false, false, undefined, false, 1, 1, undefined);
+  });
+  assert.strictEqual(background.callsTo('clearRect').length, 1, 'accumulator cleared');
+  assert.strictEqual(main.callsTo('clearRect').length, 0, 'main context untouched');
+}
+{
+  // BACKGROUND LAYERS GO TO THE ACCUMULATOR, and crossing into a foreground layer commits it: the
+  // composite lands on the main context and the accumulator is cleared again so the next run of
+  // background layers starts from empty rather than compositing what is already committed twice.
+  const main = recordingContext();
+  const background = recordingContext();
+  const circle = { command: { type: 'circle', x: 1, y: 2, r: 3, fill: { colour: 'rgb(0,0,0)', opacity: 1 } } };
+  withStubRenderer(forwardingRenderer, () => {
+    drawToCanvas(
+      sourceOf([
+        { layer: { bg: true }, flags: { bg: true }, primitives: [circle] },
+        { layer: { bg: false }, flags: { bg: true }, primitives: [circle] },
+      ]),
+      main, background, undefined, {}, false, false, undefined, false, 0.5, 1, undefined,
+    );
+  });
+  // The background circle went to the accumulator, the foreground one to the main context.
+  assert.strictEqual(background.callsTo('arc').length, 1);
+  assert.strictEqual(main.callsTo('arc').length, 1);
+  // The composite happened at the boundary, at the background opacity, BEFORE the foreground arc.
+  assert.strictEqual(main.setsOf('globalAlpha')[0], 0.5);
+  assert.ok(main.indexOf('drawImage') < main.indexOf('arc'), 'committed before drawing over it');
+  // And the accumulator was cleared a second time after committing.
+  assert.strictEqual(background.callsTo('clearRect').length, 2);
+}
+{
+  // A run that ENDS on a background layer still commits, from the trailing commit after the walk. This
+  // is the easy behaviour to drop, and it only shows up for sources whose last layer is background.
+  const main = recordingContext();
+  const background = recordingContext();
+  withStubRenderer(forwardingRenderer, () => {
+    drawToCanvas(
+      sourceOf([{ layer: { bg: true }, flags: { bg: true }, primitives: [{ command: { type: 'circle', x: 0, y: 0, r: 1, fill: { colour: 'rgb(0,0,0)', opacity: 1 } } }] }]),
+      main, background, undefined, {}, false, false, undefined, false, 1, 1, undefined,
+    );
+  });
+  assert.strictEqual(main.callsTo('drawImage').length, 1, 'the trailing commit happened');
+}
+{
+  // With ONE context for both roles -- the shadow pass, which has nothing to composite -- the commit is
+  // a no-op. Without that guard the context would `drawImage` itself once per background boundary.
+  const single = recordingContext();
+  withStubRenderer(forwardingRenderer, () => {
+    drawToCanvas(
+      sourceOf([
+        { layer: { bg: true }, flags: { bg: true }, primitives: [{ command: { type: 'circle', x: 0, y: 0, r: 1, fill: { colour: 'rgb(0,0,0)', opacity: 1 } } }] },
+        { layer: { bg: false }, flags: { bg: true }, primitives: [] },
+      ]),
+      single, single, undefined, {}, true, false, undefined, false, 1, 1, undefined,
+    );
+  });
+  assert.strictEqual(single.callsTo('drawImage').length, 0, 'no self-composite');
+}
+{
+  // CUSTOM HANDLERS REPLACE the built-in for their type entirely, and receive `(target, command)` --
+  // the current target, so an intercepting caller still sees which canvas a primitive belonged to.
+  // This is the hit-test and export path: it observes commands rather than painting them.
+  const main = recordingContext();
+  const seen = [];
+  withStubRenderer(forwardingRenderer, () => {
+    drawToCanvas(
+      sourceOf([{ layer: { bg: false }, flags: {}, primitives: [{ command: { type: 'circle', x: 9, y: 9, r: 1 } }] }]),
+      main, undefined, undefined, {}, false, false, undefined, false, 1, 1, undefined, undefined,
+      { circle: (target, command) => seen.push({ target, command }) },
+    );
+  });
+  assert.strictEqual(seen.length, 1);
+  assert.strictEqual(seen[0].target, main);
+  assert.strictEqual(seen[0].command.x, 9);
+  assert.strictEqual(main.callsTo('arc').length, 0, 'the built-in handler did not also run');
+}
+{
+  // An UNKNOWN primitive type is dropped silently rather than throwing. A throw inside the draw loop
+  // would kill the whole frame, not one shape.
+  const main = recordingContext();
+  assert.doesNotThrow(() => withStubRenderer(forwardingRenderer, () => {
+    drawToCanvas(
+      sourceOf([{ layer: { bg: false }, flags: {}, primitives: [{ command: { type: 'no-such-type' } }] }]),
+      main, undefined, undefined, {}, false, false, undefined, false, 1, 1, undefined,
+    );
+  }));
+  assert.deepStrictEqual(main.calls, []);
+}
+{
+  // CORRUPTION FIX PINNED (GAPS.md §2): the artifact's overview hook called the `isShadow` boolean, so
+  // taking an overview snapshot threw `r is not a function`. The hook must be called with the MAIN
+  // context -- a snapshot of the accumulator would contain only the background.
+  const main = recordingContext();
+  const background = recordingContext();
+  const snapshots = [];
+  withStubRenderer(forwardingRenderer, () => {
+    drawToCanvas(
+      sourceOf([{ layer: { isOverviewImage: true, bg: false }, flags: {}, primitives: [] }]),
+      main, background, undefined, {}, false, false, context => snapshots.push(context),
+      false, 1, 1, undefined,
+    );
+  });
+  assert.deepStrictEqual(snapshots, [main]);
+}
+{
+  // With NO capture function the hook is `undefined`, so the draw loop's `canvasApi.overview` guard
+  // skips it -- an overview-image layer in an ordinary render costs nothing.
+  const main = recordingContext();
+  assert.doesNotThrow(() => withStubRenderer(forwardingRenderer, () => {
+    drawToCanvas(
+      sourceOf([{ layer: { isOverviewImage: true, bg: false }, flags: {}, primitives: [] }]),
+      main, undefined, undefined, {}, false, false, undefined, false, 1, 1, undefined,
+    );
+  }));
+}
+{
+  // The image lookup is built ONCE PER RENDER, not per primitive: resolving image URLs is cached for
+  // the whole pass, and the lookup is handed to each handler as its third argument.
+  let lookupsCreated = 0;
+  const lookup = { getHTMLElement: () => 'IMG' };
+  const store = { createImageLookup: () => { lookupsCreated++; return lookup; } };
+  const main = recordingContext();
+  const image = { command: { type: 'image', src: { type: 'url', url: 'a.png' }, x1: 0, y1: 0, x2: 2, y2: 2, alpha: 1 } };
+  withStubRenderer(forwardingRenderer, () => {
+    drawToCanvas(
+      sourceOf([{ layer: { bg: false }, flags: {}, primitives: [image, image, image] }]),
+      main, undefined, undefined, {}, false, false, undefined, false, 1, 1, undefined, store,
+    );
+  });
+  assert.strictEqual(lookupsCreated, 1, 'one lookup for three images');
+  assert.strictEqual(main.callsTo('drawImage').length, 3);
+}
+
+// ============================================================== drawLoop: layer ordering
+{
+  // LAYER ORDER IS SOURCE ORDER, and the loop preserves it exactly -- it sorts nothing. The renderer is
+  // called once per primitive in the order the source announces them, so z-order is positional.
+  const drawn = [];
+  const canvasApi = {
+    drawPrimitive: 'fn',
+    commitBackground: () => drawn.push('commit'),
+    drawToBackground: () => drawn.push('->bg'),
+    drawToForeground: () => drawn.push('->fg'),
+  };
+  withStubRenderer(primitive => drawn.push(primitive.id), () => {
+    drawLayers(
+      sourceOf([
+        { layer: { bg: true }, flags: { bg: true }, primitives: [{ id: 'shadow' }] },
+        { layer: { bg: false }, flags: { bg: true }, primitives: [{ id: 'link' }, { id: 'node' }] },
+        { layer: { bg: false }, flags: {}, primitives: [{ id: 'label' }] },
+      ]),
+      undefined, {}, false, false, 1, 1, false, undefined, canvasApi,
+    );
+  });
+  assert.deepStrictEqual(drawn,
+    ['->bg', 'shadow', 'commit', '->fg', 'link', 'node', 'label']);
+}
+{
+  // A BACKGROUND LAYER THAT DREW NOTHING MUST NOT COMMIT -- an empty background composited over a good
+  // one would erase it. The flag is set by drawing a primitive, not by entering the layer.
+  const events = [];
+  const canvasApi = {
+    drawPrimitive: 'fn',
+    commitBackground: () => events.push('commit'),
+    drawToBackground: () => events.push('->bg'),
+    drawToForeground: () => events.push('->fg'),
+  };
+  withStubRenderer(() => {}, () => {
+    drawLayers(
+      sourceOf([
+        { layer: { bg: true }, flags: { bg: true }, primitives: [] },
+        { layer: { bg: false }, flags: { bg: true }, primitives: [{ id: 'a' }] },
+      ]),
+      undefined, {}, false, false, 1, 1, false, undefined, canvasApi,
+    );
+  });
+  assert.deepStrictEqual(events, ['->bg', '->fg'], 'no commit for an empty background');
+}
+{
+  // `hideFromExport` layers are skipped ON EXPORT ONLY, and the decision is per layer rather than per
+  // primitive -- so the same source draws different things depending on the render's flags.
+  const run = isExport => {
+    const drawn = [];
+    withStubRenderer(primitive => drawn.push(primitive.id), () => {
+      drawLayers(
+        sourceOf([
+          { layer: { hideFromExport: true }, flags: {}, primitives: [{ id: 'chrome' }] },
+          { layer: {}, flags: {}, primitives: [{ id: 'node' }] },
+        ]),
+        undefined, {}, false, false, 1, 1, isExport, undefined,
+        { drawPrimitive: 'fn', commitBackground() {}, drawToBackground() {}, drawToForeground() {} },
+      );
+    });
+    return drawn;
+  };
+  assert.deepStrictEqual(run(false), ['chrome', 'node']);
+  assert.deepStrictEqual(run(true), ['node'], 'chrome excluded from the export');
+}
+{
+  // The seam is restorable: `setPrimitiveRenderer()` with no argument puts the real renderer back. The
+  // suite depends on this, and so does every other suite run in the same process.
+  const drawn = [];
+  setPrimitiveRenderer(primitive => drawn.push(primitive));
+  setPrimitiveRenderer();
+  drawLayers(
+    sourceOf([{ layer: {}, flags: {}, primitives: [{ type: 'no-such-type', itemPrimitives: itemOf() }] }]),
+    undefined, {}, false, false, 1, 1, false, undefined,
+    { drawPrimitive: 'fn', commitBackground() {}, drawToBackground() {}, drawToForeground() {} },
+  );
+  assert.deepStrictEqual(drawn, [], 'the stub is gone, and the real renderer dropped the unknown type');
+}
+
+// ========================================================= drawScheduler: coalescing
+{
+  // MULTIPLE REQUESTS COALESCE INTO ONE FRAME. Three `redraw()` calls between frames produce exactly
+  // one repaint -- the flag is a boolean, not a counter -- and the highest quality asked for survives.
+  const renders = [];
+  const scheduler = createDrawScheduler(
+    (isRedraw, force, quality) => renders.push({ isRedraw, quality }),
+    () => false,
+    () => ({ webgl: false, canvas: { clientWidth: 800, clientHeight: 600 } }),
+  );
+  scheduler.redraw(1);
+  scheduler.redraw(3);
+  scheduler.redraw(2);
+  assert.strictEqual(renders.length, 0, 'nothing happens until a frame arrives');
+  scheduler.update(1000);
+  assert.strictEqual(renders.length, 1, 'three requests, one repaint');
+  assert.strictEqual(renders[0].isRedraw, true);
+  assert.strictEqual(renders[0].quality, 3, 'at the highest quality requested');
+}
+{
+  // AN IDLE SCHEDULER SCHEDULES NO REPAINT. The renderer is still called -- that is how it does
+  // incremental work between frames -- but `isRedraw` is false every time, so no pixels are touched.
+  // Coalescing without this check would paint continuously.
+  const renders = [];
+  const scheduler = createDrawScheduler(
+    isRedraw => renders.push(isRedraw), () => false,
+    () => ({ webgl: false, canvas: { clientWidth: 10, clientHeight: 10 } }),
+  );
+  scheduler.update(1000);
+  scheduler.update(1016);
+  scheduler.update(1032);
+  assert.deepStrictEqual(renders, [false, false, false]);
+}
+{
+  // A served request is CONSUMED: the frame after a repaint is idle again. Together with the block
+  // above this is the whole gate -- one repaint per request, no more and no fewer.
+  const renders = [];
+  const scheduler = createDrawScheduler(
+    isRedraw => renders.push(isRedraw), () => false,
+    () => ({ webgl: false, canvas: { clientWidth: 10, clientHeight: 10 } }),
+  );
+  scheduler.redraw();
+  scheduler.update(1000);
+  scheduler.update(2000);
+  assert.deepStrictEqual(renders, [true, false]);
+  assert.strictEqual(DEFAULT_REDRAW_QUALITY, 2);
+}
+{
+  // Requests made across several frames each get their own frame -- coalescing is per frame, not
+  // global. Two requests separated by a frame produce two repaints.
+  const renders = [];
+  const scheduler = createDrawScheduler(
+    isRedraw => renders.push(isRedraw), () => false,
+    () => ({ webgl: false, canvas: { clientWidth: 10, clientHeight: 10 } }),
+  );
+  scheduler.redraw();
+  scheduler.update(1000);
+  scheduler.redraw();
+  scheduler.update(2000);
+  assert.deepStrictEqual(renders, [true, true]);
+}
+
+// ============================================================== backgroundPaint
+{
+  // The canvas route is a flat fill of the whole size, with the opacity folded into the colour once.
+  const context = recordingContext();
+  paintBackgroundColour(context, 'rgb(10,20,30)', 0.5, 400, 300, true);
+  assert.strictEqual(context.setsOf('fillStyle')[0], 'rgba(10,20,30,0.5)');
+  assert.deepStrictEqual(context.callsTo('fillRect')[0].args, [0, 0, 400, 300]);
+}
+{
+  // DEFECT PINNED (GAPS.md §5): on the CSS route `paintBackgroundColour` applies the opacity TWICE --
+  // once into the colour, then again inside `applyCssGradient`. A background at 50% renders at 25%.
+  // Asserted as the doubled value, so correcting it in src/ fails here deliberately.
+  const element = { style: {} };
+  paintBackgroundColour({ webgl: false, canvas: element }, 'rgb(10,20,30)', 0.5, 100, 100, false);
+  assert.strictEqual(element.style.background,
+    'linear-gradient(rgba(10,20,30,0.25) 0%,rgba(10,20,30,0.25) 100%)');
+  // A solid colour has no CSS flat-fill form, so it is expressed as a two-stop gradient at 0% and 100%.
+  assert.strictEqual((element.style.background.match(/rgba/g) || []).length, 2);
+}
+{
+  // ...and its sibling `paintBackgroundGradient` does it CORRECTLY, passing stops through untouched so
+  // `applyCssGradient` applies the opacity once. The two disagree; both are preserved.
+  const element = { style: {} };
+  paintBackgroundGradient({ webgl: false, canvas: element },
+    [{ r: 0, c: 'rgb(0,0,0)' }, { r: 1, c: 'rgb(255,255,255)' }], 0.5, 100, 100, false);
+  assert.strictEqual(element.style.background,
+    'linear-gradient(rgba(0,0,0,0.5) 0%,rgba(255,255,255,0.5) 100%)');
+}
+{
+  // The CSS background goes on the WEBGL canvas when there is one -- the 2D canvas is not the element
+  // on screen in that case, so styling it would have no effect.
+  const canvas = { style: {} };
+  const webglCanvas = { style: {} };
+  paintBackgroundGradient({ webgl: true, canvas, webglCanvas }, [{ r: 0, c: 'rgb(1,2,3)' }], 1, 10, 10, false);
+  assert.strictEqual(canvas.style.background, undefined);
+  assert.match(webglCanvas.style.background, /rgb\(1,2,3\) 0%/);
+}
+{
+  // The canvas gradient route runs TOP TO BOTTOM at constant x, matching the CSS `linear-gradient`
+  // default. A horizontal axis here would make the two routes disagree visibly.
+  const context = recordingContext();
+  paintBackgroundGradient(context, [{ r: 0, c: 'rgb(0,0,0)' }, { r: 1, c: 'rgb(255,255,255)' }], 1, 400, 300, true);
+  assert.deepStrictEqual(context.callsTo('createLinearGradient')[0].args, [0, 0, 0, 300]);
+  assert.deepStrictEqual(context.gradients[0].stops,
+    [{ offset: 0, colour: 'rgb(0,0,0)' }, { offset: 1, colour: 'rgb(255,255,255)' }]);
+  assert.deepStrictEqual(context.callsTo('fillRect')[0].args, [0, 0, 400, 300]);
+}
+{
+  // MISSING STOPS PAINT NOTHING AT ALL, leaving whatever is already there -- not a black fill, and not
+  // a throw. An empty array, by contrast, is truthy and does paint: an empty gradient.
+  const context = recordingContext();
+  paintBackgroundGradient(context, undefined, 1, 100, 100, true);
+  assert.deepStrictEqual(context.calls, []);
+  const empty = recordingContext();
+  paintBackgroundGradient(empty, [], 1, 100, 100, true);
+  assert.strictEqual(empty.callsTo('fillRect').length, 1, 'an empty array still fills');
+  assert.deepStrictEqual(empty.gradients[0].stops, []);
+}
+{
+  // `applyCssGradient` directly: ratios become percentages and stops are comma-separated with no
+  // trailing comma. A trailing comma makes the whole declaration invalid and the background vanishes.
+  const element = { style: {} };
+  applyCssGradient(element, [{ r: 0, c: 'rgb(1,1,1)' }, { r: 0.25, c: 'rgb(2,2,2)' }, { r: 1, c: 'rgb(3,3,3)' }], 1);
+  assert.strictEqual(element.style.background,
+    'linear-gradient(rgb(1,1,1) 0%,rgb(2,2,2) 25%,rgb(3,3,3) 100%)');
+}
+
+// ============================================================== primitiveFactory
+/**
+ * The documented call shape: `allocate(id, type)` produces the object, the builder fills it in, and
+ * `emit(primitive)` hands it on. Both are recorded so the *shape* can be asserted, not just the fields.
+ */
+const factoryHarness = () => {
+  const allocations = [];
+  const emitted = [];
+  const allocate = (id, type) => {
+    const primitive = { id, type };
+    allocations.push({ id, type, primitive });
+    return primitive;
+  };
+  const emit = primitive => emitted.push(primitive);
+  return { allocate, emit, allocations, emitted };
+};
+
+/** Asserts the invariant every builder shares: one allocate, one emit, and the same object. */
+const assertBuilderShape = (harness, id, type, why) => {
+  assert.strictEqual(harness.allocations.length, 1, `${why}: allocated exactly once`);
+  assert.strictEqual(harness.emitted.length, 1, `${why}: emitted exactly once`);
+  assert.deepStrictEqual([harness.allocations[0].id, harness.allocations[0].type], [id, type],
+    `${why}: allocated with (id, type)`);
+  assert.strictEqual(harness.emitted[0], harness.allocations[0].primitive,
+    `${why}: the allocated object is the one emitted`);
+  return harness.emitted[0];
+};
+
+{
+  // The arc builder's PARAMETER ORDER is the load-bearing fact (GAPS.md): `colour, colour2,
+  // strokeWidth, id, lineStyle, isDonut, offset, flow`. The order was corrected during the port, and
+  // the mistaken one would have silently passed a stroke width in as a colour -- which produces a
+  // valid-looking but wrong primitive rather than an error.
+  const harness = factoryHarness();
+  makeArcBuilder(harness.emit, harness.allocate)(
+    10, 20, 30, 0, Math.PI, 'rgb(1,0,0)', 'rgb(0,0,1)', 4, 'link1', 'dashed', false, -7, undefined,
+  );
+  const arc = assertBuilderShape(harness, 'link1', PrimitiveType.arc, 'arc');
+  assert.strictEqual(arc.r, 30, 'the third argument is the radius');
+  assert.strictEqual(arc.width, 4, 'the stroke width landed on `width`, not on a colour');
+  assert.strictEqual(arc.colour, 'rgb(1,0,0)');
+  assert.strictEqual(arc.colour2, 'rgb(0,0,1)');
+  assert.strictEqual(arc.lineStyle, 'dashed');
+  assert.strictEqual(arc.offset, -7);
+  // Colours are stored TWICE -- CSS string plus pre-converted WebGL channels -- so the per-frame cost
+  // is paid only when a colour actually changes.
+  assert.deepStrictEqual(Array.from(arc.webglColour).slice(0, 3), [1, 0, 0]);
+}
+{
+  // A LINK arc is positioned absolutely and takes no anchor (-1); a DONUT segment rotates with its
+  // node and takes slot 0. Getting this backwards makes every donut ring ignore its node's rotation.
+  const link = factoryHarness();
+  makeArcBuilder(link.emit, link.allocate)(0, 0, 5, 0, 1, 'rgb(0,0,0)', undefined, 1, 'l', 'solid', false, 0);
+  assert.strictEqual(link.emitted[0].anchorIndex, -1);
+  const donut = factoryHarness();
+  makeArcBuilder(donut.emit, donut.allocate)(0, 0, 5, 0, 1, 'rgb(0,0,0)', undefined, 1, 'n', 'solid', true, 0);
+  assert.strictEqual(donut.emitted[0].anchorIndex, 0);
+  assert.strictEqual(donut.emitted[0].isDonut, true);
+}
+{
+  // A FLOW DESCRIPTOR OVERRIDES the requested style -- "flow" *is* the style -- and its velocity is
+  // only meaningful in that case. Shared by arc, bezier and line through `resolveFlow`.
+  const harness = factoryHarness();
+  makeLineBuilder(harness.emit, harness.allocate)(0, 0, 1, 1, 'rgb(0,0,0)', undefined, 2, 'l', 'dotted', { velocity: 5 });
+  assert.strictEqual(harness.emitted[0].lineStyle, 'flow', 'flow beat the requested `dotted`');
+  assert.strictEqual(harness.emitted[0].flowVelocity, 5);
+  // With no flow the style is kept and the velocity is 0, not undefined -- the renderer multiplies by it.
+  const plain = factoryHarness();
+  makeLineBuilder(plain.emit, plain.allocate)(0, 0, 1, 1, 'rgb(0,0,0)', undefined, 2, 'l', 'dotted');
+  assert.strictEqual(plain.emitted[0].lineStyle, 'dotted');
+  assert.strictEqual(plain.emitted[0].flowVelocity, 0);
+  // And an absent style defaults to solid rather than to undefined.
+  const bare = factoryHarness();
+  makeLineBuilder(bare.emit, bare.allocate)(0, 0, 1, 1, 'rgb(0,0,0)', undefined, 2, 'l');
+  assert.strictEqual(bare.emitted[0].lineStyle, 'solid');
+}
+{
+  // The bezier builder stores its curve BY REFERENCE, which is what lets the geometry be recomputed in
+  // place between frames without rebuilding the primitive.
+  const harness = factoryHarness();
+  const curve = { xs: [0, 1, 2, 3], ys: [0, 1, 2, 3], midpoint: 0.5 };
+  makeBezierBuilder(harness.emit, harness.allocate)(curve, 'rgb(0,0,0)', undefined, 3, 'link2', 'solid');
+  const bezier = assertBuilderShape(harness, 'link2', PrimitiveType.bezier, 'bezier');
+  assert.strictEqual(bezier.bezier, curve);
+  assert.strictEqual(bezier.anchorIndex, -1, 'a curve is positioned absolutely');
+}
+{
+  // The circle builder, including `noMinBorderWidth` -- set for handles and other fixed-size chrome,
+  // which must not be thinned under zoom by `resolveBorderWidth`.
+  const harness = factoryHarness();
+  makeCircleBuilder(harness.emit, harness.allocate)(
+    1, 2, 3, 'rgb(0,0,0)', 2, 'rgb(255,0,0)', true, 'node1', 0, 'dotted', true,
+  );
+  const circle = assertBuilderShape(harness, 'node1', PrimitiveType.circle, 'circle');
+  assert.deepStrictEqual([circle.x, circle.y, circle.r], [1, 2, 3]);
+  assert.strictEqual(circle.borderStyle, 'dotted');
+  assert.strictEqual(circle.noMinBorderWidth, true);
+  // The border style defaults to solid when omitted.
+  const plain = factoryHarness();
+  makeCircleBuilder(plain.emit, plain.allocate)(0, 0, 1, 'rgb(0,0,0)', 1, 'rgb(0,0,0)', true, 'n', 0);
+  assert.strictEqual(plain.emitted[0].borderStyle, 'solid');
+}
+{
+  // The image builder carries no colours at all, so nothing is converted for WebGL -- an image's pixels
+  // are its own.
+  const harness = factoryHarness();
+  makeImageBuilder(harness.emit, harness.allocate)(0, 0, 10, 10, 'icon.png', 'node2', 1, '2x', 0.5, true);
+  const image = assertBuilderShape(harness, 'node2', PrimitiveType.image, 'image');
+  assert.strictEqual(image.url, 'icon.png');
+  assert.strictEqual(image.specifier, '2x');
+  assert.strictEqual(image.imageInflate, 0.5);
+  assert.strictEqual(image.useHighRes, true);
+  assert.strictEqual('webglFillColour' in image, false);
+}
+{
+  // The rect builder's long tail -- `selectionMargin`, `isSelectionBorder`, `isLabelBacking`,
+  // `textHeight` -- exists so the renderer can fade a label backing on the legibility of its TEXT
+  // rather than on the size of its box.
+  const harness = factoryHarness();
+  makeRectBuilder(harness.emit, harness.allocate)(
+    0, 0, 100, 20, 'rgb(0,0,0)', 1, 'rgb(255,255,255)', true, 'label1', 2, [1, 2, 3, 4], 'dashed',
+    3, true, true, 11,
+  );
+  const rect = assertBuilderShape(harness, 'label1', PrimitiveType.rectangle, 'rect');
+  assert.deepStrictEqual(rect.cornerRadii, [1, 2, 3, 4]);
+  assert.strictEqual(rect.selectionMargin, 3);
+  assert.strictEqual(rect.isSelectionBorder, true);
+  assert.strictEqual(rect.isLabelBacking, true);
+  assert.strictEqual(rect.textHeight, 11);
+  // The three booleans default to false rather than undefined, so a renderer's `=== false` still holds.
+  const plain = factoryHarness();
+  makeRectBuilder(plain.emit, plain.allocate)(0, 0, 1, 1, 'rgb(0,0,0)', 1, 'rgb(0,0,0)', true, 'r', 0);
+  assert.strictEqual(plain.emitted[0].isSelectionBorder, false);
+  assert.strictEqual(plain.emitted[0].isLabelBacking, false);
+  assert.strictEqual(plain.emitted[0].borderStyle, 'solid');
+}
+{
+  // Text: `yOffset` is TRUNCATED TO AN INTEGER, because a fractional vertical offset blurs the glyphs.
+  // It is the only positional value that is nudged rather than computed, which is why it alone is
+  // rounded here rather than in the renderer.
+  const harness = factoryHarness();
+  makeTextBuilder(harness.emit, harness.allocate)(
+    5, 6, 'Label', 'rgb(0,0,0)', 12, false, 'node3', 0, 'Arial', true, 40, false, true,
+    -20, -10, 20, 10, 'rgb(255,255,255)', 4, 3.9,
+  );
+  const text = assertBuilderShape(harness, 'node3', PrimitiveType.text, 'text');
+  assert.strictEqual(text.yOffset, 3, '3.9 truncated toward zero');
+  assert.strictEqual(text.back, true);
+  assert.strictEqual(text.backColour, 'rgb(255,255,255)');
+  assert.strictEqual(text.paddingFactor, STYLE.textPaddingFactor);
+  assert.strictEqual(text.wmargin, 4);
+  // A negative offset truncates toward zero as well, which `Math.floor` would not do.
+  const negative = factoryHarness();
+  makeTextBuilder(negative.emit, negative.allocate)(0, 0, 't', 'rgb(0,0,0)', 10, false, 'n', 0,
+    undefined, false, 1, false, false, 0, 0, 0, 0, undefined, 0, -3.9);
+  assert.strictEqual(negative.emitted[0].yOffset, -3);
+  // With no backing the colour is left UNDEFINED rather than stored-and-ignored, so a stale colour
+  // cannot be picked up if `back` is later flipped on.
+  assert.strictEqual(negative.emitted[0].backColour, undefined);
+  assert.strictEqual(negative.emitted[0].webglBackColour, undefined);
+  // An absent family falls back rather than being left undefined for the context to guess at.
+  assert.strictEqual(negative.emitted[0].fontFamily, 'sans-serif');
+}
+{
+  // Triangles are NEVER dashed -- an arrowhead is too small to carry a pattern -- so the builder pins
+  // the style rather than accepting one.
+  const harness = factoryHarness();
+  makeTriangleBuilder(harness.emit, harness.allocate)(
+    0, 0, 10, 0, 5, 8, 'rgb(0,0,0)', 1, 'rgb(255,0,0)', true, 'link3', -1, { kind: 'meta' },
+  );
+  const triangle = assertBuilderShape(harness, 'link3', PrimitiveType.triangle, 'triangle');
+  assert.strictEqual(triangle.borderStyle, 'solid');
+  assert.deepStrictEqual([triangle.x3, triangle.y3], [5, 8]);
+  assert.deepStrictEqual(triangle.arrowhead, { kind: 'meta' });
+  // DEFECT PINNED (GAPS.md §5): `hiddenByGenerator` is set on the primitive, but every consumer reads
+  // it off `itemPrimitives`. So this argument has no effect. Kept because it is part of the signature.
+  assert.strictEqual(triangle.hiddenByGenerator, false);
+  const hidden = factoryHarness();
+  makeTriangleBuilder(hidden.emit, hidden.allocate)(0, 0, 10, 0, 5, 8, 'rgb(0,0,0)', 1, 'rgb(0,0,0)', true, 'l', -1, undefined, true);
+  assert.strictEqual(hidden.emitted[0].hiddenByGenerator, true, 'stored, and ignored downstream');
+}
+
+// =============================================================== primitiveLayers
+/** The flag set a chart's layer stack uses, reduced to what these cases exercise. */
+const LAYER_DEFAULTS = {
+  isContentLayer: false, alwaysUpdate: false, bg: false, gh: false, overview: true,
+  hideFromExport: false, useView: false, perItemAlpha: false,
+};
+
+/** A layer builder with `back` (a background content layer) and `front`, in that render order. */
+const layersHarness = (definitions = {
+  back: { bg: true, isContentLayer: true },
+  front: { isContentLayer: true },
+}) => {
+  const layers = createPrimitiveLayers(definitions, LAYER_DEFAULTS);
+  layers.createLayer('back');
+  layers.createLayer('front');
+  return layers;
+};
+
+/** Walks the render order and returns `id:type` for each primitive, in draw order. */
+const walkOrder = layers => {
+  const order = [];
+  layers.forEach(primitive => order.push(`${primitive.id}:${primitive.type}`), () => {});
+  return order;
+};
+
+{
+  // Z-ORDER IS LAYER ORDER, NOT EMISSION ORDER. `front` is drawn into first, yet `back`'s primitives
+  // still come out first, because a layer is a pair of sentinels in one flat list and inserting into an
+  // earlier layer inserts before the later layer's sentinels. Nothing sorts.
+  const layers = layersHarness();
+  layers.setLayer('front');
+  layers.useItem('n2', false);
+  layers.circle(0, 0, 5, 'rgb(0,0,0)', 1, 'rgb(255,0,0)', true, 'n2', -1);
+  layers.setLayer('back');
+  layers.useItem('n1', false);
+  layers.rect(0, 0, 10, 10, 'rgb(0,0,0)', 1, 'rgb(0,255,0)', true, 'n1', -1);
+  assert.deepStrictEqual(walkOrder(layers), ['n1:rectangle', 'n2:circle']);
+}
+{
+  // WITHIN a layer, order IS emission order -- each primitive is appended before the layer's end
+  // marker, so z-order inside a layer is positional.
+  const layers = layersHarness();
+  layers.setLayer('back');
+  layers.useItem('n1', false);
+  layers.rect(0, 0, 1, 1, 'rgb(0,0,0)', 1, 'rgb(0,0,0)', true, 'n1', -1);
+  layers.circle(0, 0, 1, 'rgb(0,0,0)', 1, 'rgb(0,0,0)', true, 'n1', -1);
+  layers.text(0, 0, 'x', 'rgb(0,0,0)', 10, false, 'n1', -1);
+  assert.deepStrictEqual(walkOrder(layers), ['n1:rectangle', 'n1:circle', 'n1:text']);
+}
+{
+  // A NESTED layer inherits its parent's flags, and its `path` is built as it is created rather than
+  // derived later -- so a layer always knows its own full dotted name.
+  const layers = createPrimitiveLayers({ outer: { bg: true, isContentLayer: true }, inner: {} }, LAYER_DEFAULTS);
+  const outer = layers.createLayer('outer');
+  const inner = layers.createLayer('inner', outer);
+  assert.strictEqual(outer.getValue().data.path, 'outer');
+  assert.strictEqual(inner.getValue().data.path, 'outer.inner');
+  assert.strictEqual(inner.getValue().data.bg, true, 'inherited from the parent');
+  assert.strictEqual(inner.getValue().data.isContentLayer, true);
+  // And the defaults fill in whatever neither the definition nor the parent set.
+  assert.strictEqual(inner.getValue().data.overview, true);
+}
+{
+  // `bg` IS CLEARED for a per-item-alpha layer. Background layers are composited once as a unit, which
+  // cannot express a different alpha per item -- so the two flags are mutually exclusive by
+  // construction rather than by convention.
+  const layers = createPrimitiveLayers({ fade: { bg: true, perItemAlpha: true } }, LAYER_DEFAULTS);
+  const layer = layers.createLayer('fade');
+  assert.strictEqual(layer.getValue().data.bg, false);
+  assert.strictEqual(layer.getValue().data.perItemAlpha, true);
+}
+{
+  // Layer selection is by name, relative to the current path, and an unknown name THROWS with the path
+  // in the message -- a silently-null current layer would drop every primitive after it.
+  const layers = layersHarness();
+  // From the tree ROOT an unknown name escapes as the group tree's own error, before the module's
+  // message is reached -- so the two failure modes report differently. Recorded as observed.
+  assert.throws(() => layers.setLayer('nope'), /Path not found: nope/);
+  // Relative to a path it is the module's own message, which names the path it looked under.
+  layers.setLayerPath(['back']);
+  assert.throws(() => layers.setLayer('nope'), /Layer: nope at back not found/);
+  layers.setLayerPath(null);
+  layers.setLayer('back');
+  assert.strictEqual(layers.getLayer(), 'back');
+  layers.setLayer(null);
+  assert.strictEqual(layers.getLayer(), null, 'falsy clears rather than throwing');
+}
+{
+  // RECONSTRUCTED METHODS (GAPS.md §3): six public methods named identifiers that existed nowhere in
+  // the factory and resolved to module-level style constants -- `getLayerPath` returned the number 4,
+  // `hasLayerPathAt` returned 27, `getLayerAt` returned 9. Pinned as the group-tree operations they
+  // are, so a regression to a number is caught.
+  const layers = createPrimitiveLayers({ outer: {}, inner: {} }, LAYER_DEFAULTS);
+  const outer = layers.createLayer('outer');
+  layers.createLayer('inner', outer);
+  assert.strictEqual(layers.hasLayerPathAt(['outer', 'inner']), true);
+  assert.strictEqual(layers.hasLayerPathAt(['outer', 'missing']), false);
+  assert.strictEqual(layers.getLayerAt(['outer', 'inner']).getValue().data.path, 'outer.inner');
+  assert.strictEqual(layers.getLayerPath(), null, 'no path set yet');
+  layers.setLayerPath(['outer']);
+  assert.deepStrictEqual(layers.getLayerPath(), ['outer']);
+  // With a path set, `setLayer` resolves RELATIVE to it.
+  layers.setLayer('inner');
+  assert.strictEqual(layers.getLayer(), 'inner');
+}
+{
+  // RECYCLING: on redraw the item's list is rewound rather than emptied, so `allocate` hands back last
+  // frame's object to be overwritten. That is the whole reason the builders take an allocator instead
+  // of using object literals -- thousands of primitives per frame would otherwise be reallocated.
+  const layers = layersHarness();
+  layers.setLayer('back');
+  layers.useItem('n1', false);
+  layers.circle(0, 0, 5, 'rgb(0,0,0)', 1, 'rgb(255,0,0)', true, 'n1', -1);
+  const first = [];
+  layers.forEach(primitive => first.push(primitive), () => {});
+
+  layers.useItem('n1', true);
+  layers.circle(9, 9, 7, 'rgb(0,0,0)', 1, 'rgb(0,0,255)', true, 'n1', -1);
+  const second = [];
+  layers.forEach(primitive => second.push(primitive), () => {});
+
+  assert.strictEqual(second.length, 1, 'no second primitive was added to the walk');
+  assert.strictEqual(second[0], first[0], 'the SAME object, overwritten in place');
+  assert.strictEqual(second[0].r, 7);
+  assert.strictEqual(second[0].fillColour, 'rgb(0,0,255)');
+  // The identity fields survive, because they do not change per frame and are not re-derived.
+  assert.strictEqual(second[0].id, 'n1');
+}
+{
+  // WITHOUT recycling the list is cleared and the primitives are unlinked from the render order, so a
+  // regenerated item does not draw twice.
+  const layers = layersHarness();
+  layers.setLayer('back');
+  layers.useItem('n1', false);
+  layers.circle(0, 0, 5, 'rgb(0,0,0)', 1, 'rgb(255,0,0)', true, 'n1', -1);
+  layers.useItem('n1', false);
+  layers.circle(1, 1, 6, 'rgb(0,0,0)', 1, 'rgb(255,0,0)', true, 'n1', -1);
+  assert.deepStrictEqual(walkOrder(layers), ['n1:circle'], 'one circle, not two');
+}
+{
+  // The shadow colour map is consulted ONCE PER PRIMITIVE at allocation, and both forms are stored:
+  // the CSS string for the 2D shadow pass and the channel array for WebGL.
+  const layers = layersHarness();
+  layers.setShadowColourMap({ getColour: id => ({ rgb: `rgb(${id.length},0,0)`, webgl: [id.length, 0, 0, 1] }) });
+  layers.setLayer('back');
+  layers.useItem('abc', false);
+  layers.circle(0, 0, 5, 'rgb(0,0,0)', 1, 'rgb(255,0,0)', true, 'abc', -1);
+  assert.deepStrictEqual(walkOrder(layers), ['abc:circle']);
+  const shapes = [];
+  layers.getItem('abc').forEach(shape => shapes.push(shape));
+  assert.strictEqual(shapes[0].shadowColour, 'rgb(3,0,0)');
+  assert.deepStrictEqual(shapes[0].webglShadowColour, [3, 0, 0, 1]);
+}
+{
+  // With NO shadow colour map, a transparent-black fallback is used rather than `undefined` -- the
+  // renderers' visibility test is `shape.shadowColour &&`, so undefined would silently drop the item
+  // from hit testing instead of drawing an invisible shadow.
+  const layers = layersHarness();
+  layers.setLayer('back');
+  layers.useItem('n1', false);
+  layers.circle(0, 0, 5, 'rgb(0,0,0)', 1, 'rgb(255,0,0)', true, 'n1', -1);
+  const shapes = [];
+  layers.getItem('n1').forEach(shape => shapes.push(shape));
+  assert.strictEqual(shapes[0].shadowColour, 'rgb(0,0,0)');
+  assert.deepStrictEqual(shapes[0].webglShadowColour, [0, 0, 0, 0]);
+}
+{
+  // The layer-change callback fires ONLY for content layers, and only when a flag actually differs. A
+  // run of non-content layers accumulates its differences and collapses into ONE notification at the
+  // next content layer -- so the renderer is not told about layers it cannot draw into.
+  const layers = createPrimitiveLayers(
+    { plumbing: { bg: true }, content: { isContentLayer: true, bg: true } }, LAYER_DEFAULTS,
+  );
+  layers.createLayer('plumbing');
+  layers.createLayer('content');
+  layers.setLayer('content');
+  layers.useItem('n1', false);
+  layers.circle(0, 0, 1, 'rgb(0,0,0)', 1, 'rgb(0,0,0)', true, 'n1', -1);
+
+  const notifications = [];
+  layers.forEach(() => {}, (data, changed) => notifications.push({ path: data.path, bg: changed.bg }));
+  assert.strictEqual(notifications.length, 1, 'only the content layer notified');
+  assert.strictEqual(notifications[0].path, 'content');
+  assert.strictEqual(notifications[0].bg, true, 'carrying the flag that changed');
+}
+{
+  // `layerCallbackControlsDescent` calls `onLayer` at EVERY layer start -- content layer or not, changed
+  // or not -- and uses its return value as the walk's jump target.
+  //
+  // SUSPICIOUS, recorded not fixed: the documented way to skip a group is to return its
+  // `endMarker._prev`, but in this mode the callback is handed `node.data` (the layer's flags) rather
+  // than the node, and `data` carries no `endMarker`. The non-descent branch reads `node.endMarker`
+  // directly, so the marker is available at the call site but not to the caller. The skip the docstring
+  // describes is therefore not expressible from the callback's argument alone. Pinned as observed:
+  // every layer is reported, and returning a falsy value descends normally.
+  const layers = layersHarness();
+  layers.setLayer('back');
+  layers.useItem('n1', false);
+  layers.circle(0, 0, 1, 'rgb(0,0,0)', 1, 'rgb(0,0,0)', true, 'n1', -1);
+  layers.setLayer('front');
+  layers.useItem('n2', false);
+  layers.circle(0, 0, 1, 'rgb(0,0,0)', 1, 'rgb(0,0,0)', true, 'n2', -1);
+
+  const seen = [];
+  const paths = [];
+  const arguments0 = [];
+  layers.forEach(primitive => seen.push(primitive.id), data => {
+    paths.push(data.path);
+    arguments0.push(data);
+    return false;
+  }, false, true);
+  assert.deepStrictEqual(paths, ['back', 'front'], 'every layer start is reported in this mode');
+  assert.deepStrictEqual(seen, ['n1', 'n2'], 'and every primitive still drawn');
+  assert.strictEqual('endMarker' in arguments0[0], false, 'the callback cannot reach the jump target');
+  // Non-content layers are reported too, unlike the default mode.
+  const quiet = createPrimitiveLayers({ plumbing: {} }, LAYER_DEFAULTS);
+  quiet.createLayer('plumbing');
+  const reported = [];
+  quiet.forEach(() => {}, data => { reported.push(data.path); return false; }, false, true);
+  assert.deepStrictEqual(reported, ['plumbing']);
+}
+{
+  // `skipUnchanged` jumps over any layer not marked `alwaysUpdate`, and there the walk DOES have the
+  // marker, so the skip works: the layer's primitives are not reported at all.
+  const layers = createPrimitiveLayers(
+    { stale: { isContentLayer: true }, live: { isContentLayer: true, alwaysUpdate: true } }, LAYER_DEFAULTS,
+  );
+  layers.createLayer('stale');
+  layers.createLayer('live');
+  layers.setLayer('stale');
+  layers.useItem('n1', false);
+  layers.circle(0, 0, 1, 'rgb(0,0,0)', 1, 'rgb(0,0,0)', true, 'n1', -1);
+  layers.setLayer('live');
+  layers.useItem('n2', false);
+  layers.circle(0, 0, 1, 'rgb(0,0,0)', 1, 'rgb(0,0,0)', true, 'n2', -1);
+
+  const seen = [];
+  layers.forEach(primitive => seen.push(primitive.id), () => {}, true);
+  assert.deepStrictEqual(seen, ['n2'], 'only the always-update layer was walked');
+}
+{
+  // `itemExtents` is the union of every item's visible primitives, and the EXTRAS list -- selection
+  // chrome and handles -- is excluded, so selecting a node does not grow the chart's bounds.
+  const layers = layersHarness();
+  layers.setLayer('back');
+  layers.useItem('n1', false);
+  layers.rect(0, 0, 10, 20, undefined, 0, 'rgb(0,0,0)', true, 'n1', -1);
+  layers.startGeneratingForExtras();
+  layers.rect(1000, 1000, 1100, 1100, undefined, 0, 'rgb(0,0,0)', true, EXTRAS_LIST_ID, -1);
+  const extents = layers.itemExtents();
+  assert.strictEqual(extents.x2 <= 10, true, 'the extras did not stretch the extents');
+  assert.strictEqual(EXTRAS_LIST_ID, '_extras');
+}
+{
+  // `hiddenByGenerator` on the ITEM removes it from the extents entirely -- which is the flag every
+  // consumer reads, as opposed to the per-primitive one the triangle builder sets and nobody reads.
+  const layers = layersHarness();
+  layers.setLayer('back');
+  layers.useItem('n1', false);
+  layers.rect(0, 0, 10, 20, undefined, 0, 'rgb(0,0,0)', true, 'n1', -1);
+  layers.setHiddenByGenerator();
+  assert.strictEqual(layers.itemExtents(), null);
+}
+{
+  // `createDummyShapePrimitive` is INVISIBLE BY CONSTRUCTION -- unfilled, zero border -- and centred on
+  // its anchor, so its bounds are symmetric about the origin. A circular item is squared off to the
+  // SMALLER half-extent, so the stand-in never exceeds the shape it represents.
+  const layers = layersHarness();
+  layers.useItem('n1', false);
+  const box = layers.createDummyShapePrimitive('n1', 30, 10, 'box');
+  assert.deepStrictEqual([box.x1, box.y1, box.x2, box.y2], [-30, -10, 30, 10]);
+  assert.strictEqual(box.isFilled, false);
+  assert.strictEqual(box.borderWidth, 0);
+  assert.strictEqual(box.type, PrimitiveType.rectangle);
+  const circle = layers.createDummyShapePrimitive('n1', 30, 10, 'circle');
+  assert.deepStrictEqual([circle.x1, circle.y1, circle.x2, circle.y2], [-10, -10, 10, 10]);
+  // It is NOT emitted -- the caller places it -- so the render order is untouched.
+  assert.deepStrictEqual(walkOrder(layers), []);
+}
+{
+  // `copyPrimitive` re-emits a primitive as a copy, so the same shape can appear in two layers. Both
+  // copies are in the walk, and they are distinct objects -- otherwise moving one would move both.
+  const layers = layersHarness();
+  layers.setLayer('back');
+  layers.useItem('n1', false);
+  layers.circle(1, 2, 3, 'rgb(0,0,0)', 1, 'rgb(255,0,0)', true, 'n1', -1);
+  const originals = [];
+  layers.forEach(primitive => originals.push(primitive), () => {});
+  layers.setLayer('front');
+  layers.copyPrimitive(originals[0]);
+  const both = [];
+  layers.forEach(primitive => both.push(primitive), () => {});
+  assert.strictEqual(both.length, 2);
+  assert.notStrictEqual(both[0], both[1], 'a copy, not the same object');
+  assert.strictEqual(both[1].r, 3, 'with the same geometry');
+}
+{
+  // Anchors round-trip through the shared buffer, which is the `setAnchorPosition` /
+  // `getAnchorPosition` pair GAPS.md §3 records as having returned the number 7.
+  const layers = layersHarness();
+  layers.useItem('n1', false);
+  layers.setAnchorPosition('n1', 12, 34, 0.5, 0);
+  assert.deepStrictEqual(layers.getAnchorPosition('n1', 0), { x: 12, y: 34 });
+  assert.strictEqual(layers.getAnchorBuffer().getData().length > 0, true);
+}
+{
+  // `removeItem` unlinks the item's primitives AND forgets its list, so a deleted node leaves nothing
+  // behind in either the render order or the extents.
+  const layers = layersHarness();
+  layers.setLayer('back');
+  layers.useItem('n1', false);
+  layers.circle(0, 0, 5, 'rgb(0,0,0)', 1, 'rgb(0,0,0)', true, 'n1', -1);
+  layers.removeItem('n1');
+  assert.deepStrictEqual(walkOrder(layers), []);
+  assert.strictEqual(layers.getItem('n1'), undefined);
+  assert.strictEqual(layers.itemExtents(), null);
+}
+{
+  // The SHADOW PASS runs the real renderers end to end, into one context serving as both main and
+  // background -- a shadow pass has nothing to composite, so separating them would only cost a copy.
+  // The shape is drawn in the shadow colour, not its own.
+  const layers = layersHarness();
+  layers.setShadowColourMap({ getColour: () => ({ rgb: 'rgb(7,8,9)', webgl: [7, 8, 9, 1] }) });
+  layers.setLayer('back');
+  layers.useItem('n1', false);
+  layers.circle(0, 0, 20, 'rgb(0,0,0)', 2, 'rgb(255,0,0)', true, 'n1', -1);
+
+  const context = recordingContext();
+  layers.drawShadowCanvas(context, { settings: () => ({ zoom: 1 }) });
+  assert.strictEqual(context.callsTo('arc').length, 1, 'the circle was drawn');
+  assert.strictEqual(context.setsOf('fillStyle').includes('rgb(7,8,9)'), true, 'in the shadow colour');
+  assert.strictEqual(context.callsTo('clearRect').length >= 1, true, 'and the context was cleared first');
+  assertBalanced(context, 'shadow canvas');
+}
+{
+  // `destroy` is a HARD TEARDOWN: the API object's own members are deleted as well as the closure
+  // state, so anything still holding the returned object fails loudly rather than half-working.
+  const layers = layersHarness();
+  layers.setLayer('back');
+  layers.useItem('n1', false);
+  layers.circle(0, 0, 5, 'rgb(0,0,0)', 1, 'rgb(0,0,0)', true, 'n1', -1);
+  layers.destroy();
+  assert.deepStrictEqual(Object.keys(layers), [], 'every method deleted');
+  assert.throws(() => layers.setLayer('back'), TypeError);
+}
+
+// ================================================================ itemLayerScope
+/** A layer-builder double recording every path and layer selection, in order. */
+const scopeHarness = (path, existing = []) => {
+  const events = [];
+  let currentPath = path;
+  let currentLayer = 'DEFAULT';
+  const known = new Set(existing.map(entry => entry.join('.')));
+  return {
+    events,
+    layers: {
+      getLayerPath: () => currentPath,
+      getLayer: () => currentLayer,
+      hasPath: candidate => known.has(candidate.join('.')),
+      createItemLayersAt: candidate => {
+        known.add(candidate.join('.'));
+        events.push(['create', candidate.slice()]);
+      },
+      setLayerPath: candidate => {
+        currentPath = candidate;
+        events.push(['path', Array.isArray(candidate) ? candidate.slice() : candidate]);
+      },
+      setLayer: name => {
+        currentLayer = name;
+        events.push(['layer', name]);
+      },
+    },
+  };
+};
+
+{
+  // WITH NO LAYER NAME the whole redirection is skipped and `generate` simply runs -- the common case
+  // for an ordinary node, and the reason this is cheap enough to wrap every item in.
+  const harness = scopeHarness([LAYER.MAIN]);
+  let ran = 0;
+  withItemLayer(harness.layers, undefined, {}, () => { ran++; });
+  assert.strictEqual(ran, 1);
+  assert.deepStrictEqual(harness.events, [], 'nothing touched');
+}
+{
+  // A REVEALED item drops the first path element, moving out of whatever container the generator was
+  // in. And the path is RESTORED afterwards, which is the point of the wrapper: callers never have to
+  // remember to put it back.
+  const harness = scopeHarness(['combo1', LAYER.MAIN], [[LAYER.MAIN]]);
+  withItemLayer(harness.layers, 'nodes', { isRevealed: true }, () => {});
+  assert.deepStrictEqual(harness.events, [
+    ['path', [LAYER.MAIN]],
+    ['layer', 'nodes'],
+    ['path', ['combo1', LAYER.MAIN]],
+    ['layer', 'DEFAULT'],
+  ]);
+}
+{
+  // A revealed child of a REVEALED PARENT is already in the right place, so no path change is made --
+  // only the layer is selected. Moving twice would hoist it out of the chart's layer stack entirely.
+  const harness = scopeHarness(['combo1', LAYER.MAIN], [[LAYER.MAIN]]);
+  withItemLayer(harness.layers, 'nodes', { isRevealed: true, isParentRevealed: true }, () => {});
+  assert.deepStrictEqual(harness.events, [['layer', 'nodes'], ['path', ['combo1', LAYER.MAIN]], ['layer', 'DEFAULT']]);
+}
+{
+  // A revealed item under a TRANSIENT parent additionally goes under TRANSIENT, prepended to the
+  // already-shortened path.
+  const harness = scopeHarness(['combo1', LAYER.MAIN], [[LAYER.TRANSIENT, LAYER.MAIN]]);
+  withItemLayer(harness.layers, 'nodes', { isRevealed: true, isParentTransient: true }, () => {});
+  assert.deepStrictEqual(harness.events[0], ['path', [LAYER.TRANSIENT, LAYER.MAIN]]);
+}
+{
+  // A TRANSIENT item drops the first element too -- except inside a combo whose parent is already
+  // transient, where the move has already happened. Both halves asserted together, since separately
+  // either looks arbitrary.
+  const moved = scopeHarness(['combo1', LAYER.MAIN], [[LAYER.MAIN]]);
+  withItemLayer(moved.layers, 'nodes', { isTransient: true }, () => {});
+  assert.deepStrictEqual(moved.events[0], ['path', [LAYER.MAIN]]);
+
+  const notMoved = scopeHarness(['combo1', LAYER.MAIN], [[LAYER.MAIN]]);
+  withItemLayer(notMoved.layers, 'nodes', { isTransient: true, isInCombo: true, isParentTransient: true }, () => {});
+  assert.deepStrictEqual(notMoved.events, [['layer', 'nodes'], ['path', ['combo1', LAYER.MAIN]], ['layer', 'DEFAULT']]);
+}
+{
+  // AN OPEN COMBO drops its own layer from the tail, then -- because what is now the tail is COMBOS,
+  // meaning the combo sat in the collapsed-combo layer -- swaps that for MAIN, and finally appends a
+  // BG or FG half. An open combo's contents are drawn as a segment, not as a single item.
+  const background = scopeHarness([LAYER.COMBOS, 'combo1'], []);
+  withItemLayer(background.layers, 'nodes', { isOpenCombo: true, isInBackground: true }, () => {});
+  assert.deepStrictEqual(background.events[0], ['create', [LAYER.MAIN, LAYER.BG]]);
+  assert.deepStrictEqual(background.events[1], ['path', [LAYER.MAIN, LAYER.BG]]);
+
+  const foreground = scopeHarness([LAYER.COMBOS, 'combo1'], []);
+  withItemLayer(foreground.layers, 'nodes', { isOpenCombo: true }, () => {});
+  assert.deepStrictEqual(foreground.events[1], ['path', [LAYER.MAIN, LAYER.FG]]);
+}
+{
+  // The COMBOS test applies to the element BEFORE the one just removed, so a combo that was NOT in the
+  // collapsed-combo layer keeps its container.
+  const harness = scopeHarness([LAYER.MAIN, 'combo1'], [[LAYER.MAIN, LAYER.FG]]);
+  withItemLayer(harness.layers, 'nodes', { isOpenCombo: true }, () => {});
+  assert.deepStrictEqual(harness.events[0], ['path', [LAYER.MAIN, LAYER.FG]], 'no create needed');
+}
+{
+  // A path that does not exist yet is CREATED, so a newly opened combo needs no separate setup -- and
+  // an existing one is not recreated, which would discard whatever is already in it.
+  const fresh = scopeHarness(['combo1', LAYER.MAIN], []);
+  withItemLayer(fresh.layers, 'nodes', { isTransient: true }, () => {});
+  assert.deepStrictEqual(fresh.events[0], ['create', [LAYER.MAIN]]);
+
+  const existing = scopeHarness(['combo1', LAYER.MAIN], [[LAYER.MAIN]]);
+  withItemLayer(existing.layers, 'nodes', { isTransient: true }, () => {});
+  assert.strictEqual(existing.events.some(event => event[0] === 'create'), false);
+}
+{
+  // The ORIGINAL path array is not mutated -- `slice` throughout -- so the caller's own state survives
+  // a redirection. A mutating version would corrupt the generator's path on the way out.
+  const original = ['combo1', LAYER.MAIN];
+  const harness = scopeHarness(original, [[LAYER.MAIN]]);
+  withItemLayer(harness.layers, 'nodes', { isRevealed: true }, () => {});
+  assert.deepStrictEqual(original, ['combo1', LAYER.MAIN]);
+}
+{
+  // SUSPICIOUS, recorded not fixed: `withItemLayer` calls `layers.hasPath` and
+  // `layers.createItemLayersAt`, but `createPrimitiveLayers` exposes neither -- it has
+  // `hasLayerPathAt` and no layer-creating equivalent. So the object passed here is a WRAPPER around
+  // the primitive-layer builder, not the builder itself. Pinned as the required surface, since a
+  // caller handing the bare builder in would throw at the first redirected item.
+  const layers = createPrimitiveLayers({ a: {} }, LAYER_DEFAULTS);
+  assert.strictEqual(typeof layers.hasLayerPathAt, 'function');
+  assert.strictEqual(layers.hasPath, undefined);
+  assert.strictEqual(layers.createItemLayersAt, undefined);
+  // The three names `withItemLayer` needs beyond those, which the builder does have.
+  for (const name of ['getLayerPath', 'getLayer', 'setLayerPath', 'setLayer']) {
+    assert.strictEqual(typeof layers[name], 'function', name);
+  }
+}
+
+// ============================================================= shapeRendering
+{
+  // A NORMAL rounded rect -- every radius at or above half the stroke width -- is ONE CLOSED RUN.
+  // Nothing broke, so the outline is a single loop and the dash pattern is fitted to its whole length.
+  const emit = collector();
+  buildRoundedRectPath({ x1: 0, y1: 0, x2: 100, y2: 50 }, emit, 4, [10, 10, 10, 10]);
+  assert.strictEqual(emit.commands.length, 1);
+  assert.strictEqual(emit.commands[0].isClosed, true);
+  assert.ok(emit.commands[0].dashing, 'and it is dashable');
+  // Four arcs and four edges, plus the opening move.
+  const types = emit.commands[0].segments.map(segment => segment.type);
+  assert.strictEqual(types[0], 'M');
+  assert.strictEqual(types.filter(type => type === 'A').length, 4);
+  assert.strictEqual(types.filter(type => type === 'L').length, 4);
+}
+{
+  // SQUARE CORNERS (radius 0) break the run at each corner but need NO separate piece: the adjoining
+  // edges are extended past the corner by half the stroke width, which mitres it. Four corners, four
+  // runs -- and the trailing run is spliced into the first, so the count stays four rather than five.
+  const emit = collector();
+  buildRoundedRectPath({ x1: 0, y1: 0, x2: 100, y2: 50 }, emit, 4, [0, 0, 0, 0]);
+  assert.strictEqual(emit.commands.length, 4);
+  assert.strictEqual(emit.commands.every(run => run.isClosed === false), true);
+  assert.strictEqual(emit.commands.every(run => !!run.dashing), true, 'all four are dashable');
+  // The mitre: the run's opening move sits OUTSIDE the rect by half the stroke width.
+  const first = emit.commands[0].segments[0];
+  assert.strictEqual(first.type, 'M');
+  const outside = first.x < 0 || first.x > 100 || first.y < 0 || first.y > 50;
+  assert.strictEqual(outside, true, 'the run starts outside the rect, mitring the corner');
+}
+{
+  // A TIGHT corner -- radius positive but under half the stroke width -- is emitted as its OWN SOLID
+  // sub-path, distinguished by the ABSENCE of `dashing` rather than by a flag. A dash placed on an arc
+  // shorter than the stroke is wide reads as a blob, which is the whole reason for the decomposition.
+  const emit = collector();
+  buildRoundedRectPath({ x1: 0, y1: 0, x2: 100, y2: 50 }, emit, 8, [1, 1, 1, 1]);
+  const solid = emit.commands.filter(run => run.dashing === undefined);
+  const dashed = emit.commands.filter(run => run.dashing !== undefined);
+  assert.strictEqual(solid.length, 4, 'one solid piece per tight corner');
+  assert.strictEqual(dashed.length, 4, 'and four dashable stretches between them');
+  // Each solid piece is an explicit move-line-arc-line, overshooting the corner on both sides.
+  assert.deepStrictEqual(solid[0].segments.map(segment => segment.type), ['M', 'L', 'A', 'L']);
+}
+{
+  // A run STARTING ON A GAP is offset by a whole dash, so the pattern reads continuously across the
+  // solid corner piece rather than restarting with a dash butted against it.
+  const emit = collector();
+  buildRoundedRectPath({ x1: 0, y1: 0, x2: 200, y2: 100 }, emit, 8, [1, 1, 1, 1]);
+  const dashed = emit.commands.filter(run => run.dashing !== undefined);
+  assert.strictEqual(dashed.every(run => run.dashing.dashOffset === run.dashing.dash), true);
+}
+{
+  // MIXED radii: one tight corner and three normal ones break the outline into exactly one solid piece
+  // and one dashable run -- the runs either side of the break are contiguous across the start point and
+  // are rejoined, rather than being left as two that happen to abut.
+  const emit = collector();
+  buildRoundedRectPath({ x1: 0, y1: 0, x2: 100, y2: 50 }, emit, 8, [1, 10, 10, 10]);
+  assert.strictEqual(emit.commands.length, 2);
+  assert.strictEqual(emit.commands.filter(run => run.dashing === undefined).length, 1);
+}
+{
+  // A ZERO-SIZE rect does not throw, whatever the corner radii. This arises at extreme zoom-out for
+  // every label backing in the chart at once.
+  assert.doesNotThrow(() => buildRoundedRectPath({ x1: 5, y1: 5, x2: 5, y2: 5 }, collector(), 2, [0, 0, 0, 0]));
+  assert.doesNotThrow(() => buildRoundedRectPath({ x1: 5, y1: 5, x2: 5, y2: 5 }, collector(), 2, [3, 3, 3, 3]));
+  assert.doesNotThrow(() => buildRoundedRectPath({ x1: 0, y1: 0, x2: 10, y2: 10 }, collector(), 0, [0, 0, 0, 0]));
+  // With no radii argument at all the default is four zeros, i.e. a square-cornered rect.
+  const emit = collector();
+  buildRoundedRectPath({ x1: 0, y1: 0, x2: 100, y2: 50 }, emit, 4);
+  assert.strictEqual(emit.commands.length, 4);
+}
+{
+  // Border width for a circle: -1 means "no border", which is the sentinel the whole renderer uses.
+  assert.strictEqual(resolveBorderWidth(20, 0, false), -1);
+  assert.strictEqual(resolveBorderWidth(20, -5, false), -1);
+  // Plenty of fill remaining: the width is passed through, floored at 1 so it cannot antialias away.
+  assert.strictEqual(resolveBorderWidth(20, 4, false), 4);
+  assert.strictEqual(resolveBorderWidth(20, 0.3, false), 1);
+}
+{
+  // A border thick enough to leave less than 4px of fill is THINNED in proportion to the fill
+  // remaining, so a heavily-bordered node shrinks gracefully under zoom instead of turning into a disc.
+  // At radius 10 / width 8 there are 2px of fill left, so the width is halved.
+  assert.strictEqual(resolveBorderWidth(10, 8, false), 4);
+  // Past the point where the border would swallow the shape entirely it bottoms out at 0.2 rather than
+  // going to zero or negative -- a hairline still reads as an edge.
+  assert.strictEqual(resolveBorderWidth(10, 10, false), 0.2);
+  assert.strictEqual(resolveBorderWidth(10, 20, false), 0.2);
+}
+{
+  // A SHADOW skips the correction entirely -- it is drawn behind the shape, so there is no fill for the
+  // border to swallow -- but still floors at 1 and still honours the -1 sentinel.
+  assert.strictEqual(resolveBorderWidth(10, 20, true), 20);
+  assert.strictEqual(resolveBorderWidth(10, 0.1, true), 1);
+  assert.strictEqual(resolveBorderWidth(10, -1, true), -1);
+  assert.strictEqual(resolveBorderWidth(10, 0, true), 1, 'zero is a border on the shadow path');
+}
+{
+  // Nothing to draw returns NULL rather than an object with two undefined halves, so the callers'
+  // `if (!style) return` is a single test.
+  assert.strictEqual(resolveFillAndStroke({ isFilled: false, borderColour: undefined }, 0, false, 1, 1), null);
+  assert.strictEqual(resolveFillAndStroke({ isFilled: true, fillColour: undefined }, 0, false, 1, 1), null);
+  // A border colour with a zero width is not a border either.
+  assert.strictEqual(resolveFillAndStroke({ isFilled: false, borderColour: 'rgb(0,0,0)' }, 0, false, 1, 1), null);
+}
+{
+  // The normal path splits each colour into an opaque colour plus an opacity, and the stroke carries its
+  // resolved width. The backend needs them separate because `fade` is cached per colour+opacity pair.
+  const style = resolveFillAndStroke(
+    { isFilled: true, fillColour: 'rgb(255,0,0)', borderColour: 'rgba(0,0,255,0.5)', itemPrimitives: itemOf() },
+    3, false, 1, 1,
+  );
+  assert.deepStrictEqual(style.fill, { colour: 'rgb(255,0,0)', opacity: 1 });
+  assert.deepStrictEqual(style.stroke, { colour: 'rgb(0,0,255)', opacity: 0.5, width: 3 });
+}
+{
+  // LAYER OPACITY multiplies through, and only for the layers the item actually belongs to: a
+  // background item is dimmed by the background opacity, a glyph by the glyph opacity, one in both by
+  // the product.
+  const of = (over, bg, gh) => resolveFillAndStroke(
+    { isFilled: true, fillColour: 'rgb(255,0,0)', itemPrimitives: itemOf(over) }, 0, false, bg, gh,
+  ).fill.opacity;
+  assert.strictEqual(of({}, 0.5, 0.25), 1, 'neither layer: untouched');
+  assert.strictEqual(of({ bg: true }, 0.5, 0.25), 0.5);
+  assert.strictEqual(of({ gh: true }, 0.5, 0.25), 0.25);
+  assert.strictEqual(of({ bg: true, gh: true }, 0.5, 0.25), 0.125);
+}
+{
+  // `opacityScale` of EXACTLY 0 means nothing is drawn at all -- that is how the tiny-shape fade
+  // terminates, rather than emitting a fully transparent command the backend would still pay for.
+  const shape = { isFilled: true, fillColour: 'rgb(255,0,0)', itemPrimitives: itemOf() };
+  assert.strictEqual(resolveFillAndStroke(shape, 0, false, 1, 1, 0), null);
+  assert.strictEqual(resolveFillAndStroke(shape, 0, false, 1, 1, 0.5).fill.opacity, 0.5);
+}
+{
+  // On the SHADOW path both halves take the shadow colour, and no shadow colour means no shadow --
+  // checked before anything else, since a shadow in the item's own colour would be visible.
+  const shape = { isFilled: true, fillColour: 'rgb(255,0,0)', borderColour: 'rgb(0,0,0)', shadowColour: 'rgb(1,2,3)' };
+  const style = resolveFillAndStroke(shape, 2, true, 1, 1);
+  assert.strictEqual(style.fill.colour, 'rgb(1,2,3)');
+  assert.strictEqual(style.stroke.colour, 'rgb(1,2,3)');
+  assert.strictEqual(style.stroke.width, 2);
+  assert.strictEqual(resolveFillAndStroke({ ...shape, shadowColour: undefined }, 2, true, 1, 1), null);
+}
+
+/** A circle primitive, as the factory would have built it. */
+const circleShape = (over = {}) => ({
+  type: PrimitiveType.circle, x: 0, y: 0, r: 20, anchorIndex: -1,
+  borderWidth: 2, borderColour: 'rgb(0,0,0)', borderStyle: 'solid',
+  isFilled: true, fillColour: 'rgb(255,0,0)', itemPrimitives: itemOf(), ...over,
+});
+
+{
+  // The circle renderer's output command: centre and radius in VIEW space, plus resolved fill and
+  // stroke. The type is carried through from the primitive rather than restated, so one renderer can
+  // serve several primitive types.
+  const emit = collector();
+  renderCircle(circleShape(), view, false, 1, 1, emit, {});
+  assert.strictEqual(emit.commands.length, 1);
+  const [command] = emit.commands;
+  assert.deepStrictEqual([command.x, command.y, command.r], [0, 0, 20]);
+  assert.strictEqual(command.type, PrimitiveType.circle);
+  assert.deepStrictEqual(command.fill, { colour: 'rgb(255,0,0)', opacity: 1 });
+  assert.strictEqual(command.stroke.width, 2);
+  assert.strictEqual(command.dashing, undefined, 'a solid border needs no pattern');
+}
+{
+  // A PATTERNED border gets a dash pattern fitted to the CIRCUMFERENCE, and a circle closes on itself
+  // so it needs no dash at the seam. Fitting to the radius or the diameter would leave a visible join.
+  const emit = collector();
+  renderCircle(circleShape({ borderStyle: 'dashed' }), view, false, 1, 1, emit, {});
+  const { dashing } = emit.commands[0];
+  assert.ok(dashing, 'a pattern was solved');
+  // The solved pattern tiles the circumference exactly, which is the property `solveDashPattern` exists
+  // to guarantee: (repeats + 1) dashes and `repeats` gaps span the whole length.
+  // A closed circle skips the end dash, so the pattern is a whole number of dash+gap repeats.
+  const circumference = 2 * Math.PI * 20;
+  const repeats = Math.round(circumference / (dashing.dash + dashing.gap));
+  assert.ok(Math.abs(repeats * (dashing.dash + dashing.gap) - circumference) < 1e-9);
+}
+{
+  // 'flow' is NOT a dash pattern here -- it is excluded alongside 'solid', because a flowing border is
+  // animated by the arc renderer rather than solved once.
+  const emit = collector();
+  renderCircle(circleShape({ borderStyle: 'flow' }), view, false, 1, 1, emit, {});
+  assert.strictEqual(emit.commands[0].dashing, undefined);
+}
+{
+  // ZERO RADIUS does not throw. With adaptive styling off it is still emitted, so the backend decides
+  // -- which is what keeps the culling policy in one place.
+  const emit = collector();
+  assert.doesNotThrow(() => renderCircle(circleShape({ r: 0 }), view, false, 1, 1, emit, {}));
+  assert.strictEqual(emit.commands[0].r, 0);
+}
+{
+  // With ADAPTIVE STYLING on, a circle at or below 2.5px is faded, and by 1.5px the fade reaches zero
+  // and `resolveFillAndStroke` declines it entirely. Below a pixel a circle covers less than a pixel and
+  // drawing it solid makes dense graphs look like noise.
+  const options = { zoom: { adaptiveStyling: true } };
+  const faded = collector();
+  renderCircle(circleShape({ r: 2 }), view, false, 1, 1, faded, options);
+  assert.strictEqual(faded.commands.length, 1);
+  assert.strictEqual(faded.commands[0].fill.opacity, 0.25, '(2 - 1.5) / 2');
+
+  const gone = collector();
+  renderCircle(circleShape({ r: 1.5 }), view, false, 1, 1, gone, options);
+  assert.strictEqual(gone.commands.length, 0, 'declined entirely');
+
+  // `skipAdaptive` bypasses the fade -- used by the export path, which must not thin what it draws.
+  const kept = collector();
+  renderCircle(circleShape({ r: 1.5 }), view, false, 1, 1, kept, options, 1, 0, true);
+  assert.strictEqual(kept.commands.length, 1);
+  assert.strictEqual(kept.commands[0].fill.opacity, 1);
+}
+{
+  // `noMinBorderWidth` bypasses the border THINNING, flooring at 1 instead -- set for handles and other
+  // fixed-size chrome, which must keep their outline at any zoom.
+  const thinned = collector();
+  renderCircle(circleShape({ r: 5, borderWidth: 4 }), view, false, 1, 1, thinned, {});
+  assert.strictEqual(thinned.commands[0].stroke.width, 1, 'thinned: only 1px of fill left');
+  const chrome = collector();
+  renderCircle(circleShape({ r: 5, borderWidth: 4, noMinBorderWidth: true }), view, false, 1, 1, chrome, {});
+  assert.strictEqual(chrome.commands[0].stroke.width, 4, 'kept at full width');
+}
+{
+  // CULLING is opt-in through `_rendering.canvasSkipItemsOutOfView`, and it is a *view* test: the
+  // unbounded viewport reports Infinity for its size, so nothing is ever culled from an export.
+  const emit = collector();
+  renderCircle(circleShape({ x: -1e6 }), view, false, 1, 1, emit, { _rendering: { canvasSkipItemsOutOfView: true } });
+  assert.strictEqual(emit.commands.length, 0, 'far off to the left, so culled');
+  const onScreen = collector();
+  renderCircle(circleShape(), view, false, 1, 1, onScreen, { _rendering: { canvasSkipItemsOutOfView: true } });
+  assert.strictEqual(onScreen.commands.length, 1);
+}
+
+// ============================================================== rectRendering
+/** A rect primitive, as the factory would have built it. */
+const rectShape = (over = {}) => ({
+  type: PrimitiveType.rectangle, x1: -10, y1: -5, x2: 10, y2: 5, anchorIndex: -1,
+  borderWidth: 2, borderColour: 'rgb(0,0,0)', borderStyle: 'solid',
+  isFilled: true, fillColour: 'rgb(255,0,0)', cornerRadii: [0, 0, 0, 0],
+  itemPrimitives: itemOf(), ...over,
+});
+
+{
+  // UNROTATED bounds are ordinary view coordinates and `rotation` is undefined -- the representation the
+  // backend can pass straight to `fillRect`.
+  const bounds = rectBounds(rectShape(), view, 0, {});
+  assert.deepStrictEqual([bounds.x1, bounds.y1, bounds.x2, bounds.y2], [-10, -5, 10, 5]);
+  assert.strictEqual(bounds.rotation, undefined);
+  // The inset shrinks all four sides, which is how a stroke is kept inside the declared extent.
+  const inset = rectBounds(rectShape(), view, 2, {});
+  assert.deepStrictEqual([inset.x1, inset.y1, inset.x2, inset.y2], [-8, -3, 8, 3]);
+}
+{
+  // The rect command insets by HALF THE BORDER WIDTH plus any selection margin, so the stroke sits
+  // inside the shape's declared extent rather than straddling it.
+  const emit = collector();
+  renderRect(rectShape(), view, false, 1, 1, emit, {});
+  assert.strictEqual(emit.commands.length, 1);
+  const [command] = emit.commands;
+  assert.deepStrictEqual([command.x1, command.y1, command.x2, command.y2], [-9, -4, 9, 4]);
+  assert.deepStrictEqual(command.fill, { type: 'solid', colour: 'rgb(255,0,0)', opacity: 1 });
+  assert.strictEqual(command.stroke.width, 2);
+  // A selection margin insets further still, so a selection border sits outside the node it marks.
+  const margin = collector();
+  renderRect(rectShape({ selectionMargin: 3 }), view, false, 1, 1, margin, {});
+  assert.strictEqual(margin.commands[0].x1, -6);
+}
+{
+  // A GRADIENT fill runs top to bottom at constant x, and takes precedence over the solid fill -- the
+  // stops come straight from the primitive.
+  const emit = collector();
+  const stops = [{ offset: 0, colour: 'rgb(0,0,0)', opacity: 1 }];
+  renderRect(rectShape({ gradientStops: stops }), view, false, 1, 1, emit, {});
+  const { fill } = emit.commands[0];
+  assert.strictEqual(fill.type, 'gradient');
+  assert.strictEqual(fill.direction.start.x, fill.direction.end.x, 'vertical');
+  assert.strictEqual(fill.stops, stops);
+}
+{
+  // A PATTERNED BORDER is emitted as a fill command followed by `path` commands -- the dash pattern has
+  // to be fitted per edge around the corners, which cannot be done in the same call as the fill. The
+  // fill command carries NO stroke, so the border is not drawn twice.
+  const emit = collector();
+  renderRect(rectShape({ borderStyle: 'dashed' }), view, false, 1, 1, emit, {});
+  assert.strictEqual(emit.commands[0].type, PrimitiveType.rectangle);
+  assert.strictEqual(emit.commands[0].stroke, undefined, 'the border is not stroked here');
+  const paths = emit.commands.slice(1);
+  assert.ok(paths.length > 0);
+  assert.strictEqual(paths.every(command => command.type === 'path'), true);
+  assert.strictEqual(paths.every(command => command.stroke.width === 2), true);
+  assert.strictEqual(paths.every(command => command.stroke.colour === 'rgb(0,0,0)'), true);
+}
+{
+  // With a patterned border and NO FILL the empty fill command is skipped entirely -- only the paths are
+  // emitted. That is the case a naive implementation gets wrong by emitting a fill of `undefined`.
+  const emit = collector();
+  renderRect(rectShape({ borderStyle: 'dashed', isFilled: false }), view, false, 1, 1, emit, {});
+  assert.strictEqual(emit.commands.every(command => command.type === 'path'), true);
+}
+{
+  // CORNER RADII SHRINK WITH THE INSET so they stay concentric with the stroked outline, and `mapNonZero`
+  // leaves exact zeros alone -- a square corner stays square rather than becoming a tiny curve.
+  const emit = collector();
+  renderRect(rectShape({ cornerRadii: [6, 0, 6, 0] }), view, false, 1, 1, emit, {});
+  assert.deepStrictEqual(emit.commands[0].cornerRadii, [5, 0, 5, 0], 'inset by 1, zeros untouched');
+  // Radii never go negative, which would invert the corner.
+  const tiny = collector();
+  renderRect(rectShape({ cornerRadii: [0.5, 0.5, 0.5, 0.5] }), view, false, 1, 1, tiny, {});
+  assert.deepStrictEqual(tiny.commands[0].cornerRadii, [0, 0, 0, 0]);
+  // And absent radii stay absent rather than becoming an array of zeros.
+  const none = collector();
+  renderRect(rectShape({ cornerRadii: undefined }), view, false, 1, 1, none, {});
+  assert.strictEqual(none.commands[0].cornerRadii, undefined);
+}
+{
+  // A ZERO-SIZE rect is emitted, not skipped, and does not throw.
+  const emit = collector();
+  assert.doesNotThrow(() => renderRect(rectShape({ x1: 0, y1: 0, x2: 0, y2: 0, borderWidth: 0 }), view, false, 1, 1, emit, {}));
+  assert.deepStrictEqual([emit.commands[0].x1, emit.commands[0].x2], [0, 0]);
+}
+{
+  // A LABEL BACKING fades on the legibility of its TEXT, not on the size of its box: `textHeight`
+  // replaces the box height in the fade test, so a wide backing behind 4px text still fades.
+  const options = { zoom: { adaptiveStyling: true } };
+  const byText = collector();
+  renderRect(rectShape({ isLabelBacking: true, textHeight: 4, borderWidth: 0 }), view, false, 1, 1, byText, options);
+  assert.strictEqual(byText.commands[0].fill.opacity, 0.5, '(4 - 3) / 2');
+  // Without `textHeight` the box height is used, and this box is 10 tall, so nothing fades.
+  const byBox = collector();
+  renderRect(rectShape({ isLabelBacking: true, borderWidth: 0 }), view, false, 1, 1, byBox, options);
+  assert.strictEqual(byBox.commands[0].fill.opacity, 1);
+}
+{
+  // The image command carries the URL as a `src` DESCRIPTOR rather than a bare string, which is what
+  // lets an inline element be passed the same way by other callers.
+  const emit = collector();
+  renderImage({
+    type: PrimitiveType.image, x1: -8, y1: -8, x2: 8, y2: 8, anchorIndex: -1,
+    url: 'icon.png', specifier: '2x', itemPrimitives: itemOf(),
+  }, view, false, 1, 1, emit, {});
+  assert.deepStrictEqual(emit.commands[0].src, { type: 'url', url: 'icon.png' });
+  assert.strictEqual(emit.commands[0].specifier, '2x');
+  assert.strictEqual(emit.commands[0].alpha, 1, 'no layer opacity applies');
+}
+{
+  // `imageInflate` grows the bounds to hide the seam where adjacent images meet, CAPPED AT ONE PIXEL --
+  // beyond that the overlap becomes visible as a doubled edge rather than hiding a gap. The applied
+  // amount is half the inflate, so the cap bites at an inflate of 2.
+  const emit = collector();
+  renderImage({
+    type: PrimitiveType.image, x1: -8, y1: -8, x2: 8, y2: 8, anchorIndex: -1,
+    url: 'a.png', imageInflate: 100, itemPrimitives: itemOf(),
+  }, view, false, 1, 1, emit, {});
+  assert.strictEqual(emit.commands[0].x1, -9, 'capped at 1px, not 50');
+  assert.strictEqual(emit.commands[0].x2, 9);
+}
+{
+  // An image's SHADOW is a solid rectangle, since the image's own transparency is not available to the
+  // shadow pass -- and the emitted type changes accordingly, from image to rectangle.
+  const emit = collector();
+  renderImage({
+    type: PrimitiveType.image, x1: -8, y1: -8, x2: 8, y2: 8, anchorIndex: -1,
+    url: 'a.png', shadowColour: 'rgb(1,2,3)', itemPrimitives: itemOf(),
+  }, view, true, 1, 1, emit, {});
+  assert.strictEqual(emit.commands[0].type, PrimitiveType.rectangle);
+  assert.deepStrictEqual(emit.commands[0].fill, { type: 'solid', colour: 'rgb(1,2,3)', opacity: 1 });
+}
+
+/** A line primitive. */
+const lineShape = (over = {}) => ({
+  type: PrimitiveType.line, x1: 0, y1: 0, x2: 30, y2: 40, anchorIndex: -1,
+  width: 2, colour: 'rgb(0,0,0)', lineStyle: 'solid', flowVelocity: 0,
+  itemPrimitives: itemOf(), ...over,
+});
+
+{
+  // The line command: endpoints as points, a resolved stroke width and a solid style.
+  const emit = collector();
+  renderLine(lineShape(), view, false, 1, 1, emit, {}, 1, 0, true);
+  const [command] = emit.commands;
+  assert.deepStrictEqual(command.start, { x: 0, y: 0 });
+  assert.deepStrictEqual(command.end, { x: 30, y: 40 });
+  assert.strictEqual(command.strokeWidth, 2);
+  assert.deepStrictEqual(command.strokeStyle, { type: 'solid', colour: 'rgb(0,0,0)', opacity: 1 });
+  assert.strictEqual(command.offset, 0);
+}
+{
+  // Stroke width is FLOORED AT 1 unless `skipAdaptive`, so a hairline link does not vanish; with
+  // adaptive styling the floor is the zoom's detail level instead.
+  const emit = collector();
+  renderLine(lineShape({ width: 0.1 }), view, false, 1, 1, emit, {}, 1, 0);
+  assert.strictEqual(emit.commands[0].strokeWidth, 1);
+  const raw = collector();
+  renderLine(lineShape({ width: 0.1 }), view, false, 1, 1, raw, {}, 1, 0, true);
+  assert.strictEqual(raw.commands[0].strokeWidth, 0.1, 'skipAdaptive passes it through');
+}
+{
+  // A TWO-COLOUR line is a straight gradient along the line, with its two stops placed SYMMETRICALLY
+  // about the midpoint -- so `transition` widens the fade without moving where the colours meet.
+  const emit = collector();
+  renderLine(lineShape({ colour2: 'rgb(0,0,255)' }), view, false, 1, 1, emit, { linkStyle: { transition: 0.5 } }, 1, 0, true);
+  const { strokeStyle } = emit.commands[0];
+  assert.strictEqual(strokeStyle.type, 'gradient');
+  assert.deepStrictEqual(strokeStyle.stops.map(stop => stop.offset), [0.25, 0.75]);
+  assert.strictEqual((strokeStyle.stops[0].offset + strokeStyle.stops[1].offset) / 2, 0.5, 'symmetric');
+  // A transition of 0 puts both stops at the midpoint: a hard edge, no fade at all.
+  const hard = collector();
+  renderLine(lineShape({ colour2: 'rgb(0,0,255)' }), view, false, 1, 1, hard, { linkStyle: { transition: 0 } }, 1, 0, true);
+  assert.deepStrictEqual(hard.commands[0].strokeStyle.stops.map(stop => stop.offset), [0.5, 0.5]);
+}
+{
+  // A DASHED line's pattern is fitted to the line's own length, so the dashes tile it exactly.
+  const emit = collector();
+  renderLine(lineShape({ lineStyle: 'dashed' }), view, false, 1, 1, emit, {}, 1, 0, true);
+  const { dashing } = emit.commands[0];
+  assert.ok(dashing);
+  const length = 50; // 3-4-5 triangle
+  const repeats = Math.round((length - dashing.dash) / (dashing.dash + dashing.gap));
+  assert.ok(Math.abs((repeats + 1) * dashing.dash + repeats * dashing.gap - length) < 1e-9);
+}
+{
+  // DEFECT PINNED (GAPS.md §5): on the shadow path the guard tests only `shadowColour`, but the colour
+  // used is `colour && shadowColour`. A line with no colour of its own is emitted anyway, with a colour
+  // of `rgb(undefined,undefined,undefined)`. `renderArc` and `renderBezier` both guard on the
+  // combination and return early.
+  const emit = collector();
+  renderLine(lineShape({ colour: undefined, shadowColour: 'rgb(1,2,3)' }), view, true, 1, 1, emit, {}, 1, 0, true);
+  assert.strictEqual(emit.commands.length, 1, 'emitted despite having no colour');
+  assert.strictEqual(emit.commands[0].strokeStyle.colour, 'rgb(undefined,undefined,undefined)',
+    'an unpaintable colour string, exactly as the artifact produces');
+  // With a colour it behaves, and shadows are never dashed.
+  const proper = collector();
+  renderLine(lineShape({ shadowColour: 'rgb(1,2,3)' }), view, true, 1, 1, proper, {}, 1, 0, true);
+  assert.strictEqual(proper.commands[0].strokeStyle.colour, 'rgb(1,2,3)');
+  assert.strictEqual(proper.commands[0].dashing, undefined);
+}
+{
+  // A custom shape's geometry is passed through UNINTERPRETED -- only the stroke and fill are resolved.
+  // The line width is floored at 1 so a custom shape cannot become invisible under zoom.
+  const emit = collector();
+  renderCustomShape({
+    type: AreaType.smoothArea, custom: { points: [[0, 0], [1, 1]] },
+    lineColour: 'rgb(0,0,0)', lineWidth: 0.2, fillColour: 'rgb(255,0,0)',
+    itemPrimitives: itemOf(),
+  }, view, false, 1, 1, emit);
+  const [command] = emit.commands;
+  assert.deepStrictEqual(command.points, [[0, 0], [1, 1]]);
+  assert.strictEqual(command.stroke.width, 1);
+  assert.strictEqual(command.type, AreaType.smoothArea);
+  assert.strictEqual(AreaType.smoothArea, 'smootharea');
+}
+{
+  // DEFECT PINNED (GAPS.md §5): the custom shape's FILL IGNORES the layer opacity, unlike the stroke
+  // beside it and unlike every other renderer. Consistent within the function, so left as found.
+  const emit = collector();
+  renderCustomShape({
+    type: AreaType.smoothArea, custom: {}, lineColour: 'rgb(0,0,0)', lineWidth: 2,
+    fillColour: 'rgb(255,0,0)', itemPrimitives: itemOf({ bg: true }),
+  }, view, false, 0.5, 1, emit);
+  assert.strictEqual(emit.commands[0].stroke.opacity, 0.5, 'the stroke is dimmed');
+  assert.strictEqual(emit.commands[0].fill.opacity, 1, 'and the fill is not');
+}
+
+// =============================================================== arcRendering
+{
+  // A point on a circle, which every arc gradient's axis is built from.
+  const east = pointOnCircle(10, 20, 5, 0);
+  assert.ok(Math.abs(east.x - 15) < 1e-12 && Math.abs(east.y - 20) < 1e-12);
+  // Positive angles go clockwise in screen space, because y grows downward on a canvas.
+  const south = pointOnCircle(0, 0, 1, Math.PI / 2);
+  assert.ok(Math.abs(south.x) < 1e-12 && Math.abs(south.y - 1) < 1e-12);
+}
+{
+  // An arc gradient is laid along the CHORD between the two angles -- canvas gradients are straight,
+  // arcs are not -- and its stops take the supplied offsets rather than being spread evenly.
+  const gradient = arcGradient(0, 0, 10, 0, Math.PI / 2, ['rgb(255,0,0)', 'rgb(0,0,255)'], 0.5, [0.25, 0.75]);
+  assert.strictEqual(gradient.type, 'gradient');
+  assert.ok(Math.abs(gradient.direction.start.x - 10) < 1e-12);
+  assert.ok(Math.abs(gradient.direction.end.y - 10) < 1e-12);
+  assert.deepStrictEqual(gradient.stops.map(stop => stop.offset), [0.25, 0.75]);
+  assert.strictEqual(gradient.stops[0].opacity, 0.5, 'the opacity is folded into every stop');
+}
+{
+  // RECONSTRUCTED (GAPS.md §2): every start channel in this ramp had been replaced by an event-name
+  // string literal, so the interpolation produced garbage. The reconstruction is pinned by its two
+  // endpoints and by monotonicity: `steps + 1` colours running from the first colour to the second.
+  const ramp = interpolateColourRamp(['rgb(0,0,0)', 'rgb(100,200,50)'], 4);
+  assert.strictEqual(ramp.length, 5, 'steps + 1');
+  assert.strictEqual(ramp[0], 'rgb(0,0,0)', 'the first entry is the start colour verbatim');
+  // The last entry reaches the end colour; alpha is carried because `rgba` is used for the steps.
+  assert.strictEqual(ramp[4], 'rgba(100,200,50,1)');
+  const reds = ramp.map(colour => Number(`${colour}`.match(/\d+/)[0]));
+  assert.deepStrictEqual(reds, [0, 25, 50, 75, 100], 'evenly spaced, floored per channel');
+}
+{
+  // One step is the degenerate ramp: two entries, start and end. Used when the whole blend fits in a
+  // single sub-arc, which is the common case for a shallow curve.
+  const ramp = interpolateColourRamp(['rgb(0,0,0)', 'rgb(10,10,10)'], 1);
+  assert.strictEqual(ramp.length, 2);
+  assert.strictEqual(ramp[1], 'rgba(10,10,10,1)');
+}
+{
+  // TRANSITION 0 is a HARD EDGE at the midpoint: ONE segment whose two stops sit at the same position,
+  // so there is no visible fade and none of the chunking is needed.
+  const segments = buildArcSegments(0, 0, 10, 0, Math.PI, 'rgb(255,0,0)', 'rgb(0,0,255)', 1, false, 0);
+  assert.strictEqual(segments.length, 1);
+  assert.deepStrictEqual(segments[0].strokeStyle.stops.map(stop => stop.offset), [0.5, 0.5]);
+  assert.strictEqual(segments[0].offset, 0);
+  assert.deepStrictEqual([segments[0].startAngle, segments[0].endAngle], [0, Math.PI]);
+}
+{
+  // TRANSITION 1 fades end to end, so there are NO solid segments -- only the gradient chunks. A half
+  // turn needs two chunks, because a chunk is capped at a quarter turn: beyond that the chord departs
+  // far enough from the arc that the stops visibly drift off the stroke.
+  const segments = buildArcSegments(0, 0, 10, 0, Math.PI, 'rgb(255,0,0)', 'rgb(0,0,255)', 1, false, 1);
+  assert.strictEqual(segments.length, 2);
+  assert.strictEqual(segments.every(segment => segment.strokeStyle.type === 'gradient'), true);
+  // Consecutive chunks share a ramp colour at the join, which is what makes the chain read as one fade
+  // rather than as a series of independent gradients.
+  assert.strictEqual(segments[0].strokeStyle.stops[1].colour, segments[1].strokeStyle.stops[0].colour);
+  // The offsets are true arc lengths, advanced by the NOMINAL chunk length rather than the overlapped
+  // one, so a dash pattern stays continuous across the joins.
+  assert.strictEqual(segments[0].offset, 0);
+  assert.ok(Math.abs(segments[1].offset - 10 * (Math.PI / 2)) < 1e-9);
+}
+{
+  // Chunks OVERLAP slightly at each join: adjacent sub-arcs that merely touch leave a hairline seam,
+  // because two antialiased partial coverages do not add up to one. Each chunk starts early, and the
+  // last also ends late, so the run has no seams and no ragged ends.
+  const segments = buildArcSegments(0, 0, 10, 0, Math.PI, 'rgb(255,0,0)', 'rgb(0,0,255)', 1, false, 1);
+  assert.ok(segments[0].startAngle < 0, 'the first chunk starts before the arc does');
+  assert.ok(segments[1].startAngle < segments[0].endAngle, 'and chunks overlap at the join');
+  assert.ok(segments[1].endAngle > Math.PI, 'the last chunk overshoots the end');
+}
+{
+  // A PARTIAL transition is solid at each end with a fade across the middle: one solid segment, the
+  // chunks, then the other solid segment -- in curve order, so the emitted list can be stroked in
+  // sequence without sorting.
+  const segments = buildArcSegments(0, 0, 10, 0, Math.PI, 'rgb(255,0,0)', 'rgb(0,0,255)', 1, false, 0.5);
+  assert.strictEqual(segments[0].strokeStyle.type, 'solid');
+  assert.strictEqual(segments[segments.length - 1].strokeStyle.type, 'solid');
+  assert.strictEqual(segments[0].strokeStyle.colour, 'rgb(255,0,0)');
+  assert.strictEqual(segments[segments.length - 1].strokeStyle.colour, 'rgb(0,0,255)');
+  // The solid ends take a quarter of the sweep each: (1 - 0.5) / 2.
+  assert.ok(Math.abs(segments[0].endAngle - Math.PI / 4) < 1e-12);
+  // Offsets are strictly increasing along the arc.
+  const offsets = segments.map(segment => segment.offset);
+  assert.deepStrictEqual(offsets, [...offsets].sort((a, b) => a - b));
+}
+{
+  // `reversed` swaps the colour order, used when the link is drawn against its natural direction. The
+  // geometry is untouched -- only which end is which.
+  const forward = buildArcSegments(0, 0, 10, 0, Math.PI, 'rgb(255,0,0)', 'rgb(0,0,255)', 1, false, 0.5);
+  const reversed = buildArcSegments(0, 0, 10, 0, Math.PI, 'rgb(255,0,0)', 'rgb(0,0,255)', 1, true, 0.5);
+  assert.strictEqual(reversed[0].strokeStyle.colour, 'rgb(0,0,255)');
+  assert.strictEqual(forward[0].startAngle, reversed[0].startAngle, 'same geometry');
+}
+
+/** An arc primitive. */
+const arcShape = (over = {}) => ({
+  type: PrimitiveType.arc, x: 0, y: 0, r: 50, startAngle: 0, endAngle: Math.PI / 2,
+  width: 3, colour: 'rgb(255,0,0)', lineStyle: 'solid', flowVelocity: 0, offset: 1,
+  anchorIndex: -1, itemPrimitives: itemOf(), ...over,
+});
+
+{
+  // A SINGLE-COLOUR arc is one segment, carrying the whole sweep. The renderer still wraps it in the
+  // segment list, so the backend has one code path for both cases.
+  const emit = collector();
+  renderArc(arcShape(), view, false, 1, 1, emit, { linkStyle: { transition: 0.5 } }, 1, 0);
+  assert.strictEqual(emit.commands.length, 1);
+  const [command] = emit.commands;
+  assert.deepStrictEqual([command.x, command.y, command.r], [0, 0, 50]);
+  assert.strictEqual(command.strokeWidth, 3);
+  assert.strictEqual(command.segments.length, 1);
+  assert.strictEqual(command.segments[0].strokeStyle.type, 'solid');
+  assert.strictEqual(command.segments[0].offset, 0);
+}
+{
+  // A TWO-COLOUR arc is decomposed. The command is otherwise identical, which is what lets the backend
+  // stroke both cases with one function.
+  // A quarter turn is exactly the chunk cap, so a full-transition quarter arc is still ONE segment --
+  // but a gradient one rather than a solid.
+  const quarter = collector();
+  renderArc(arcShape({ colour2: 'rgb(0,0,255)' }), view, false, 1, 1, quarter, { linkStyle: { transition: 1 } }, 1, 0);
+  assert.strictEqual(quarter.commands[0].segments.length, 1);
+  assert.strictEqual(quarter.commands[0].segments[0].strokeStyle.type, 'gradient');
+  // A half turn exceeds it and is split.
+  const half = collector();
+  renderArc(arcShape({ colour2: 'rgb(0,0,255)', endAngle: Math.PI }), view, false, 1, 1, half, { linkStyle: { transition: 1 } }, 1, 0);
+  assert.strictEqual(half.commands[0].segments.length, 2);
+}
+{
+  // A dashed arc's pattern is fitted to the ARC LENGTH (`r * sweep`), which is what a dash pattern has
+  // to tile. Using the chord or the sweep in radians would misfit every curved link in the chart.
+  const emit = collector();
+  renderArc(arcShape({ lineStyle: 'dashed' }), view, false, 1, 1, emit, { linkStyle: { transition: 0.5 } }, 1, 0);
+  const { dashing } = emit.commands[0];
+  const arcLength = 50 * (Math.PI / 2);
+  const repeats = Math.round((arcLength - dashing.dash) / (dashing.dash + dashing.gap));
+  assert.ok(Math.abs((repeats + 1) * dashing.dash + repeats * dashing.gap - arcLength) < 1e-9);
+}
+{
+  // Unlike `renderLine`, the arc's shadow path guards on `colour && shadowColour` -- an arc with no
+  // colour of its own is not drawn, so it casts no shadow either. This is the correct sibling of the
+  // defect pinned above.
+  const emit = collector();
+  renderArc(arcShape({ colour: undefined, shadowColour: 'rgb(1,2,3)' }), view, true, 1, 1, emit, { linkStyle: { transition: 0.5 } }, 1, 0);
+  assert.strictEqual(emit.commands.length, 0, 'no colour, no shadow');
+  const proper = collector();
+  renderArc(arcShape({ shadowColour: 'rgb(1,2,3)' }), view, true, 1, 1, proper, { linkStyle: { transition: 0.5 } }, 1, 0);
+  assert.strictEqual(proper.commands[0].segments[0].strokeStyle.colour, 'rgb(1,2,3)');
+  assert.strictEqual(proper.commands[0].dashing, undefined, 'shadows are never dashed');
+}
+{
+  // A ZERO-RADIUS arc does not throw, either as a single colour or decomposed -- the two-colour path
+  // divides by the radius to convert the pixel overlap into radians, so this is the case that would
+  // produce Infinity rather than an exception.
+  const single = collector();
+  assert.doesNotThrow(() => renderArc(arcShape({ r: 0 }), view, false, 1, 1, single, { linkStyle: { transition: 0.5 } }, 1, 0));
+  assert.strictEqual(single.commands[0].r, 0);
+  const split = collector();
+  assert.doesNotThrow(() => renderArc(arcShape({ r: 0, colour2: 'rgb(0,0,255)' }), view, false, 1, 1, split, { linkStyle: { transition: 1 } }, 1, 0));
+  assert.strictEqual(split.commands.length, 1, 'still emitted, with degenerate geometry');
+}
+{
+  // A ZERO-SWEEP arc -- both angles equal -- likewise does not throw.
+  const emit = collector();
+  assert.doesNotThrow(() => renderArc(arcShape({ startAngle: 1, endAngle: 1, lineStyle: 'dashed' }), view, false, 1, 1, emit, { linkStyle: { transition: 0.5 } }, 1, 0));
+  assert.strictEqual(emit.commands.length, 1);
+}
+
+// ============================================================ bezierRendering
+{
+  // Projection onto a ray: how far up the gradient axis a colour stop belongs. A point already on the
+  // ray projects to itself; one perpendicular to it projects to the origin.
+  assert.deepStrictEqual(projectOntoRay(5, 0, 0, 0, 0), { x: 5, y: 0 });
+  const perpendicular = projectOntoRay(0, 7, 0, 0, 0);
+  assert.ok(Math.abs(perpendicular.x) < 1e-12 && Math.abs(perpendicular.y) < 1e-12);
+  // A point behind the origin projects to a NEGATIVE position along the ray, which is what lets the
+  // caller detect an axis too short to reach a stop.
+  assert.ok(projectOntoRay(-3, 0, 0, 0, 0).x < 0);
+}
+{
+  // COINCIDENT STOPS -- the degenerate blend band, `transition` 0 -- mean the colour changes abruptly.
+  // The second stop is the first, nothing is extended, and `undrawnFrac` is 0.
+  const { gradient, undrawnFrac } = buildTangentGradient(
+    0, 0, 10, 0, 0, 5, 0, true, 5, 0, 1, 'rgb(255,0,0)', 'rgb(0,0,255)', 1,
+  );
+  assert.strictEqual(undrawnFrac, 0);
+  assert.deepStrictEqual(gradient.stops.map(stop => stop.offset), [0.5, 0.5]);
+  assert.deepStrictEqual(gradient.direction, { start: { x: 0, y: 0 }, end: { x: 10, y: 0 } });
+}
+{
+  // A band that FITS inside the axis leaves the axis alone, and the stops land at their projected
+  // fractions of it. Offsets are clamped to 1, since a canvas gradient rejects anything beyond.
+  const { gradient, undrawnFrac } = buildTangentGradient(
+    0, 0, 10, 0, 0, 2, 0, true, 8, 0, 1, 'rgb(255,0,0)', 'rgb(0,0,255)', 1,
+  );
+  assert.strictEqual(undrawnFrac, 0);
+  assert.deepStrictEqual(gradient.stops.map(stop => stop.offset), [0.2, 0.8]);
+  assert.strictEqual(gradient.stops[0].colour, 'rgb(255,0,0)', 'first half: colour then colour2');
+  assert.strictEqual(gradient.stops[1].colour, 'rgb(0,0,255)');
+}
+{
+  // A band that OVERRUNS the axis extends the axis to reach it and reports the shortfall, so the caller
+  // can lay a second gradient over the remainder along the neighbouring cubic's chord.
+  const { gradient, undrawnFrac } = buildTangentGradient(
+    0, 0, 4, 0, 0, 0, 0, true, 8, 0, 1, 'rgb(255,0,0)', 'rgb(0,0,255)', 1,
+  );
+  assert.ok(undrawnFrac > 0, 'the shortfall is reported');
+  assert.strictEqual(undrawnFrac, 0.5, '(8 wanted - 4 available) / 8');
+  assert.strictEqual(gradient.direction.end.x, 8, 'the far end moved out to the stop');
+}
+{
+  // `isFirstHalf` decides WHICH END MOVES: the far end for the first half of a curve, the NEAR end for
+  // the second, since the gradient runs outwards from the midpoint in both cases. It also swaps the
+  // stop colours, so the fade always runs colour -> colour2 along the curve.
+  const second = buildTangentGradient(
+    10, 0, 14, 0, 0, 20, 0, false, 30, 0, 1, 'rgb(255,0,0)', 'rgb(0,0,255)', 1,
+  );
+  assert.strictEqual(second.gradient.stops[0].colour, 'rgb(0,0,255)', 'second half starts at colour2');
+  assert.strictEqual(second.gradient.stops[1].colour, 'rgb(255,0,0)');
+}
+{
+  // `divisor` scales the stop separation: the caller passes 0.5 when it has only HALF the blend band and
+  // wants it doubled, exploiting the band's symmetry about the midpoint.
+  const whole = buildTangentGradient(0, 0, 20, 0, 0, 0, 0, true, 4, 0, 1, 'rgb(0,0,0)', 'rgb(1,1,1)', 1);
+  const halved = buildTangentGradient(0, 0, 20, 0, 0, 0, 0, true, 4, 0, 0.5, 'rgb(0,0,0)', 'rgb(1,1,1)', 1);
+  assert.strictEqual(halved.gradient.stops[1].offset, 2 * whole.gradient.stops[1].offset);
+}
+{
+  // A SINGLE CUBIC yields exactly one style: the whole blend band sits inside it, so one gradient laid
+  // along the tangent at the midpoint covers everything.
+  const xs = [0, 10, 20, 30];
+  const ys = [0, 10, 10, 0];
+  const styles = buildBezierGradients(xs, ys, 0.5, 'rgb(255,0,0)', 'rgb(0,0,255)', 1, 0.5);
+  assert.strictEqual(styles.length, 1);
+  assert.strictEqual(styles[0].type, 'gradient');
+  // The axis runs between the cubic's own endpoints, projected onto the midpoint tangent.
+  assert.deepStrictEqual(styles[0].direction.start, { x: 0, y: 0 });
+  assert.strictEqual(styles[0].stops.length, 2);
+  assert.ok(styles[0].stops[0].offset <= styles[0].stops[1].offset, 'stops in order');
+}
+{
+  // CORRUPTION FIX PINNED (GAPS.md §2): four `ys` references inside the fallback branches had been
+  // replaced by string literals, so `Math.atan2(-NaN, …)` gave the gradient axis no direction and the
+  // whole style came out unusable. Any style produced for a SPLIT curve must therefore be free of NaN --
+  // that is the property the corruption violated, whichever branch is taken.
+  const xs = [0, 10, 20, 30, 40, 50, 60];
+  const ys = [0, 20, 20, 0, -20, -20, 0];
+  for (const midpoint of [0.5, 1, 1.5]) {
+    const styles = buildBezierGradients(xs, ys, midpoint, 'rgb(255,0,0)', 'rgb(0,0,255)', 1, 1);
+    assert.ok(styles.length >= 1 && styles.length <= 2, `midpoint ${midpoint}: one or two styles`);
+    for (const style of styles) {
+      if (style.type !== 'gradient') continue;
+      for (const value of [style.direction.start.x, style.direction.start.y,
+        style.direction.end.x, style.direction.end.y, ...style.stops.map(stop => stop.offset)]) {
+        assert.ok(Number.isFinite(value), `midpoint ${midpoint}: finite gradient geometry`);
+      }
+    }
+  }
+}
+{
+  // A band confined to one cubic of a SPLIT curve pushes a SOLID style for the other half, so the far
+  // half is a flat colour rather than part of the fade. Styles stay in curve order either way.
+  const xs = [0, 10, 20, 30, 40, 50, 60];
+  const ys = [0, 0, 0, 0, 0, 0, 0];
+  const styles = buildBezierGradients(xs, ys, 0.5, 'rgb(255,0,0)', 'rgb(0,0,255)', 1, 0.1);
+  assert.strictEqual(styles.length, 2);
+  assert.strictEqual(styles[1].type, 'solid');
+  assert.strictEqual(styles[1].colour, 'rgb(0,0,255)', 'the far half is the end colour');
+}
+
+/** A bezier primitive. `xs`/`ys` are 4 points for a plain curve, 7 for a split one. */
+const bezierShape = (over = {}) => ({
+  type: PrimitiveType.bezier, anchorIndex: -1, width: 2, colour: 'rgb(255,0,0)',
+  lineStyle: 'solid', flowVelocity: 0, itemPrimitives: itemOf(),
+  bezier: { xs: [0, 10, 20, 30], ys: [0, 10, 10, 0], midpoint: 0.5 },
+  ...over,
+});
+
+{
+  // A plain curve is ONE segment of four control points, with its style attached.
+  const emit = collector();
+  renderBezier(bezierShape(), view, false, 1, 1, emit, { linkStyle: { transition: 0.5 } }, 1, 0);
+  const [command] = emit.commands;
+  assert.strictEqual(command.segments.length, 1);
+  assert.deepStrictEqual(command.segments[0].xs, [0, 10, 20, 30]);
+  assert.strictEqual(command.segments[0].offset, 0);
+  assert.strictEqual(command.strokeWidth, 2);
+  assert.deepStrictEqual(command.segments[0].strokeStyle, { type: 'solid', colour: 'rgb(255,0,0)', opacity: 1 });
+}
+{
+  // A SPLIT curve is emitted as TWO segments rather than one seven-point curve, because each half may
+  // carry its own style -- and the second half's first control point is pulled back half a pixel along
+  // the join tangent so the halves overlap, hiding the seam.
+  const emit = collector();
+  renderBezier(bezierShape({
+    bezier: { xs: [0, 10, 20, 30, 40, 50, 60], ys: [0, 0, 0, 0, 0, 0, 0], midpoint: 1 },
+  }), view, false, 1, 1, emit, { linkStyle: { transition: 0.5 } }, 1, 0);
+  const [command] = emit.commands;
+  assert.strictEqual(command.segments.length, 2);
+  assert.strictEqual(command.segments[0].xs.length, 4);
+  assert.strictEqual(command.segments[1].xs.length, 4);
+  assert.strictEqual(command.segments[1].xs[0], 29.5, 'nudged back 0.5px from the join at 30');
+  // ONE STYLE spanning both halves means the second carries NONE of its own -- that absence is the
+  // signal to the backend to continue the current path rather than open a new one.
+  assert.strictEqual(command.segments[1].strokeStyle, undefined);
+  // And the dash phase is -1 rather than 0 when not dashing, so a zero offset is distinguishable from
+  // "not measured".
+  assert.strictEqual(command.segments[1].offset, -1);
+}
+{
+  // A split TWO-COLOUR curve gives the second half its own style, and a dashed one measures the first
+  // cubic's arc length as the second half's dash phase, so the pattern continues across the join.
+  const emit = collector();
+  renderBezier(bezierShape({
+    colour2: 'rgb(0,0,255)', lineStyle: 'dashed',
+    bezier: { xs: [0, 10, 20, 30, 40, 50, 60], ys: [0, 0, 0, 0, 0, 0, 0], midpoint: 1 },
+  }), view, false, 1, 1, emit, { linkStyle: { transition: 0.5 } }, 1, 0);
+  const [command] = emit.commands;
+  assert.ok(command.segments[1].strokeStyle, 'the second half has its own style');
+  assert.ok(command.segments[1].offset > 0, 'measured, not -1');
+  assert.ok(Math.abs(command.segments[1].offset - 30) < 1e-6, "the first cubic's length");
+  assert.ok(command.dashing);
+}
+{
+  // A curve whose colour2 EQUALS its colour is not treated as two-coloured -- decomposing it would cost
+  // a gradient per link for no visible difference.
+  const emit = collector();
+  renderBezier(bezierShape({ colour2: 'rgb(255,0,0)' }), view, false, 1, 1, emit, { linkStyle: { transition: 0.5 } }, 1, 0);
+  assert.strictEqual(emit.commands[0].segments[0].strokeStyle.type, 'solid');
+}
+{
+  // COINCIDENT CONTROL POINTS -- every point the same -- do not throw. The join tangent is normalised
+  // through a guarded divisor, which is the line that would otherwise produce NaN coordinates.
+  const plain = collector();
+  assert.doesNotThrow(() => renderBezier(bezierShape({
+    bezier: { xs: [5, 5, 5, 5], ys: [5, 5, 5, 5], midpoint: 0.5 },
+  }), view, false, 1, 1, plain, { linkStyle: { transition: 0.5 } }, 1, 0));
+  assert.strictEqual(plain.commands.length, 1);
+
+  const split = collector();
+  assert.doesNotThrow(() => renderBezier(bezierShape({
+    bezier: { xs: [5, 5, 5, 5, 5, 5, 5], ys: [5, 5, 5, 5, 5, 5, 5], midpoint: 1 },
+  }), view, false, 1, 1, split, { linkStyle: { transition: 0.5 } }, 1, 0));
+  assert.strictEqual(split.commands[0].segments.length, 2);
+  assert.ok(Number.isFinite(split.commands[0].segments[1].xs[0]), 'the nudge stayed finite');
+
+  // And the two-colour path over a degenerate curve, which is where the gradient axis has no direction.
+  const gradient = collector();
+  assert.doesNotThrow(() => renderBezier(bezierShape({
+    colour2: 'rgb(0,0,255)',
+    bezier: { xs: [5, 5, 5, 5], ys: [5, 5, 5, 5], midpoint: 0.5 },
+  }), view, false, 1, 1, gradient, { linkStyle: { transition: 0.5 } }, 1, 0));
+  assert.strictEqual(gradient.commands.length, 1);
+}
+{
+  // The bezier shadow guards on `colour && shadowColour`, like the arc and unlike the line.
+  const emit = collector();
+  renderBezier(bezierShape({ colour: undefined, shadowColour: 'rgb(1,2,3)' }), view, true, 1, 1, emit, {}, 1, 0);
+  assert.strictEqual(emit.commands.length, 0);
+}
+
+// ========================================================== primitiveRenderers
+{
+  // The dispatch table: nine primitive types plus the custom-area type, each to its own renderer. A
+  // missing entry means that primitive silently never draws, so the mapping is pinned by identity.
+  assert.strictEqual(PRIMITIVE_RENDERERS[PrimitiveType.circle], renderCircle);
+  assert.strictEqual(PRIMITIVE_RENDERERS[PrimitiveType.rectangle], renderRect);
+  assert.strictEqual(PRIMITIVE_RENDERERS[PrimitiveType.line], renderLine);
+  assert.strictEqual(PRIMITIVE_RENDERERS[PrimitiveType.arc], renderArc);
+  assert.strictEqual(PRIMITIVE_RENDERERS[PrimitiveType.bezier], renderBezier);
+  assert.strictEqual(PRIMITIVE_RENDERERS[PrimitiveType.image], renderImage);
+  assert.strictEqual(PRIMITIVE_RENDERERS[PrimitiveType.text], renderText);
+  assert.strictEqual(PRIMITIVE_RENDERERS[PrimitiveType.triangle], renderTriangle);
+  assert.strictEqual(PRIMITIVE_RENDERERS[AreaType.smoothArea], renderCustomShape);
+  assert.strictEqual(Object.keys(PRIMITIVE_RENDERERS).length, 9);
+}
+{
+  // The unbounded viewport reports INFINITE size, so every culling test fails to exclude anything -- an
+  // export must contain the whole graph, not just what happened to be on screen. World and view differ
+  // only by `scale`, with no pan.
+  const scaled = createUnboundedViewport(2);
+  assert.strictEqual(scaled.width(), Infinity);
+  assert.strictEqual(scaled.height(), Infinity);
+  assert.strictEqual(scaled.x(3), 6);
+  assert.strictEqual(scaled.y(3), 6);
+  assert.strictEqual(scaled.w(3), 6);
+  assert.strictEqual(scaled.sw(3), 6);
+  assert.strictEqual(scaled.worldToViewDistance(3), 6);
+  assert.strictEqual(scaled.viewToWorldDistance(6), 3);
+  assert.strictEqual(scaled.getZoomScale(), 2);
+  // The round trip is exact, which matters because hit testing converts back.
+  assert.strictEqual(scaled.viewToWorldDistance(scaled.worldToViewDistance(7)), 7);
+}
+
+/** A text primitive, as the factory would have built it. */
+const textShape = (over = {}) => ({
+  type: PrimitiveType.text, x: 0, y: 0, yOffset: 3, text: 'Label', anchorIndex: -1,
+  fontSize: 12, isBold: false, fontFamily: 'Arial', fontColour: 'rgb(0,0,0)',
+  isCentred: true, textWidth: 40, isFontIcon: false, back: false,
+  x1: -20, y1: -8, x2: 20, y2: 8, paddingFactor: STYLE.textPaddingFactor,
+  itemPrimitives: itemOf(), ...over,
+});
+
+{
+  // The text command: position, resolved colour and size, and the alignment derived from `isCentred` --
+  // the backend takes a canvas `textAlign`, not a boolean.
+  const emit = collector();
+  renderText(textShape(), view, false, 1, 1, emit, {});
+  assert.strictEqual(emit.commands.length, 1);
+  const [command] = emit.commands;
+  assert.strictEqual(command.textAlign, 'center');
+  assert.strictEqual(command.size, 12);
+  assert.strictEqual(command.text, 'Label');
+  assert.deepStrictEqual(command.colour, { colour: 'rgb(0,0,0)', opacity: 1 });
+  assert.strictEqual(command.y, 3, 'the vertical nudge was applied');
+  assert.strictEqual(command.rotation, undefined);
+  const left = collector();
+  renderText(textShape({ isCentred: false }), view, false, 1, 1, left, {});
+  assert.strictEqual(left.commands[0].textAlign, 'left');
+}
+{
+  // A BACKING is a separate rectangle command, emitted BEFORE the text so it sits behind it, and it is
+  // padded at the bottom by a fraction of the font size -- descenders, which the box does not include.
+  const emit = collector();
+  renderText(textShape({ back: true, backColour: 'rgb(255,255,255)' }), view, false, 1, 1, emit, {});
+  assert.deepStrictEqual(emit.types(), [PrimitiveType.rectangle, PrimitiveType.text]);
+  const [backing] = emit.commands;
+  assert.strictEqual(backing.y2, 8 + 12 * STYLE.textPaddingFactor);
+  assert.strictEqual(backing.stroke, undefined, 'a backing is never stroked');
+  assert.strictEqual(backing.fill.type, 'solid');
+}
+{
+  // ROTATION is honoured only in INLINE-LABEL mode, where a label follows the angle of the link it sits
+  // on. Without an anchor angle there is nothing to rotate by, so the flag alone changes nothing --
+  // which is why this asserts the flag's effect on the vertical nudge instead: an inline label is
+  // already positioned along its link, so `yOffset` does not apply to it.
+  const inline = collector();
+  renderText(textShape(), view, false, 1, 1, inline, { linkStyle: { inline: true } });
+  assert.strictEqual(inline.commands[0].y, 0, 'no nudge for an inline label');
+  const stacked = collector();
+  renderText(textShape(), view, false, 1, 1, stacked, { linkStyle: { inline: false } });
+  assert.strictEqual(stacked.commands[0].y, 3);
+}
+{
+  // With ADAPTIVE STYLING, text at or below 5px fades and below 3px is dropped entirely. Font ICONS are
+  // exempt at any size, because an icon is meaningful even when tiny.
+  const options = { zoom: { adaptiveStyling: true } };
+  const faded = collector();
+  renderText(textShape({ fontSize: 4 }), view, false, 1, 1, faded, options);
+  assert.strictEqual(faded.commands[0].colour.opacity, 0.5, '(4 - 3) / 2');
+  const gone = collector();
+  renderText(textShape({ fontSize: 3 }), view, false, 1, 1, gone, options);
+  assert.strictEqual(gone.commands.length, 0);
+  const icon = collector();
+  renderText(textShape({ fontSize: 3, isFontIcon: true }), view, false, 1, 1, icon, options);
+  assert.strictEqual(icon.commands.length, 1, 'icons are exempt');
+  assert.strictEqual(icon.commands[0].colour.opacity, 1);
+}
+{
+  // WITHOUT adaptive styling, illegible text is replaced by a TRANSLUCENT BLOCK the width of the string
+  // rather than being dropped -- browsers refuse to render below their minimum size, so without this the
+  // text would either vanish or jump to a larger size. The block is a rectangle, and no text command
+  // follows it.
+  const emit = collector();
+  renderText(textShape({ fontSize: 2 }), view, false, 1, 1, emit, {});
+  assert.deepStrictEqual(emit.types(), [PrimitiveType.rectangle]);
+  assert.strictEqual(emit.commands[0].fill.opacity, 0.4, 'light enough to read as a smudge');
+}
+{
+  // The block needs a MEASURED WIDTH to be worth drawing: without `textWidth` the greeking branch is
+  // skipped and the text is emitted as normal, however small.
+  const emit = collector();
+  renderText(textShape({ fontSize: 2, textWidth: 0 }), view, false, 1, 1, emit, {});
+  assert.deepStrictEqual(emit.types(), [PrimitiveType.text]);
+}
+{
+  // A greeked label's OWN backing is skipped when it is the default text backing -- it would be
+  // indistinguishable from the block -- but a caller-chosen colour is drawn, so two rectangles appear.
+  const defaultBacking = collector();
+  renderText(textShape({ fontSize: 2, back: true, backColour: NAMED_COLORS.textback }), view, false, 1, 1, defaultBacking, {});
+  assert.strictEqual(defaultBacking.commands.length, 1, 'the default backing was skipped');
+  const custom = collector();
+  renderText(textShape({ fontSize: 2, back: true, backColour: 'rgb(255,255,0)' }), view, false, 1, 1, custom, {});
+  assert.strictEqual(custom.commands.length, 2, 'a chosen colour is still drawn');
+}
+{
+  // On the SHADOW pass ONLY THE BACKING casts a shadow -- glyphs themselves do not, since a shadow of
+  // text would be unreadable noise in the hit-test image. No backing means no shadow at all.
+  const withBacking = collector();
+  renderText(textShape({ back: true, backColour: 'rgb(255,255,255)', shadowColour: 'rgb(1,2,3)' }), view, true, 1, 1, withBacking, {});
+  assert.deepStrictEqual(withBacking.types(), [PrimitiveType.rectangle]);
+  assert.strictEqual(withBacking.commands[0].fill.colour, 'rgb(1,2,3)');
+  const none = collector();
+  renderText(textShape({ shadowColour: 'rgb(1,2,3)' }), view, true, 1, 1, none, {});
+  assert.strictEqual(none.commands.length, 0);
+}
+{
+  // A triangle's coordinates are SCALED DISTANCES plus the anchor origin, and with no anchor the origin
+  // is zero -- the `|| 0` in the source, because an unanchored triangle leaves the scratch untouched.
+  const emit = collector();
+  renderTriangle({
+    type: PrimitiveType.triangle, x1: 0, y1: 0, x2: 10, y2: 0, x3: 5, y3: 8, anchorIndex: -1,
+    borderWidth: 1, borderColour: 'rgb(0,0,0)', isFilled: true, fillColour: 'rgb(255,0,0)',
+    itemPrimitives: itemOf(),
+  }, view, false, 1, 1, emit, {});
+  const [command] = emit.commands;
+  assert.deepStrictEqual([command.x1, command.y1, command.x2, command.y2, command.x3, command.y3],
+    [0, 0, 10, 0, 5, 8]);
+  assert.strictEqual(command.rotation, undefined);
+  assert.deepStrictEqual(command.fill, { colour: 'rgb(255,0,0)', opacity: 1 });
+}
+{
+  // A triangle with nothing to draw is declined by `resolveFillAndStroke` rather than emitted empty.
+  const emit = collector();
+  renderTriangle({
+    type: PrimitiveType.triangle, x1: 0, y1: 0, x2: 10, y2: 0, x3: 5, y3: 8, anchorIndex: -1,
+    borderWidth: 0, isFilled: false, itemPrimitives: itemOf(),
+  }, view, false, 1, 1, emit, {});
+  assert.strictEqual(emit.commands.length, 0);
+}
+{
+  // VISIBILITY, no shadow config: a normal pass draws everything; a shadow pass needs BOTH a shadow
+  // colour and an item that is hit-tested. `isHitTested` doubles as the test because a shape excluded
+  // from hit testing is decoration, and decoration casting a shadow would imply depth it does not have.
+  const drawn = (isShadow, over) => {
+    const emit = collector();
+    renderPrimitive(circleShape(over), view, isShadow, undefined, 1, 1, emit, {}, 1, 0);
+    return emit.commands.length;
+  };
+  assert.strictEqual(drawn(false, {}), 1, 'normal pass: always drawn');
+  assert.strictEqual(drawn(true, { shadowColour: 'rgb(1,2,3)' }), 1);
+  assert.strictEqual(drawn(true, {}), 0, 'no shadow colour');
+  assert.strictEqual(drawn(true, { shadowColour: 'rgb(1,2,3)', itemPrimitives: itemOf({ isHitTested: false }) }), 0);
+}
+{
+  // A HIDDEN ITEM is dropped before anything else, on either pass -- this is the flag consumers
+  // actually read, as opposed to the per-primitive one the triangle builder sets.
+  const emit = collector();
+  renderPrimitive(circleShape({ itemPrimitives: itemOf({ hiddenByGenerator: true }) }),
+    view, false, undefined, 1, 1, emit, {}, 1, 0);
+  assert.strictEqual(emit.commands.length, 0);
+}
+{
+  // WITH a shadow config, `shadowType` restricts which pass a shape appears in: `> -1` lets it cast a
+  // shadow, `< 1` lets it draw normally. So a type of 1 is shadow-only and -1 is normal-only.
+  const drawn = (isShadow, shadowType) => {
+    const emit = collector();
+    renderPrimitive(circleShape({ shadowColour: 'rgb(1,2,3)' }), view, isShadow, { shadowType }, 1, 1, emit, {}, 1, 0);
+    return emit.commands.length;
+  };
+  assert.strictEqual(drawn(true, 1), 1, 'shadow-only casts a shadow');
+  assert.strictEqual(drawn(false, 1), 0, '...and does not draw normally');
+  assert.strictEqual(drawn(true, -1), 0, 'normal-only casts none');
+  assert.strictEqual(drawn(false, -1), 1, '...and draws');
+  assert.strictEqual(drawn(true, 0), 1, 'zero is falsy, so both passes draw');
+  assert.strictEqual(drawn(false, 0), 1);
+}
+{
+  // LAYER OPACITIES ARE PASSED THROUGH ONLY FOR THE LAYERS THE SHAPE BELONGS TO; the others arrive as 1
+  // so they cannot dim it. Asserted through the resulting fill opacity, which is the only place it shows.
+  const opacityOf = over => {
+    const emit = collector();
+    renderPrimitive(circleShape({ itemPrimitives: itemOf(over) }), view, false, undefined, 0.5, 0.25, emit, {}, 1, 0);
+    return emit.commands[0].fill.opacity;
+  };
+  assert.strictEqual(opacityOf({}), 1);
+  assert.strictEqual(opacityOf({ bg: true }), 0.5);
+  assert.strictEqual(opacityOf({ gh: true }), 0.25);
+  assert.strictEqual(opacityOf({ bg: true, gh: true }), 0.125);
+}
+{
+  // An unknown type is dropped rather than throwing, which is what keeps one bad primitive from killing
+  // a frame.
+  const emit = collector();
+  assert.doesNotThrow(() => renderPrimitive({ type: 'no-such-type', itemPrimitives: itemOf() },
+    view, false, undefined, 1, 1, emit, {}, 1, 0));
+  assert.strictEqual(emit.commands.length, 0);
+}
+
+// ============================================================== glyphRendering
+{
+  // The icon box is exactly 5/6 of the glyph radius: an icon is drawn into a box slightly SMALLER than
+  // the circle containing it, so the icon's own internal padding does not make it look like it is
+  // bursting out. The node-content path divides by this to recover a font size from a box, so the exact
+  // value is shared API rather than a local tuning constant.
+  assert.strictEqual(ICON_BOX_FACTOR, 0.8333333333333334);
+  assert.ok(Math.abs(ICON_BOX_FACTOR - 5 / 6) < 1e-15);
+}
+
+/** An emitter double recording every primitive call by name. */
+const glyphEmitter = () => {
+  const calls = [];
+  const record = name => (...args) => calls.push({ name, args });
+  return {
+    calls,
+    names: () => calls.map(call => call.name),
+    of: name => calls.filter(call => call.name === name),
+    rect: record('rect'), text: record('text'), circle: record('circle'), image: record('image'),
+  };
+};
+
+/** An image store double. `getImage` returns a per-icon correction record, or undefined. */
+const imageStoreOf = (records = {}) => ({ getImage: key => records[key] });
+
+const measureContext = recordingContext();
+
+{
+  // `emitFontIcon` emits a TRANSPARENT RECT FIRST, exactly the size of the box, then the text. The rect
+  // is not decoration: it gives the icon a hit region of predictable size, since a text primitive's box
+  // is derived from measured glyph extents and would otherwise vary per character.
+  const emitter = glyphEmitter();
+  emitFontIcon(emitter, { fontFamily: 'Arial' }, measureContext, 'n1', 0, 100, 50, 10,
+    '\uf015', 'rgb(0,0,0)', 'icons', imageStoreOf());
+  assert.deepStrictEqual(emitter.names(), ['rect', 'text']);
+  const [rect] = emitter.of('rect');
+  assert.deepStrictEqual(rect.args.slice(0, 4), [90, 40, 110, 60], 'the full box');
+  assert.strictEqual(rect.args[6], NAMED_COLORS.transparent);
+  assert.deepStrictEqual(rect.args[10], [0, 0, 0, 0], 'square corners');
+  assert.strictEqual(rect.args[5], -1, 'and no border');
+}
+{
+  // The icon's font size is CORRECTED ONCE, not iterated: measure at the box diameter, see how far the
+  // drawn extent overshoots, take half that overshoot back off. Halving is deliberate underdamping --
+  // it converges from above without overshooting into a too-small icon.
+  //
+  // With the recording context's measured width of 6px per character, the probe at size 20 is
+  // predictable, so the emitted size can be pinned exactly rather than by inequality.
+  const emitter = glyphEmitter();
+  emitFontIcon(emitter, { fontFamily: 'Arial' }, measureContext, 'n1', 0, 0, 0, 10,
+    'i', 'rgb(0,0,0)', 'icons', imageStoreOf());
+  const [text] = emitter.of('text');
+  const emittedSize = text.args[4];
+  // The probe: measured at the box diameter, the extent compared is the DIAGONAL, not the width. That
+  // is consistently the wrong quantity to compare against a linear box dimension -- it overstates a
+  // square icon by root 2 -- but it is applied identically in probe and final measurement, so it acts as
+  // a fixed shrink rather than a distortion. Transcribed as found.
+  const probe = measureText(measureContext, 'i', 20, false, 'Arial', true);
+  const probeExtent = Math.sqrt(probe.width ** 2 + probe.height ** 2);
+  assert.ok(Math.abs(emittedSize - (20 - (probeExtent - 20) / 2)) < 1e-12,
+    'exactly one half-correction step, not a convergence loop');
+  // The text is a font icon, centred, with a backing box of `ICON_BOX_FACTOR * radius` half-extent.
+  assert.strictEqual(text.args[9], true, 'isCentred');
+  assert.strictEqual(text.args[11], true, 'isFontIcon');
+  assert.strictEqual(text.args[13], -ICON_BOX_FACTOR * 10, 'the box, not the circle');
+  assert.strictEqual(text.args[15], ICON_BOX_FACTOR * 10);
+}
+{
+  // An IMAGE RECORD keyed by the icon's character scales and nudges it -- the mechanism by which a
+  // badly-centred icon font can be corrected per glyph. `e` scales, `dx`/`dy` offset as a percentage of
+  // the half-extent.
+  const emitter = glyphEmitter();
+  emitFontIcon(emitter, { fontFamily: 'Arial' }, measureContext, 'n1', 0, 0, 0, 10,
+    'j', 'rgb(0,0,0)', 'icons', imageStoreOf({ j: { e: 2, dx: 50, dy: -50 } }));
+  const [text] = emitter.of('text');
+  assert.strictEqual(text.args[0], 5, 'dx of 50% of a 10px half-extent');
+  assert.strictEqual(text.args[1], -5);
+  assert.strictEqual(text.args[13], -ICON_BOX_FACTOR * 10 * 2 + 5, 'the box scaled by `e` and shifted');
+}
+
+/** Glyph-emitting call arguments shared by the row and single-glyph cases. */
+const viewOptionsOf = () => ({ easingValue: 1, unzoom: 1, stillDirty: new Map() });
+
+{
+  // AN ABSENT GLYPH returns 0 and emits nothing, which is what lets a caller emit an optional glyph
+  // unconditionally rather than branching at every site.
+  const emitter = glyphEmitter();
+  const radius = emitGlyph(emitter, measureContext, 'n1', 0, 0, 1, undefined, viewOptionsOf(), {}, 0, imageStoreOf());
+  assert.strictEqual(radius, 0);
+  assert.deepStrictEqual(emitter.calls, []);
+}
+{
+  // A FILLED glyph with an IMAGE draws the disc and then INSCRIBES the content in it: `radius / √2`, the
+  // half-side of the largest square that fits the circle. Order matters -- the disc must be under the
+  // content.
+  const emitter = glyphEmitter();
+  const outer = emitGlyph(emitter, measureContext, 'n1', 100, 50, 1,
+    { c: 'rgb(255,0,0)', u: 'badge.png' }, viewOptionsOf(), {}, 0, imageStoreOf());
+  assert.deepStrictEqual(emitter.names(), ['circle', 'image']);
+  const [circle] = emitter.of('circle');
+  assert.deepStrictEqual(circle.args.slice(0, 3), [100, 50, STYLE.glyphBaseRadius]);
+  assert.strictEqual(circle.args[4], STYLE.glyphBorderWidth, 'the default border');
+  // The outer radius includes HALF the border, because a border straddles the nominal radius.
+  assert.strictEqual(outer, STYLE.glyphBaseRadius + STYLE.glyphBorderWidth / 2);
+  const [image] = emitter.of('image');
+  const inscribed = STYLE.glyphBaseRadius / 1.41421;
+  assert.ok(Math.abs(image.args[0] - (100 - inscribed)) < 1e-4, 'inscribed, not fitted');
+}
+{
+  // WITHOUT a fill the content gets the FULL radius, because there is no disc for it to stay inside --
+  // so the same image is drawn noticeably larger on an unfilled glyph. Recorded as observed asymmetry.
+  const emitter = glyphEmitter();
+  emitGlyph(emitter, measureContext, 'n1', 100, 50, 1, { u: 'badge.png' }, viewOptionsOf(), {}, 0, imageStoreOf());
+  assert.deepStrictEqual(emitter.names(), ['image'], 'no disc at all');
+  assert.strictEqual(emitter.of('image')[0].args[0], 100 - STYLE.glyphBaseRadius);
+}
+{
+  // An UNFILLED glyph with a font ICON routes to `emitFontIcon` at the full radius -- rect then text.
+  const emitter = glyphEmitter();
+  emitGlyph(emitter, measureContext, 'n1', 0, 0, 1, { fi: { t: '\uf015' } }, viewOptionsOf(),
+    { iconFontFamily: 'icons' }, 0, imageStoreOf());
+  assert.deepStrictEqual(emitter.names(), ['rect', 'text']);
+  assert.strictEqual(emitter.of('rect')[0].args[0], -STYLE.glyphBaseRadius);
+}
+{
+  // THE MISSING CASE, recorded as observed (and flagged in the module's own docstring): a glyph with
+  // NEITHER a fill colour NOR content draws NOTHING, yet still returns a non-zero radius -- so the
+  // caller reserves space for something that was never drawn, and a run of such glyphs shows as gaps in
+  // the row.
+  const emitter = glyphEmitter();
+  const radius = emitGlyph(emitter, measureContext, 'n1', 0, 0, 1, { t: 'X' }, viewOptionsOf(), {}, 0, imageStoreOf());
+  assert.deepStrictEqual(emitter.calls, [], 'nothing drawn');
+  assert.ok(radius > 0, 'but space is reserved');
+}
+{
+  // `b: null` suppresses the border -- tested with `in` rather than truthiness, so an explicit null is
+  // distinguishable from an absent `b`. With no border the outer radius gains no half-width.
+  const emitter = glyphEmitter();
+  const outer = emitGlyph(emitter, measureContext, 'n1', 0, 0, 1,
+    { c: 'rgb(255,0,0)', b: null, u: 'a.png' }, viewOptionsOf(), {}, 0, imageStoreOf());
+  assert.strictEqual(outer, STYLE.glyphBaseRadius);
+  assert.strictEqual(emitter.of('circle')[0].args[4], -1, '-1 is the no-stroke sentinel');
+}
+{
+  // EASING APPLIES TO THE RADIUS, not the alpha: an animated glyph GROWS into place rather than fading
+  // in, and marks the chart dirty for two more frames so the growth is actually stepped. The dirty map
+  // is keyed by ITEM, not by glyph sub-id.
+  const emitter = glyphEmitter();
+  const viewOptions = { ...viewOptionsOf(), easingValue: 0.5 };
+  emitGlyph(emitter, measureContext, 'n1', 0, 0, 1, { c: 'rgb(255,0,0)', a: true, u: 'a.png' },
+    viewOptions, {}, 0, imageStoreOf());
+  assert.strictEqual(emitter.of('circle')[0].args[2], STYLE.glyphBaseRadius * 0.5, 'half-grown');
+  assert.strictEqual(viewOptions.stillDirty.get('n1'), 2);
+  // A glyph with no animation leaves the dirty map alone, so a static chart settles.
+  const still = { ...viewOptionsOf() };
+  emitGlyph(glyphEmitter(), measureContext, 'n1', 0, 0, 1, { c: 'rgb(255,0,0)', u: 'a.png' }, still, {}, 0, imageStoreOf());
+  assert.strictEqual(still.stillDirty.size, 0);
+}
+{
+  // A glyph's own `e` scales it, and the border scales with it so a scaled-up glyph keeps its stroke in
+  // proportion rather than looking hairline.
+  const emitter = glyphEmitter();
+  emitGlyph(emitter, measureContext, 'n1', 0, 0, 2, { c: 'rgb(255,0,0)', e: 3, u: 'a.png' },
+    viewOptionsOf(), {}, 0, imageStoreOf());
+  const [circle] = emitter.of('circle');
+  assert.strictEqual(circle.args[2], STYLE.glyphBaseRadius * 6, 'scale 2 times e 3');
+  assert.strictEqual(circle.args[4], STYLE.glyphBorderWidth * 6);
+}
+{
+  // A ROW walks from LAST TO FIRST, and the slot numbering follows the walk -- so the RIGHTMOST glyph is
+  // slot 0. That is the direction the anchor is defined from in the non-centred case: the row abuts the
+  // label, so its right edge is the known quantity. The ids are `baseId + separator + slot`.
+  //
+  // PARTIAL COVERAGE: glyphs carrying text route through `emitLinkLabel` (the whole label layout stack),
+  // so this row uses image glyphs. The layout walk is what is under test here, not the label.
+  const emitter = glyphEmitter();
+  emitGlyphRow(emitter, measureContext, [{ c: 'rgb(1,0,0)', u: 'a.png' }, { c: 'rgb(0,1,0)', u: 'b.png' }],
+    500, 100, 1, false, false, 'node1', undefined, {}, () => 'rgb(0,0,0)', viewOptionsOf(), {}, 0, imageStoreOf());
+  const circles = emitter.of('circle');
+  assert.strictEqual(circles.length, 2);
+  // The first glyph EMITTED is the row's last, and it sits to the RIGHT of the one emitted second.
+  assert.ok(circles[0].args[0] > circles[1].args[0], 'walked right to left');
+  // ...and it took slot 0, from the ids on the image calls.
+  const ids = emitter.of('image').map(call => call.args[5]);
+  assert.match(ids[0], /0$/);
+  assert.match(ids[1], /1$/);
+  // Row y is constant on the horizontal layout.
+  assert.strictEqual(circles[0].args[1], circles[1].args[1]);
+}
+{
+  // A `subIdSuffix` is appended for glyphs belonging to a SECONDARY label, so two labels' glyph rows on
+  // one item do not collide in the sub-id space.
+  const emitter = glyphEmitter();
+  emitGlyphRow(emitter, measureContext, [{ c: 'rgb(1,0,0)', u: 'a.png' }],
+    0, 0, 1, false, false, 'node1', 'lab2', {}, () => 'rgb(0,0,0)', viewOptionsOf(), {}, 0, imageStoreOf());
+  assert.match(emitter.of('image')[0].args[5], /0-lab2$/);
+}
+{
+  // BACKING DISCS are drawn in a SEPARATE FULL PASS before the glyphs, not interleaved. They have to be:
+  // adjacent glyphs in a row overlap, so interleaving would let one glyph's backing paint over its
+  // neighbour. Discs are 1.25x the glyph radius and unstroked.
+  const emitter = glyphEmitter();
+  emitGlyphRow(emitter, measureContext, [{ c: 'rgb(1,0,0)', u: 'a.png' }, { c: 'rgb(0,1,0)', u: 'b.png' }],
+    0, 0, 1, true, true, 'node1', undefined, {}, () => 'rgb(9,9,9)', viewOptionsOf(), {}, 0, imageStoreOf());
+  const circles = emitter.of('circle');
+  assert.strictEqual(circles.length, 4, 'two discs then two glyphs');
+  // The disc is sized from `glyphRadius`, which already includes half the border -- so it clears the
+  // glyph's outer edge rather than just its fill.
+  const discRadius = (STYLE.glyphBaseRadius + STYLE.glyphBorderWidth / 2) * 1.25;
+  assert.strictEqual(circles[0].args[2], discRadius);
+  assert.strictEqual(circles[1].args[2], discRadius, 'both discs first');
+  assert.strictEqual(circles[0].args[4], -1, 'discs are unstroked');
+  assert.strictEqual(circles[0].args[5], 'rgb(9,9,9)', 'and filled from the supplied colour');
+  assert.strictEqual(circles[2].args[2], STYLE.glyphBaseRadius, 'then the glyphs themselves');
+}
+{
+  // Backing discs are only drawn on the CENTRED layout -- the guard is `centreOnAnchor && drawBackingDiscs`.
+  const emitter = glyphEmitter();
+  emitGlyphRow(emitter, measureContext, [{ c: 'rgb(1,0,0)', u: 'a.png' }],
+    0, 0, 1, false, true, 'node1', undefined, {}, () => 'rgb(9,9,9)', viewOptionsOf(), {}, 0, imageStoreOf());
+  assert.strictEqual(emitter.of('circle').length, 1, 'no disc');
+}
+{
+  // The CENTRED layout centres the row on the anchor: with two glyphs, the anchor lies midway between
+  // them. Compare against the non-centred layout, which ends just BEFORE the anchor -- the case where
+  // the glyphs sit to the left of a label.
+  const row = [{ c: 'rgb(1,0,0)', u: 'a.png' }, { c: 'rgb(0,1,0)', u: 'b.png' }];
+  const centred = glyphEmitter();
+  emitGlyphRow(centred, measureContext, row, 0, 0, 1, true, false, 'n', undefined, {},
+    () => 'rgb(0,0,0)', viewOptionsOf(), {}, 0, imageStoreOf());
+  const xs = centred.of('circle').map(call => call.args[0]);
+  assert.ok(Math.abs((xs[0] + xs[1]) / 2) < 1e-9, 'the anchor is the row midpoint');
+
+  const trailing = glyphEmitter();
+  emitGlyphRow(trailing, measureContext, row, 0, 0, 1, false, false, 'n', undefined, {},
+    () => 'rgb(0,0,0)', viewOptionsOf(), {}, 0, imageStoreOf());
+  assert.ok(trailing.of('circle').every(call => call.args[0] < 0), 'the whole row sits before the anchor');
+}
+{
+  // ALONG A TANGENT: with `glyphsAlongLink` and no arc radius, the row is a straight line rotated to the
+  // link's direction. A purely vertical tangent gives a row that varies in y and not in x.
+  const emitter = glyphEmitter();
+  emitGlyphRow(emitter, measureContext, [{ c: 'rgb(1,0,0)', u: 'a.png' }, { c: 'rgb(0,1,0)', u: 'b.png' }],
+    0, 0, 1, true, false, 'n', undefined, { tdx: 0, tdy: 1 },
+    () => 'rgb(0,0,0)', viewOptionsOf(), { glyphsAlongLink: true }, 0, imageStoreOf());
+  const circles = emitter.of('circle');
+  assert.ok(Math.abs(circles[0].args[0]) < 1e-9 && Math.abs(circles[1].args[0]) < 1e-9, 'no x spread');
+  assert.ok(Math.abs(circles[0].args[1] - circles[1].args[1]) > 1, 'spread along y instead');
+}
+{
+  // ALONG AN ARC: an anchor radius plus `glyphsAlongLink` bends the row to follow the link's curvature.
+  // The half-angle step decrements the shared angle cursor once in each of `advanceX` and `advanceY`,
+  // which looks like a double-decrement bug and is not -- `asin(chord / 2R)` is the HALF-angle, and the
+  // pair lands exactly one full chord-angle further round. Pinned by the row curving in BOTH axes while
+  // staying at a constant distance from the arc centre.
+  const emitter = glyphEmitter();
+  emitGlyphRow(emitter, measureContext,
+    [{ c: 'rgb(1,0,0)', u: 'a.png' }, { c: 'rgb(0,1,0)', u: 'b.png' }, { c: 'rgb(0,0,1)', u: 'c.png' }],
+    0, 0, 1, true, false, 'n', undefined, { R: 200, signf: 1, tangent: 0 },
+    () => 'rgb(0,0,0)', viewOptionsOf(), { glyphsAlongLink: true }, 0, imageStoreOf());
+  const circles = emitter.of('circle');
+  assert.strictEqual(circles.length, 3);
+  const spreadX = Math.abs(circles[0].args[0] - circles[2].args[0]);
+  const spreadY = Math.abs(circles[0].args[1] - circles[2].args[1]);
+  // With a tangent of 0 the row runs along y (the tangent direction), and the x spread is the CURVATURE:
+  // non-zero only because the angle cursor advances, which is exactly what the half-angle step produces.
+  assert.ok(spreadY > 1, 'the row spreads along the tangent');
+  // The outer two are SYMMETRIC about the centre -- equal x, mirrored y -- because their angles are
+  // plus/minus the same half-sweep. A sheared row, which is what mis-ordering the angle decrements
+  // produces, breaks that symmetry.
+  assert.ok(spreadX < 1e-9, 'the outer glyphs are mirror images');
+  assert.ok(Math.abs(circles[1].args[0] - circles[0].args[0]) > 0,
+    'while the middle sits off them, so the row is curved rather than straight');
+  const chordMidY = (circles[0].args[1] + circles[2].args[1]) / 2;
+  assert.ok(Math.abs(circles[1].args[1] - chordMidY) < 1e-6, 'evenly spaced along the sweep');
+  assert.ok(circles.every(call => Number.isFinite(call.args[0]) && Number.isFinite(call.args[1])));
+}
+{
+  // AN EMPTY ROW still shifts the cursor, by the radius of a DEFAULT glyph -- and the shift is unscaled
+  // there, unlike every other branch. Transcribed as found; asserted so a "tidy-up" has to be deliberate.
+  const emitter = glyphEmitter();
+  assert.doesNotThrow(() => emitGlyphRow(emitter, measureContext, [], 0, 0, 1, false, false, 'n',
+    undefined, {}, () => 'rgb(0,0,0)', viewOptionsOf(), {}, 0, imageStoreOf()));
+  assert.deepStrictEqual(emitter.calls, [], 'nothing emitted for an empty row');
+  // An undefined row behaves the same, rather than throwing on `.length`.
+  assert.doesNotThrow(() => emitGlyphRow(glyphEmitter(), measureContext, undefined, 0, 0, 1, false, false,
+    'n', undefined, {}, () => 'rgb(0,0,0)', viewOptionsOf(), {}, 0, imageStoreOf()));
+}
+
+console.log('suite-rendering: all assertions passed');

@@ -1,0 +1,3666 @@
+/**
+ * Persisted suite for the WebGL rendering stack:
+ *
+ *   webglQuadPacking.js  webglLineWriters.js  webglPrimitiveWriters.js  webglShaders.js
+ *   webglRendererCore.js webglRenderer.js     webglAtlasLayers.js       shaderProgram.js
+ *   textureAtlas.js      atlasGlyphs.js
+ *
+ * Everything in this stack is arithmetic that nothing else checks: a vertex writer that puts a float
+ * one slot out, or a stride that disagrees with the shader's attribute pointer, produces geometry
+ * rather than an error. So the assertions here are *exact* — offsets, per-vertex counts, winding
+ * order, uv rectangles — not "looks plausible".
+ *
+ * Three kinds of harness are used, and the choice is forced by the layer:
+ *
+ *  - **pure buffer writers** (`webglQuadPacking`, `webglLineWriters`, `webglPrimitiveWriters`) get
+ *    plain typed arrays plus a cursor object, and every assertion reads the array back;
+ *  - **GL consumers** (`shaderProgram`, `webglShaders`, `webglRendererCore`, `webglRenderer`) get a
+ *    recording fake context: every call is appended to a log and the assertions read the log. That is
+ *    the only way to check a `vertexAttribPointer` stride, since nothing observable comes back;
+ *  - **atlas packers** (`textureAtlas`, `webglAtlasLayers`, the text-atlas half of
+ *    `webglPrimitiveWriters`) get canvas/2d-context doubles, and the invariants asserted are the ones
+ *    a packer can violate silently: regions inside the texture, regions not overlapping, one entry per
+ *    distinct glyph key.
+ *
+ * DOM and `atob` stubs are installed **before** the dynamic imports, because several modules in the
+ * graph touch `document` while being evaluated and `compileShader` decodes base64 at call time.
+ *
+ * Defects and oddities pinned below rather than fixed in src/ (each is asserted at the block that
+ * finds it):
+ *
+ *  1. `webglRendererCore.finish(true)` deletes four programs — arc, line, rtt, triangle — and **never
+ *     the bezier program**. Pinned in the core block.
+ *  2. `packTriangle` reads `shapeList.positionIndex[-1]` for an un-anchored primitive and writes
+ *     `undefined`, i.e. `NaN`, into the position buffer. Documented in src/ as known; asserted here.
+ *  3. `writeLineVertices` never writes byte 27 of its 40-byte vertex. Asserted as *unchanged*, so a
+ *     later "tidy-up" that zeroes it fails this suite.
+ *  4. `shouldRebuildItem` decrements `dirty` on every call including when it already answered true,
+ *     and runs negative without clamping.
+ *  5. `atlasGlyphs`' missing-glyph set records emoji too, so the text atlas packs entries that
+ *     `getGlyphsFromText` never looks up.
+ *  6. `buildFontIconAtlas` writes `fillStyle` twice, the first write dead; and lets the last cell of a
+ *     row hang half a cell past the right edge (by design — only the centre is sampled).
+ *
+ * Run: node tests/suite-webgl.mjs
+ */
+import assert from 'node:assert';
+
+/* ===================================================================== stubs */
+
+/** A recording 2d context double. `measureText` is linear in length, so widths are predictable. */
+function make2dContext(canvas) {
+  const calls = [];
+  const context = {
+    canvas,
+    calls,
+    fillStyle: '',
+    font: '',
+    textAlign: '',
+    textBaseline: '',
+    globalCompositeOperation: '',
+    fillRect(...args) { calls.push(['fillRect', ...args]); },
+    fillText(...args) { calls.push(['fillText', ...args, this.fillStyle, this.font]); },
+    drawImage(...args) { calls.push(['drawImage', ...args]); },
+    measureText(text) { return { width: 10 * [...String(text)].length }; },
+    getImageData() { return { data: new Uint8ClampedArray(4) }; },
+    putImageData() {},
+    clearRect() {},
+    save() {},
+    restore() {},
+  };
+  return context;
+}
+
+/** The fake GL context the current `document.createElement('canvas')` should hand out. */
+let currentGlContext = null;
+
+function makeCanvas() {
+  const canvas = {
+    id: '',
+    width: 0,
+    height: 0,
+    style: {},
+    parentNode: null,
+    getContext(kind) {
+      if (kind === '2d') {
+        if (!this._2d) this._2d = make2dContext(this);
+        return this._2d;
+      }
+      return currentGlContext;
+    },
+  };
+  return canvas;
+}
+
+const createdCanvases = [];
+globalThis.document = {
+  body: { appendChild() {}, removeChild() {} },
+  createElement(tag) {
+    if (tag === 'canvas') {
+      const canvas = makeCanvas();
+      createdCanvases.push(canvas);
+      return canvas;
+    }
+    return { style: {}, innerText: '', className: '', offsetHeight: 200, appendChild() {} };
+  },
+  getElementById() { return null; },
+  getElementsByTagName() { return [{ appendChild() {}, removeChild() {} }]; },
+};
+globalThis.window = {
+  devicePixelRatio: 1,
+  getComputedStyle: () => ({ getPropertyValue: () => '', width: '', height: '' }),
+};
+
+/**
+ * A recording WebGL context double.
+ *
+ * Unknown SCREAMING_CASE property reads resolve to the property name, so every GL enum is a distinct
+ * token without enumerating them; ordinary property reads fall through, which matters because the
+ * shader factories cache their programs as `gl.arcShader` and must see `undefined` first.
+ */
+function makeGl(options = {}) {
+  const log = [];
+  let nextId = 1;
+  const attribLocations = new Map();
+  const base = {
+    log,
+    compileOk: options.compileOk !== false,
+    linkOk: options.linkOk !== false,
+    extensions: options.extensions || {},
+    drawingBufferWidth: options.width || 800,
+    drawingBufferHeight: options.height || 600,
+    /** Every recorded call of one name, as an array of argument arrays. */
+    opsOf(name) { return log.filter(entry => entry[0] === name).map(entry => entry.slice(1)); },
+    countOf(name) { return log.filter(entry => entry[0] === name).length; },
+
+    createShader(type) { log.push(['createShader', type]); return { kind: 'shader', type, id: nextId++ }; },
+    shaderSource(shader, source) { log.push(['shaderSource', shader, source]); },
+    compileShader(shader) { log.push(['compileShader', shader]); },
+    getShaderParameter(shader) { return this.compileOk; },
+    getShaderInfoLog() { return 'SHADER_LOG'; },
+    deleteShader(shader) { log.push(['deleteShader', shader]); },
+
+    createProgram() { log.push(['createProgram']); return { kind: 'program', id: nextId++ }; },
+    attachShader(program, shader) { log.push(['attachShader', program, shader]); },
+    linkProgram(program) { log.push(['linkProgram', program]); },
+    getProgramParameter() { return this.linkOk; },
+    getProgramInfoLog() { return 'PROGRAM_LOG'; },
+    deleteProgram(program) { log.push(['deleteProgram', program]); },
+    useProgram(program) { log.push(['useProgram', program]); },
+
+    getAttribLocation(program, name) {
+      if (!attribLocations.has(name)) attribLocations.set(name, attribLocations.size);
+      return attribLocations.get(name);
+    },
+    getUniformLocation(program, name) { return `u:${name}`; },
+
+    uniform1f(...a) { log.push(['uniform1f', ...a]); },
+    uniform1i(...a) { log.push(['uniform1i', ...a]); },
+    uniform1iv(...a) { log.push(['uniform1iv', ...a]); },
+    uniform3f(...a) { log.push(['uniform3f', ...a]); },
+    uniform4f(...a) { log.push(['uniform4f', ...a]); },
+    uniformMatrix4fv(...a) { log.push(['uniformMatrix4fv', ...a]); },
+
+    createBuffer() { log.push(['createBuffer']); return { kind: 'buffer', id: nextId++ }; },
+    bindBuffer(...a) { log.push(['bindBuffer', ...a]); },
+    bufferData(...a) { log.push(['bufferData', ...a]); },
+    bufferSubData(...a) { log.push(['bufferSubData', ...a]); },
+    enableVertexAttribArray(...a) { log.push(['enableVertexAttribArray', ...a]); },
+    vertexAttribPointer(...a) { log.push(['vertexAttribPointer', ...a]); },
+    drawArrays(...a) { log.push(['drawArrays', ...a]); },
+    drawElements(...a) { log.push(['drawElements', ...a]); },
+
+    createTexture() { log.push(['createTexture']); return { kind: 'texture', id: nextId++ }; },
+    bindTexture(...a) { log.push(['bindTexture', ...a]); },
+    deleteTexture(...a) { log.push(['deleteTexture', ...a]); },
+    activeTexture(...a) { log.push(['activeTexture', ...a]); },
+    pixelStorei(...a) { log.push(['pixelStorei', ...a]); },
+    texParameteri(...a) { log.push(['texParameteri', ...a]); },
+    texImage2D(...a) { log.push(['texImage2D', ...a]); },
+    generateMipmap(...a) { log.push(['generateMipmap', ...a]); },
+
+    createFramebuffer() { log.push(['createFramebuffer']); return { kind: 'fb', id: nextId++ }; },
+    createRenderbuffer() { log.push(['createRenderbuffer']); return { kind: 'rb', id: nextId++ }; },
+    bindFramebuffer(...a) { log.push(['bindFramebuffer', ...a]); },
+    bindRenderbuffer(...a) { log.push(['bindRenderbuffer', ...a]); },
+    deleteFramebuffer(...a) { log.push(['deleteFramebuffer', ...a]); },
+    deleteRenderbuffer(...a) { log.push(['deleteRenderbuffer', ...a]); },
+    renderbufferStorage(...a) { log.push(['renderbufferStorage', ...a]); },
+    framebufferTexture2D(...a) { log.push(['framebufferTexture2D', ...a]); },
+    framebufferRenderbuffer(...a) { log.push(['framebufferRenderbuffer', ...a]); },
+    checkFramebufferStatus() { return 'FRAMEBUFFER_COMPLETE'; },
+
+    viewport(...a) { log.push(['viewport', ...a]); },
+    blendFunc(...a) { log.push(['blendFunc', ...a]); },
+    enable(...a) { log.push(['enable', ...a]); },
+    disable(...a) { log.push(['disable', ...a]); },
+    clear(...a) { log.push(['clear', ...a]); },
+    clearColor(...a) { log.push(['clearColor', ...a]); },
+    scissor(...a) { log.push(['scissor', ...a]); },
+    flush() { log.push(['flush']); },
+    finish() { log.push(['finish']); },
+    readPixels(...a) { log.push(['readPixels', ...a]); },
+    getError() { return 0; },
+    getParameter(parameter) {
+      log.push(['getParameter', parameter]);
+      if (parameter === 'MAX_RENDERBUFFER_SIZE') return options.maxRenderbufferSize || 8192;
+      return 4096;
+    },
+    getExtension(name) {
+      log.push(['getExtension', name]);
+      return Object.prototype.hasOwnProperty.call(this.extensions, name)
+        ? this.extensions[name]
+        : null;
+    },
+  };
+  return new Proxy(base, {
+    get(target, property) {
+      if (property in target) return target[property];
+      if (typeof property === 'string' && /^[A-Z][A-Z0-9_]*$/.test(property)) return property;
+      return undefined;
+    },
+  });
+}
+
+/* =================================================================== imports */
+
+const quadPacking = await import('../src/webglQuadPacking.js');
+const lineWriters = await import('../src/webglLineWriters.js');
+const primitiveWriters = await import('../src/webglPrimitiveWriters.js');
+const shaders = await import('../src/webglShaders.js');
+const shaderProgramModule = await import('../src/shaderProgram.js');
+const rendererCoreModule = await import('../src/webglRendererCore.js');
+const rendererModule = await import('../src/webglRenderer.js');
+const atlasLayers = await import('../src/webglAtlasLayers.js');
+const textureAtlasModule = await import('../src/textureAtlas.js');
+const atlasGlyphsModule = await import('../src/atlasGlyphs.js');
+const { SHADER_SOURCES } = await import('../src/data/shaderSources.js');
+const { LinkShape } = await import('../src/constants.js');
+
+const {
+  shouldRebuildItem, shadowColourFor, writeQuadColours, writeQuadShadow, writeQuadPositions,
+  writeQuadTexture, packQuad, packCircle, writeArcShadow, writeArcCore, writeArcPositions,
+  writeArcColours, packArc, packArcPrimitive,
+  ARC_SEGMENTS, ARC_SEGMENT_VERTICES, DEFAULT_ARC_COLOUR, LINE_TYPE,
+  OPAQUE_WHITE, QUAD_VERTICES, TRANSPARENT_BLACK, TRANSPARENT_WHITE,
+} = quadPacking;
+
+/* ================================================================= harnesses */
+
+/** Triangle-buffer double: the four attribute groups plus the two cursors' skip helpers. */
+function makeTriangleBuffers(quads = 8) {
+  const buffers = {
+    positionData: new Float32Array(quads * 6 * shaders.TRIANGLE_POSITION_FLOATS),
+    positionIndex: 0,
+    colourData: new Uint8Array(quads * 6 * shaders.TRIANGLE_COLOUR_BYTES),
+    colourIndex: 0,
+    shadowData: new Uint8Array(quads * 6 * shaders.TRIANGLE_SHADOW_BYTES),
+    shadowIndex: 0,
+    textureData: new Float32Array(quads * 6 * shaders.TRIANGLE_TEXTURE_FLOATS),
+    textureIndex: 0,
+    skips: 0,
+    skipManyCalls: [],
+    skip() {
+      this.skips += 1;
+      this.positionIndex += 6 * shaders.TRIANGLE_POSITION_FLOATS;
+    },
+    skipMany(count) {
+      this.skipManyCalls.push(count);
+      this.positionIndex += 6 * shaders.TRIANGLE_POSITION_FLOATS * count;
+    },
+  };
+  return buffers;
+}
+
+/** Arc-buffer double, sized for `primitives` arcs of 24 vertices each. */
+function makeArcBuffers(primitives = 4) {
+  const vertices = primitives * ARC_SEGMENTS * ARC_SEGMENT_VERTICES;
+  return {
+    positionData: new Float32Array(vertices * shaders.ARC_POSITION_FLOATS),
+    positionIndex: 0,
+    colourData: new Uint8Array(vertices * shaders.ARC_COLOUR_BYTES),
+    colourIndex: 0,
+    shadowData: new Uint8Array(vertices * shaders.ARC_SHADOW_BYTES),
+    shadowIndex: 0,
+    coreData: new Float32Array(vertices * shaders.ARC_CORE_FLOATS),
+    coreIndex: 0,
+    skips: 0,
+    skip() { this.skips += 1; this.positionIndex += 6 * shaders.ARC_POSITION_FLOATS * ARC_SEGMENTS; },
+  };
+}
+
+/**
+ * Interleaved element-buffer double: one `ArrayBuffer` seen as floats and as bytes, exactly as the
+ * line and bezier writers assume.
+ */
+function makeElementBuffers(floats = 8192, indices = 4096) {
+  const backing = new ArrayBuffer(floats * 4);
+  return {
+    elementData: new Float32Array(backing),
+    elementIntegerData: new Uint8Array(backing),
+    elementIndex: new Uint32Array(indices),
+    elementDataIndex: 0,
+    elementIndexIndex: 0,
+    elementMappingIndex: 0,
+    skips: 0,
+    skip() { this.skips += 1; },
+  };
+}
+
+/** A layer double carrying whichever buffer families a test needs. */
+function makeLayer(overrides = {}) {
+  return {
+    triangleBuffers: makeTriangleBuffers(),
+    arcBuffers: makeArcBuffers(),
+    lineBuffers: makeElementBuffers(),
+    bezierBuffers: makeElementBuffers(),
+    useAbsolutePosition: false,
+    useView: true,
+    shadowType: 0,
+    rebuildBuffers: 2,
+    alwaysUpdate: false,
+    ...overrides,
+  };
+}
+
+/** A shape list with an anchor buffer, for the anchored-position paths. */
+function makeShapeList(anchorData = [7, 11, 0], slotOffset = 0) {
+  const data = new Float32Array(16);
+  data.set(anchorData, slotOffset);
+  return {
+    positionIndex: [slotOffset],
+    anchorBuffer: { getData: () => data },
+    isHitTested: true,
+    dirty: 0,
+  };
+}
+
+const camera = () => ({
+  matrix: new Float32Array(16),
+  get() { return this.matrix; },
+  getZoomLevel() { return 2; },
+});
+
+console.log('suite-webgl: harnesses ready');
+
+/* ============================================ 1. webglQuadPacking: constants */
+
+{
+  // The counts below are the contract the whole stack is built on: a quad is SIX vertices (two
+  // triangles, no index buffer) and an arc is FOUR spans of six. Every buffer size, skip stride and
+  // draw count downstream is derived from these three numbers, so they are asserted literally.
+  assert.strictEqual(QUAD_VERTICES, 6, 'a quad is two triangles, not four indexed corners');
+  assert.strictEqual(ARC_SEGMENT_VERTICES, 6, 'each arc segment is itself a quad');
+  assert.strictEqual(ARC_SEGMENTS, 4, 'an arc is subdivided four ways');
+  assert.deepStrictEqual(TRANSPARENT_BLACK, [0, 0, 0, 0]);
+  assert.deepStrictEqual(OPAQUE_WHITE, [255, 255, 255, 255]);
+  assert.deepStrictEqual(TRANSPARENT_WHITE, [255, 255, 255, 0]);
+  assert.deepStrictEqual(DEFAULT_ARC_COLOUR, [145, 146, 149, 255]);
+  // LINE_TYPE starts at 2 because the fragment shader reserves 0 (unset) and 1 (solid), and tests
+  // `>= 1.5` for "dashed or beyond" and `>= 5` for an arrowhead. Shifting these silently restyles
+  // every link in the library.
+  assert.deepStrictEqual(LINE_TYPE, { dashed: 2, dotted: 3, flow: 4 });
+  assert.ok(LINE_TYPE.dashed > 1.5, 'dashed must clear the shader\'s dashed-or-beyond threshold');
+  assert.ok(LINE_TYPE.flow < 5, 'and no style may reach the arrowhead range');
+}
+
+/* --------------------------------------------------- shouldRebuildItem */
+
+{
+  // DEFECT 4, pinned. `dirty` is decremented on EVERY call — including the calls that already
+  // answered true for another reason — and is never clamped, so it runs negative. That makes it a
+  // countdown of frames, not a flag, and a caller that read it as a flag would be wrong.
+  const item = { itemPrimitives: { dirty: 2 } };
+  assert.strictEqual(shouldRebuildItem(item, false, 0), true, 'dirty > 0 qualifies');
+  assert.strictEqual(item.itemPrimitives.dirty, 1, 'and the counter is spent');
+  assert.strictEqual(shouldRebuildItem(item, false, 0), true);
+  assert.strictEqual(item.itemPrimitives.dirty, 0);
+  assert.strictEqual(shouldRebuildItem(item, false, 0), false, 'zero no longer qualifies');
+  assert.strictEqual(item.itemPrimitives.dirty, -1, 'and it keeps going negative, unclamped');
+
+  const clean = { itemPrimitives: { dirty: 0 } };
+  assert.strictEqual(shouldRebuildItem(clean, false, 2), true, 'level 2 is a full rebuild');
+  assert.strictEqual(clean.itemPrimitives.dirty, -1, 'which still spends a tick');
+  assert.strictEqual(shouldRebuildItem(clean, true, 0), true, 'force qualifies on its own');
+  assert.strictEqual(shouldRebuildItem({ itemPrimitives: { dirty: 0 } }, false, 1), false,
+    'level 1 alone is a move, not a rebuild');
+}
+
+/* ------------------------------------------------------ shadowColourFor */
+
+{
+  // The shadow pass encodes an item id as a colour, so a primitive that must not be clickable has to
+  // write TRANSPARENT_BLACK rather than be skipped: its vertices exist either way and would otherwise
+  // carry whatever the buffer last held — i.e. some other item's id.
+  const hitTested = { itemPrimitives: { isHitTested: true }, webglShadowColour: [1, 2, 3, 4] };
+  assert.deepStrictEqual(shadowColourFor(hitTested), [1, 2, 3, 4]);
+  assert.strictEqual(
+    shadowColourFor({ itemPrimitives: { isHitTested: false }, webglShadowColour: [1, 2, 3, 4] }),
+    TRANSPARENT_BLACK, 'not hit-tested writes transparent, by identity with the shared constant',
+  );
+  assert.strictEqual(
+    shadowColourFor({ itemPrimitives: { isHitTested: true } }), TRANSPARENT_BLACK,
+    'and so does a hit-tested primitive with no encoded colour',
+  );
+  assert.strictEqual(shadowColourFor({}), TRANSPARENT_BLACK, 'no itemPrimitives at all is safe');
+}
+
+/* ------------------------------------------------------ writeQuadColours */
+
+{
+  const buffers = makeTriangleBuffers(2);
+  writeQuadColours(buffers, [10, 20, 30, 200], 0.5);
+  assert.strictEqual(buffers.colourIndex, 24, '6 vertices x 4 bytes, exactly one quad');
+  for (let vertex = 0; vertex < 6; vertex++) {
+    const at = vertex * 4;
+    // The colour is constant across the quad and only the ALPHA is scaled: that is how a ghosting or
+    // background fade is applied without recomputing a colour per frame.
+    assert.deepStrictEqual(
+      [...buffers.colourData.slice(at, at + 4)], [10, 20, 30, 100],
+      `vertex ${vertex} carries the same rgb with alpha scaled`,
+    );
+  }
+  // A second quad continues from the cursor rather than restarting, which is what keeps a layer's
+  // primitives at stable buffer offsets across frames.
+  writeQuadColours(buffers, null, 1);
+  assert.strictEqual(buffers.colourIndex, 48);
+  assert.deepStrictEqual([...buffers.colourData.slice(24, 28)], [255, 255, 255, 255],
+    'an absent colour falls back to OPAQUE_WHITE');
+}
+
+/* ------------------------------------------------------- writeQuadShadow */
+
+{
+  const buffers = makeTriangleBuffers(2);
+  writeQuadShadow(buffers, [9, 8, 7]);
+  assert.strictEqual(buffers.shadowIndex, 24, '6 vertices x 4 bytes');
+  // THE WINDING ORDER, and the load-bearing assertion of this file. The fourth byte is the corner
+  // number, and its sequence 0,1,2,2,1,3 is what the fragment shader uses to recover which corner it
+  // is shading. It also pins the vertex order every other writer here follows: top-left, top-right,
+  // bottom-left, bottom-left, top-right, bottom-right.
+  const corners = [];
+  for (let vertex = 0; vertex < 6; vertex++) {
+    const at = vertex * 4;
+    assert.deepStrictEqual([...buffers.shadowData.slice(at, at + 3)], [9, 8, 7],
+      'the hit-test colour is RGB only — three channels, because the shadow framebuffer is RGB');
+    corners.push(buffers.shadowData[at + 3]);
+  }
+  assert.deepStrictEqual(corners, [0, 1, 2, 2, 1, 3], 'the shared winding, byte for byte');
+  writeQuadShadow(buffers, null);
+  assert.deepStrictEqual([...buffers.shadowData.slice(24, 27)], [0, 0, 0],
+    'an absent shadow colour is transparent black');
+}
+
+/* ----------------------------------------------------- writeQuadPositions */
+
+{
+  const buffers = makeTriangleBuffers(2);
+  // Unanchored: corners are written axis-aligned and the anchor offset is the -1 sentinel, which the
+  // vertex shader tests as `anchor > -1`.
+  writeQuadPositions(buffers, 10, 20, 30, 40, 3, -1, makeShapeList(), false);
+  assert.strictEqual(buffers.positionIndex, 24, '6 vertices x 4 floats (x, y, width, anchor)');
+  const expected = [
+    [10, 20], [30, 20], [10, 40], [10, 40], [30, 20], [30, 40],
+  ];
+  for (let vertex = 0; vertex < 6; vertex++) {
+    const at = vertex * 4;
+    assert.deepStrictEqual(
+      [buffers.positionData[at], buffers.positionData[at + 1]], expected[vertex],
+      `vertex ${vertex} follows the same winding as the shadow buffer's corner numbers`,
+    );
+    assert.strictEqual(buffers.positionData[at + 2], 3, 'width is per-vertex and constant');
+    assert.strictEqual(buffers.positionData[at + 3], -1, '-1 means "no anchor"');
+  }
+}
+
+{
+  // Anchored but NOT absolute: the shader resolves the position, so the anchor's buffer offset goes
+  // into every vertex and the corners stay axis-aligned. This is why panning an anchored layer needs
+  // no vertex upload at all.
+  const buffers = makeTriangleBuffers(2);
+  const shapeList = makeShapeList([0, 0, 0], 4);
+  shapeList.positionIndex = [4];
+  writeQuadPositions(buffers, 0, 0, 2, 2, 1, 0, shapeList, false);
+  for (let vertex = 0; vertex < 6; vertex++) {
+    assert.strictEqual(buffers.positionData[vertex * 4 + 3], 4,
+      'the anchor slot resolves to its buffer offset');
+  }
+  assert.strictEqual(buffers.positionData[0], 0, 'and the corner is untransformed');
+}
+
+{
+  // Anchored AND absolute: `transformRectByAnchor` rotates and translates on the CPU, and the anchor
+  // offset stays -1 to mean "already positioned". Checked against a quarter turn, where the numbers
+  // are exact enough to compare after rounding.
+  const buffers = makeTriangleBuffers(2);
+  const angle = Math.PI / 2;
+  const shapeList = makeShapeList([100, 200, angle], 0);
+  writeQuadPositions(buffers, 0, 0, 10, 4, 1, 0, shapeList, true);
+  const round = value => Math.round(value * 1e6) / 1e6;
+  // (x, y) -> (x cos + y sin + ax, y cos - x sin + ay) with angle negated inside the transform.
+  assert.deepStrictEqual([round(buffers.positionData[0]), round(buffers.positionData[1])],
+    [100, 200], 'the first corner lands on the anchor');
+  assert.deepStrictEqual([round(buffers.positionData[4]), round(buffers.positionData[5])],
+    [100, 210], 'and the top-right corner has rotated a quarter turn');
+  for (let vertex = 0; vertex < 6; vertex++) {
+    assert.strictEqual(buffers.positionData[vertex * 4 + 3], -1,
+      'a CPU-transformed vertex must report -1, or the shader would transform it twice');
+  }
+}
+
+/* ------------------------------------------------------ writeQuadTexture */
+
+{
+  const buffers = makeTriangleBuffers(2);
+  writeQuadTexture(
+    buffers, 0.1, 0.2, 0.3, 0.4, 1, 2, 3, 4,
+    5, 6, 7, 8, 9, [11, 12, 13, 14], 15,
+  );
+  assert.strictEqual(buffers.textureIndex, 84, '6 vertices x 14 floats — the widest attribute group');
+  assert.strictEqual(shaders.TRIANGLE_TEXTURE_FLOATS, 14,
+    'and 14 is the stride the triangle shader declares, so the two layouts agree');
+  // Only the first four floats vary, and they vary as TWO PAIRS: (u, z) switch on left/right and
+  // (v, w) on top/bottom. Everything from float 4 on is per-primitive.
+  const varying = [
+    [0.1, 0.2, 1, 2], [0.3, 0.2, 3, 2], [0.1, 0.4, 1, 4],
+    [0.1, 0.4, 1, 4], [0.3, 0.2, 3, 2], [0.3, 0.4, 3, 4],
+  ];
+  for (let vertex = 0; vertex < 6; vertex++) {
+    const at = vertex * 14;
+    const slice = [...buffers.textureData.slice(at, at + 4)].map(v => Math.round(v * 10) / 10);
+    assert.deepStrictEqual(slice, varying[vertex], `vertex ${vertex}'s two interpolated pairs`);
+    assert.deepStrictEqual([...buffers.textureData.slice(at + 4, at + 14)],
+      [5, 6, 7, 8, 9, 11, 12, 13, 14, 15],
+      'bank, radius, both angles, four corner radii and text height are constant per quad');
+  }
+}
+
+/* ---------------------------------------------------------------- packQuad */
+
+{
+  // A circle is not tessellated: it is one quad the fragment shader rounds off, which is why radius
+  // and both angles are vertex attributes rather than geometry.
+  const layer = makeLayer();
+  packQuad(
+    100, 200, 10, [1, 2, 3, 255], [4, 5, 6], 2, 0.5, 0.5,
+    layer, makeShapeList(), 1, false, 2, 0.25, 1.75, false, -1,
+  );
+  const buffers = layer.triangleBuffers;
+  assert.strictEqual(buffers.positionIndex, 24, 'one quad of positions');
+  assert.strictEqual(buffers.textureIndex, 84, 'one quad of texture attributes');
+  // The quad is the circle's bounding box: centre minus radius, side = diameter.
+  assert.deepStrictEqual([buffers.positionData[0], buffers.positionData[1]], [90, 190]);
+  assert.deepStrictEqual([buffers.positionData[20], buffers.positionData[21]], [110, 210]);
+  assert.strictEqual(buffers.positionData[2], 2, 'a solid border keeps its width positive');
+  assert.strictEqual(buffers.textureData[6], 10, 'the radius rides in texture slot 6');
+  assert.strictEqual(buffers.textureData[7], 0.25, 'startAngle in slot 7');
+  assert.strictEqual(buffers.textureData[8], 1.75, 'endAngle in slot 8');
+}
+
+{
+  // A dashed border is signalled to the shader as a NEGATIVE width — there is no separate attribute.
+  const layer = makeLayer();
+  packQuad(0, 0, 5, [1, 1, 1, 1], null, 3, 0.5, 0.5, layer, makeShapeList(),
+    1, false, 2, null, null, true, -1);
+  assert.strictEqual(layer.triangleBuffers.positionData[2], -3, 'dashed negates the width');
+}
+
+{
+  // No colour means a DEGENERATE quad, not a skipped one: radius and border are zeroed so the shader
+  // draws nothing, while the six vertices still consume their slots. Skipping instead would shift
+  // every later primitive in the buffer.
+  const layer = makeLayer();
+  packQuad(50, 50, 20, null, null, 4, 0.5, 0.5, layer, makeShapeList(),
+    1, false, 2, null, null, false, -1);
+  const buffers = layer.triangleBuffers;
+  assert.strictEqual(buffers.positionIndex, 24, 'the slots are still consumed');
+  assert.strictEqual(buffers.textureData[6], 0, 'the radius is forced to zero');
+  assert.strictEqual(buffers.positionData[2], 0, 'and so is the border width');
+  assert.deepStrictEqual([buffers.positionData[0], buffers.positionData[1]], [50, 50],
+    'the quad collapses to the centre point');
+  assert.deepStrictEqual([...buffers.colourData.slice(0, 4)], [255, 255, 255, 255],
+    'and an absent colour still writes OPAQUE_WHITE into the colour buffer');
+}
+
+{
+  // The two write conditions are INDEPENDENT, and that split is what makes panning cheap: at level 1
+  // with an absolute layer, positions are rewritten and the appearance groups are not.
+  const layer = makeLayer({ useAbsolutePosition: true });
+  packQuad(1, 2, 3, [1, 2, 3, 4], null, 0, 0.5, 0.5, layer, makeShapeList(),
+    1, false, 1, null, null, false, -1);
+  assert.strictEqual(layer.triangleBuffers.positionIndex, 24, 'positions move');
+  assert.strictEqual(layer.triangleBuffers.colourIndex, 0, 'colours do not');
+  assert.strictEqual(layer.triangleBuffers.textureIndex, 0, 'nor texture attributes');
+
+  const anchored = makeLayer({ useAbsolutePosition: false });
+  packQuad(1, 2, 3, [1, 2, 3, 4], null, 0, 0.5, 0.5, anchored, makeShapeList(),
+    1, false, 1, null, null, false, -1);
+  assert.strictEqual(anchored.triangleBuffers.positionIndex, 0,
+    'an anchored layer writes nothing at all on a move — the anchor texture carries it');
+}
+
+/* -------------------------------------------------------------- packCircle */
+
+{
+  // Fill and border are SEPARATE quads, so a node's content can be drawn between them. Each is
+  // guarded independently, and whichever is absent is `skip()`ped so later primitives keep their
+  // offsets.
+  const both = makeLayer();
+  packCircle(true, both, {
+    isFilled: true, borderWidth: 2, borderStyle: 'dashed', x: 0, y: 0, r: 4,
+    webglFillColour: [1, 1, 1, 255], webglBorderColour: [2, 2, 2, 255],
+    itemPrimitives: makeShapeList(), anchorIndex: -1,
+  }, 1, false, 2);
+  assert.strictEqual(both.triangleBuffers.positionIndex, 48, 'two quads: fill then border');
+  assert.strictEqual(both.triangleBuffers.positionData[26], -2,
+    'and the border quad carries a negative width, because "dashed" maps above 1');
+
+  const fillOnly = makeLayer();
+  packCircle(true, fillOnly, {
+    isFilled: true, borderWidth: 0, x: 0, y: 0, r: 4, webglFillColour: [1, 1, 1, 255],
+    itemPrimitives: makeShapeList(), anchorIndex: -1,
+  }, 1, false, 2);
+  assert.strictEqual(fillOnly.triangleBuffers.positionIndex, 24, 'no border, one quad');
+
+  const skipped = makeLayer();
+  packCircle(false, skipped, {
+    isFilled: true, borderWidth: 1, x: 0, y: 0, r: 4,
+    itemPrimitives: makeShapeList(), anchorIndex: -1,
+  }, 1, false, 2);
+  assert.strictEqual(skipped.triangleBuffers.skips, 2,
+    'not writing must skip once per quad that would have been written');
+  assert.strictEqual(skipped.triangleBuffers.positionIndex, 48,
+    'so the cursor lands exactly where the written version left it');
+}
+
+/* ------------------------------------------------------------------- arcs */
+
+{
+  const buffers = makeArcBuffers(1);
+  writeArcShadow(buffers.shadowData, buffers, 3, 4, 5, LINE_TYPE.dotted);
+  assert.strictEqual(buffers.shadowIndex, 96, '24 vertices x 4 bytes');
+  for (let vertex = 0; vertex < 24; vertex++) {
+    const at = vertex * 4;
+    // Unlike a quad's shadow, the fourth byte here is the LINE TYPE, not a corner number: an arc's
+    // shader recovers its corner from the core attribute's sign instead.
+    assert.deepStrictEqual([...buffers.shadowData.slice(at, at + 4)], [3, 4, 5, 3],
+      `arc vertex ${vertex}`);
+  }
+}
+
+{
+  const buffers = makeArcBuffers(1);
+  writeArcCore(buffers.coreData, buffers, -0.5);
+  assert.strictEqual(buffers.coreIndex, 72, '24 vertices x 3 floats');
+  // The encoding: per 1-based segment n, the six vertices get n, n+1, -n, -n, n+1, -(n+1). The shader
+  // reads `sign()` for which edge and `abs() - 1` for which segment, so one float carries both.
+  const first = [];
+  for (let vertex = 0; vertex < 24; vertex++) first.push(buffers.coreData[vertex * 3]);
+  assert.deepStrictEqual(first, [
+    1, 2, -1, -1, 2, -2,
+    2, 3, -2, -2, 3, -3,
+    3, 4, -3, -3, 4, -4,
+    4, 5, -4, -4, 5, -5,
+  ], 'segment index with the edge in its sign');
+  for (let vertex = 0; vertex < 24; vertex++) {
+    assert.strictEqual(buffers.coreData[vertex * 3 + 1], -0.5, 'the flow offset is uniform');
+    assert.strictEqual(buffers.coreData[vertex * 3 + 2], 0,
+      'and the third component is deliberately never written — the shader reads only .xy');
+  }
+}
+
+{
+  const buffers = makeArcBuffers(1);
+  writeArcPositions(buffers.positionData, buffers, 1, 2, 3, 4, 5, 6);
+  assert.strictEqual(buffers.positionIndex, 144, '24 vertices x 6 floats');
+  // Every vertex carries the WHOLE arc; the vertex shader works out where each one goes from its core
+  // attribute. So there is no per-vertex geometry here at all.
+  for (let vertex = 0; vertex < 24; vertex++) {
+    assert.deepStrictEqual([...buffers.positionData.slice(vertex * 6, vertex * 6 + 6)],
+      [1, 2, 3, 4, 5, 6], `vertex ${vertex} repeats the arc`);
+  }
+}
+
+{
+  const buffers = makeArcBuffers(1);
+  writeArcColours(buffers.colourData, buffers, [10, 11, 12, 200], [20, 21, 22, 100], 0.5);
+  assert.strictEqual(buffers.colourIndex, 192, '24 vertices x 8 bytes — two RGBA, for the gradient');
+  for (let vertex = 0; vertex < 24; vertex++) {
+    assert.deepStrictEqual([...buffers.colourData.slice(vertex * 8, vertex * 8 + 8)],
+      [10, 11, 12, 100, 20, 21, 22, 50], 'both alphas are scaled, so a gradient fades whole');
+  }
+  const defaults = makeArcBuffers(1);
+  writeArcColours(defaults.colourData, defaults, null, null, 1);
+  assert.deepStrictEqual([...defaults.colourData.slice(0, 8)],
+    [145, 146, 149, 255, 145, 146, 149, 255],
+    'an absent colour falls back to the palette mid grey, and the second to the first');
+}
+
+{
+  // The recovered colour selection: a NEGATIVE offset exchanges the two colours and negates the flow,
+  // which keeps a gradient running source-to-target whichever way the arc bows. If the reconstruction
+  // were wrong the arc would render in its hit-test colour, so this is the assertion that pins it.
+  const forward = makeArcBuffers(1);
+  packArc(forward, 0, 0, 5, +1, 0, 1, [1, 1, 1, 255], [2, 2, 2, 255], [9, 9, 9], 2, 0.25, 1,
+    1, false, 2);
+  assert.deepStrictEqual([...forward.colourData.slice(0, 8)], [1, 1, 1, 255, 2, 2, 2, 255]);
+  assert.strictEqual(forward.coreData[1], 0.25, 'flow runs forward');
+  assert.strictEqual(forward.shadowData[0], 9, 'and the shadow colour went to the shadow buffer');
+
+  const reversed = makeArcBuffers(1);
+  packArc(reversed, 0, 0, 5, -1, 0, 1, [1, 1, 1, 255], [2, 2, 2, 255], [9, 9, 9], 2, 0.25, 1,
+    1, false, 2);
+  assert.deepStrictEqual([...reversed.colourData.slice(0, 8)], [2, 2, 2, 255, 1, 1, 1, 255],
+    'a negative offset swaps them');
+  assert.strictEqual(reversed.coreData[1], -0.25, 'and negates the flow');
+}
+
+{
+  // Level 1 writes positions ONLY, and — unlike packQuad — it is an `else if`, so it does not fall
+  // through to the appearance writers. Transcribed as found; asserted so a later refactor cannot
+  // quietly turn it into two independent guards.
+  const buffers = makeArcBuffers(1);
+  packArc(buffers, 1, 2, 3, 1, 0, 1, [1, 1, 1, 1], null, null, 1, 0, 1, 1, false, 1);
+  assert.strictEqual(buffers.positionIndex, 144, 'positions move');
+  assert.strictEqual(buffers.colourIndex, 0, 'colours do not');
+  assert.strictEqual(buffers.shadowIndex, 0, 'nor the shadow ids');
+  assert.strictEqual(buffers.coreIndex, 0, 'nor the core data');
+
+  const idle = makeArcBuffers(1);
+  packArc(idle, 1, 2, 3, 1, 0, 1, [1, 1, 1, 1], null, null, 1, 0, 1, 1, false, 0);
+  assert.strictEqual(idle.positionIndex, 0, 'level 0 writes nothing');
+}
+
+{
+  // A DONUT goes through the quad path (a ring round a node, angular clipping in the shader); a LINK
+  // arc goes through the arc path (subdivided, gradients, flow). The skip paths must target DIFFERENT
+  // buffers, because the primitive occupies space in whichever one it would have used — getting this
+  // wrong shifts every later primitive in the other buffer.
+  const donut = makeLayer();
+  packArcPrimitive(true, donut, {
+    isDonut: true, x: 1, y: 2, r: 3, width: 1, webglColour: [1, 1, 1, 255],
+    startAngle: 0.5, endAngle: 2.5, itemPrimitives: makeShapeList(),
+  }, 1, false, 2);
+  assert.strictEqual(donut.triangleBuffers.positionIndex, 24, 'a donut is one triangle-buffer quad');
+  assert.strictEqual(donut.arcBuffers.positionIndex, 0, 'and touches no arc buffer');
+
+  const link = makeLayer();
+  packArcPrimitive(true, link, {
+    isDonut: false, x: 1, y: 2, r: 3, offset: 1, startAngle: 0, endAngle: 1,
+    webglColour: [1, 1, 1, 255], width: 2, flowVelocity: 0, lineStyle: 'nonsense',
+    itemPrimitives: makeShapeList(),
+  }, 1, false, 2);
+  assert.strictEqual(link.arcBuffers.positionIndex, 144, 'a link arc fills the arc buffers');
+  assert.strictEqual(link.arcBuffers.shadowData[3], 1,
+    'an unrecognised style falls back to 1 (solid) here, not 0 as the line packer does');
+
+  const skippedDonut = makeLayer();
+  packArcPrimitive(false, skippedDonut, { isDonut: true }, 1, false, 2);
+  assert.strictEqual(skippedDonut.triangleBuffers.skips, 1, 'a skipped donut skips a quad');
+  assert.strictEqual(skippedDonut.arcBuffers.skips, 0);
+
+  const skippedLink = makeLayer();
+  packArcPrimitive(false, skippedLink, { isDonut: false }, 1, false, 2);
+  assert.strictEqual(skippedLink.arcBuffers.skips, 1, 'a skipped link arc skips an arc');
+  assert.strictEqual(skippedLink.triangleBuffers.skips, 0);
+}
+console.log('suite-webgl: quad packing ok');
+
+/* ============================================ 2. shaderProgram + source table */
+
+{
+  // SOURCE TABLE INTEGRITY. Eight sources, and every one of the five programs the renderer builds must
+  // find both halves of its pair. A missing key is not a graceful failure: `compileShader` does
+  // `atob(undefined)`, which throws a DOMException rather than naming the shader.
+  const keys = Object.keys(SHADER_SOURCES);
+  assert.strictEqual(keys.length, 8, 'eight GLSL blobs');
+  const programPairs = {
+    arc: ['line-arc-vertex', 'line-fragment'],
+    bezier: ['line-bezier-vertex', 'line-fragment'],
+    line: ['line-vertex', 'line-fragment'],
+    triangle: ['triangle-vertex', 'triangle-fragment'],
+    renderToTexture: ['renderToTexture-vertex', 'renderToTexture-fragment'],
+  };
+  const decoded = new Map();
+  for (const key of keys) {
+    const source = SHADER_SOURCES[key];
+    assert.strictEqual(typeof source, 'string', `${key} is a string`);
+    assert.ok(source.length > 0, `${key} is non-empty`);
+    const glsl = atob(source);
+    assert.ok(glsl.includes('void main('), `${key} decodes to GLSL with an entry point`);
+    assert.ok(/vertex$/.test(key) ? glsl.includes('gl_Position') : glsl.includes('gl_FragColor')
+      || glsl.includes('discard'), `${key} writes the output its stage owns`);
+    // Uniqueness matters both ways: a duplicated blob would mean two programs sharing a stage by
+    // accident, and the table is generated, so a copy-paste slip is the plausible failure.
+    for (const [otherKey, otherGlsl] of decoded) {
+      assert.notStrictEqual(glsl, otherGlsl, `${key} and ${otherKey} are distinct sources`);
+    }
+    decoded.set(key, glsl);
+  }
+  for (const [name, [vertex, fragment]] of Object.entries(programPairs)) {
+    assert.ok(SHADER_SOURCES[vertex], `${name} has a vertex source`);
+    assert.ok(SHADER_SOURCES[fragment], `${name} has a fragment source`);
+    assert.notStrictEqual(vertex, fragment, `${name}'s two stages are different keys`);
+  }
+  // The three curve programs deliberately SHARE one fragment shader — that is why the arc, bezier and
+  // line vertex shaders all emit the same varyings.
+  assert.strictEqual(programPairs.arc[1], programPairs.line[1]);
+  assert.strictEqual(programPairs.bezier[1], programPairs.line[1]);
+  // And the triangle fragment shader is the only one declaring the sampler array the atlases bind to.
+  assert.ok(decoded.get('triangle-fragment').includes('u_image[7]'),
+    'seven samplers, matching the [0..6] array the triangle shader uploads');
+}
+
+{
+  const gl = makeGl();
+  const shader = shaderProgramModule.compileShader(gl, 'line-vertex', gl.VERTEX_SHADER);
+  assert.strictEqual(shader.type, 'VERTEX_SHADER', 'the requested stage reaches createShader');
+  const [[, source]] = gl.opsOf('shaderSource');
+  assert.strictEqual(source, atob(SHADER_SOURCES['line-vertex']),
+    'the table is base64 and is decoded before the driver sees it');
+  assert.strictEqual(gl.countOf('compileShader'), 1);
+  assert.strictEqual(gl.countOf('deleteShader'), 0, 'a good compile leaks nothing and deletes nothing');
+}
+
+{
+  // Both failure paths read the log, THEN delete, THEN throw. The order is load-bearing:
+  // getShaderInfoLog on a deleted shader returns nothing useful, so a delete-first version would
+  // report an empty driver log — the only diagnostic a GLSL failure gives.
+  const gl = makeGl({ compileOk: false });
+  assert.throws(
+    () => shaderProgramModule.compileShader(gl, 'line-vertex', gl.VERTEX_SHADER),
+    /^Error: Error in shader: SHADER_LOG$/,
+    'the driver log is carried in the message',
+  );
+  assert.strictEqual(gl.countOf('deleteShader'), 1, 'and the failed shader is not leaked');
+  const order = gl.log.map(entry => entry[0]);
+  assert.ok(order.indexOf('deleteShader') > order.indexOf('compileShader'));
+}
+
+{
+  const gl = makeGl();
+  const vertex = { kind: 'shader', id: 'v' };
+  const fragment = { kind: 'shader', id: 'f' };
+  const program = shaderProgramModule.linkProgram(gl, [vertex, fragment]);
+  assert.deepStrictEqual(gl.opsOf('attachShader').map(args => args[1]), [vertex, fragment],
+    'every shader in the list is attached, in order');
+  assert.strictEqual(gl.countOf('linkProgram'), 1);
+  assert.strictEqual(program.kind, 'program');
+
+  const paired = shaderProgramModule.linkShaderPair(makeGl(), vertex, fragment);
+  // The wrapper records both shaders ON the program, which is how the renderer core later finds them:
+  // it deletes programs off the GL object and the shaders hang off the programs.
+  assert.strictEqual(paired.vertexShader, vertex);
+  assert.strictEqual(paired.fragmentShader, fragment);
+}
+
+{
+  const gl = makeGl({ linkOk: false });
+  assert.throws(
+    () => shaderProgramModule.linkProgram(gl, []),
+    // No space after the colon — the artifact's message, and the shader message above has one.
+    /^Error: Error in program linking:PROGRAM_LOG$/,
+  );
+  assert.strictEqual(gl.countOf('deleteProgram'), 1, 'a failed program is deleted before throwing');
+}
+
+{
+  // `useProgram` first is not redundant: the unbinding below applies to whatever program is current,
+  // so selecting the one being finished is what makes THIS shader's state the state that gets cleared.
+  // A shader that left its vertex buffer bound would leave the next shader's attribute pointers
+  // reading from it — wrong geometry, no error.
+  const gl = makeGl();
+  const program = { kind: 'program' };
+  shaderProgramModule.resetGlBindings(gl, program);
+  assert.deepStrictEqual(gl.log.map(entry => [entry[0], entry[1], entry[2]]), [
+    ['useProgram', program, undefined],
+    ['bindBuffer', 'ARRAY_BUFFER', null],
+    ['bindBuffer', 'ELEMENT_ARRAY_BUFFER', null],
+    ['bindRenderbuffer', 'RENDERBUFFER', null],
+    ['bindFramebuffer', 'FRAMEBUFFER', null],
+  ], 'select, then clear all four bindings');
+}
+console.log('suite-webgl: shader program ok');
+
+/* ================================================= 3. webglShaders: strides */
+
+{
+  // The strides declared here are the other half of every layout asserted in block 1. Both self-checks
+  // recorded in the module comment are verified arithmetically rather than trusted: an interleaved
+  // buffer whose last attribute does not land inside its stride reads a neighbouring vertex.
+  assert.strictEqual(shaders.ARC_POSITION_FLOATS, 6);
+  assert.strictEqual(shaders.ARC_CORE_FLOATS, 3);
+  assert.strictEqual(shaders.ARC_SHADOW_BYTES, 4);
+  assert.strictEqual(shaders.ARC_COLOUR_BYTES, 8);
+  assert.strictEqual(shaders.BEZIER_VERTEX_FLOATS, 14);
+  assert.strictEqual(shaders.LINE_VERTEX_FLOATS, 10);
+  assert.strictEqual(shaders.TRIANGLE_POSITION_FLOATS, 4);
+  assert.strictEqual(shaders.TRIANGLE_COLOUR_BYTES, 4);
+  assert.strictEqual(shaders.TRIANGLE_TEXTURE_FLOATS, 14);
+  assert.strictEqual(shaders.TRIANGLE_SHADOW_BYTES, 4);
+  // bezier: last attribute (`a_lineType`, 1 unsigned byte) at offset 55 of a 56-byte stride.
+  assert.strictEqual(shaders.BEZIER_VERTEX_FLOATS * 4, 56);
+  assert.strictEqual(55 + 1, shaders.BEZIER_VERTEX_FLOATS * 4);
+  // line: last attribute at offset 39 of a 40-byte stride.
+  assert.strictEqual(shaders.LINE_VERTEX_FLOATS * 4, 40);
+  assert.strictEqual(39 + 1, shaders.LINE_VERTEX_FLOATS * 4);
+  // triangle texture group: `a_textHeight` (1 float) at byte 52 of 56.
+  assert.strictEqual(52 + 4, shaders.TRIANGLE_TEXTURE_FLOATS * 4);
+}
+
+/** Layer double for the arc shader, whose four buffers are bound separately. */
+function arcShaderLayer(overrides = {}) {
+  const buffers = makeArcBuffers(2);
+  buffers.totalnumOfVertices = 48;
+  return {
+    arcBuffers: buffers, shadowType: 0, useView: true, rebuildBuffers: 2, alwaysUpdate: false,
+    ...overrides,
+  };
+}
+
+{
+  const gl = makeGl();
+  const arc = shaders.createArcShader(gl);
+  assert.deepStrictEqual(Object.keys(arc).sort(), ['assignGlobalUniforms', 'drawItems', 'finish'],
+    'the shape the renderer core depends on, and nothing more');
+  // PROGRAMS ARE CACHED ON THE CONTEXT, not in the closure, so two renderers over one context compile
+  // once. That is also why `finish(true)` in the core reaches for `gl.arcShader.program`.
+  assert.ok(gl.arcShader && gl.arcShader.program, 'the program is stashed on the context');
+  const compiles = gl.countOf('createShader');
+  const second = shaders.createArcShader(gl);
+  assert.strictEqual(gl.countOf('createShader'), compiles, 'a second wrapper compiles nothing');
+  assert.notStrictEqual(second, arc, 'but it is a separate wrapper with its own camera memo');
+
+  const layer = arcShaderLayer();
+  const view = camera();
+  arc.drawItems(layer, view);
+  // Attribute pointers, exactly. Each pair is (components, type, stride, offset), and every offset is
+  // a byte position inside the stride asserted above.
+  const pointers = gl.opsOf('vertexAttribPointer')
+    .map(([location, size, type, normalise, stride, offset]) => [size, type, stride, offset]);
+  assert.deepStrictEqual(pointers, [
+    // colour buffer: two RGBA at 0 and 4 of an 8-byte stride.
+    [4, 'UNSIGNED_BYTE', 8, 0],
+    [4, 'UNSIGNED_BYTE', 8, 4],
+    // shadow buffer: RGB then the line type at byte 3 of 4.
+    [3, 'UNSIGNED_BYTE', 4, 0],
+    [1, 'UNSIGNED_BYTE', 4, 3],
+    // position buffer: vec2, radius, startAngle, endAngle, width across 24 bytes.
+    [2, 'FLOAT', 24, 0],
+    [1, 'FLOAT', 24, 8],
+    [1, 'FLOAT', 24, 12],
+    [1, 'FLOAT', 24, 16],
+    [1, 'FLOAT', 24, 20],
+    // core buffer: one vec3.
+    [3, 'FLOAT', 12, 0],
+  ], 'the arc shader\'s four buffers, attribute by attribute');
+  // The arc shader is the only one of the five drawing with drawArrays and no index buffer: the packer
+  // already emits its vertices in triangle order.
+  assert.deepStrictEqual(gl.opsOf('drawArrays'), [['TRIANGLES', 0, 48]]);
+  assert.strictEqual(layer.arcBuffers.needsResize, false, 'the resize flag is cleared by the draw');
+}
+
+{
+  // THE CAMERA MEMO, restored in all four geometry shaders. The transform and zoom uniforms are
+  // uploaded on the first draw with a camera and skipped on the next draw with the SAME camera object.
+  // Without the memo they are re-uploaded every draw call, which is what two of the four artifact
+  // implementations did.
+  const gl = makeGl();
+  const arc = shaders.createArcShader(gl);
+  const view = camera();
+  arc.drawItems(arcShaderLayer(), view);
+  assert.strictEqual(gl.countOf('uniformMatrix4fv'), 1, 'first draw uploads the transform');
+  arc.drawItems(arcShaderLayer(), view);
+  assert.strictEqual(gl.countOf('uniformMatrix4fv'), 1, 'same camera, no second upload');
+  arc.drawItems(arcShaderLayer(), camera());
+  assert.strictEqual(gl.countOf('uniformMatrix4fv'), 2, 'a different camera object uploads again');
+  // The zoom uniform travels with the matrix, inside the same guard.
+  assert.strictEqual(gl.opsOf('uniform1f').filter(args => args[0] === 'u:u_zoom').length, 2);
+}
+
+{
+  // Global uniforms are per-frame rather than per-layer, and the two derived values are worth pinning:
+  // the gradient's solid fraction is zero on the shadow pass (a hit-test id must not be interpolated)
+  // and (1 - transition) / 2 otherwise, and adaptive styling is coerced to 1/0 for the uniform.
+  const gl = makeGl();
+  const arc = shaders.createArcShader(gl);
+  const options = { linkStyle: { transition: 0.4 }, zoom: { adaptiveStyling: true } };
+  arc.assignGlobalUniforms(800, 600, 2, false, options, 1234);
+  const floats = new Map(gl.opsOf('uniform1f').map(([name, value]) => [name, value]));
+  assert.deepStrictEqual(gl.opsOf('uniform3f'), [['u:u_resolution', 800, 600, 2]]);
+  assert.strictEqual(floats.get('u:u_hitTest'), 0);
+  assert.strictEqual(floats.get('u:u_adaptiveStyling'), 1);
+  assert.strictEqual(Math.round(floats.get('u:u_gradientStartFraction') * 1e6) / 1e6, 0.3);
+  assert.strictEqual(floats.get('u:u_time'), 1234);
+
+  const shadowGl = makeGl();
+  const shadowArc = shaders.createArcShader(shadowGl);
+  shadowArc.assignGlobalUniforms(1, 1, 1, true, options, 0);
+  const shadowFloats = new Map(shadowGl.opsOf('uniform1f').map(([n, v]) => [n, v]));
+  assert.strictEqual(shadowFloats.get('u:u_hitTest'), 1);
+  assert.strictEqual(shadowFloats.get('u:u_gradientStartFraction'), 0,
+    'the shadow pass has no gradient — an encoded id must stay flat');
+  const offGl = makeGl();
+  shaders.createArcShader(offGl).assignGlobalUniforms(1, 1, 1, false, { linkStyle: { transition: 0 } }, 0);
+  assert.strictEqual(
+    new Map(offGl.opsOf('uniform1f').map(([n, v]) => [n, v])).get('u:u_adaptiveStyling'), 0,
+    'absent zoom options mean adaptive styling off, as 0 not undefined',
+  );
+}
+
+/** Interleaved buffer double for the line and bezier shaders. */
+function elementShaderBuffers(counts = {}) {
+  return {
+    elementBuffer: null,
+    indexBuffer: null,
+    elementData: new Float32Array(64),
+    elementIndex: new Uint32Array(64),
+    needsResize: true,
+    totalnumOfVertices: counts.vertices || 20,
+    numOfLines: counts.lines || 5,
+    numOfArrowheads: counts.arrowheads || 2,
+  };
+}
+
+{
+  const gl = makeGl();
+  const bezier = shaders.createBezierShader(gl);
+  assert.ok(gl.opsOf('getExtension').some(([name]) => name === 'OES_element_index_uint'),
+    'a dense chart exceeds 65k indices, so the 32-bit index extension is requested');
+  const buffers = elementShaderBuffers();
+  const layer = { shadowType: 3, rebuildBuffers: 2, alwaysUpdate: false, useView: true };
+  bezier.drawItems(layer, buffers, camera());
+  const pointers = gl.opsOf('vertexAttribPointer')
+    .map(([location, size, type, normalise, stride, offset]) => [size, type, stride, offset]);
+  assert.deepStrictEqual(pointers, [
+    [2, 'FLOAT', 56, 0], [2, 'FLOAT', 56, 8], [2, 'FLOAT', 56, 16], [2, 'FLOAT', 56, 24],
+    [1, 'FLOAT', 56, 32], [1, 'FLOAT', 56, 36],
+    // Signed bytes: the core attribute carries offsets that go negative.
+    [4, 'BYTE', 56, 40],
+    [4, 'UNSIGNED_BYTE', 56, 44], [4, 'UNSIGNED_BYTE', 56, 48],
+    [3, 'UNSIGNED_BYTE', 56, 52], [1, 'UNSIGNED_BYTE', 56, 55],
+  ], 'one interleaved 56-byte vertex, every attribute inside it');
+  // DYNAMIC_DRAW, not STATIC: this buffer is rebuilt whenever anything about a link changes.
+  assert.ok(gl.opsOf('bufferData').every(([, , usage]) => usage === 'DYNAMIC_DRAW'));
+  // Curve bodies plus three indices per arrowhead triangle.
+  assert.deepStrictEqual(gl.opsOf('drawElements'), [['TRIANGLES', 20 + 3 * 2, 'UNSIGNED_INT', 0]]);
+  assert.strictEqual(buffers.needsResize, false);
+  // The layer's shadow type reaches the fragment shader coerced with `| 0`.
+  assert.ok(gl.opsOf('uniform1f').some(([name, value]) => name === 'u:u_shadowType' && value === 3));
+}
+
+{
+  // A second draw with `needsResize` false patches with bufferSubData instead of reallocating. That
+  // distinction is the main per-frame saving in this layer.
+  const gl = makeGl();
+  const bezier = shaders.createBezierShader(gl);
+  const buffers = elementShaderBuffers();
+  const layer = { shadowType: 0, rebuildBuffers: 2, alwaysUpdate: false, useView: true };
+  bezier.drawItems(layer, buffers, camera());
+  const dataCalls = gl.countOf('bufferData');
+  bezier.drawItems(layer, buffers, camera());
+  assert.strictEqual(gl.countOf('bufferData'), dataCalls, 'a stable item count reallocates nothing');
+  assert.ok(gl.countOf('bufferSubData') >= 2, 'and patches both the vertex and index buffers');
+
+  // Rebuild level 0 with alwaysUpdate off uploads nothing at all, but still binds and draws — the
+  // data is already on the GPU from last frame.
+  const idleGl = makeGl();
+  const idle = shaders.createBezierShader(idleGl);
+  idle.drawItems({ shadowType: 0, rebuildBuffers: 0, alwaysUpdate: false, useView: true },
+    elementShaderBuffers(), camera());
+  assert.strictEqual(idleGl.countOf('bufferData'), 0);
+  assert.strictEqual(idleGl.countOf('bufferSubData'), 0);
+  assert.strictEqual(idleGl.countOf('drawElements'), 1, 'yet the draw still happens');
+}
+
+{
+  const gl = makeGl();
+  const line = shaders.createLineShader(gl);
+  const buffers = elementShaderBuffers({ lines: 7, arrowheads: 3 });
+  // `useView: false` is screen-space chrome, which must not have its stroke scaled by the zoom. That is
+  // the one extra uniform this shader carries, and the polarity is inverted: useView -> 0.
+  line.drawItems({ shadowType: 0, rebuildBuffers: 2, alwaysUpdate: false, useView: false },
+    buffers, camera());
+  assert.ok(gl.opsOf('uniform1f').some(([n, v]) => n === 'u:u_viewIndependent' && v === 1),
+    'a layer that does not follow the view is view-independent');
+  const pointers = gl.opsOf('vertexAttribPointer')
+    .map(([location, size, type, normalise, stride, offset]) => [size, type, stride, offset]);
+  assert.deepStrictEqual(pointers, [
+    [2, 'FLOAT', 40, 0], [2, 'FLOAT', 40, 8], [2, 'FLOAT', 40, 16],
+    [4, 'UNSIGNED_BYTE', 40, 24], [4, 'UNSIGNED_BYTE', 40, 28], [4, 'UNSIGNED_BYTE', 40, 32],
+    [3, 'UNSIGNED_BYTE', 40, 36], [1, 'UNSIGNED_BYTE', 40, 39],
+  ], 'the 40-byte line vertex; note byte 27 is inside a_vertexInfo and is never written by the packer');
+  // Six indices per line quad, three per arrowhead.
+  assert.deepStrictEqual(gl.opsOf('drawElements'), [['TRIANGLES', 6 * 7 + 3 * 3, 'UNSIGNED_INT', 0]]);
+  const viewGl = makeGl();
+  shaders.createLineShader(viewGl).drawItems(
+    { shadowType: 0, rebuildBuffers: 2, alwaysUpdate: false, useView: true },
+    elementShaderBuffers(), camera(),
+  );
+  assert.ok(viewGl.opsOf('uniform1f').some(([n, v]) => n === 'u:u_viewIndependent' && v === 0));
+}
+
+/** Triangle-shader layer plus the atlases its draw binds. */
+function triangleShaderFixtures(layerOverrides = {}) {
+  const buffers = makeTriangleBuffers(4);
+  buffers.numOfTriangles = 12;
+  buffers.needsResize = true;
+  const layer = {
+    triangleBuffers: buffers,
+    shadowType: 0,
+    useView: true,
+    rebuildBuffers: 2,
+    alwaysUpdate: false,
+    useAbsolutePosition: false,
+    ...layerOverrides,
+  };
+  const atlasImage = () => ({ alphaChannel: true, img: { width: 1 }, rebuild: false });
+  return {
+    layer,
+    textAtlas: { atlases: [atlasImage(), atlasImage(), atlasImage()] },
+    fontIconAtlas: { alphaChannel: false, img: { width: 1 }, rebuild: false },
+    imageAtlases: [atlasImage(), atlasImage(), atlasImage()],
+    anchorTexture: { data: new Float32Array(4), size: 2, rebuild: false },
+  };
+}
+
+{
+  // The triangle shader is constructed from the SCENE, not the context — `createTriangleShader(gl)`
+  // reads `gl.gl`, gets undefined, and throws on the first uniform lookup. Both halves asserted,
+  // because the two arguments look interchangeable at the call site.
+  const gl = makeGl();
+  const scene = { gl };
+  const triangle = shaders.createTriangleShader(scene);
+  assert.ok(gl.triangleShader.program);
+  assert.throws(() => shaders.createTriangleShader(gl), TypeError,
+    'passing the context where the scene belongs fails immediately, not subtly');
+
+  const fixtures = triangleShaderFixtures();
+  triangle.assignGlobalUniforms(400, 300, 2, false, fixtures.anchorTexture, true, {
+    zoom: { adaptiveStyling: false },
+  });
+  // Units 0-6 are the sampler array (three text banks, the font-icon atlas, three image atlases) and
+  // unit 7 is the anchor/float data texture, set on its own because the shader takes it separately.
+  assert.deepStrictEqual(gl.opsOf('uniform1iv'), [['u:u_image[0]', [0, 1, 2, 3, 4, 5, 6]]]);
+  assert.deepStrictEqual(gl.opsOf('uniform1i'), [['u:u_anchorTexture', 7], ['u:u_useAnchor', 1]]);
+  assert.ok(gl.opsOf('uniform1f').some(([n, v]) => n === 'u:u_anchorTextureSize' && v === 2));
+
+  triangle.drawItems(fixtures.layer, fixtures.textAtlas, fixtures.fontIconAtlas,
+    fixtures.imageAtlases, fixtures.anchorTexture, camera());
+  const pointers = gl.opsOf('vertexAttribPointer')
+    .map(([location, size, type, normalise, stride, offset]) => [size, type, stride, offset]);
+  assert.deepStrictEqual(pointers, [
+    // shadow group: RGB plus the corner number at byte 3 of 4.
+    [3, 'UNSIGNED_BYTE', 4, 0], [1, 'UNSIGNED_BYTE', 4, 3],
+    // texture group: the 56-byte layout writeQuadTexture fills, slot for slot.
+    [4, 'FLOAT', 56, 0], [2, 'FLOAT', 56, 16], [1, 'FLOAT', 56, 24], [1, 'FLOAT', 56, 28],
+    [1, 'FLOAT', 56, 32], [4, 'FLOAT', 56, 36], [1, 'FLOAT', 56, 52],
+    // colour group: one RGBA.
+    [4, 'UNSIGNED_BYTE', 4, 0],
+    // position group: vec2, width, anchor across 16 bytes.
+    [2, 'FLOAT', 16, 0], [1, 'FLOAT', 16, 8], [1, 'FLOAT', 16, 12],
+  ], 'every triangle attribute, against the strides the packers write');
+  // Three vertices per triangle, drawn unindexed.
+  assert.deepStrictEqual(gl.opsOf('drawArrays'), [['TRIANGLES', 0, 36]]);
+  // Eight units bound in the sampler array's order, ending on the anchor texture at unit 7.
+  assert.deepStrictEqual(gl.opsOf('activeTexture').map(([unit]) => unit), [
+    'TEXTURE0', 'TEXTURE1', 'TEXTURE2', 'TEXTURE3', 'TEXTURE4', 'TEXTURE5', 'TEXTURE6', 'TEXTURE7',
+  ]);
+  // The anchor texture is float data, not an image: LUMINANCE/FLOAT, NEAREST, no mipmap, and its
+  // source is dropped afterwards so the data is not held twice.
+  const luminance = gl.opsOf('texImage2D').filter(args => args[2] === 'LUMINANCE');
+  assert.strictEqual(luminance.length, 1, 'exactly one data texture');
+  assert.strictEqual(luminance[0][7], 'FLOAT');
+  assert.strictEqual(fixtures.anchorTexture.data, undefined, 'and its source is released');
+  assert.strictEqual(fixtures.imageAtlases[0].img, undefined, 'as is every image atlas canvas');
+  assert.strictEqual(gl.countOf('generateMipmap'), 7,
+    'the seven image-backed atlases are mipmapped; the float texture is not');
+}
+
+{
+  // Positions upload on a MOVE only when the layer positions absolutely. An anchored layer's vertices
+  // do not change when it moves — the anchor texture does — so this is the guard that keeps panning a
+  // large chart cheap.
+  const absolute = triangleShaderFixtures({ rebuildBuffers: 1, useAbsolutePosition: true });
+  const absoluteGl = makeGl();
+  const absoluteShader = shaders.createTriangleShader({ gl: absoluteGl });
+  absoluteShader.drawItems(absolute.layer, absolute.textAtlas, absolute.fontIconAtlas,
+    absolute.imageAtlases, absolute.anchorTexture, camera());
+  assert.deepStrictEqual(absoluteGl.opsOf('bufferData').map(([, , usage]) => usage),
+    ['DYNAMIC_DRAW'], 'only the position buffer, and it is the dynamic one');
+
+  const anchored = triangleShaderFixtures({ rebuildBuffers: 1, useAbsolutePosition: false });
+  const anchoredGl = makeGl();
+  shaders.createTriangleShader({ gl: anchoredGl }).drawItems(
+    anchored.layer, anchored.textAtlas, anchored.fontIconAtlas,
+    anchored.imageAtlases, anchored.anchorTexture, camera(),
+  );
+  assert.strictEqual(anchoredGl.countOf('bufferData'), 0, 'an anchored layer uploads no vertices');
+  assert.strictEqual(anchoredGl.countOf('bufferSubData'), 0);
+}
+
+{
+  const gl = makeGl();
+  const rtt = shaders.createRenderToTextureShader(gl);
+  // The simplest of the five, and the only one with NO assignGlobalUniforms — it has no per-frame
+  // state, and the renderer core correspondingly never calls one on it.
+  assert.deepStrictEqual(Object.keys(rtt).sort(), ['drawItems', 'finish']);
+  const texture = { kind: 'texture' };
+  rtt.drawItems(0.75, texture, undefined, new Uint8Array([10, 20, 30, 40]));
+  const [[, quad, usage]] = gl.opsOf('bufferData');
+  // The default quad is two triangles covering clip space, as x, y, u, v per vertex: 6 vertices x 4.
+  assert.strictEqual(quad.length, 24, 'six vertices of four floats');
+  assert.deepStrictEqual([...quad], [
+    -1, -1, 0, 0, 1, -1, 1, 0, -1, 1, 0, 1,
+    -1, 1, 0, 1, 1, -1, 1, 0, 1, 1, 1, 1,
+  ], 'full-screen clip space with matching texture coordinates');
+  assert.strictEqual(usage, 'STATIC_DRAW');
+  const pointers = gl.opsOf('vertexAttribPointer')
+    .map(([location, size, type, normalise, stride, offset]) => [size, type, stride, offset]);
+  assert.deepStrictEqual(pointers, [[2, 'FLOAT', 16, 0], [2, 'FLOAT', 16, 8]]);
+  // The recovered background colour: four channels of the passed array, in order.
+  assert.deepStrictEqual(gl.opsOf('uniform4f'), [['u:u_backgroundColour', 10, 20, 30, 40]]);
+  assert.deepStrictEqual(gl.opsOf('uniform1f'), [['u:u_globalAlpha', 0.75]]);
+  assert.deepStrictEqual(gl.opsOf('drawArrays'), [['TRIANGLES', 0, 6]]);
+
+  // No background colour defaults to a transparent Uint8Array, and a caller compositing an inset —
+  // the overview — supplies its own quad instead of the full-screen one.
+  const insetGl = makeGl();
+  const inset = shaders.createRenderToTextureShader(insetGl);
+  const ownQuad = new Float32Array(24).fill(0.5);
+  inset.drawItems(1, texture, ownQuad);
+  assert.strictEqual(insetGl.opsOf('bufferData')[0][1], ownQuad, 'the caller\'s quad is used as-is');
+  assert.deepStrictEqual(insetGl.opsOf('uniform4f'), [['u:u_backgroundColour', 0, 0, 0, 0]]);
+}
+
+{
+  // Every wrapper's `finish` resets the bindings through the shared helper, so no shader can inherit
+  // another's buffer state. Checked for all five, since the core calls four of them and the rtt one
+  // never — a difference worth having asserted rather than assumed.
+  for (const build of [
+    gl => shaders.createArcShader(gl),
+    gl => shaders.createBezierShader(gl),
+    gl => shaders.createLineShader(gl),
+    gl => shaders.createTriangleShader({ gl }),
+    gl => shaders.createRenderToTextureShader(gl),
+  ]) {
+    const gl = makeGl();
+    const wrapper = build(gl);
+    const before = gl.countOf('bindBuffer');
+    wrapper.finish();
+    const after = gl.log.slice(gl.log.length - 4).map(entry => entry[0]);
+    assert.deepStrictEqual(after,
+      ['bindBuffer', 'bindBuffer', 'bindRenderbuffer', 'bindFramebuffer']);
+    assert.ok(gl.countOf('bindBuffer') >= before + 2);
+  }
+}
+console.log('suite-webgl: shaders ok');
+
+/* =================================================== 4. webglLineWriters */
+
+const {
+  writeBezierPositions, writeBezierVertices, packBezierPrimitive, packTexturedQuad,
+  packImagePrimitive, packFontIconPrimitive, writeLineVertices, packLinePrimitive,
+  packRectangleQuad, packRectanglePrimitive,
+  BEZIER_SEGMENTS, JOIN_FRACTION_MAX, LINE_CORNER_ACROSS, LINE_CORNER_ALONG,
+} = lineWriters;
+
+{
+  assert.strictEqual(BEZIER_SEGMENTS, 50, 'aliased from bezierMath\'s FINE_SAMPLE_COUNT');
+  // 65535, not 65536: a join fraction of exactly 1 must pack to high 127 / low 127, both inside signed
+  // byte range, instead of overflowing to 256.
+  assert.strictEqual(JOIN_FRACTION_MAX, 65535);
+  assert.strictEqual((JOIN_FRACTION_MAX / 256 | 0) - 128, 127);
+  assert.strictEqual(JOIN_FRACTION_MAX % 256 - 128, 127);
+  // The line quad's corner codes: 0/1 picks the endpoint, 0/2 picks the side. The `2` is the
+  // artifact's, and it doubles as the "which triangle" discriminator.
+  assert.deepStrictEqual(LINE_CORNER_ALONG, [0, 1, 0, 1]);
+  assert.deepStrictEqual(LINE_CORNER_ACROSS, [0, 0, 2, 2]);
+}
+
+const singleCubic = () => ({ xs: [0, 10, 20, 30], ys: [1, 11, 21, 31] });
+const joinedCubics = () => ({
+  xs: [0, 10, 20, 30, 40, 50, 60], ys: [1, 11, 21, 31, 41, 51, 61], joinFraction: 0.25,
+});
+
+{
+  const buffers = makeElementBuffers();
+  writeBezierVertices(buffers, singleCubic(), [10, 20, 30, 200], [40, 50, 60, 100],
+    [70, 80, 90], 4, 0.5, LINE_TYPE.dashed, 0.5);
+  const vertexCount = 2 * (BEZIER_SEGMENTS + 1);
+  assert.strictEqual(vertexCount, 102, 'two vertices per sample point, one more point than segments');
+  // The cursor advance and the actual write must agree exactly, or the next curve starts inside this
+  // one: 28 * (segments + 1) floats is 102 vertices of 14.
+  assert.strictEqual(buffers.elementDataIndex, 28 * (BEZIER_SEGMENTS + 1));
+  assert.strictEqual(buffers.elementDataIndex, vertexCount * shaders.BEZIER_VERTEX_FLOATS);
+
+  // Vertex 0's ten floats, then its sixteen bytes at float offset 10 (byte 40) — the layout the
+  // bezier shader's attribute pointers read.
+  assert.deepStrictEqual([...buffers.elementData.slice(0, 10)],
+    [0, 1, 10, 11, 20, 21, 30, 31, 4, 0.5],
+    'four control points as x,y pairs, then width, then flow velocity');
+  assert.deepStrictEqual([...buffers.elementIntegerData.slice(40, 56)], [
+    0, 50, 127, 127,          // vertex index, signed half-segment count, join high/low
+    10, 20, 30, 100,          // colour with alpha scaled by 0.5
+    40, 50, 60, 50,           // second colour, likewise
+    70, 80, 90,               // shadow RGB only — the hit-test framebuffer has no alpha
+    2,                        // the line style
+  ], 'the whole byte block of vertex 0');
+  // A single cubic never reaches the second-half switch, so every vertex keeps the same geometry and
+  // the vertex index just counts up.
+  const lastBase = 101 * 14;
+  assert.deepStrictEqual([...buffers.elementData.slice(lastBase, lastBase + 8)],
+    [0, 1, 10, 11, 20, 21, 30, 31], 'the last vertex re-reads the same four control points');
+  assert.strictEqual(buffers.elementIntegerData[(lastBase + 10) * 4], 101,
+    'and its vertex index is 101');
+
+  // Index buffer: a strip stitched from vertex pairs, `n, n+2, n+1, n+1, n+2, n+3`, n advancing by 2.
+  assert.deepStrictEqual([...buffers.elementIndex.slice(0, 12)],
+    [0, 2, 1, 1, 2, 3, 2, 4, 3, 3, 4, 5]);
+  const lastSegment = 6 * (BEZIER_SEGMENTS - 1);
+  assert.deepStrictEqual([...buffers.elementIndex.slice(lastSegment, lastSegment + 6)],
+    [98, 100, 99, 99, 100, 101], 'the last segment ends on the last vertex pair');
+  // The writer reads the base vertex but advances NEITHER cursor: packBezierPrimitive does both, so
+  // that the skip path can advance them without writing.
+  assert.strictEqual(buffers.elementIndexIndex, 0);
+  assert.strictEqual(buffers.elementMappingIndex, 0);
+}
+
+{
+  // Two joined cubics: at the halfway mark the writer re-destructures from index 3, resets the vertex
+  // index origin, flips the segment count negative and complements the join fraction. One code path,
+  // both curve shapes.
+  const buffers = makeElementBuffers();
+  writeBezierVertices(buffers, joinedCubics(), [1, 1, 1, 255], [2, 2, 2, 255], [3, 3, 3],
+    2, 0, 1, 1);
+  const joinScaled = Math.round(0.25 * JOIN_FRACTION_MAX);
+  // The `- 128` bias makes these values signed, and they are stored through an unsigned view, so the
+  // comparison has to happen in the byte domain the shader's signed BYTE pointer reads back from.
+  const asByte = value => value & 255;
+  assert.strictEqual(buffers.elementIntegerData[40 + 1], 25,
+    'the first half carries half the segment count');
+  assert.strictEqual(buffers.elementIntegerData[40 + 2], asByte((joinScaled / 256 | 0) - 128));
+  assert.strictEqual(new Int8Array([buffers.elementIntegerData[40 + 2]])[0],
+    (joinScaled / 256 | 0) - 128, 'read back as the signed high byte');
+  assert.strictEqual(buffers.elementIntegerData[40 + 3], asByte(joinScaled % 256 - 128));
+
+  const switchVertex = 2 * (25 + 1); // 52
+  const base = switchVertex * 14;
+  assert.deepStrictEqual([...buffers.elementData.slice(base, base + 8)],
+    [30, 31, 40, 41, 50, 51, 60, 61], 'the second half reads the second cubic');
+  assert.strictEqual(buffers.elementIntegerData[(base + 10) * 4], switchVertex - 50,
+    'and its vertex index restarts from the new origin');
+  // 25 - 50 = -25, stored through the Uint8 view as 231 and read back by the shader as a signed BYTE.
+  assert.strictEqual(buffers.elementIntegerData[(base + 10) * 4 + 1], 231);
+  assert.strictEqual(new Int8Array([231])[0], -25, 'which the BYTE attribute pointer reads as -25');
+  const complement = JOIN_FRACTION_MAX - joinScaled;
+  assert.strictEqual(buffers.elementIntegerData[(base + 10) * 4 + 2],
+    asByte((complement / 256 | 0) - 128));
+  assert.strictEqual(buffers.elementIntegerData[(base + 10) * 4 + 3],
+    asByte(complement % 256 - 128));
+  // The two halves' join fractions complement each other, which is what keeps a two-cubic curve's
+  // gradient and dash phase continuous across the join.
+  assert.strictEqual(joinScaled + complement, JOIN_FRACTION_MAX);
+}
+
+{
+  // The cheap path. Positions and width are rewritten; the flow velocity float and every appearance
+  // byte are left exactly as the buffer held them, which is what lets the two paths interleave across
+  // frames for the same curve.
+  const buffers = makeElementBuffers();
+  writeBezierVertices(buffers, singleCubic(), [10, 20, 30, 255], [40, 50, 60, 255],
+    [70, 80, 90], 4, 0.75, LINE_TYPE.flow, 1);
+  buffers.elementDataIndex = 0;
+  writeBezierPositions(buffers, { xs: [100, 101, 102, 103], ys: [200, 201, 202, 203] }, 9);
+  assert.strictEqual(buffers.elementDataIndex, 28 * (BEZIER_SEGMENTS + 1), 'same stride advance');
+  assert.deepStrictEqual([...buffers.elementData.slice(0, 9)],
+    [100, 200, 101, 201, 102, 202, 103, 203, 9], 'geometry and width are refreshed');
+  assert.strictEqual(buffers.elementData[9], 0.75, 'the flow velocity slot is skipped, not zeroed');
+  assert.deepStrictEqual([...buffers.elementIntegerData.slice(44, 56)],
+    [10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 4],
+    'and the twelve appearance bytes survive untouched');
+  assert.deepStrictEqual([...buffers.elementIntegerData.slice(40, 44)], [0, 50, 127, 127],
+    'while the four bytes this path does own are rewritten');
+}
+
+{
+  // All three rebuild levels advance the index and mapping cursors, because a curve's slot is reserved
+  // whether or not it is written. Level 0 writes nothing at all.
+  const full = makeLayer();
+  packBezierPrimitive(true, full, {
+    bezier: singleCubic(), lineStyle: 'dotted', webglColour: [1, 1, 1, 255],
+    width: 2, flowVelocity: 0, itemPrimitives: { isHitTested: false },
+  }, 1, false, 2);
+  assert.strictEqual(full.bezierBuffers.elementIndexIndex, 6 * BEZIER_SEGMENTS);
+  assert.strictEqual(full.bezierBuffers.elementMappingIndex, 2 * (BEZIER_SEGMENTS + 1));
+  assert.strictEqual(full.bezierBuffers.elementIntegerData[55], LINE_TYPE.dotted);
+  assert.deepStrictEqual([...full.bezierBuffers.elementIntegerData.slice(48, 52)],
+    [1, 1, 1, 255], 'an absent second colour repeats the first, collapsing the gradient to flat');
+
+  const moved = makeLayer();
+  packBezierPrimitive(true, moved, {
+    bezier: singleCubic(), webglColour: [1, 1, 1, 255], width: 2,
+    itemPrimitives: { isHitTested: false },
+  }, 1, false, 1);
+  assert.strictEqual(moved.bezierBuffers.elementIndexIndex, 6 * BEZIER_SEGMENTS,
+    'a move still reserves the index slots');
+  assert.strictEqual(moved.bezierBuffers.elementIntegerData[44], 0,
+    'but writes no colour bytes');
+
+  const idle = makeLayer();
+  packBezierPrimitive(true, idle, {
+    bezier: singleCubic(), webglColour: [1, 1, 1, 255], width: 2,
+    itemPrimitives: { isHitTested: false },
+  }, 1, false, 0);
+  assert.strictEqual(idle.bezierBuffers.elementDataIndex, 0, 'level 0 writes nothing');
+  assert.strictEqual(idle.bezierBuffers.elementIndexIndex, 6 * BEZIER_SEGMENTS,
+    'and still reserves the slots');
+
+  // A primitive with no curve is skipped wholesale — `skip()` is the buffers' own reserve-and-move-on.
+  const missing = makeLayer();
+  packBezierPrimitive(true, missing, { itemPrimitives: {} }, 1, false, 2);
+  assert.strictEqual(missing.bezierBuffers.skips, 1);
+  const notWriting = makeLayer();
+  packBezierPrimitive(false, notWriting, { bezier: singleCubic() }, 1, false, 2);
+  assert.strictEqual(notWriting.bezierBuffers.skips, 1);
+}
+
+/* -------------------------------------------------- textured quads */
+
+const atlasEntry = (overrides = {}) => ({
+  u1: 0.1, v1: 0.2, u2: 0.3, v2: 0.4,
+  cu1: 0.11, cv1: 0.21, cu2: 0.29, cv2: 0.39,
+  textureBank: 5, colourComponentTexture: 1, maxDimension: 'width',
+  isLoaded: true, isMissing: false, ...overrides,
+});
+
+{
+  const layer = makeLayer();
+  const primitive = {
+    x1: 10, y1: 20, x2: 40, y2: 60, imageInflate: 3, anchorIndex: -1, specifier: 'im',
+    itemPrimitives: { isHitTested: true }, webglShadowColour: [1, 2, 3, 4],
+  };
+  packTexturedQuad(primitive, atlasEntry(), [9, 8, 7, 200], layer, makeShapeList(),
+    0.5, false, 2);
+  const buffers = layer.triangleBuffers;
+  assert.strictEqual(buffers.positionIndex, 24, 'one quad through the shared writers');
+  assert.strictEqual(buffers.textureIndex, 84);
+  // `imageInflate` is clamped to 2 and halved before it becomes the per-vertex width.
+  assert.strictEqual(buffers.positionData[2], 1, 'inflate 3 clamps to 2, halved to 1');
+  assert.deepStrictEqual([...buffers.colourData.slice(0, 4)], [9, 8, 7, 100]);
+  // Plain (non-circular) images pass the flat uv rectangle, radius 0, and 0,0 -> 1,1 as the size pair
+  // so the shader's texCoord.xy / texCoord.zw lands on the atlas uv directly.
+  assert.deepStrictEqual([...buffers.textureData.slice(0, 4)].map(v => Math.round(v * 100) / 100),
+    [0.1, 0.2, 0, 0]);
+  assert.strictEqual(buffers.textureData[4], 5, 'the texture bank');
+  assert.strictEqual(buffers.textureData[5], 1, 'and the colour-component texture');
+  assert.strictEqual(buffers.textureData[6], 0, 'radius 0 — not a circular crop');
+}
+
+{
+  // The `"ci"` branch: a circular image samples the atlas entry's CENTRED square (cu/cv) and passes a
+  // non-zero radius so the fragment shader clips it to a disc. The radius is half the extent of the
+  // axis `maxDimension` does NOT name — wider than tall means the height decides the inscribed circle.
+  const wide = makeLayer();
+  packTexturedQuad(
+    { x1: 0, y1: 0, x2: 100, y2: 40, anchorIndex: -1, specifier: 'ci', itemPrimitives: {} },
+    atlasEntry({ maxDimension: 'width' }), [1, 1, 1, 255], wide, makeShapeList(), 1, false, 2,
+  );
+  assert.strictEqual(wide.triangleBuffers.textureData[6], 20, 'half the height');
+  assert.deepStrictEqual(
+    [...wide.triangleBuffers.textureData.slice(0, 2)].map(v => Math.round(v * 100) / 100),
+    [0.11, 0.21], 'and the centred uv rectangle');
+
+  const tall = makeLayer();
+  packTexturedQuad(
+    { x1: 0, y1: 0, x2: 40, y2: 100, anchorIndex: -1, specifier: 'ci', itemPrimitives: {} },
+    atlasEntry({ maxDimension: 'height' }), [1, 1, 1, 255], tall, makeShapeList(), 1, false, 2,
+  );
+  assert.strictEqual(tall.triangleBuffers.textureData[6], 20, 'half the width, symmetrically');
+
+  // A missing image falls back to the plain rectangle even under `"ci"`, because the placeholder sprite
+  // has no meaningful centred crop.
+  const broken = makeLayer();
+  packTexturedQuad(
+    { x1: 0, y1: 0, x2: 40, y2: 100, anchorIndex: -1, specifier: 'ci', itemPrimitives: {} },
+    atlasEntry({ isMissing: true }), [1, 1, 1, 255], broken, makeShapeList(), 1, false, 2,
+  );
+  assert.strictEqual(broken.triangleBuffers.textureData[6], 0);
+}
+
+{
+  // Positions go on a SUPERSET of the appearance condition: at level 1 an absolute layer still moves
+  // its vertices while writing no colour or texture.
+  const layer = makeLayer({ useAbsolutePosition: true });
+  packTexturedQuad(
+    { x1: 1, y1: 2, x2: 3, y2: 4, anchorIndex: -1, specifier: 'im', itemPrimitives: {} },
+    atlasEntry(), [1, 1, 1, 1], layer, makeShapeList(), 1, false, 1,
+  );
+  assert.strictEqual(layer.triangleBuffers.positionIndex, 24);
+  assert.strictEqual(layer.triangleBuffers.colourIndex, 0);
+  assert.strictEqual(layer.triangleBuffers.textureIndex, 0);
+}
+
+{
+  // An UNLOADED image is tinted TRANSPARENT_WHITE rather than skipped, so it occupies its slot and
+  // appears the moment the atlas fills in — no buffer rebuild when a download completes.
+  const store = { get: url => atlasEntry({ isLoaded: url !== 'pending.png' }) };
+  const loaded = makeLayer();
+  packImagePrimitive(true, loaded, {
+    id: 'n1', url: 'ok.png', x1: 0, y1: 0, x2: 1, y2: 1, anchorIndex: -1, specifier: 'im',
+    itemPrimitives: {},
+  }, 1, false, 2, store);
+  assert.deepStrictEqual([...loaded.triangleBuffers.colourData.slice(0, 4)], [255, 255, 255, 255]);
+
+  const pending = makeLayer();
+  packImagePrimitive(true, pending, {
+    id: 'n2', url: 'pending.png', x1: 0, y1: 0, x2: 1, y2: 1, anchorIndex: -1, specifier: 'im',
+    itemPrimitives: {},
+  }, 1, false, 2, store);
+  assert.deepStrictEqual([...pending.triangleBuffers.colourData.slice(0, 4)], [255, 255, 255, 0]);
+
+  // The chart background is special-cased to a transparent hit-test colour: it must never win a hit
+  // test against anything drawn on top of it.
+  const background = makeLayer();
+  const backgroundPrimitive = {
+    id: '_background', url: 'ok.png', x1: 0, y1: 0, x2: 1, y2: 1, anchorIndex: -1,
+    specifier: 'im', webglShadowColour: [5, 6, 7], itemPrimitives: { isHitTested: true },
+  };
+  packImagePrimitive(true, background, backgroundPrimitive, 1, false, 2, store);
+  assert.strictEqual(backgroundPrimitive.webglShadowColour, TRANSPARENT_BLACK);
+  assert.deepStrictEqual([...background.triangleBuffers.shadowData.slice(0, 3)], [0, 0, 0]);
+
+  const skipped = makeLayer();
+  packImagePrimitive(false, skipped, {}, 1, false, 2, store);
+  assert.strictEqual(skipped.triangleBuffers.skips, 1);
+}
+
+{
+  // A font icon's atlas key is `text + (fontFamily || '')` — concatenated with no separator, which is
+  // the glyph cache's own key shape, so two fonts rendering the same glyph get separate entries.
+  const iconAtlas = {
+    'AFontAwesome': atlasEntry({ textureBank: 3 }),
+    'A': atlasEntry({ textureBank: 9 }),
+  };
+  const withFamily = makeLayer();
+  packFontIconPrimitive(true, withFamily, {
+    text: 'A', fontFamily: 'FontAwesome', x1: 0, y1: 0, x2: 1, y2: 1, anchorIndex: -1,
+    specifier: 'fi', webglFontColour: [1, 2, 3, 255], itemPrimitives: {},
+  }, 1, false, 2, iconAtlas);
+  assert.strictEqual(withFamily.triangleBuffers.textureData[4], 3);
+  const withoutFamily = makeLayer();
+  packFontIconPrimitive(true, withoutFamily, {
+    text: 'A', x1: 0, y1: 0, x2: 1, y2: 1, anchorIndex: -1, specifier: 'fi',
+    webglFontColour: [1, 2, 3, 255], itemPrimitives: {},
+  }, 1, false, 2, iconAtlas);
+  assert.strictEqual(withoutFamily.triangleBuffers.textureData[4], 9, 'no family, bare key');
+  const skipped = makeLayer();
+  packFontIconPrimitive(false, skipped, {}, 1, false, 2, iconAtlas);
+  assert.strictEqual(skipped.triangleBuffers.skips, 1);
+}
+
+/* -------------------------------------------------- straight lines */
+
+{
+  const buffers = makeElementBuffers();
+  buffers.elementIntegerData[27] = 0xAB; // a sentinel in the byte the writer must never touch
+  writeLineVertices(1, 2, 3, 4, [10, 20, 30, 200], [40, 50, 60, 100], [70, 80, 90],
+    LINE_TYPE.flow, 5, 0.25, buffers, 0.5, false, 2);
+  // Four vertices, ten floats each, and both cursors advanced by this writer itself — unlike the
+  // bezier writer, which leaves them to its caller.
+  assert.strictEqual(buffers.elementDataIndex, 4 * shaders.LINE_VERTEX_FLOATS);
+  assert.strictEqual(buffers.elementIndexIndex, 6);
+  assert.strictEqual(buffers.elementMappingIndex, 4);
+  assert.deepStrictEqual([...buffers.elementIndex.slice(0, 6)], [0, 1, 2, 2, 1, 3],
+    'six indices, written once rather than per vertex — the four vertices always stitch the same way');
+
+  for (let vertex = 0; vertex < 4; vertex++) {
+    const floatBase = vertex * 10;
+    assert.deepStrictEqual([...buffers.elementData.slice(floatBase, floatBase + 6)],
+      [1, 2, 3, 4, 5, 0.25], 'endpoints, width, flow velocity');
+    const byteBase = (floatBase + 6) * 4;
+    assert.strictEqual(buffers.elementIntegerData[byteBase], LINE_CORNER_ALONG[vertex]);
+    assert.strictEqual(buffers.elementIntegerData[byteBase + 1], LINE_CORNER_ACROSS[vertex]);
+    assert.strictEqual(buffers.elementIntegerData[byteBase + 2], 0, 'byte 26 is a reserved zero');
+    assert.deepStrictEqual([...buffers.elementIntegerData.slice(byteBase + 4, byteBase + 16)],
+      [10, 20, 30, 100, 40, 50, 60, 50, 70, 80, 90, LINE_TYPE.flow]);
+  }
+  // DEFECT 3, pinned. Byte 27 of the first vertex is genuinely never written — an actual gap in the
+  // layout, accounted for by both the stride arithmetic and the shader's pointers. Asserted as
+  // UNCHANGED so a later tidy-up that zeroes it (a behaviour change on a re-pack) fails here.
+  assert.strictEqual(buffers.elementIntegerData[27], 0xAB, 'byte 27 is left exactly as it was');
+}
+
+{
+  // Positions on any non-zero level, appearance only on a full rebuild: level 1 moves a line without
+  // touching its colours.
+  const buffers = makeElementBuffers();
+  writeLineVertices(1, 2, 3, 4, [10, 20, 30, 255], null, null, 1, 5, 0, buffers, 1, false, 2);
+  buffers.elementDataIndex = 0;
+  buffers.elementIndexIndex = 0;
+  buffers.elementMappingIndex = 0;
+  writeLineVertices(9, 9, 9, 9, [1, 1, 1, 255], null, null, 1, 6, 0, buffers, 1, false, 1);
+  assert.deepStrictEqual([...buffers.elementData.slice(0, 5)], [9, 9, 9, 9, 6], 'geometry moved');
+  assert.deepStrictEqual([...buffers.elementIntegerData.slice(28, 32)], [10, 20, 30, 255],
+    'and the colour bytes are the ones written at level 2');
+
+  const idle = makeElementBuffers();
+  writeLineVertices(1, 2, 3, 4, [1, 1, 1, 1], null, null, 1, 5, 0, idle, 1, false, 0);
+  assert.deepStrictEqual([...idle.elementData.slice(0, 5)], [0, 0, 0, 0, 0],
+    'level 0 writes no data at all');
+  assert.strictEqual(idle.elementIndexIndex, 6, 'while still reserving the slots');
+
+  // The colour default chain: absent colour -> DEFAULT_ARC_COLOUR, absent second -> the first.
+  const defaults = makeElementBuffers();
+  writeLineVertices(0, 0, 1, 1, null, null, null, 1, 1, 0, defaults, 1, false, 2);
+  assert.deepStrictEqual([...defaults.elementIntegerData.slice(28, 36)],
+    [145, 146, 149, 255, 145, 146, 149, 255]);
+  assert.deepStrictEqual([...defaults.elementIntegerData.slice(36, 39)], [0, 0, 0],
+    'and an absent shadow colour is three zero bytes');
+}
+
+{
+  // The line shader treats 0 as solid, so this packer's fallback is `|| 0` — where the arc and bezier
+  // packers use `|| 1`. That difference is the reason LINE_TYPE's values start at 2.
+  const layer = makeLayer();
+  packLinePrimitive(true, layer, {
+    x1: 0, y1: 0, x2: 1, y2: 1, webglColour: [1, 1, 1, 255], width: 1, flowVelocity: 0,
+    lineStyle: 'nonsense', itemPrimitives: { isHitTested: false },
+  }, 1, false, 2);
+  assert.strictEqual(layer.lineBuffers.elementIntegerData[39], 0,
+    'an unrecognised style is solid, encoded as 0 for the line shader');
+  const dashed = makeLayer();
+  packLinePrimitive(true, dashed, {
+    x1: 0, y1: 0, x2: 1, y2: 1, webglColour: [1, 1, 1, 255], width: 1, flowVelocity: 0,
+    lineStyle: 'dashed', itemPrimitives: { isHitTested: false },
+  }, 1, false, 2);
+  assert.strictEqual(dashed.lineBuffers.elementIntegerData[39], 2);
+  const skipped = makeLayer();
+  packLinePrimitive(false, skipped, {}, 1, false, 2);
+  assert.strictEqual(skipped.lineBuffers.skips, 1);
+}
+
+/* ------------------------------------------------------- rectangles */
+
+{
+  // A rectangle has no texture, so the texture group carries GEOMETRY instead. The slot mapping is
+  // undocumented anywhere in the code, which is exactly why it is asserted here.
+  const layer = makeLayer();
+  packRectangleQuad(
+    { anchorIndex: -1, itemPrimitives: {}, webglShadowColour: [1, 2, 3] },
+    10, 20, 50, 60, [4, 5, 6, 255], layer, makeShapeList(), 1,
+    3, -3, false, 2, [7, 8], [1, 2, 3, 4], 12,
+  );
+  const texture = layer.triangleBuffers.textureData;
+  assert.strictEqual(layer.triangleBuffers.positionIndex, 24);
+  assert.strictEqual(layer.triangleBuffers.positionData[2], 3, 'the stroke width rides in positions');
+  assert.deepStrictEqual([...texture.slice(0, 14)], [
+    40, 40,       // u1, v1: the rectangle's width and height (50-10, 60-20)
+    40, 40,       // z1, w1: width and height again
+    -3, 0,        // bankX carries the shape kind, bankY is zero
+    -1,           // circleRadius: the "not a circle" sentinel
+    7, 8,         // the angle slots carry the first two margins
+    1, 2, 3, 4,   // corner radii
+    12,           // text height
+  ], 'every reused slot, in order');
+  // u2/v2 are passed as 0,0, so vertex 1 (which takes u2, v1) reads 0 across and the width/height
+  // pair in `z`/`w` is what actually interpolates.
+  assert.deepStrictEqual([...texture.slice(14, 18)], [0, 40, 40, 40], 'vertex 1 of the same quad');
+}
+
+{
+  // A missing colour zeroes all four coordinates first, collapsing the quad to a point while still
+  // consuming its slot. Same reasoning as packQuad zeroing an unfilled circle's radius.
+  const layer = makeLayer();
+  packRectangleQuad({ anchorIndex: -1, itemPrimitives: {} }, 10, 20, 50, 60, null,
+    layer, makeShapeList(), 1, 2, -1, false, 2, undefined);
+  assert.strictEqual(layer.triangleBuffers.positionIndex, 24);
+  assert.deepStrictEqual([...layer.triangleBuffers.positionData.slice(0, 2)], [0, 0]);
+  assert.strictEqual(layer.triangleBuffers.textureData[0], 0, 'and the recorded size is zero');
+  assert.deepStrictEqual([...layer.triangleBuffers.textureData.slice(7, 9)], [0, 0],
+    'absent margins default to zero rather than undefined');
+
+  // The absolute-position tail: no rebuild, but the vertices still move.
+  const absolute = makeLayer({ useAbsolutePosition: true });
+  packRectangleQuad({ anchorIndex: -1, itemPrimitives: {} }, 1, 2, 3, 4, [1, 1, 1, 1],
+    absolute, makeShapeList(), 1, 0, -1, false, 1, null);
+  assert.strictEqual(absolute.triangleBuffers.positionIndex, 24);
+  assert.strictEqual(absolute.triangleBuffers.textureIndex, 0);
+  const anchored = makeLayer();
+  packRectangleQuad({ anchorIndex: -1, itemPrimitives: {} }, 1, 2, 3, 4, [1, 1, 1, 1],
+    anchored, makeShapeList(), 1, 0, -1, false, 1, null);
+  assert.strictEqual(anchored.triangleBuffers.positionIndex, 0, 'an anchored layer writes nothing');
+}
+
+{
+  // Shape codes, checked in the order the source tests them: a selection border wins over a label
+  // backing, which wins over a dashed one.
+  const cases = [
+    [{ isSelectionBorder: true, isLabelBacking: true, borderStyle: 'dashed' }, -5],
+    [{ isLabelBacking: true, borderStyle: 'dashed' }, -4],
+    [{ borderStyle: 'dashed' }, -3],
+    [{ borderStyle: 'nonsense' }, -1],
+  ];
+  for (const [flags, expected] of cases) {
+    const layer = makeLayer();
+    packRectanglePrimitive(true, layer, {
+      isFilled: false, borderColour: 'red', borderWidth: 2, x1: 0, y1: 0, x2: 4, y2: 4,
+      webglBorderColour: [1, 1, 1, 255], itemPrimitives: {}, anchorIndex: -1, ...flags,
+    }, 1, false, 2);
+    assert.strictEqual(layer.triangleBuffers.textureData[4], expected,
+      `border shape code ${expected}`);
+  }
+  // Fill codes: -4 for a label backing, -1 otherwise.
+  const backing = makeLayer();
+  packRectanglePrimitive(true, backing, {
+    isFilled: true, isLabelBacking: true, borderWidth: -1, x1: 0, y1: 0, x2: 4, y2: 4,
+    webglFillColour: [1, 1, 1, 255], itemPrimitives: {}, anchorIndex: -1,
+  }, 1, false, 2);
+  assert.strictEqual(backing.triangleBuffers.textureData[4], -4);
+}
+
+{
+  // The fill's margins gain `borderWidth / 2` when the shape is filled AND the width is non-negative,
+  // so the fill is inset by half the border rather than bleeding under it. A NEGATIVE width is the
+  // artifact's "no border reserved" encoding, and the two tests are independent of `borderColour`.
+  const inset = makeLayer();
+  packRectanglePrimitive(true, inset, {
+    isFilled: true, borderColour: 'red', borderWidth: 6, selectionMargin: 2,
+    x1: 0, y1: 0, x2: 4, y2: 4, webglFillColour: [1, 1, 1, 255],
+    webglBorderColour: [2, 2, 2, 255], itemPrimitives: {}, anchorIndex: -1,
+  }, 1, false, 2);
+  const texture = inset.triangleBuffers.textureData;
+  assert.deepStrictEqual([texture[7], texture[8]], [2, 3], 'fill margins: selection, then half border');
+  // The border quad is the second, 84 floats along, and always passes the selection margin alone.
+  assert.deepStrictEqual([texture[84 + 7], texture[84 + 8]], [2, 0]);
+  assert.strictEqual(inset.triangleBuffers.positionIndex, 48, 'two quads: fill then border');
+
+  const negative = makeLayer();
+  packRectanglePrimitive(true, negative, {
+    isFilled: true, borderColour: 'red', borderWidth: -1, selectionMargin: 2,
+    x1: 0, y1: 0, x2: 4, y2: 4, webglFillColour: [1, 1, 1, 255],
+    webglBorderColour: [2, 2, 2, 255], itemPrimitives: {}, anchorIndex: -1,
+  }, 1, false, 2);
+  assert.strictEqual(negative.triangleBuffers.textureData[8], 0,
+    'a negative width reserves no border, so the fill is not inset');
+  assert.strictEqual(negative.triangleBuffers.positionIndex, 48,
+    'yet the border quad is still packed, because borderColour is defined');
+}
+
+{
+  // The skip path mirrors the write path quad for quad. Getting this count wrong is what misaligns a
+  // buffer, which is why the branch is duplicated in src/ rather than folded.
+  const both = makeLayer();
+  packRectanglePrimitive(false, both, { isFilled: true, borderColour: 'red' }, 1, false, 2);
+  assert.strictEqual(both.triangleBuffers.skips, 2);
+  const fill = makeLayer();
+  packRectanglePrimitive(false, fill, { isFilled: true }, 1, false, 2);
+  assert.strictEqual(fill.triangleBuffers.skips, 1);
+  const neither = makeLayer();
+  packRectanglePrimitive(false, neither, { isFilled: false }, 1, false, 2);
+  assert.strictEqual(neither.triangleBuffers.skips, 0);
+}
+console.log('suite-webgl: line writers ok');
+
+/* ============================================== 5. webglPrimitiveWriters */
+
+const {
+  buildTextAtlas, createAtlasBankContext, buildAtlasesForFonts, chooseAtlasTextureSize,
+  measureFontGlyphRunWidth, layoutAndDrawAtlases, atlasContextForBank, drawFontGlyphs,
+  layoutFontGlyphs, writeGlyphQuadTexture, writeTextQuads, packTextPrimitive,
+  writeArrowheadArcShadow, writeArrowheadArcCore, writeArrowheadArcPositions,
+  writeArrowheadArcColours, packArrowheadArc, writeArrowheadElement, packArrowhead,
+  packTriangle, packTrianglePrimitive,
+} = primitiveWriters;
+
+/** A glyph resolver double: only `getNonEmojiGlyphs` is used by the atlas builders. */
+const glyphResolverFor = glyphs => ({
+  getNonEmojiGlyphs: () => glyphs,
+  getGlyphsFromText: () => [],
+});
+
+{
+  // buildTextAtlas is the entry point and it RESETS the font size first, so a rebuild after a previous
+  // overflow starts large again instead of inheriting the halved size. Asserted by driving an overflow
+  // (below) and then rebuilding here.
+  const built = buildTextAtlas({ Arial: true }, glyphResolverFor(['a', 'b']), false);
+  assert.strictEqual(built.fontSize, 128, 'the nominal rasterisation size');
+  // Three banks always: the shader samples three unconditionally, so unused ones are 1x1 placeholders
+  // with no `ctx` — safe precisely because nothing draws into them.
+  assert.strictEqual(built.atlases.length, 3);
+  assert.ok(built.atlases[0].ctx, 'bank 0 is real');
+  assert.strictEqual(built.atlases[1].ctx, undefined, 'banks 1 and 2 are placeholders');
+  assert.strictEqual(built.atlases[1].img.width, 1);
+  assert.strictEqual(built.atlases[0].alphaChannel, false,
+    'the text atlas is read additively per channel, so it carries no alpha');
+
+  // ATLAS ALLOCATION INVARIANTS. Regular and bold are distinct keys at distinct positions, every uv
+  // rectangle is inside the texture, and no two glyph boxes overlap on the same row/bank/channel.
+  const glyphs = built.glyphInfo.Arial;
+  assert.deepStrictEqual(Object.keys(glyphs).sort(), ['a', 'aB', 'b', 'bB'],
+    'bold is a separate atlas entry, keyed with the B suffix');
+  const placements = Object.entries(glyphs);
+  for (const [key, placement] of placements) {
+    assert.ok(placement.u1 >= 0 && placement.u2 <= 1, `${key} is inside the texture horizontally`);
+    assert.ok(placement.u2 > placement.u1, `${key} has positive width`);
+    // v1 is the box's BOTTOM (baseline + font size) and v2 its top (baseline - descender room), so v2
+    // is the smaller of the two: the atlas is sampled with the canvas's downward y.
+    assert.ok(placement.v2 < placement.v1, `${key}'s v pair runs bottom-to-top`);
+    assert.ok(placement.v2 >= -1 && placement.v1 <= 1, `${key} is inside the texture vertically`);
+    assert.strictEqual(placement.textureBank, 0, `${key} landed on the only real bank`);
+    assert.ok(placement.colourComponent >= 0 && placement.colourComponent <= 2,
+      `${key} uses a real colour channel`);
+  }
+  for (let i = 0; i < placements.length; i++) {
+    for (let j = i + 1; j < placements.length; j++) {
+      const [keyA, a] = placements[i];
+      const [keyB, b] = placements[j];
+      if (a.textureBank !== b.textureBank || a.colourComponent !== b.colourComponent) continue;
+      const separated = a.x + a.width <= b.x || b.x + b.width <= a.x || a.y !== b.y;
+      assert.ok(separated, `${keyA} and ${keyB} do not overlap`);
+    }
+  }
+  // Padding is real: consecutive glyphs on a row are GLYPH_PADDING (16px) apart, not flush.
+  assert.strictEqual(glyphs.b.x - (glyphs.a.x + glyphs.a.width), 16);
+  assert.strictEqual(glyphs.a.x, 16, 'and the row starts at the same padding as its left margin');
+}
+
+{
+  // The size probe: total advance of every glyph in every font and weight, divided by 3 because three
+  // colour channels share the same texels. Small inputs fit the smallest candidate.
+  buildTextAtlas({ Arial: true }, glyphResolverFor(['a', 'b']), false);
+  assert.strictEqual(chooseAtlasTextureSize(['Arial']), 256, 'two glyphs need the minimum');
+  // The doubling loop is driven by area, so a large glyph set grows the texture. 400 glyphs at
+  // 10px + 16px padding each, both weights, is well past 3 rows of 256.
+  const many = Array.from({ length: 400 }, (unused, index) => String.fromCharCode(0x41 + index % 26));
+  buildTextAtlas({ Arial: true }, glyphResolverFor(many), false);
+  assert.ok(chooseAtlasTextureSize(['Arial']) > 256, 'a large glyph set grows the texture');
+  assert.strictEqual(chooseAtlasTextureSize(['Arial']) % 256, 0, 'and stays a power-of-two multiple');
+}
+
+{
+  buildTextAtlas({ Arial: true }, glyphResolverFor(['a']), false);
+  const context = make2dContext(makeCanvas());
+  // Each glyph contributes its advance plus one padding, and the font string carries the weight prefix
+  // and the fallback family — that string is what the measurement is only valid for.
+  assert.strictEqual(measureFontGlyphRunWidth(context, ['a', 'b'], 'Arial', false), 52);
+  assert.strictEqual(context.font, '128px Arial, sans-serif');
+  measureFontGlyphRunWidth(context, ['a'], 'Arial', true);
+  assert.strictEqual(context.font, 'bold 128px Arial, sans-serif', 'bold is a font-string prefix');
+  // Arabic is measured at 11/14 of the nominal size, the same ratio textMeasurement applies to its
+  // line height — so a mixed-script atlas keeps Arabic inside its box.
+  measureFontGlyphRunWidth(context, ['\u0628'], 'Arial', false);
+  assert.strictEqual(context.font, `${Math.floor(128 * 0.7857142857142857)}px Arial, sans-serif`);
+}
+
+{
+  // Bank contexts are cleared to OPAQUE BLACK, not transparent: the atlas is read additively, so an
+  // empty texel must contribute nothing to any channel and rgb(0,0,0) is that.
+  const context = createAtlasBankContext(64, 0, false);
+  assert.deepStrictEqual(context.calls[0], ['fillRect', 0, 0, 64, 64]);
+  assert.strictEqual(context.canvas.width, 64);
+  assert.strictEqual(context.canvas.id, 'webglDebugtextCanvas0', 'the debug id names kind and bank');
+}
+
+{
+  // Painting is a SECOND pass, after the final texture size is known: `layoutFontGlyphs` only measures
+  // and positions. `'lighter'` composition is what makes channel packing work — the three glyph sets
+  // are summed rather than overwriting one another.
+  const resolver = glyphResolverFor(['a', 'b']);
+  const built = buildTextAtlas({ Arial: true }, resolver, false);
+  const context = atlasContextForBank(built.atlases, 0, '128px Arial');
+  assert.strictEqual(context.globalCompositeOperation, 'lighter');
+  assert.strictEqual(context.font, '128px Arial');
+
+  const fills = built.atlases[0].ctx.calls.filter(call => call[0] === 'fillText');
+  assert.strictEqual(fills.length, 4, 'four glyphs painted: two characters, two weights');
+  for (const call of fills) {
+    assert.strictEqual(call[4], 'rgba(255,0,0,1)',
+      'all four landed on the red channel of bank 0');
+  }
+  // The baseline is three quarters down the row, leaving the last quarter (DESCENDER_FACTOR) for
+  // descenders.
+  const placement = built.glyphInfo.Arial.a;
+  const paintedA = fills.find(call => call[1] === 'a');
+  assert.strictEqual(paintedA[3], placement.y + 0.75 * 128);
+  assert.strictEqual(paintedA[2], placement.x, 'and the pen sits where the layout recorded it');
+}
+
+{
+  // Arabic glyphs are lifted 8px because they are drawn at the reduced size and would otherwise sit
+  // low in the box.
+  const built = buildTextAtlas({ Arial: true }, glyphResolverFor(['\u0628']), false);
+  const fill = built.atlases[0].ctx.calls.filter(call => call[0] === 'fillText')[0];
+  assert.strictEqual(fill[3], built.glyphInfo.Arial['\u0628'].y + 0.75 * 128 - 8);
+}
+
+{
+  // The overflow path. A texture far too small for the glyph set walks the three colour channels, then
+  // the three banks, and finally throws — which is the signal `layoutAndDrawAtlases` retries on.
+  // Note the glyph list comes from the module-level resolver, not from an argument: `layoutFontGlyphs`
+  // re-reads `getNonEmojiGlyphs()` itself, which is why the resolver is installed rather than passed.
+  const glyphs = Array.from({ length: 40 }, (unused, index) => String.fromCharCode(0x100 + index));
+  buildTextAtlas({ Arial: true }, glyphResolverFor(glyphs), false);
+  const atlases = [];
+  const cursor = { x: 16, y: 48, colourComponent: 0, textureBank: 0 };
+  assert.throws(
+    () => layoutFontGlyphs(atlases, 40, { Arial: {} }, cursor, 'Arial', false, false),
+    /restarting build with larger Texture/,
+    'the last bank\'s last channel overflowing is a throw, not a silent truncation',
+  );
+  assert.strictEqual(cursor.textureBank, 2, 'all three banks were used first');
+  assert.strictEqual(cursor.colourComponent, 2, 'and all three channels of the last one');
+}
+
+{
+  // THE RETRY LOOP. `layoutFontGlyphs`' throw is caught, the texture is doubled, and the layout is
+  // re-entered — which only works because `layout` resets `atlases` and the cursor on entry. Driven
+  // through `layoutAndDrawAtlases` with a deliberately too-small initial size, since `buildTextAtlas`
+  // would have picked a size that fits and the retry would never fire.
+  //
+  // PARTIAL COVERAGE, and the reason is worth recording: the give-up branch (font size below 32, a
+  // console message and a partial atlas) is not reachable from a feasible fixture. It needs an overflow
+  // to survive two halvings of the font size while the texture doubles unbounded on every retry, so the
+  // glyph count required grows past anything a test can hold. The branch is exercised as far as the
+  // doubling; the halving and the give-up are left uncovered.
+  const glyphs = Array.from({ length: 300 }, (unused, index) => String.fromCharCode(0x100 + index));
+  buildTextAtlas({ Arial: true }, glyphResolverFor(glyphs), false);
+  const glyphInfo = { Arial: {} };
+  const built = layoutAndDrawAtlases(glyphInfo, ['Arial'], 64, false);
+  assert.strictEqual(built.fontSize, 128, 'growing the texture was enough — no halving needed');
+  assert.strictEqual(Object.keys(glyphInfo.Arial).length, 600,
+    'and after the retry every glyph is placed, in both weights');
+  // Every placement is inside the final texture, which is the invariant a mid-retry leftover would
+  // break: a stale `atlases` array from the failed attempt would leave uvs above 1.
+  for (const placement of Object.values(glyphInfo.Arial)) {
+    assert.ok(placement.u1 >= 0 && placement.u2 <= 1);
+    assert.ok(placement.textureBank <= 2, 'and inside the three banks the shader samples');
+  }
+  buildTextAtlas({ Arial: true }, glyphResolverFor(['a']), false);
+}
+
+{
+  // buildAtlasesForFonts exposes the per-font lookup, closed over a `glyphInfo` that is still empty
+  // when the accessor is created — which is why it must read through rather than capture.
+  buildTextAtlas({ Arial: true }, glyphResolverFor(['a']), false);
+  const built = buildAtlasesForFonts({ Arial: true, Helvetica: true }, false);
+  assert.strictEqual(typeof built.getGlyphInfoForFont, 'function');
+  assert.ok(built.getGlyphInfoForFont('Arial').a, 'each font gets its own glyph table');
+  assert.ok(built.getGlyphInfoForFont('Helvetica').a);
+  assert.notStrictEqual(built.getGlyphInfoForFont('Arial'), built.getGlyphInfoForFont('Helvetica'));
+  assert.strictEqual(built.getGlyphInfoForFont('Nothing'), undefined, 'and an unknown font is absent');
+  // Two fonts share one bank's channels rather than taking a bank each, so the second font's glyphs
+  // are packed after the first's on the same row.
+  assert.ok(built.getGlyphInfoForFont('Helvetica').a.x > built.getGlyphInfoForFont('Arial').a.x);
+}
+
+{
+  // A directly-driven layoutAndDrawAtlases, to pin the placeholder padding independently of a build.
+  buildTextAtlas({ Arial: true }, glyphResolverFor(['a']), false);
+  const glyphInfo = { Arial: {} };
+  const result = layoutAndDrawAtlases(glyphInfo, ['Arial'], 512, false);
+  assert.strictEqual(result.atlases.length, 3);
+  assert.strictEqual(result.glyphInfo, glyphInfo, 'the caller\'s object is filled in place');
+  assert.ok(result.atlases.every(atlas => atlas.rebuild === false && atlas.texture === undefined),
+    'no bank claims a texture yet — the shader creates those on first upload');
+}
+
+/* --------------------------------------------------------------- text quads */
+
+{
+  const buffers = makeTriangleBuffers(4);
+  writeGlyphQuadTexture(buffers, 0.1, 0.2, 0.3, 0.4, 14, 2, 1);
+  // All four of z1, w1, z2, w2 are the same glyph box size, so the shader's texCoord.xy / texCoord.zw
+  // resolves inside the glyph box independent of where the glyph sits in the atlas.
+  assert.deepStrictEqual([...buffers.textureData.slice(0, 14)].map(v => Math.round(v * 100) / 100),
+    [0.1, 0.2, 14, 14, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0]);
+  assert.strictEqual(buffers.textureData[4], 1, 'bankX carries the texture bank');
+  assert.strictEqual(buffers.textureData[5], 2, 'and bankY the colour channel');
+}
+
+const glyphPlacement = (overrides = {}) => ({
+  u1: 0.1, v1: 0.5, u2: 0.2, v2: 0.4, width: 40, colourComponent: 0, textureBank: 0, ...overrides,
+});
+
+{
+  const buffers = makeTriangleBuffers(8);
+  const primitive = {
+    webglFontColour: [10, 20, 30, 200], fontSize: 14, wmargin: 5, yOffset: 2,
+    paddingFactor: 0.5, x1: 100, y1: 200, anchorIndex: -1,
+  };
+  writeTextQuads(buffers, primitive, [glyphPlacement(), glyphPlacement({ width: 20 })],
+    128, makeShapeList(), 0.5, false, 2, false);
+  assert.strictEqual(buffers.positionIndex, 48, 'one quad per glyph');
+  assert.strictEqual(buffers.textureIndex, 168);
+  assert.strictEqual(buffers.colourIndex, 48);
+  // The default scale is 14/128; the glyph box is therefore exactly the primitive's font size.
+  const scale = 0.109375;
+  const glyphHeight = 128 * scale;
+  assert.strictEqual(glyphHeight, 14);
+  const baseline = 200 + 2 + 14 * 0.25;
+  // First glyph: pen at 0, so left = x1 + wmargin, and the box runs from baseline + height down to
+  // baseline - the descender lift (bank 0, so the lift applies).
+  assert.strictEqual(buffers.positionData[0], 105);
+  assert.strictEqual(buffers.positionData[1], baseline + glyphHeight);
+  assert.strictEqual(buffers.positionData[4], 105 + 40 * scale, 'and the box is width * scale wide');
+  assert.strictEqual(buffers.positionData[21], baseline - glyphHeight * 0.25);
+  // Second glyph starts exactly where the first ended: the pen advances by the scaled glyph width.
+  assert.strictEqual(buffers.positionData[24], 105 + 40 * scale);
+  // A glyph's shadow is always TRANSPARENT_BLACK — text is never independently hit-tested.
+  assert.deepStrictEqual([...buffers.shadowData.slice(0, 3)], [0, 0, 0]);
+  assert.deepStrictEqual([...buffers.colourData.slice(0, 4)], [10, 20, 30, 100]);
+}
+
+{
+  // A non-default font size recomputes the scale. It is transcribed in the artifact's unreduced form
+  // because the two divisions are not associative in floating point and the atlas uvs were computed
+  // the same way, so the assertion uses the same expression.
+  const buffers = makeTriangleBuffers(4);
+  writeTextQuads(buffers, {
+    webglFontColour: [1, 1, 1, 255], fontSize: 28, wmargin: 0, yOffset: 0, paddingFactor: 0,
+    x1: 0, y1: 0, anchorIndex: -1,
+  }, [glyphPlacement()], 128, makeShapeList(), 1, false, 2, false);
+  const scale = 26 / 128 * (28 / 26);
+  assert.strictEqual(buffers.positionData[1], 128 * scale, 'the glyph box tracks the font size');
+
+  // No font colour means scale 0: every quad collapses to a point, and the slots are still consumed so
+  // later vertices stay aligned.
+  const invisible = makeTriangleBuffers(4);
+  writeTextQuads(invisible, {
+    fontSize: 14, wmargin: 0, yOffset: 0, paddingFactor: 0, x1: 0, y1: 0, anchorIndex: -1,
+  }, [glyphPlacement(), glyphPlacement()], 128, makeShapeList(), 1, false, 2, false);
+  assert.strictEqual(invisible.positionIndex, 48, 'the slots are consumed');
+  assert.deepStrictEqual([...invisible.positionData.slice(0, 2)], [0, 0], 'but nothing has extent');
+
+  // Bank 3 is the placeholder bank, whose glyphs have no descender room reserved — lifting it would
+  // crop them, so the lift applies only to banks 0-2.
+  const placeholder = makeTriangleBuffers(4);
+  writeTextQuads(placeholder, {
+    webglFontColour: [1, 1, 1, 255], fontSize: 14, wmargin: 0, yOffset: 0, paddingFactor: 0,
+    x1: 0, y1: 0, anchorIndex: -1,
+  }, [glyphPlacement({ textureBank: 3 })], 128, makeShapeList(), 1, false, 2, false);
+  assert.strictEqual(placeholder.positionData[21], 0, 'no lift on the placeholder bank');
+
+  // Level 1 with a non-absolute layer writes nothing; with an absolute one it rewrites everything,
+  // because a text run's quads are geometry the shader cannot re-derive.
+  const idle = makeTriangleBuffers(4);
+  writeTextQuads(idle, {
+    webglFontColour: [1, 1, 1, 255], fontSize: 14, wmargin: 0, yOffset: 0, paddingFactor: 0,
+    x1: 0, y1: 0, anchorIndex: -1,
+  }, [glyphPlacement()], 128, makeShapeList(), 1, false, 1, false);
+  assert.strictEqual(idle.positionIndex, 0);
+}
+
+{
+  // The backing rectangle is extended by `fontSize * paddingFactor` and packed with shape code -4, the
+  // label-backing marker, so the shader rounds its corners the way label backings are rounded.
+  const layer = makeLayer();
+  const glyphs = [glyphPlacement(), glyphPlacement(), glyphPlacement()];
+  packTextPrimitive(true, layer, {
+    back: true, webglBackColour: [1, 2, 3, 255], webglFontColour: [4, 5, 6, 255],
+    fontSize: 14, paddingFactor: 0.5, wmargin: 0, yOffset: 0, x1: 0, y1: 0, x2: 100, y2: 20,
+    anchorIndex: -1, itemPrimitives: makeShapeList(),
+  }, 1, false, 2, glyphs, 128);
+  assert.strictEqual(layer.triangleBuffers.textureData[4], -4, 'the backing quad is a label backing');
+  assert.strictEqual(layer.triangleBuffers.textureData[1], 20 + 7,
+    'and its height carries the vertical padding');
+  assert.strictEqual(layer.triangleBuffers.positionIndex, 24 * (1 + glyphs.length),
+    'one quad for the backing plus one per glyph');
+
+  // Not writing must skip BOTH parts, or every later cursor is out: one skip for the backing quad and
+  // skipMany for the run.
+  const skipped = makeLayer();
+  packTextPrimitive(false, skipped, { back: true }, 1, false, 2, glyphs, 128);
+  assert.strictEqual(skipped.triangleBuffers.skips, 1);
+  assert.deepStrictEqual(skipped.triangleBuffers.skipManyCalls, [3]);
+  assert.strictEqual(skipped.triangleBuffers.positionIndex, 24 * 4,
+    'landing exactly where the written version would have');
+
+  const noBacking = makeLayer();
+  packTextPrimitive(false, noBacking, { back: false }, 1, false, 2, glyphs, 128);
+  assert.strictEqual(noBacking.triangleBuffers.skips, 0, 'no backing, no backing skip');
+  assert.deepStrictEqual(noBacking.triangleBuffers.skipManyCalls, [3]);
+}
+
+/* ---------------------------------------------------- arrowhead arcs */
+
+{
+  const buffers = makeArcBuffers(1);
+  writeArrowheadArcShadow(buffers.shadowData, buffers, 1, 2, 3);
+  assert.strictEqual(buffers.shadowIndex, 12, 'three vertices x 4 bytes');
+  // The fourth byte is the per-corner line type 5, 6, 7 — the range the fragment shader tests with
+  // `lineType >= 5` to recognise an arrowhead.
+  assert.deepStrictEqual([...buffers.shadowData.slice(0, 12)],
+    [1, 2, 3, 5, 1, 2, 3, 6, 1, 2, 3, 7]);
+
+  const core = makeArcBuffers(1);
+  writeArrowheadArcCore(core.coreData, core);
+  assert.strictEqual(core.coreIndex, 9);
+  // A barycentric identity, one axis per corner — what lets the fragment shader antialias three edges.
+  assert.deepStrictEqual([...core.coreData.slice(0, 9)], [0, 1, 0, 1, 0, 0, 0, 0, 1]);
+
+  const positions = makeArcBuffers(1);
+  writeArrowheadArcPositions(positions.positionData, positions, 1, 2, 3, 4, 5, 6);
+  assert.strictEqual(positions.positionIndex, 18, 'three vertices x 6 floats');
+  // Every vertex carries the WHOLE triangle, because the arc shader expands the arrowhead's curve from
+  // all three corners; the barycentric triple is what distinguishes the vertices.
+  assert.deepStrictEqual([...positions.positionData.slice(0, 18)],
+    [1, 2, 3, 4, 5, 6, 1, 2, 3, 4, 5, 6, 1, 2, 3, 4, 5, 6]);
+
+  const colours = makeArcBuffers(1);
+  writeArrowheadArcColours(colours.colourData, colours, 10, 20, 30, 200, 0.5);
+  assert.strictEqual(colours.colourIndex, 24, 'three vertices x 8 bytes');
+  for (let vertex = 0; vertex < 3; vertex++) {
+    assert.deepStrictEqual([...colours.colourData.slice(vertex * 8, vertex * 8 + 8)],
+      [10, 20, 30, 100, 10, 20, 30, 100],
+      'an arrowhead has one colour, so both gradient slots get the same value');
+  }
+}
+
+{
+  // The same two-condition split as everywhere else: appearance on a rebuild or force, positions on
+  // anything other than level 0.
+  const full = makeArcBuffers(1);
+  packArrowheadArc(full, 1, 2, 3, 4, 5, 6, [1, 2, 3, 255], [7, 8, 9], 1, false, 2);
+  assert.strictEqual(full.shadowIndex, 12);
+  assert.strictEqual(full.colourIndex, 24);
+  assert.strictEqual(full.coreIndex, 9);
+  assert.strictEqual(full.positionIndex, 18);
+
+  const moved = makeArcBuffers(1);
+  packArrowheadArc(moved, 1, 2, 3, 4, 5, 6, [1, 2, 3, 255], null, 1, false, 1);
+  assert.strictEqual(moved.positionIndex, 18, 'a move rewrites positions');
+  assert.strictEqual(moved.colourIndex, 0, 'and nothing else');
+
+  const idle = makeArcBuffers(1);
+  packArrowheadArc(idle, 1, 2, 3, 4, 5, 6, [1, 2, 3, 255], null, 1, false, 0);
+  assert.strictEqual(idle.positionIndex, 0);
+  const defaulted = makeArcBuffers(1);
+  packArrowheadArc(defaulted, 0, 0, 0, 0, 0, 0, [1, 1, 1, 1], null, 1, true, 0);
+  assert.deepStrictEqual([...defaulted.shadowData.slice(0, 3)], [0, 0, 0],
+    'an absent shadow colour is three zero bytes');
+}
+
+/* --------------------------------------- arrowhead lines and beziers */
+
+{
+  // A LINE arrowhead: 6 float corners then 16 bytes at float offset 6, and the cursor advances by
+  // vertexFloats + 4 — ten floats — not by the six actually written.
+  const buffers = makeElementBuffers();
+  writeArrowheadElement(buffers, 6, 1, 2, 3, 4, 5, 6, [10, 20, 30, 200], [40, 50, 60],
+    0.5, false, 2);
+  assert.strictEqual(buffers.elementDataIndex, 3 * (6 + 4), 'three vertices of ten floats');
+  assert.strictEqual(6 + 4, shaders.LINE_VERTEX_FLOATS, 'which is the line vertex stride');
+  assert.strictEqual(buffers.elementIndexIndex, 3);
+  assert.strictEqual(buffers.elementMappingIndex, 3);
+  assert.deepStrictEqual([...buffers.elementIndex.slice(0, 3)], [0, 1, 2]);
+  const firstFour = [[0, 1, 0, 0], [1, 0, 0, 1], [0, 0, 1, 2]];
+  for (let vertex = 0; vertex < 3; vertex++) {
+    const floatAt = vertex * 10;
+    assert.deepStrictEqual([...buffers.elementData.slice(floatAt, floatAt + 6)], [1, 2, 3, 4, 5, 6],
+      'all three corners on every vertex');
+    const byteAt = (floatAt + 6) * 4;
+    // Only the first four bytes differ between the vertices: the barycentric triple and the corner
+    // number. Everything after is the colour twice and the shadow plus the arrowhead line type.
+    assert.deepStrictEqual([...buffers.elementIntegerData.slice(byteAt, byteAt + 16)], [
+      ...firstFour[vertex],
+      10, 20, 30, 100,
+      10, 20, 30, 100,
+      40, 50, 60, 5,
+    ], `vertex ${vertex}`);
+  }
+}
+
+{
+  // A BEZIER arrowhead uses the same three vertices at a 14-float stride: its shader reads four extra
+  // floats between the corners and the integer block, written by the curve's own geometry pass.
+  const buffers = makeElementBuffers();
+  writeArrowheadElement(buffers, 10, 1, 2, 3, 4, 5, 6, [1, 1, 1, 255], [2, 2, 2], 1, false, 2);
+  assert.strictEqual(buffers.elementDataIndex, 3 * (10 + 4));
+  assert.strictEqual(10 + 4, shaders.BEZIER_VERTEX_FLOATS, 'the bezier vertex stride');
+  assert.strictEqual(buffers.elementIntegerData[(0 + 10) * 4 + 3], 0, 'corner 0 of the first vertex');
+  assert.strictEqual(buffers.elementIntegerData[(14 + 10) * 4 + 3], 1);
+  assert.strictEqual(buffers.elementIntegerData[(28 + 10) * 4 + 3], 2);
+
+  // The index and mapping cursors advance unconditionally, so a skipped arrowhead still occupies its
+  // three index slots — but the indices themselves are only written on a rebuild.
+  const idle = makeElementBuffers();
+  writeArrowheadElement(idle, 6, 1, 2, 3, 4, 5, 6, [1, 1, 1, 1], null, 1, false, 1);
+  assert.strictEqual(idle.elementIndexIndex, 3);
+  assert.strictEqual(idle.elementMappingIndex, 3);
+  assert.deepStrictEqual([...idle.elementIndex.slice(0, 3)], [0, 0, 0], 'no indices written');
+  assert.deepStrictEqual([...idle.elementData.slice(0, 6)], [1, 2, 3, 4, 5, 6],
+    'yet the corners still move, because level 1 is a move');
+}
+
+{
+  // Dispatch by link shape, each to a DIFFERENT buffer family and stride. `None` writes nothing at all,
+  // which is correct: a primitive with no arrowhead never reaches here.
+  const line = makeLayer();
+  packArrowhead(true, line, {
+    arrowhead: LinkShape.Line, x1: 0, y1: 0, x2: 1, y2: 1, x3: 2, y3: 2,
+    webglFillColour: [1, 1, 1, 255], itemPrimitives: {},
+  }, 1, false, 2);
+  assert.strictEqual(line.lineBuffers.elementDataIndex, 30);
+  assert.strictEqual(line.bezierBuffers.elementDataIndex, 0);
+  assert.strictEqual(line.arcBuffers.positionIndex, 0);
+
+  const bezier = makeLayer();
+  packArrowhead(true, bezier, {
+    arrowhead: LinkShape.Bezier, x1: 0, y1: 0, x2: 1, y2: 1, x3: 2, y3: 2,
+    webglFillColour: [1, 1, 1, 255], itemPrimitives: {},
+  }, 1, false, 2);
+  assert.strictEqual(bezier.bezierBuffers.elementDataIndex, 42);
+  assert.strictEqual(bezier.lineBuffers.elementDataIndex, 0);
+
+  const arc = makeLayer();
+  packArrowhead(true, arc, {
+    arrowhead: LinkShape.Arc, x1: 0, y1: 0, x2: 1, y2: 1, x3: 2, y3: 2,
+    webglFillColour: [1, 1, 1, 255], itemPrimitives: {},
+  }, 1, false, 2);
+  assert.strictEqual(arc.arcBuffers.positionIndex, 18);
+
+  const none = makeLayer();
+  packArrowhead(true, none, {
+    arrowhead: LinkShape.None, x1: 0, y1: 0, x2: 0, y2: 0, x3: 0, y3: 0,
+    webglFillColour: [1, 1, 1, 255], itemPrimitives: {},
+  }, 1, false, 2);
+  assert.strictEqual(none.lineBuffers.elementDataIndex, 0);
+  assert.strictEqual(none.bezierBuffers.elementDataIndex, 0);
+  assert.strictEqual(none.arcBuffers.positionIndex, 0);
+
+  // `shouldWrite` is accepted and never read — the three writers decide from force and rebuildLevel.
+  // Pinned, because the parameter is passed positionally by packTrianglePrimitive.
+  const ignored = makeLayer();
+  packArrowhead(false, ignored, {
+    arrowhead: LinkShape.Line, x1: 0, y1: 0, x2: 1, y2: 1, x3: 2, y3: 2,
+    webglFillColour: [1, 1, 1, 255], itemPrimitives: {},
+  }, 1, false, 2);
+  assert.strictEqual(ignored.lineBuffers.elementDataIndex, 30, 'shouldWrite=false writes anyway');
+}
+
+/* ------------------------------------------------------------ triangles */
+
+{
+  const layer = makeLayer();
+  const shapeList = makeShapeList([0, 0, 0], 0);
+  packTriangle({ anchorIndex: 0, webglShadowColour: [7, 8, 9] },
+    1, 2, 3, 4, 5, 6, [10, 20, 30, 200], -2, layer, shapeList, 0.5, false, 2);
+  const buffers = layer.triangleBuffers;
+  assert.strictEqual(buffers.positionIndex, 12, 'three vertices x 4 floats');
+  assert.strictEqual(buffers.colourIndex, 12, 'three vertices x 4 bytes');
+  assert.strictEqual(buffers.shadowIndex, 12);
+  assert.strictEqual(buffers.textureIndex, 42, 'three vertices x 14 floats');
+  assert.deepStrictEqual([...buffers.positionData.slice(0, 12)],
+    [1, 2, 0, 0, 3, 4, 0, 0, 5, 6, 0, 0],
+    'each corner, a zero width, and the anchor offset');
+  for (let vertex = 0; vertex < 3; vertex++) {
+    assert.deepStrictEqual([...buffers.colourData.slice(vertex * 4, vertex * 4 + 4)],
+      [10, 20, 30, 100]);
+    // The shadow's fourth byte is 0, not a corner number: a triangle's vertices are distinguished by
+    // the barycentric triple in textureData instead.
+    assert.deepStrictEqual([...buffers.shadowData.slice(vertex * 4, vertex * 4 + 4)],
+      [7, 8, 9, 0]);
+  }
+  const barycentric = [[0, 1, 0], [1, 0, 0], [0, 0, 1]];
+  for (let vertex = 0; vertex < 3; vertex++) {
+    const at = vertex * 14;
+    assert.deepStrictEqual([...buffers.textureData.slice(at, at + 3)], barycentric[vertex]);
+    assert.strictEqual(buffers.textureData[at + 4], -2, 'slot 4 carries the shape marker');
+    assert.deepStrictEqual([...buffers.textureData.slice(at + 5, at + 14)], Array(9).fill(0),
+      'and everything after it is zero — a triangle has no texture');
+  }
+}
+
+{
+  // Shadow default is OPAQUE WHITE here, not transparent black: a triangle with no hit-test colour
+  // still writes an opaque entry.
+  const layer = makeLayer();
+  packTriangle({ anchorIndex: 0 }, 1, 2, 3, 4, 5, 6, null, -2, layer,
+    makeShapeList([0, 0, 0], 0), 1, false, 2);
+  assert.deepStrictEqual([...layer.triangleBuffers.shadowData.slice(0, 4)], [255, 255, 255, 0]);
+  // No colour zeroes all six coordinates rather than skipping the write — the slots must be consumed
+  // or every later vertex shifts.
+  assert.deepStrictEqual([...layer.triangleBuffers.positionData.slice(0, 12)],
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+  assert.deepStrictEqual([...layer.triangleBuffers.colourData.slice(0, 4)], [255, 255, 255, 255],
+    'and the colour buffer still gets OPAQUE_WHITE');
+}
+
+{
+  // CPU-side rotation for an absolute layer: the corners are rotated by -rotation and translated by
+  // the anchor's position, and the offset becomes -1, the "already positioned" sentinel.
+  const layer = makeLayer({ useAbsolutePosition: true });
+  const angle = Math.PI / 2;
+  const shapeList = makeShapeList([100, 200, angle], 0);
+  packTriangle({ anchorIndex: 0 }, 10, 0, 0, 10, 0, 0, [1, 1, 1, 255], -2, layer, shapeList,
+    1, false, 2);
+  const round = value => Math.round(value * 1e6) / 1e6;
+  const positions = layer.triangleBuffers.positionData;
+  assert.deepStrictEqual([round(positions[0]), round(positions[1])], [100, 210],
+    'x\' = x cos + y sin, y\' = y cos - x sin, with the angle negated, then translated');
+  assert.deepStrictEqual([round(positions[4]), round(positions[5])], [90, 200],
+    'the second corner turns the same way — the two-temporary swap reads no overwritten value');
+  for (let vertex = 0; vertex < 3; vertex++) {
+    assert.strictEqual(positions[vertex * 4 + 3], -1, 'and every vertex reports "already positioned"');
+  }
+
+  // With no rotation the corners are only translated.
+  const flat = makeLayer({ useAbsolutePosition: true });
+  packTriangle({ anchorIndex: 0 }, 1, 2, 3, 4, 5, 6, [1, 1, 1, 255], -2, flat,
+    makeShapeList([100, 200, 0], 0), 1, false, 2);
+  assert.deepStrictEqual([...flat.triangleBuffers.positionData.slice(0, 2)], [101, 202]);
+}
+
+{
+  // DEFECT 2, pinned. `packTriangle` reads `shapeList.positionIndex[anchorIndex]` with no `-1` guard —
+  // unlike `writeQuadPositions`, which tests `anchorSlot > -1` first. An un-anchored primitive
+  // therefore stores `undefined`, i.e. NaN, as its anchor offset. Documented in src/ as known and
+  // deliberately not repaired; asserted here so it cannot change unnoticed.
+  const layer = makeLayer();
+  packTriangle({ anchorIndex: -1 }, 1, 2, 3, 4, 5, 6, [1, 1, 1, 255], -2, layer,
+    makeShapeList([0, 0, 0], 0), 1, false, 2);
+  assert.ok(Number.isNaN(layer.triangleBuffers.positionData[3]),
+    'an un-anchored triangle writes NaN into the anchor slot');
+  assert.ok(Number.isNaN(layer.triangleBuffers.positionData[11]), 'on every vertex');
+}
+
+{
+  // Three write conditions, not two: at level 1 with an absolute layer, only positions move.
+  const layer = makeLayer({ useAbsolutePosition: true });
+  packTriangle({ anchorIndex: 0 }, 1, 2, 3, 4, 5, 6, [1, 1, 1, 255], -2, layer,
+    makeShapeList([0, 0, 0], 0), 1, false, 1);
+  assert.strictEqual(layer.triangleBuffers.positionIndex, 12);
+  assert.strictEqual(layer.triangleBuffers.colourIndex, 0);
+  assert.strictEqual(layer.triangleBuffers.textureIndex, 0);
+}
+
+{
+  // Fill and border are two SEPARATE triangles at the same coordinates, differing only in colour —
+  // which is why no width is passed. `-2` is the plain-triangle marker in both calls.
+  const both = makeLayer();
+  const primitive = {
+    isFilled: true, borderWidth: 2, x1: 0, y1: 0, x2: 1, y2: 1, x3: 2, y3: 2, anchorIndex: 0,
+    webglFillColour: [1, 1, 1, 255], webglBorderColour: [2, 2, 2, 255],
+    itemPrimitives: makeShapeList([0, 0, 0], 0),
+  };
+  packTrianglePrimitive(true, both, primitive, 1, false, 2);
+  assert.strictEqual(both.triangleBuffers.positionIndex, 24, 'two triangles');
+  assert.deepStrictEqual([...both.triangleBuffers.colourData.slice(12, 16)], [2, 2, 2, 255],
+    'the second is the border colour');
+  assert.strictEqual(both.triangleBuffers.textureData[14 * 3 + 4], -2);
+
+  const fillOnly = makeLayer();
+  packTrianglePrimitive(true, fillOnly, { ...primitive, borderWidth: 0 }, 1, false, 2);
+  assert.strictEqual(fillOnly.triangleBuffers.positionIndex, 12);
+
+  // An arrowhead primitive routes to the arrowhead path instead, touching no triangle buffer.
+  const arrow = makeLayer();
+  packTrianglePrimitive(true, arrow, {
+    arrowhead: LinkShape.Line, x1: 0, y1: 0, x2: 1, y2: 1, x3: 2, y3: 2,
+    webglFillColour: [1, 1, 1, 255], itemPrimitives: {},
+  }, 1, false, 2);
+  assert.strictEqual(arrow.triangleBuffers.positionIndex, 0);
+  assert.strictEqual(arrow.lineBuffers.elementDataIndex, 30);
+}
+console.log('suite-webgl: primitive writers ok');
+
+/* ================================================== 6. textureAtlas (images) */
+
+const {
+  newTextureBank, downscaleFor, prepareImages, chooseAtlasSize, packImageAtlas,
+  renderGlyphToCanvas,
+} = textureAtlasModule;
+
+{
+  const canvas = makeCanvas();
+  // `rebuild` and `size` start out false and zero; the renderer maintains them, and the shader reads
+  // `alphaChannel` to pick RGB or RGBA.
+  assert.deepStrictEqual(newTextureBank(canvas),
+    { alphaChannel: true, img: canvas, rebuild: false, size: 0 });
+}
+
+{
+  // The two-tier limit: while the large-image allowance lasts an image may keep up to 512px, and once
+  // it is spent everything is squeezed to 264. That lets a chart with a couple of detailed images keep
+  // them sharp without letting fifty of them exhaust the atlas.
+  assert.deepStrictEqual(downscaleFor(100, 2), { imageRatio: 1, largeImage: false },
+    'below the normal limit nothing is scaled');
+  assert.deepStrictEqual(downscaleFor(264, 2), { imageRatio: 1, largeImage: false },
+    'the threshold itself is exclusive');
+  assert.deepStrictEqual(downscaleFor(300, 2), { imageRatio: 1, largeImage: true },
+    'large but under 512 with allowance left: unscaled, still counted as large');
+  assert.deepStrictEqual(downscaleFor(1024, 2), { imageRatio: 2, largeImage: true },
+    'over 512 with allowance: scaled to 512');
+  assert.deepStrictEqual(downscaleFor(300, 0), { imageRatio: 300 / 264, largeImage: true },
+    'no allowance left: squeezed to 264');
+  assert.deepStrictEqual(downscaleFor(1024, 0), { imageRatio: 1024 / 264, largeImage: true });
+}
+
+const imageEntry = (overrides = {}) => ({
+  isLoaded: true, width: 100, height: 100, im: { tag: 'img' }, ...overrides,
+});
+
+const storeOf = (images, missing) => ({
+  forEach(visit) { images.forEach(visit); },
+  getMissingImage() { return missing; },
+  get(url) { return images.find(image => image.url === url); },
+});
+
+{
+  // Unloaded images are dropped — they have no dimensions yet and will be packed on a later rebuild.
+  const loaded = imageEntry({ width: 40, height: 40 });
+  const result = prepareImages(storeOf([loaded, imageEntry({ isLoaded: false })]));
+  assert.deepStrictEqual(result, [loaded]);
+  assert.strictEqual(loaded.size, 40, 'size is the longer axis over the downscale ratio');
+  assert.strictEqual(loaded.nonSquare, false, 'a square image records false, not an axis name');
+}
+
+{
+  // SVGs are rasterised to a fixed budget on their longest side, since a vector has no natural pixel
+  // size; the shorter side is scaled to match.
+  const svg = imageEntry({ src: 'icon.svg', width: 512, height: 256 });
+  prepareImages(storeOf([svg]));
+  assert.deepStrictEqual([svg.width, svg.height], [256, 128]);
+  assert.strictEqual(svg.nonSquare, 'width', 'and the longer axis is recorded by name');
+  // A degenerate SVG reporting no dimensions falls back to a square rather than dividing by zero.
+  const degenerate = imageEntry({ src: 'broken.svg', width: 0, height: 0 });
+  prepareImages(storeOf([degenerate]));
+  assert.deepStrictEqual([degenerate.width, degenerate.height], [256, 256]);
+}
+
+{
+  // The allowance is spent by the first two large images, so the third is squeezed to 264 — and it is
+  // judged on HEIGHT only, not the longer axis, which is preserved from the artifact.
+  const first = imageEntry({ width: 1000, height: 600 });
+  const second = imageEntry({ width: 1000, height: 600 });
+  const third = imageEntry({ width: 1000, height: 600 });
+  prepareImages(storeOf([first, second, third]));
+  assert.strictEqual(first.imageRatio, 600 / 512);
+  assert.strictEqual(second.imageRatio, 600 / 512);
+  assert.strictEqual(third.imageRatio, 600 / 264, 'the third pays the tighter limit');
+  // A wide image whose HEIGHT is small keeps ratio 1 however wide it is — the axis choice is the point.
+  const wide = imageEntry({ width: 2000, height: 100 });
+  prepareImages(storeOf([wide]));
+  assert.strictEqual(wide.imageRatio, 1);
+  assert.strictEqual(wide.size, 2000, 'while its recorded size is still the long axis');
+
+  // Sorted by packed size, smallest first: that is what makes the shelf packing behave, since similar
+  // heights land on the same shelf.
+  const sorted = prepareImages(storeOf([
+    imageEntry({ width: 80, height: 80 }),
+    imageEntry({ width: 20, height: 20 }),
+    imageEntry({ width: 50, height: 50 }),
+  ]));
+  assert.deepStrictEqual(sorted.map(image => image.size), [20, 50, 80]);
+}
+
+{
+  // The size probe is a dry run of the same shelf walk against 1024px, and the ladder is: fewer than
+  // four banks needed means the smallest atlas will do, up to twelve means the middle one.
+  assert.strictEqual(chooseAtlasSize([]), 1024, 'no images still needs one bank');
+  const fill = count => prepareImages(storeOf(
+    Array.from({ length: count }, () => imageEntry({ width: 200, height: 200 })),
+  ));
+  assert.strictEqual(chooseAtlasSize(fill(4)), 1024);
+  const many = fill(200);
+  const size = chooseAtlasSize(many);
+  assert.ok([2048, 4096].includes(size), 'a lot of images grows the atlas');
+  assert.strictEqual(chooseAtlasSize(fill(1)), 1024);
+  // The probe mutates nothing: no coordinates, no bank numbers.
+  const probed = fill(4);
+  assert.ok(probed.every(image => image.u1 === undefined && image.textureBank === undefined));
+}
+
+{
+  const missing = {
+    u1: 0.9, v1: 0.9, u2: 0.95, v2: 0.95, cu1: 0.9, cv1: 0.9, cu2: 0.95, cv2: 0.95,
+    textureBank: 6,
+  };
+  const images = [
+    imageEntry({ width: 100, height: 100 }),
+    imageEntry({ width: 200, height: 100, hasControlColour: true, co: { tag: 'recoloured' } }),
+    imageEntry({ width: 100, height: 200 }),
+    imageEntry({ width: 300, height: 300, isEmoji: true }),
+    imageEntry({ isMissing: true }),
+    imageEntry({ isMissing: true }),
+  ];
+  const store = storeOf(images, missing);
+  const banks = packImageAtlas(store, false);
+
+  // The renderer binds a FIXED number of banks, so short atlases are padded with 1x1 placeholders and
+  // the shader's sampler array never changes shape.
+  assert.strictEqual(banks.length, 7);
+  assert.ok(banks.every(bank => bank.alphaChannel === true && bank.rebuild === false));
+  assert.strictEqual(banks[banks.length - 1].img.width, 1, 'the tail banks are 1x1');
+  // DEVIATION FLAGGED IN src/: the bank index starts at 0, not the artifact's 4. If it started at 4 the
+  // pad loop would produce four banks rather than seven, so this count is the assertion that pins it.
+  const atlasSize = banks[0].img.width;
+  assert.ok([1024, 2048, 4096].includes(atlasSize));
+
+  const packed = images.filter(image => !image.isMissing);
+  for (const image of packed) {
+    // WITHIN BOUNDS: every uv is normalised into 0..1 by 1 / atlasSize.
+    for (const key of ['u1', 'v1', 'u2', 'v2', 'cu1', 'cv1', 'cu2', 'cv2']) {
+      assert.ok(image[key] >= 0 && image[key] <= 1, `${key} is inside the texture`);
+    }
+    assert.strictEqual(image.textureBank, 0, 'these all fit on one bank');
+    assert.strictEqual(image.colourComponentTexture, -1,
+      'an image atlas entry uses no colour channel — that is the text atlas\'s trick');
+    assert.strictEqual(image.maxDimension, image.nonSquare);
+  }
+  // NO OVERLAP, checked in pixel space from the recorded drawImage calls, which is the only place the
+  // packer's actual placement is observable.
+  const draws = banks[0].img._2d.calls.filter(call => call[0] === 'drawImage')
+    .map(([, source, x, y, width, height]) => ({ source, x, y, width, height }));
+  assert.strictEqual(draws.length, packed.length, 'every non-missing image was drawn once');
+  for (let i = 0; i < draws.length; i++) {
+    const a = draws[i];
+    assert.ok(a.x >= 0 && a.y >= 0 && a.x + a.width <= atlasSize && a.y + a.height <= atlasSize,
+      'each sprite is inside the bank');
+    for (let j = i + 1; j < draws.length; j++) {
+      const b = draws[j];
+      const separated = a.x + a.width <= b.x || b.x + b.width <= a.x
+        || a.y + a.height <= b.y || b.y + b.height <= a.y;
+      assert.ok(separated, `sprites ${i} and ${j} do not overlap`);
+    }
+  }
+  // A recoloured image draws from its prepared copy, everything else from its source.
+  const recoloured = draws.find(draw => draw.source.tag === 'recoloured');
+  assert.ok(recoloured, 'the recoloured copy is what gets packed');
+
+  // EMOJI V COORDINATES ARE INVERTED, because emoji are rasterised through a canvas whose y axis runs
+  // opposite to the texture's — cheaper than flipping the pixels.
+  const emoji = images.find(image => image.isEmoji);
+  assert.ok(emoji.v1 > emoji.v2, 'v1 and v2 are assigned the other way round for an emoji');
+  const plain = images.find(image => image.width === 100 && image.height === 100 && !image.isEmoji);
+  assert.ok(plain.v2 > plain.v1, 'while a plain image runs top to bottom');
+
+  // NON-SQUARE images get a second, centred uv set describing the largest square inside them, inset
+  // along the LONGER axis — so one packed image serves both a rectangular and a circular node.
+  const wide = images.find(image => image.nonSquare === 'width');
+  assert.ok(wide.cu1 > wide.u1 && wide.cu2 < wide.u2, 'a wide image is inset horizontally');
+  assert.strictEqual(wide.cv1, wide.v1, 'and not vertically');
+  const inset = (wide.cu1 - wide.u1) + (wide.u2 - wide.cu2);
+  assert.ok(Math.abs((wide.u2 - wide.u1) - inset - (wide.v2 - wide.v1)) < 1e-9,
+    'leaving a square: the remaining u span equals the v span');
+  const tall = images.find(image => image.nonSquare === 'height' && !image.isEmoji);
+  assert.ok(tall.cv1 > tall.v1 && tall.cv2 < tall.v2, 'a tall image is inset vertically');
+  assert.strictEqual(tall.cu1, tall.u1);
+  // A square image's centred set is just its plain set.
+  assert.strictEqual(plain.cu1, plain.u1);
+  assert.strictEqual(plain.cv2, plain.v2);
+
+  // MISSING IMAGES ARE NOT PACKED INDIVIDUALLY: they all point at the placeholder's sprite, so one
+  // packed image serves every broken image on the chart.
+  for (const broken of images.filter(image => image.isMissing)) {
+    assert.strictEqual(broken.u1, missing.u1);
+    assert.strictEqual(broken.textureBank, missing.textureBank);
+    assert.strictEqual(broken.cv2, missing.cv2);
+  }
+}
+
+{
+  // An empty store still yields the full bank count, because the draw loop cannot run with fewer bound
+  // than the shader declares.
+  const banks = packImageAtlas(storeOf([], { u1: 0, v1: 0, u2: 0, v2: 0 }), false);
+  assert.strictEqual(banks.length, 7);
+}
+
+{
+  // The canvas is sized in TWO passes because a glyph's width is not known until it is measured, and
+  // setting `width` resets the context — which is why the font is assigned twice.
+  const canvas = renderGlyphToCanvas('ab');
+  const context = canvas._2d;
+  assert.strictEqual(canvas.height, 128);
+  // measureText gives 20 for two characters here; the canvas width is that times 128/105.
+  assert.strictEqual(canvas.width, 20 * (128 / 105));
+  assert.strictEqual(128 / 105, 1.2190476190476192,
+    'the derived ratio is bit-identical to the artifact\'s literal');
+  const fill = context.calls.find(call => call[0] === 'fillText');
+  assert.strictEqual(fill[1], 'ab');
+  assert.strictEqual(fill[2], (canvas.width - 20) / 2, 'the glyph is centred on its canvas');
+  assert.strictEqual(fill[3], 96, 'and sits on a fixed baseline');
+  assert.strictEqual(context.font, '105px sans-serif', 'the font survives the resize');
+  // Width is clamped to at least 1, since a zero-width canvas throws on some platforms.
+  assert.strictEqual(renderGlyphToCanvas('').width, 1);
+}
+console.log('suite-webgl: texture atlas ok');
+
+/* ==================================================== 7. atlasGlyphs */
+
+const { createGlyphResolver } = atlasGlyphsModule;
+
+const graphemesDouble = { unicodeAwareCharacters: text => [...text] };
+
+/** An emoji image store double; `has`/`getEmojiImage` are the only members read. */
+const emojiStoreOf = (available = {}) => ({
+  has: character => Object.prototype.hasOwnProperty.call(available, character),
+  getEmojiImage: character => available[character],
+});
+
+{
+  const resolver = createGlyphResolver(graphemesDouble, emojiStoreOf());
+  const seed = resolver.getNonEmojiGlyphs();
+  // The seed is what makes ordinary text render without an atlas rebuild on the first frame: basic
+  // Latin in both cases, the ten digits, two currency symbols, both brackets and a space.
+  assert.strictEqual(seed.length, 67);
+  assert.ok(seed.includes('a') && seed.includes('Z') && seed.includes('0'));
+  assert.ok(seed.includes('$') && seed.includes('\u00A3') && seed.includes(' '));
+  assert.ok(seed.includes('(') && seed.includes(')'));
+  assert.strictEqual(new Set(seed).size, seed.length, 'and it contains no duplicates');
+  // The result is an array of SINGLE characters, which is what the atlas packer walks.
+  assert.ok(seed.every(entry => [...entry].length === 1));
+}
+
+{
+  const resolver = createGlyphResolver(graphemesDouble, emojiStoreOf());
+  const glyphInfo = { a: { text: 'a' }, b: { text: 'b' }, aB: { text: 'a', bold: true } };
+  const textAtlas = { getGlyphInfoForFont: () => glyphInfo };
+  const flags = {};
+  const resolved = resolver.getGlyphsFromText('ab', 'Arial', 'sans-serif', false, flags, false,
+    textAtlas);
+  // One entry per drawable character, in visual order, and the entries are the atlas's own objects —
+  // REUSE of an identical glyph key must give the identical placement, not a copy.
+  assert.deepStrictEqual(resolved, [glyphInfo.a, glyphInfo.b]);
+  assert.strictEqual(resolved[0], glyphInfo.a);
+  assert.deepStrictEqual(flags, {}, 'nothing was missing, so no rebuild is requested');
+  const again = resolver.getGlyphsFromText('aa', 'Arial', 'sans-serif', false, flags, false,
+    textAtlas);
+  assert.strictEqual(again[0], again[1], 'the same character resolves to the same entry object');
+  assert.strictEqual(again[0], glyphInfo.a);
+
+  // Bold is a separate atlas entry, keyed with a 'B' suffix — and the suffix applies to the LOOKUP
+  // only, since the packer adds both weights itself.
+  const bold = resolver.getGlyphsFromText('a', 'Arial', 'sans-serif', true, flags, false, textAtlas);
+  assert.strictEqual(bold[0], glyphInfo.aB);
+  assert.notStrictEqual(bold[0], glyphInfo.a);
+  // A bold character with no bold entry is missing, even though the regular entry exists.
+  const missingBold = {};
+  assert.deepStrictEqual(
+    resolver.getGlyphsFromText('b', 'Arial', 'sans-serif', true, missingBold, false, textAtlas),
+    [], 'no bold entry, nothing drawable',
+  );
+  assert.strictEqual(missingBold.textAtlas, true, 'and the text atlas is flagged for rebuild');
+
+  // The font family falls back when none is given: asserted through what the accessor is asked for.
+  let requested;
+  resolver.getGlyphsFromText('a', undefined, 'Fallback', false, {}, false,
+    { getGlyphInfoForFont: family => { requested = family; return glyphInfo; } });
+  assert.strictEqual(requested, 'Fallback');
+}
+
+{
+  // Missing characters are silently OMITTED from the result and recorded for the next rebuild — so the
+  // first frame after new text appears draws it incompletely, and the frame after the rebuild draws it
+  // in full. That is why the rebuild flags exist.
+  const resolver = createGlyphResolver(graphemesDouble, emojiStoreOf());
+  const textAtlas = { getGlyphInfoForFont: () => ({ a: { text: 'a' } }) };
+  const flags = {};
+  // Two characters deliberately outside the seed, so the set genuinely grows: a seeded character would
+  // make the assertion below pass for the wrong reason.
+  const resolved = resolver.getGlyphsFromText('a\u00F1\u00A7', 'Arial', 'sans-serif', false, flags,
+    false, textAtlas);
+  assert.strictEqual(resolved.length, 1, 'only the resolvable character comes back');
+  assert.deepStrictEqual(flags, { textAtlas: true });
+  const glyphs = resolver.getNonEmojiGlyphs();
+  assert.ok(glyphs.includes('\u00F1') && glyphs.includes('\u00A7'),
+    'and both missing characters joined the set the packer reads');
+  assert.strictEqual(glyphs.length, 69, 'the seed plus exactly the two new characters');
+}
+
+{
+  // Emoji come from a separate IMAGE atlas rather than the text atlas, and boldness is ignored for them
+  // — an emoji image has no weight.
+  const emojiImage = { tag: 'emoji' };
+  const resolver = createGlyphResolver(graphemesDouble, emojiStoreOf({ '\u{1F600}': emojiImage }));
+  const textAtlas = { getGlyphInfoForFont: () => ({}) };
+  const flags = {};
+  const resolved = resolver.getGlyphsFromText('\u{1F600}', 'Arial', 'sans-serif', true, flags, false,
+    textAtlas);
+  assert.deepStrictEqual(resolved, [emojiImage]);
+  assert.deepStrictEqual(flags, {}, 'an available emoji needs no rebuild');
+
+  // An unavailable emoji raises the IMAGE atlas flag, not the text one — and both can be raised by a
+  // single string, since a mixed label needs the text atlas repacked and the images fetched.
+  const mixedFlags = {};
+  const mixed = resolver.getGlyphsFromText('q\u{1F601}', 'Arial', 'sans-serif', false, mixedFlags,
+    false, textAtlas);
+  assert.deepStrictEqual(mixed, []);
+  assert.deepStrictEqual(mixedFlags, { imageAtlas: true, textAtlas: true });
+
+  // DEFECT 5, pinned. The insert into the glyph set is unconditional, so the missing EMOJI lands in the
+  // set the text-atlas packer reads and a text entry is packed for it that nothing ever looks up.
+  // Wasted atlas space rather than a wrong result; src/ records the competing reading.
+  assert.ok(resolver.getNonEmojiGlyphs().includes('\u{1F601}'),
+    'an emoji is recorded in the "non-emoji" set');
+}
+
+{
+  // Visual order, not logical: the string goes through the bidi resolver BEFORE glyph lookup, because
+  // the atlas is indexed by character and reordering afterwards would need the entries mapped back.
+  const resolver = createGlyphResolver(graphemesDouble, emojiStoreOf());
+  const entries = {};
+  for (const character of 'abc\u05D0\u05D1') entries[character] = { text: character };
+  const textAtlas = { getGlyphInfoForFont: () => entries };
+  const logical = resolver.getGlyphsFromText('\u05D0\u05D1', 'Arial', 'sans-serif', false, {}, false,
+    textAtlas);
+  assert.deepStrictEqual(logical.map(entry => entry.text), ['\u05D1', '\u05D0'],
+    'a right-to-left run comes back reordered');
+  // `forceRtl` sets the paragraph direction and is passed straight through, but it does not reverse a
+  // strongly left-to-right run — those keep their implicit levels. Asserted so the flag is not mistaken
+  // for "reverse everything".
+  const forced = resolver.getGlyphsFromText('abc', 'Arial', 'sans-serif', false, {}, true, textAtlas);
+  assert.deepStrictEqual(forced.map(entry => entry.text), ['a', 'b', 'c']);
+}
+console.log('suite-webgl: atlas glyphs ok');
+
+/* ================================================== 8. webglAtlasLayers */
+
+const {
+  chooseFontIconAtlasSize, buildFontIconAtlas, copyLayerDescriptor, createLayerState,
+  DEFAULT_PACKERS, UNPORTED_PACKERS, createTextureUpdater,
+} = atlasLayers;
+
+{
+  // The capacity ladder is 12 icons at 512 and then times four per doubling, which is the area growing
+  // four-fold while the 256px cell size stays fixed. Past the top it returns the maximum anyway —
+  // overflow is caught later, by the channel-slot throw.
+  assert.strictEqual(chooseFontIconAtlasSize(0), 512);
+  assert.strictEqual(chooseFontIconAtlasSize(12), 512);
+  assert.strictEqual(chooseFontIconAtlasSize(13), 1024);
+  assert.strictEqual(chooseFontIconAtlasSize(48), 1024);
+  assert.strictEqual(chooseFontIconAtlasSize(49), 2048);
+  assert.strictEqual(chooseFontIconAtlasSize(100000), 2048, 'and it never exceeds the maximum');
+}
+
+{
+  const requests = {
+    a: { t: 'a', ff: 'Icons' },
+    b: { t: 'b' },
+    c: { t: 'c' },
+  };
+  const atlas = buildFontIconAtlas(requests, 'FallbackIcons', false);
+  assert.strictEqual(atlas.alphaChannel, false, 'read additively, like the text atlas');
+  assert.strictEqual(atlas.texture, undefined);
+  assert.strictEqual(atlas.img.width, 512, 'three icons fit the smallest atlas');
+  const context = atlas.img._2d;
+  // The whole atlas is cleared to black first, because an empty texel must contribute nothing.
+  assert.deepStrictEqual(context.calls[0], ['fillRect', 0, 0, 512, 512]);
+  // DEFECT 6a, pinned: `fillStyle` is written as 'rgb(0,0,0)' and immediately overwritten with 'black'.
+  // Dead but harmless — the same colour — and the assertion below is that the surviving value is the
+  // red channel fill, i.e. neither of the two blacks leaked into the glyph painting.
+  const painted = context.calls.filter(call => call[0] === 'fillText');
+  assert.strictEqual(painted.length, 3);
+  assert.ok(painted.every(call => call[4] === 'rgba(255,0,0,1)'), 'all three on the red channel');
+  assert.strictEqual(context.textAlign, 'center', 'icons are drawn from their cell centre');
+  assert.strictEqual(context.textBaseline, 'top');
+  assert.strictEqual(context.globalCompositeOperation, 'lighter');
+
+  for (const request of Object.values(requests)) {
+    assert.strictEqual(request.textureBank, 3, 'the font-icon atlas is bound to unit 3');
+    assert.strictEqual(request.colourComponentTexture, 0);
+    for (const key of ['u1', 'v1', 'u2', 'v2']) {
+      assert.ok(request[key] >= 0 && request[key] <= 1, `${key} is inside the texture`);
+    }
+    // The sampled rectangle is a SQUARE of side usableCellSize (248px) — the icon's aspect ratio is
+    // preserved by the font size, not by the rectangle.
+    const width = (request.u2 - request.u1) * 512;
+    const height = (request.v2 - request.v1) * 512;
+    assert.ok(Math.abs(width - height) < 1e-9, 'the sampled region is square');
+    assert.strictEqual(Math.round(width), 248, 'a cell minus its padding');
+  }
+  // NO OVERLAP: two cells per row at 512, so the first two share a row and the third starts a new one.
+  assert.strictEqual(requests.a.v1, requests.b.v1, 'the first two are on one row');
+  assert.ok(requests.b.u1 >= requests.a.u2, 'and do not overlap horizontally');
+  assert.ok(requests.c.v1 > requests.a.v1, 'the third wrapped to the next row');
+  assert.strictEqual(Math.round(requests.c.v1 * 512), 256, 'exactly one cell down');
+  assert.strictEqual(requests.c.u1, requests.a.u1, 'restarting from the same left edge');
+  // DEFECT 6b, by design: the last cell of a row may hang half a cell past the right edge, because only
+  // usableCellSize around the centre is ever sampled. Asserted as the *cell centre* still being inside
+  // the atlas while the nominal cell is not.
+  assert.ok(requests.b.u2 * 512 <= 512, 'the sampled region stays inside');
+  assert.strictEqual(Math.round((requests.b.u1 + requests.b.u2) / 2 * 512), 384,
+    'and the centre is at the second cell pitch');
+  // The family falls back per request, which is observable in the font string of the last paint.
+  assert.ok(/FallbackIcons/.test(context.font) || /Icons/.test(context.font));
+}
+
+{
+  // With no icons requested it STILL returns a descriptor, backed by a 1x1 canvas, because the renderer
+  // binds this atlas unconditionally and a missing texture is a GL error rather than a blank draw.
+  const atlas = buildFontIconAtlas({}, 'Icons', false);
+  assert.strictEqual(atlas.img.width, 1);
+  assert.strictEqual(atlas.img.height, 1);
+  assert.strictEqual(atlas.img.id, 'webglFontIconDebugCanvas');
+  assert.strictEqual(atlas.alphaChannel, false);
+}
+
+{
+  // Overflowing the last colour channel throws rather than packing icons on top of each other. 250
+  // icons exceed the 192 the largest atlas holds across three channels.
+  const requests = {};
+  for (let index = 0; index < 250; index++) requests[`i${index}`] = { t: String(index % 10) };
+  assert.throws(() => buildFontIconAtlas(requests, 'Icons', false),
+    /Maximum number of icons exceeded!/);
+}
+
+{
+  // An oversized icon is scaled down by its overflow ratio and re-centred vertically by half the
+  // shortfall — the ratio is applied twice over, once to the size and once as the inset.
+  const requests = { big: { t: 'wwwwwwwwwwwwwwwwwwwwwwwwwwwwww' } };
+  buildFontIconAtlas(requests, 'Icons', false);
+  const atlas = createdCanvases[createdCanvases.length - 1];
+  const paint = atlas._2d.calls.filter(call => call[0] === 'fillText').pop();
+  const fontSize = Number(/^([\d.]+)px/.exec(paint[5])[1]);
+  assert.ok(fontSize < 248, 'the font size was reduced to fit the cell');
+  assert.ok(paint[3] > 0, 'and the glyph was pushed down to re-centre it');
+  assert.strictEqual(paint[3], (248 - fontSize) / 2, 'by exactly half the shortfall');
+}
+
+/* ------------------------------------------------- layer state */
+
+const descriptorFor = (overrides = {}) => ({
+  id: 'LAYER_1',
+  useFramebuffer: 'shadow',
+  drawFramebuffer: 'overview',
+  fbAlpha: 0.5,
+  useView: true,
+  shadowType: 1,
+  alwaysUpdate: false,
+  isOverviewImage: false,
+  numOfPrimitives: 0,
+  primitives: [],
+  overview: null,
+  ...overrides,
+});
+
+{
+  const state = createLayerState(descriptorFor());
+  assert.strictEqual(state.id, 'LAYER_1');
+  assert.strictEqual(state.rebuildBuffers, 0);
+  assert.strictEqual(state.useAbsolutePosition, false);
+  assert.deepStrictEqual(
+    [state.framebuffer, state.renderbuffer, state.framebufferTexture], [null, null, null],
+    'GPU objects are the core\'s to create, not the descriptor\'s to carry',
+  );
+
+  // THE SKIP STRIDES. Each is exactly one primitive's worth of data, and each is derived from a
+  // different count — getting any of them wrong misaligns the buffer for every later primitive.
+  state.triangleBuffers.skip();
+  assert.strictEqual(state.triangleBuffers.positionIndex, 6 * shaders.TRIANGLE_POSITION_FLOATS);
+  state.triangleBuffers.skipMany(3);
+  assert.strictEqual(state.triangleBuffers.positionIndex,
+    6 * shaders.TRIANGLE_POSITION_FLOATS * 4, 'skipMany is the only one text can use');
+  state.lineBuffers.skip();
+  assert.strictEqual(state.lineBuffers.elementDataIndex, 4 * shaders.LINE_VERTEX_FLOATS,
+    'four vertices per line quad');
+  state.arcBuffers.skip();
+  assert.strictEqual(state.arcBuffers.positionIndex,
+    6 * shaders.ARC_POSITION_FLOATS * ARC_SEGMENTS, 'six vertices for each of four segments');
+  state.bezierBuffers.skip();
+  assert.strictEqual(state.bezierBuffers.elementDataIndex,
+    2 * shaders.BEZIER_VERTEX_FLOATS * (1 + BEZIER_SEGMENTS),
+    'two vertices per sample point, one more point than segments');
+
+  // The skips reach back through the closed-over layer state rather than their own group object, so a
+  // reassigned buffer group is still advanced correctly. Asserted by swapping the group out.
+  const original = state.triangleBuffers;
+  state.triangleBuffers = { ...original, positionIndex: 0 };
+  state.triangleBuffers.skip();
+  assert.strictEqual(state.triangleBuffers.positionIndex, 6 * shaders.TRIANGLE_POSITION_FLOATS);
+  assert.strictEqual(original.positionIndex, 6 * shaders.TRIANGLE_POSITION_FLOATS * 4,
+    'and the old group is untouched');
+}
+
+{
+  // copyLayerDescriptor keeps the typed arrays a layer already holds, which is the whole point of
+  // calling it instead of createLayerState. The three framebuffer handles are CLEARED rather than
+  // copied, because they are GPU objects sized from the drawing buffer.
+  const state = createLayerState(descriptorFor());
+  state.triangleBuffers.positionData = new Float32Array(8);
+  const arrays = state.triangleBuffers.positionData;
+  state.framebuffer = { kind: 'fb' };
+  state.rebuildBuffers = 2;
+  state.useAbsolutePosition = true;
+  copyLayerDescriptor(state, descriptorFor({
+    id: 'IGNORED', fbAlpha: 0.25, shadowType: -1, numOfPrimitives: 4,
+  }));
+  assert.strictEqual(state.triangleBuffers.positionData, arrays, 'the buffers survive');
+  assert.strictEqual(state.id, 'LAYER_1', 'the id is NOT copied — it is the map key');
+  assert.strictEqual(state.fbAlpha, 0.25);
+  assert.strictEqual(state.shadowType, -1);
+  assert.strictEqual(state.numOfPrimitives, 4);
+  assert.strictEqual(state.framebuffer, null);
+  assert.strictEqual(state.rebuildBuffers, 0, 'reset; the caller sets it straight afterwards');
+  assert.strictEqual(state.useAbsolutePosition, false);
+}
+
+{
+  // The eight packers are wired to the real implementations, and the mapping of the two easy-to-confuse
+  // ones is the one the artifact's own dispatch dictates: font icons through packFontIconPrimitive,
+  // glyph runs through packTextPrimitive.
+  assert.deepStrictEqual(Object.keys(DEFAULT_PACKERS).sort(), [
+    'createTextAtlas', 'packBezierPrimitive', 'packFontIconPrimitive', 'packImagePrimitive',
+    'packLinePrimitive', 'packRectPrimitive', 'packTextPrimitive', 'packTrianglePrimitive',
+  ]);
+  assert.strictEqual(DEFAULT_PACKERS.packBezierPrimitive, packBezierPrimitive);
+  assert.strictEqual(DEFAULT_PACKERS.packFontIconPrimitive, packFontIconPrimitive);
+  assert.strictEqual(DEFAULT_PACKERS.packRectPrimitive, packRectanglePrimitive);
+  assert.strictEqual(DEFAULT_PACKERS.packTextPrimitive, packTextPrimitive);
+  assert.strictEqual(DEFAULT_PACKERS.createTextAtlas, buildTextAtlas);
+  // The retained unported set exists so a caller can deliberately run without a packer and get a NAMED
+  // error rather than a TypeError.
+  assert.deepStrictEqual(Object.keys(UNPORTED_PACKERS).sort(), Object.keys(DEFAULT_PACKERS).sort());
+  for (const [name, packer] of Object.entries(UNPORTED_PACKERS)) {
+    assert.throws(() => packer(), new RegExp(`packer "${name}".*was not supplied`),
+      `${name} names itself when missing`);
+  }
+}
+
+/* ------------------------------------------- the texture updater */
+
+const sceneFor = (overrides = {}) => ({
+  canvas: makeCanvas(),
+  layersToDraw: [],
+  allLayers: new Map(),
+  textAtlas: null,
+  fontIconAtlas: null,
+  imageAtlases: [],
+  framebuffers: {},
+  alpha: { background: 1, ghost: 1 },
+  stringSplitter: graphemesDouble,
+  ...overrides,
+});
+
+/** A renderer-core double: the updater reads exactly these two members. */
+const coreDouble = (floatSupported = true) => {
+  const cleared = [];
+  return {
+    cleared,
+    isFloatingPointSupported: () => floatSupported,
+    clearTextureAtlas(atlas) { cleared.push(atlas); },
+  };
+};
+
+const optionsFor = (overrides = {}) => ({
+  fontFamily: 'Arial',
+  iconFontFamily: 'Icons',
+  linkStyle: { transition: 0.5, glyphs: 'none' },
+  zoom: { adaptiveStyling: false },
+  _rendering: {
+    disableFloatTexture: false, showTextAtlas: false, showFontIconAtlas: false,
+    showImageAtlas: false,
+  },
+  ...overrides,
+});
+
+{
+  const scene = sceneFor();
+  const store = storeOf([imageEntry({ url: 'a.png', width: 64, height: 64 })],
+    { u1: 0, v1: 0, u2: 1, v2: 1, cu1: 0, cv1: 0, cu2: 1, cv2: 1, textureBank: 0 });
+  const updater = createTextureUpdater(scene, createGlyphResolver(graphemesDouble, emojiStoreOf()),
+    store);
+  assert.deepStrictEqual(Object.keys(updater).sort(), ['generate', 'updateImageTextures']);
+
+  const core = coreDouble();
+  const previousAtlases = scene.imageAtlases;
+  updater.updateImageTextures(core, false);
+  assert.deepStrictEqual(core.cleared, [previousAtlases],
+    'the old atlas textures are released before the new ones are packed');
+  assert.strictEqual(scene.imageAtlases.length, 7, 'and the scene gets a full set of banks');
+  // FINDING recorded in src/, pinned here: the second argument is a `showDebugCanvases` flag, but the
+  // renderer facade calls this as `updateImageTextures(core, changedImageIds)` — an ARRAY, which is
+  // always truthy and so attaches every bank's canvas to the document. Asserted as passed straight
+  // through, which is what makes the mismatch observable.
+  const before = createdCanvases.length;
+  updater.updateImageTextures(core, ['n1', 'n2']);
+  assert.ok(createdCanvases.length > before,
+    'an array reaches packImageAtlas as a truthy debug flag');
+}
+
+{
+  // A full generate() pass over one layer: counting, resizing and packing, then the three atlas
+  // refreshes. The return value is the rebuild level actually used, escalated to 2 when an atlas came
+  // up short.
+  const scene = sceneFor();
+  const resolver = createGlyphResolver(graphemesDouble, emojiStoreOf());
+  const store = storeOf([], { u1: 0, v1: 0, u2: 1, v2: 1, cu1: 0, cv1: 0, cu2: 1, cv2: 1 });
+  const updater = createTextureUpdater(scene, resolver, store);
+  const core = coreDouble();
+  const primitives = [
+    {
+      type: 'circle', isFilled: true, borderWidth: 0, x: 10, y: 10, r: 5,
+      webglFillColour: [1, 2, 3, 255], anchorIndex: -1,
+      itemPrimitives: { dirty: 1, isHitTested: true, positionIndex: [0] },
+    },
+    {
+      type: 'line', x1: 0, y1: 0, x2: 10, y2: 10, width: 1, flowVelocity: 0,
+      webglColour: [4, 5, 6, 255], lineStyle: 'dashed',
+      itemPrimitives: { dirty: 1, isHitTested: true, positionIndex: [0] },
+    },
+  ];
+  const descriptors = [descriptorFor({ id: 'LAYER_A', primitives, numOfPrimitives: 2 })];
+  const level = updater.generate(descriptors, 2, optionsFor(), core);
+  // The text atlas is missing on the first frame and the font family is new, so the walk escalates and
+  // restarts — which is why 2 comes back rather than the level asked for being echoed blindly.
+  assert.strictEqual(level, 2);
+  assert.strictEqual(scene.layersToDraw.length, 1, 'the layer list was rebuilt from scratch');
+  const layerState = scene.allLayers.get('LAYER_A');
+  assert.ok(layerState, 'and the layer state is cached by id');
+  assert.strictEqual(layerState.rebuildBuffers, 2);
+  // Counting: one filled circle is two triangles, one line is one line quad.
+  assert.strictEqual(layerState.triangleBuffers.numOfTriangles, 2);
+  assert.strictEqual(layerState.lineBuffers.numOfLines, 1);
+  // Resizing sized the arrays from those counts, and packing filled them.
+  assert.strictEqual(layerState.triangleBuffers.positionData.length,
+    2 * 3 * shaders.TRIANGLE_POSITION_FLOATS);
+  assert.strictEqual(layerState.triangleBuffers.positionIndex,
+    layerState.triangleBuffers.positionData.length, 'every triangle slot was written');
+  assert.strictEqual(layerState.lineBuffers.elementDataIndex, 4 * shaders.LINE_VERTEX_FLOATS);
+  assert.deepStrictEqual([...layerState.triangleBuffers.colourData.slice(0, 4)], [1, 2, 3, 255]);
+  // Both atlases exist afterwards, including the font-icon placeholder that no icon asked for.
+  assert.ok(scene.textAtlas && scene.textAtlas.atlases.length === 3);
+  assert.ok(scene.fontIconAtlas, 'the placeholder icon atlas is built unconditionally on frame one');
+  // Float textures are supported here, so a full rebuild still uses absolute positions (level !== 0),
+  // matching the first of the two independent reasons in src/.
+  assert.strictEqual(layerState.useAbsolutePosition, false,
+    'with float textures the layer stays view-relative');
+
+  // A second pass at level 0 reuses the state and does not rebuild the layer list.
+  const secondLevel = updater.generate(descriptors, 0, optionsFor(), core);
+  assert.strictEqual(secondLevel, 0, 'nothing came up short, so no escalation');
+  assert.strictEqual(scene.allLayers.get('LAYER_A'), layerState, 'the same state object is reused');
+  assert.strictEqual(scene.layersToDraw.length, 1, 'and the draw list is untouched');
+}
+
+{
+  // Without float textures, any layer being rewritten must hold absolute positions, because the
+  // per-item view offset cannot be uploaded.
+  const scene = sceneFor();
+  const updater = createTextureUpdater(scene, createGlyphResolver(graphemesDouble, emojiStoreOf()),
+    storeOf([], {}));
+  const core = coreDouble(false);
+  updater.generate([descriptorFor({ id: 'LAYER_B' })], 2, optionsFor(), core);
+  assert.strictEqual(scene.allLayers.get('LAYER_B').useAbsolutePosition, true);
+
+  // And a layer whose id contains "LINK" is absolute whenever glyphs run along links, whatever the
+  // float-texture answer — the substring test is the artifact's, transcribed as found.
+  const alongScene = sceneFor();
+  const alongUpdater = createTextureUpdater(alongScene,
+    createGlyphResolver(graphemesDouble, emojiStoreOf()), storeOf([], {}));
+  alongUpdater.generate([descriptorFor({ id: 'LINK_GLYPHS' })], 0,
+    optionsFor({ linkStyle: { transition: 0.5, glyphs: 'along' } }), coreDouble(true));
+  assert.strictEqual(alongScene.allLayers.get('LINK_GLYPHS').useAbsolutePosition, true);
+}
+
+{
+  // A text primitive registers its family and discovers the atlas shortfall through the glyph resolver,
+  // which is what escalates an incremental frame to a full rebuild.
+  const scene = sceneFor();
+  const resolver = createGlyphResolver(graphemesDouble, emojiStoreOf());
+  const updater = createTextureUpdater(scene, resolver, storeOf([], {}));
+  const core = coreDouble(true);
+  const text = {
+    type: 'text', text: 'ab', fontFamily: 'Georgia', fontSize: 14, paddingFactor: 0,
+    wmargin: 0, yOffset: 0, x1: 0, y1: 0, x2: 20, y2: 14, anchorIndex: -1, back: false,
+    itemPrimitives: { dirty: 1, isHitTested: true, positionIndex: [0] },
+  };
+  updater.generate([descriptorFor({ id: 'TEXT_LAYER', primitives: [text], numOfPrimitives: 1 })],
+    2, optionsFor(), core);
+  assert.ok(scene.textAtlas.glyphInfo.Georgia, 'the primitive\'s own family was packed');
+  assert.ok(scene.textAtlas.glyphInfo.Arial, 'alongside the options\' family');
+  const layerState = scene.allLayers.get('TEXT_LAYER');
+  // Two glyphs, two triangles each.
+  assert.strictEqual(layerState.triangleBuffers.numOfTriangles, 4);
+  assert.strictEqual(layerState.triangleBuffers.positionIndex,
+    2 * 6 * shaders.TRIANGLE_POSITION_FLOATS, 'one quad per glyph, written');
+
+  // A font icon registers a request and flags the icon atlas, so the icon appears in the built atlas.
+  const iconScene = sceneFor();
+  const iconUpdater = createTextureUpdater(iconScene,
+    createGlyphResolver(graphemesDouble, emojiStoreOf()), storeOf([], {}));
+  const icon = {
+    type: 'text', text: '\uF001', isFontIcon: true, fontFamily: 'Icons',
+    x1: 0, y1: 0, x2: 10, y2: 10, anchorIndex: -1, webglFontColour: [1, 1, 1, 255],
+    itemPrimitives: { dirty: 1, isHitTested: true, positionIndex: [0] },
+  };
+  iconUpdater.generate([descriptorFor({ id: 'ICON_LAYER', primitives: [icon], numOfPrimitives: 1 })],
+    2, optionsFor(), coreDouble(true));
+  assert.strictEqual(iconScene.fontIconAtlas.img.width, 512,
+    'the requested icon forced a real atlas rather than the 1x1 placeholder');
+  assert.strictEqual(iconScene.allLayers.get('ICON_LAYER').triangleBuffers.numOfTriangles, 2);
+}
+
+{
+  // The packer override is the documented test seam, and it is what proves the dispatch table is read
+  // per call rather than captured at module load.
+  const scene = sceneFor();
+  const calls = [];
+  const updater = createTextureUpdater(scene, createGlyphResolver(graphemesDouble, emojiStoreOf()),
+    storeOf([], {}), {
+      packLinePrimitive: (...args) => calls.push(['line', args.length]),
+      packRectPrimitive: (...args) => calls.push(['rect', args.length]),
+    });
+  const primitives = [
+    {
+      type: 'line', x1: 0, y1: 0, x2: 1, y2: 1, width: 1,
+      itemPrimitives: { dirty: 1, positionIndex: [0] },
+    },
+    {
+      type: 'rectangle', isFilled: true, x1: 0, y1: 0, x2: 1, y2: 1,
+      itemPrimitives: { dirty: 1, positionIndex: [0] },
+    },
+  ];
+  updater.generate([descriptorFor({ id: 'OVERRIDDEN', primitives, numOfPrimitives: 2 })],
+    2, optionsFor(), coreDouble(true));
+  assert.deepStrictEqual(calls, [['line', 6], ['rect', 6]],
+    'both overrides ran, each with the common six-argument shape');
+}
+console.log('suite-webgl: atlas layers ok');
+
+/* ================================================== 9. webglRendererCore */
+
+const { createWebglRendererCore } = rendererCoreModule;
+
+/** A canvas the core will accept: CSS size, device size, and a fake GL context. */
+function coreCanvas(gl) {
+  const canvas = makeCanvas();
+  canvas.clientWidth = 400;
+  canvas.clientHeight = 300;
+  canvas.width = 800;
+  canvas.height = 600;
+  currentGlContext = gl;
+  return canvas;
+}
+
+/** A drawable layer with non-zero counts in all four buffer families. */
+function drawableLayer(overrides = {}) {
+  const layer = makeLayer(overrides);
+  layer.numOfPrimitives = 4;
+  layer.id = overrides.id || 'L';
+  layer.arcBuffers.totalnumOfVertices = 24;
+  layer.lineBuffers.numOfLines = 1;
+  layer.lineBuffers.numOfArrowheads = 0;
+  layer.lineBuffers.needsResize = true;
+  layer.bezierBuffers.totalnumOfVertices = 102;
+  layer.bezierBuffers.numOfArrowheads = 0;
+  layer.bezierBuffers.needsResize = true;
+  layer.triangleBuffers.numOfTriangles = 2;
+  layer.isOverviewImage = false;
+  layer.useFramebuffer = '';
+  layer.drawFramebuffer = '';
+  layer.fbAlpha = 1;
+  return { ...layer, ...overrides };
+}
+
+const atlasSet = () => ({
+  textAtlas: {
+    atlases: [
+      { alphaChannel: false, img: { tag: 'bank0' }, rebuild: false },
+      { alphaChannel: false, img: { tag: 'bank1' }, rebuild: false },
+      { alphaChannel: false, img: { tag: 'bank2' }, rebuild: false },
+    ],
+  },
+  fontIconAtlas: { alphaChannel: false, img: { tag: 'icons' }, rebuild: false },
+});
+
+const viewportDouble = (panX = 10, panY = 20, zoom = 2) => ({
+  offsetXtoWebglPanX: () => panX,
+  offsetYtoWebglPanY: () => panY,
+  getZoomScale: () => zoom,
+  width: () => 100,
+  height: () => 80,
+});
+
+const renderOptions = (overrides = {}) => ({
+  _showShadowCanvas: false,
+  _rendering: { disableFloatTexture: false },
+  overview: { shown: false },
+  backColour: 'white',
+  linkStyle: { transition: 0.5 },
+  zoom: { adaptiveStyling: false },
+  ...overrides,
+});
+
+const floatSource = () => ({ getTextureSize: () => 64, getData: () => new Float32Array(4) });
+
+{
+  const gl = makeGl();
+  const canvas = coreCanvas(gl);
+  const scene = sceneFor({ canvas });
+  const core = createWebglRendererCore(scene);
+  assert.deepStrictEqual(Object.keys(core).sort(), [
+    'clearFramebuffers', 'clearTextureAtlas', 'drawShadowCanvas', 'finish', 'getPixels',
+    'isFloatingPointSupported', 'render',
+  ]);
+  // Context setup, once, at construction. `depth`/`stencil` off and premultiplied blending on are what
+  // the whole pipeline assumes: every colour written by the packers is premultiplied.
+  assert.strictEqual(scene.gl, gl, 'the context is published on the scene for the triangle shader');
+  assert.deepStrictEqual(gl.opsOf('blendFunc'), [['ONE', 'ONE_MINUS_SRC_ALPHA']]);
+  assert.deepStrictEqual(gl.opsOf('enable'), [['BLEND']]);
+  assert.deepStrictEqual(gl.opsOf('viewport')[0], [0, 0, 800, 600], 'sized from the drawing buffer');
+  const extensions = gl.opsOf('getExtension').map(([name]) => name);
+  assert.ok(extensions.includes('OES_standard_derivatives'));
+  assert.ok(extensions.includes('OES_element_index_uint'));
+  assert.deepStrictEqual(scene.framebuffers, {}, 'and the framebuffer table starts empty');
+  // Five programs, each compiled once and cached on the context.
+  for (const key of ['arcShader', 'bezierShader', 'lineShader', 'triangleShader', 'rttShader']) {
+    assert.ok(gl[key] && gl[key].program, `${key} is on the context`);
+  }
+  assert.strictEqual(gl.countOf('createProgram'), 5);
+}
+
+{
+  // The reconstructed predicate: honour the opt-out first, then probe — and cache the probe, because it
+  // is asked once per frame and `getExtension` is not free.
+  const withFloat = makeGl({ extensions: { OES_texture_float: {} } });
+  const core = createWebglRendererCore(sceneFor({ canvas: coreCanvas(withFloat) }));
+  const probesBefore = withFloat.opsOf('getExtension')
+    .filter(([name]) => name === 'OES_texture_float').length;
+  assert.strictEqual(probesBefore, 0, 'nothing is probed at construction');
+  assert.strictEqual(core.isFloatingPointSupported(true), false, 'the opt-out short-circuits');
+  assert.strictEqual(withFloat.opsOf('getExtension')
+    .filter(([name]) => name === 'OES_texture_float').length, 0, 'without probing at all');
+  assert.strictEqual(core.isFloatingPointSupported(false), true);
+  assert.strictEqual(core.isFloatingPointSupported(false), true);
+  assert.strictEqual(withFloat.opsOf('getExtension')
+    .filter(([name]) => name === 'OES_texture_float').length, 1, 'probed exactly once');
+
+  const withoutFloat = createWebglRendererCore(sceneFor({ canvas: coreCanvas(makeGl()) }));
+  assert.strictEqual(withoutFloat.isFloatingPointSupported(false), false,
+    'no extension, no float textures — and the answer is a boolean, not the extension object');
+}
+
+{
+  const gl = makeGl();
+  const scene = sceneFor({ canvas: coreCanvas(gl) });
+  const core = createWebglRendererCore(scene);
+  // One atlas or a list of them; each releases the texture AND drops the backing canvas, which is the
+  // only reason a chart with many large images does not hold two copies of each.
+  const single = { texture: { kind: 'texture' }, ctx: {}, img: {} };
+  const singleTexture = single.texture;
+  core.clearTextureAtlas(single);
+  assert.deepStrictEqual(gl.opsOf('deleteTexture'), [[singleTexture]]);
+  assert.strictEqual(single.texture, undefined);
+  assert.strictEqual(single.ctx, undefined);
+  assert.strictEqual(single.img, undefined);
+  const list = [{ texture: { kind: 'a' } }, { texture: { kind: 'b' } }, { /* never uploaded */ }];
+  core.clearTextureAtlas(list);
+  assert.strictEqual(gl.countOf('deleteTexture'), 3, 'an atlas with no texture is skipped');
+  core.clearTextureAtlas(null);
+  core.clearTextureAtlas(undefined);
+  assert.strictEqual(gl.countOf('deleteTexture'), 3, 'and nothing at all is a no-op');
+}
+
+{
+  const gl = makeGl();
+  const scene = sceneFor({ canvas: coreCanvas(gl) });
+  const core = createWebglRendererCore(scene);
+  // Drive a render so framebuffers exist, then clear them. The table is REPLACED rather than emptied,
+  // so a consumer holding the old object sees a stable snapshot.
+  scene.layersToDraw = [drawableLayer({ drawFramebuffer: 'background', useFramebuffer: '' })];
+  const atlases = atlasSet();
+  core.render(viewportDouble(), null, atlases.textAtlas, atlases.fontIconAtlas, [],
+    renderOptions(), false, floatSource(), true, 2);
+  const created = scene.framebuffers;
+  assert.ok(created.background, 'the layer\'s offscreen buffer was created');
+  core.clearFramebuffers();
+  assert.notStrictEqual(scene.framebuffers, created, 'a fresh table, not the same one emptied');
+  assert.deepStrictEqual(scene.framebuffers, {});
+  // Each framebuffer takes its three attachments down with it.
+  assert.strictEqual(gl.countOf('deleteFramebuffer'), 1);
+  assert.strictEqual(gl.countOf('deleteRenderbuffer'), 1);
+}
+
+{
+  const gl = makeGl();
+  const scene = sceneFor({ canvas: coreCanvas(gl) });
+  const core = createWebglRendererCore(scene);
+  const atlases = atlasSet();
+  const imageAtlases = [];
+  const layer = drawableLayer();
+  scene.layersToDraw = [layer];
+  core.render(viewportDouble(), null, atlases.textAtlas, atlases.fontIconAtlas, imageAtlases,
+    renderOptions(), false, floatSource(), true, 2);
+
+  // THREE PLACEHOLDER ATLASES are pushed into the CALLER'S array when the scene has no images, because
+  // the triangle shader samples a fixed number and branching in the shader is the alternative.
+  assert.strictEqual(imageAtlases.length, 3, 'render mutates its argument — deliberately');
+  assert.ok(imageAtlases.every(atlas => atlas.texture && atlas.alphaChannel === false));
+
+  // The frame starts on the default framebuffer, sized to the drawing buffer, cleared.
+  assert.deepStrictEqual(gl.opsOf('bindFramebuffer')[0], ['FRAMEBUFFER', null]);
+  assert.ok(gl.opsOf('viewport').some(args => args[0] === 0 && args[2] === 800 && args[3] === 600));
+  assert.ok(gl.opsOf('clear').some(([mask]) => mask === 'COLOR_BUFFER_BIT'));
+  // All four geometry shaders drew: the fixed within-layer z-order is lines, arcs, beziers, triangles.
+  assert.strictEqual(gl.countOf('drawElements'), 2, 'lines and beziers are indexed');
+  assert.strictEqual(gl.countOf('drawArrays'), 2, 'arcs and triangles are not');
+  // The layer's rebuild request is cleared once its buffers have been uploaded.
+  assert.strictEqual(layer.rebuildBuffers, 0);
+  // The frame ends by unbinding all eight texture units — leaving an atlas bound can make the next
+  // framebuffer incomplete rather than merely untidy.
+  const tail = gl.log.slice(-16);
+  assert.strictEqual(tail.filter(entry => entry[0] === 'bindTexture'
+    && entry[2] === null).length, 8);
+
+  // The float-texture blob is refreshed only when float textures are available and the mode is not the
+  // plain-redraw one.
+  const noFloatGl = makeGl();
+  const noFloatScene = sceneFor({ canvas: coreCanvas(noFloatGl) });
+  const noFloatCore = createWebglRendererCore(noFloatScene);
+  noFloatScene.layersToDraw = [drawableLayer()];
+  const source = { calls: 0, getTextureSize() { this.calls++; return 8; }, getData: () => null };
+  noFloatCore.render(viewportDouble(), null, atlases.textAtlas, atlases.fontIconAtlas, [],
+    renderOptions(), false, source, false, 2);
+  assert.strictEqual(source.calls, 0, 'no float textures, no data upload');
+}
+
+{
+  // Layers with no primitives return immediately, and a layer that does not follow the view is skipped
+  // entirely when the caller asks for view layers only.
+  const gl = makeGl();
+  const scene = sceneFor({ canvas: coreCanvas(gl) });
+  const core = createWebglRendererCore(scene);
+  const atlases = atlasSet();
+  const empty = drawableLayer();
+  empty.numOfPrimitives = 0;
+  const chrome = drawableLayer({ useView: false });
+  scene.layersToDraw = [empty, chrome];
+  core.render(viewportDouble(), null, atlases.textAtlas, atlases.fontIconAtlas, [],
+    renderOptions(), true, floatSource(), true, 2);
+  assert.strictEqual(gl.countOf('drawArrays'), 0, 'nothing was drawn');
+  assert.strictEqual(gl.countOf('drawElements'), 0);
+}
+
+{
+  // THE FRAMEBUFFER HANDSHAKE, matched by POSITION in the layer list rather than by name: a layer that
+  // drew into a buffer raises the pending flag, and the next layer asking to use one consumes it. That
+  // is how the background group is composited under everything else.
+  const gl = makeGl();
+  const scene = sceneFor({ canvas: coreCanvas(gl) });
+  const core = createWebglRendererCore(scene);
+  const atlases = atlasSet();
+  const background = drawableLayer({ drawFramebuffer: 'background', fbAlpha: 1 });
+  // The composite alpha comes from the CONSUMING layer's `fbAlpha`, not the producing one's — the
+  // handshake is positional, and this is the half of it that is easiest to get backwards.
+  const foreground = drawableLayer({ useFramebuffer: 'background', fbAlpha: 0.25 });
+  scene.layersToDraw = [background, foreground];
+  core.render(viewportDouble(), null, atlases.textAtlas, atlases.fontIconAtlas, [],
+    renderOptions(), false, floatSource(), true, 2);
+  assert.ok(gl.opsOf('uniform1f').some(([name, value]) =>
+    name === 'u:u_globalAlpha' && value === 0.25),
+  'composited at the consuming layer\'s fbAlpha');
+  // The offscreen buffer is cleared to transparent afterwards, so the next frame starts clean without
+  // a separate pass.
+  assert.ok(gl.opsOf('clearColor').some(args => args.join() === '0,0,0,0'));
+
+  // On a shadow pass the composite alpha is forced to 1 — a faded debugging view of the hit-test buffer
+  // would be unreadable.
+  const shadowGl = makeGl();
+  const shadowScene = sceneFor({ canvas: coreCanvas(shadowGl) });
+  const shadowCore = createWebglRendererCore(shadowScene);
+  shadowScene.layersToDraw = [
+    drawableLayer({ drawFramebuffer: 'background', fbAlpha: 1 }),
+    drawableLayer({ useFramebuffer: 'background', fbAlpha: 0.25 }),
+  ];
+  shadowCore.render(viewportDouble(), null, atlases.textAtlas, atlases.fontIconAtlas, [],
+    renderOptions({ _showShadowCanvas: true }), false, floatSource(), true, 2);
+  assert.ok(shadowGl.opsOf('uniform1f').some(([name, value]) =>
+    name === 'u:u_globalAlpha' && value === 1));
+}
+
+{
+  // The overview inset renders through its OWN viewport, so the global uniforms are swapped for its
+  // pass and swapped back afterwards — three assignments of the resolution uniform in one frame.
+  const gl = makeGl();
+  const scene = sceneFor({ canvas: coreCanvas(gl) });
+  const core = createWebglRendererCore(scene);
+  const atlases = atlasSet();
+  const overviewLayer = drawableLayer();
+  overviewLayer.isOverviewImage = true;
+  scene.layersToDraw = [overviewLayer];
+  core.render(viewportDouble(), viewportDouble(1, 2, 0.5), atlases.textAtlas,
+    atlases.fontIconAtlas, [], renderOptions({ overview: { shown: true } }), false,
+    floatSource(), true, 2);
+  const resolutions = gl.opsOf('uniform3f').filter(([name]) => name === 'u:u_resolution');
+  // Four shaders x three assignments: the frame's, the overview's, and the frame's again.
+  assert.strictEqual(resolutions.length, 12);
+  assert.ok(resolutions.some(args => args[1] === 100 && args[2] === 80),
+    'the inset\'s own size reached the shaders');
+  assert.ok(resolutions.some(args => args[1] === 400 && args[2] === 300),
+    'and the frame\'s size was restored');
+
+  // With the overview hidden the layer is skipped, uniforms and all.
+  const hiddenGl = makeGl();
+  const hiddenScene = sceneFor({ canvas: coreCanvas(hiddenGl) });
+  const hiddenCore = createWebglRendererCore(hiddenScene);
+  const hidden = drawableLayer();
+  hidden.isOverviewImage = true;
+  hiddenScene.layersToDraw = [hidden];
+  hiddenCore.render(viewportDouble(), viewportDouble(), atlases.textAtlas, atlases.fontIconAtlas,
+    [], renderOptions({ overview: { shown: false } }), false, floatSource(), true, 2);
+  assert.strictEqual(hiddenGl.countOf('drawArrays'), 0);
+}
+
+{
+  const gl = makeGl();
+  const canvas = coreCanvas(gl);
+  const scene = sceneFor({ canvas });
+  const core = createWebglRendererCore(scene);
+  const atlases = atlasSet();
+  scene.textAtlas = atlases.textAtlas;
+  scene.fontIconAtlas = atlases.fontIconAtlas;
+  scene.imageAtlases = [];
+  scene.layersToDraw = [drawableLayer()];
+  scene.view = viewportDouble();
+  // The shadow framebuffer is created as RGB, not RGBA: the pass encodes an id in the colour channels
+  // and has no use for alpha, which lets the driver pick a tighter format for a full-window buffer.
+  const pixel = core.drawShadowCanvas(100, 50);
+  const shadowImage = gl.opsOf('texImage2D').find(args => args[2] === 'RGB');
+  assert.ok(shadowImage, 'the shadow buffer is RGB');
+  // readPixels' origin is bottom-left, so y is subtracted from the buffer height; both coordinates are
+  // scaled from CSS pixels by the device ratio (800 / 400 = 2).
+  const [[readX, readY, readWidth, readHeight]] = gl.opsOf('readPixels');
+  assert.deepStrictEqual([readX, readY, readWidth, readHeight], [200, 600 - 100, 1, 1]);
+  assert.strictEqual(pixel.length, 4, 'and the shared four-byte buffer comes back');
+  // Out of bounds is guarded, because readPixels outside the buffer is undefined behaviour rather than
+  // an error. Note this REASSIGNS the shared buffer, so a caller holding the old one sees it change —
+  // transcribed as found, and asserted here so the aliasing cannot be lost.
+  const readsBefore = gl.countOf('readPixels');
+  const outside = core.drawShadowCanvas(-50, -50);
+  assert.strictEqual(gl.countOf('readPixels'), readsBefore, 'no read attempted');
+  assert.deepStrictEqual([...outside], [0, 0, 0, 0]);
+  assert.notStrictEqual(outside, pixel, 'and it is a different array object');
+
+  // With no layers the whole pass is skipped and whatever the buffer last held comes back.
+  const idleScene = sceneFor({ canvas: coreCanvas(makeGl()) });
+  const idleCore = createWebglRendererCore(idleScene);
+  assert.deepStrictEqual([...idleCore.drawShadowCanvas(1, 1)], [0, 0, 0, 0]);
+}
+
+{
+  const gl = makeGl();
+  const scene = sceneFor({ canvas: coreCanvas(gl) });
+  const core = createWebglRendererCore(scene);
+  const atlases = atlasSet();
+  scene.layersToDraw = [drawableLayer()];
+  const pixels = core.getPixels(viewportDouble(), null, atlases.textAtlas, atlases.fontIconAtlas,
+    [], renderOptions(), false, floatSource(), true);
+  // Opaque white first — an exported PNG with a transparent background is rarely what someone asking
+  // for a picture of their chart wants.
+  assert.ok(gl.opsOf('clearColor').some(args => args.join() === '1,1,1,1'));
+  assert.strictEqual(pixels.length, 800 * 600 * 4, 'the whole drawing buffer, as RGBA bytes');
+  const [[x, y, width, height, format]] = gl.opsOf('readPixels');
+  assert.deepStrictEqual([x, y, width, height, format], [0, 0, 800, 600, 'RGBA']);
+}
+
+{
+  const gl = makeGl();
+  const scene = sceneFor({ canvas: coreCanvas(gl) });
+  const core = createWebglRendererCore(scene);
+  scene.textAtlas = atlasSet().textAtlas;
+  scene.textAtlas.atlases[0].texture = { kind: 'textBank' };
+  scene.fontIconAtlas = { texture: { kind: 'icons' } };
+  scene.imageAtlases = [{ texture: { kind: 'image' } }];
+  scene.layersToDraw = [drawableLayer()];
+  // The cheap level: GPU resources go, the programs stay, so the renderer can be rebuilt without
+  // recompiling.
+  core.finish();
+  assert.strictEqual(gl.countOf('deleteProgram'), 0);
+  assert.deepStrictEqual(scene.layersToDraw, []);
+  assert.strictEqual(scene.allLayers.size, 0);
+  assert.strictEqual(scene.fontIconAtlas.texture, undefined);
+  // flush THEN finish, before any deletion: finish blocks until the GPU has drained, so nothing is
+  // deleted while still referenced by an in-flight command.
+  const order = gl.log.map(entry => entry[0]);
+  assert.ok(order.indexOf('flush') < order.indexOf('finish'));
+}
+
+{
+  const gl = makeGl();
+  const scene = sceneFor({ canvas: coreCanvas(gl) });
+  const core = createWebglRendererCore(scene);
+  const programs = ['arcShader', 'lineShader', 'rttShader', 'triangleShader']
+    .map(key => gl[key].program);
+  const bezierProgram = gl.bezierShader.program;
+  core.finish(true);
+  const deleted = gl.opsOf('deleteProgram').map(([program]) => program);
+  // DEFECT 1, pinned. The destructive level deletes FOUR programs — arc, line, rtt, triangle — and
+  // never the bezier one, which is leaked on the context for the life of the page. Asserted rather than
+  // repaired, since src/ is not to be touched; if the leak is ever fixed this assertion is the flag.
+  assert.deepStrictEqual(deleted, programs, 'exactly the four, in that order');
+  assert.ok(!deleted.includes(bezierProgram), 'the bezier program is not deleted — a leak');
+  // Every key is stripped from the scene, which makes it unusable rather than merely empty. `gl` comes
+  // straight back as `undefined` because the strip happens before the teardown's final assignments —
+  // so the scene ends with exactly one key, holding nothing.
+  assert.deepStrictEqual(Object.keys(scene), ['gl']);
+  assert.strictEqual(scene.gl, undefined);
+}
+console.log('suite-webgl: renderer core ok');
+
+/* ==================================================== 10. webglRenderer facade */
+
+const { createWebglRenderer } = rendererModule;
+
+/** Collaborator doubles for the two factories the facade is injected with. */
+function facadeFixtures(options = {}) {
+  const built = [];
+  const collaborators = {
+    createAtlasStore(graphemes, imageStore) {
+      built.push('atlasStore');
+      return { graphemes, imageStore, tag: 'atlasStore' };
+    },
+    createBufferBuilder(scene, atlasStore, imageStore) {
+      built.push('bufferBuilder');
+      return {
+        tag: 'bufferBuilder',
+        scene,
+        atlasStore,
+        imageStore,
+        generateCalls: [],
+        updateCalls: [],
+        generate(...args) { this.generateCalls.push(args); return 'GENERATED'; },
+        updateImageTextures(...args) { this.updateCalls.push(args); },
+      };
+    },
+  };
+  const imageStore = {
+    resetCount: 0,
+    updatedCount: 0,
+    resetUpdatedImages() { this.resetCount++; },
+    imagesUpdated() { this.updatedCount++; },
+  };
+  const gl = makeGl(options.gl);
+  const canvas = coreCanvas(gl);
+  return { collaborators, imageStore, gl, canvas, built };
+}
+
+{
+  const { collaborators, imageStore, gl, canvas, built } = facadeFixtures();
+  const renderer = createWebglRenderer(canvas, imageStore, graphemesDouble, collaborators);
+  assert.deepStrictEqual(Object.keys(renderer).sort(), [
+    'build', 'clearFramebuffers', 'destroy', 'draw', 'drawShadowCanvas', 'getPixels',
+    'isFloatingPointSupported', 'setAlpha', 'shutdownAndReset', 'updateTextures',
+  ]);
+  // RECOVERED: the artifact's destroyed `r(t, [])` at the top of the factory is the call to
+  // `initialise`. Without it nothing is constructed and the very next statement fails on a null
+  // builder — so the fact that all four collaborators exist is the assertion that pins the recovery.
+  assert.deepStrictEqual(built, ['atlasStore', 'bufferBuilder'],
+    'both injected factories ran, in dependency order');
+  assert.strictEqual(imageStore.resetCount, 1,
+    'and the image store\'s dirty set was cleared last, since a fresh scene has no textures yet');
+  assert.strictEqual(gl.countOf('createProgram'), 5, 'the core was constructed too');
+}
+
+{
+  const { collaborators, imageStore, canvas } = facadeFixtures();
+  let capturedScene;
+  collaborators.createBufferBuilder = (scene, atlasStore, store) => {
+    capturedScene = scene;
+    return { generate: () => 'GENERATED', updateImageTextures() {} };
+  };
+  const renderer = createWebglRenderer(canvas, imageStore, graphemesDouble, collaborators);
+  renderer.setAlpha(0.25, 0.5);
+  assert.deepStrictEqual(capturedScene.alpha, { ghost: 0.25, background: 0.5 },
+    'the two global alphas live on the scene, since the shaders read them as uniforms');
+  // Guarded on the scene existing, so a fade animation still running after `destroy` is a no-op rather
+  // than a crash — exactly the case a chart torn down mid-transition produces.
+  renderer.destroy();
+  assert.doesNotThrow(() => renderer.setAlpha(1, 1));
+}
+
+{
+  const { collaborators, imageStore, gl, canvas, built } = facadeFixtures();
+  const renderer = createWebglRenderer(canvas, imageStore, graphemesDouble, collaborators);
+  // `shutdownAndReset` is `core.finish()` — the non-destructive level — followed by a fresh
+  // `initialise`, which is the second site of the same recovered call. Observable as a second round of
+  // collaborator construction with the programs left intact.
+  renderer.shutdownAndReset();
+  assert.deepStrictEqual(built, ['atlasStore', 'bufferBuilder', 'atlasStore', 'bufferBuilder']);
+  assert.strictEqual(gl.countOf('deleteProgram'), 0, 'the cheap path keeps the programs');
+  assert.strictEqual(imageStore.resetCount, 2);
+  // A second context was NOT compiled from scratch: the programs are cached on the GL object.
+  assert.strictEqual(gl.countOf('createProgram'), 5);
+
+  renderer.clearFramebuffers();
+  assert.doesNotThrow(() => renderer.clearFramebuffers(), 'clearing twice is safe');
+
+  // `destroy` is the destructive level and drops all four references.
+  renderer.destroy();
+  assert.ok(gl.countOf('deleteProgram') > 0);
+  assert.throws(() => renderer.clearFramebuffers(), TypeError,
+    'and afterwards the facade is genuinely dead, not silently inert');
+}
+
+{
+  const { collaborators, imageStore, canvas } = facadeFixtures();
+  let builder;
+  const wrapped = {
+    createAtlasStore: collaborators.createAtlasStore,
+    createBufferBuilder(...args) {
+      builder = collaborators.createBufferBuilder(...args);
+      return builder;
+    },
+  };
+  const renderer = createWebglRenderer(canvas, imageStore, graphemesDouble, wrapped);
+
+  // `updateTextures` hands the core to the builder and then clears the store's dirty set — and the
+  // clear is unconditional, so an image changed during the upload is missed. The window is one
+  // synchronous block; pinned as found.
+  renderer.updateTextures(['n1', 'n2']);
+  assert.strictEqual(builder.updateCalls.length, 1);
+  assert.deepStrictEqual(builder.updateCalls[0][1], ['n1', 'n2'],
+    'the changed ids are passed straight through as the builder\'s second argument');
+  assert.strictEqual(imageStore.updatedCount, 1);
+
+  // `build` flattens the layer stack first and hands the DRAW LIST to the builder, not the stack — a
+  // stale list would upload buffers for layers that are no longer drawn.
+  // The layer stack is a walker, not a list: it calls back per layer and per primitive, which is how
+  // `buildDrawList` flattens the hierarchy into draw order.
+  const layerStack = {
+    forEach(onPrimitive, onLayer) {
+      // The second argument is the walker's own state; the walk's background mode lives there.
+      onLayer({ path: 'L1', shadowType: 0, useView: true, alwaysUpdate: false, bg: false },
+        { bg: false });
+      onPrimitive({ type: 'circle' });
+    },
+  };
+  const result = renderer.build(layerStack, 2, { backgroundAlpha: 1, some: 'options' });
+  assert.strictEqual(result, 'GENERATED', 'whatever the builder reports is returned unchanged');
+  const [drawList, level, options, core] = builder.generateCalls[0];
+  assert.ok(Array.isArray(drawList), 'a flattened list, not the stack');
+  assert.strictEqual(drawList.length, 1, 'one descriptor for the one walked layer');
+  assert.strictEqual(drawList[0].numOfPrimitives, 1, 'carrying its primitive');
+  assert.strictEqual(level, 2);
+  assert.deepStrictEqual(options, { backgroundAlpha: 1, some: 'options' });
+  assert.strictEqual(typeof core.render, 'function', 'and the core travels with it');
+}
+
+{
+  // The three delegations recovered from the pattern every surviving member demonstrates. Each is
+  // checked by observing the GL work the core does on its behalf, since the core is real here.
+  const { collaborators, imageStore, gl, canvas } = facadeFixtures({
+    gl: { extensions: { OES_texture_float: {} } },
+  });
+  const renderer = createWebglRenderer(canvas, imageStore, graphemesDouble, collaborators);
+  assert.strictEqual(renderer.isFloatingPointSupported(false), true);
+  assert.strictEqual(renderer.isFloatingPointSupported(true), false, 'the opt-out is passed through');
+
+  const pixel = renderer.drawShadowCanvas(10, 10);
+  assert.strictEqual(pixel.length, 4, 'the core\'s shared four-byte buffer');
+
+  // `draw` resolves the float-texture capability itself and reads the three atlases off the scene — the
+  // caller supplies only the option that can turn float textures off.
+  const options = renderOptions();
+  renderer.draw(viewportDouble(), null, options, false, floatSource(), 2);
+  assert.ok(gl.opsOf('getExtension').some(([name]) => name === 'OES_texture_float'),
+    'the capability was resolved inside the facade, not passed in');
+  assert.ok(gl.opsOf('clear').length > 0, 'and a frame was actually drawn');
+
+  // `getPixels` mirrors `draw` minus the mode, because the core forces a full redraw itself.
+  const pixels = renderer.getPixels(viewportDouble(), null, options, false, floatSource());
+  assert.strictEqual(pixels.length, 800 * 600 * 4);
+}
+console.log('suite-webgl: renderer facade ok');
+console.log('suite-webgl: all assertions passed');
