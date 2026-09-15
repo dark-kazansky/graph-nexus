@@ -460,13 +460,26 @@ const link = (extra = {}) => ({ type: 'link', ...extra });
   assert.notDeepStrictEqual(goneGlyph, unknown);
 }
 {
-  // THE UNKNOWN RESULT IS A SHARED OBJECT, returned by reference from every miss. Nothing mutates it
-  // today; a caller that did would corrupt every later miss in the process. Pinned by identity so the
-  // sharing is explicit rather than incidental, and so that a change to returning a fresh object each
-  // time is a visible decision.
+  // EVERY MISS RETURNS A FRESH OBJECT, so a caller that annotates one cannot corrupt any other.
+  //
+  // This block used to assert the opposite — that the miss result is a shared object returned by
+  // reference — and said it was pinned "so that a change to returning a fresh object each time is a
+  // visible decision". That is exactly what happened, and the decision went the other way: the sharing
+  // was never the artifact's. Artifact 9116 ends
+  //   `: {subId: undefined, type: undefined};`
+  // an object literal in the return expression, so each failed parse yields a distinct object. The port
+  // had hoisted it into a module-level `const UNKNOWN`. Restored; see GAPS.md.
+  //
+  // Worth noting how it survived: this suite pinned the aliasing by identity, and the later
+  // `suite-items-chart.mjs` independently pinned it too, calling it "frozen-by-convention" — which it
+  // was not, it was an ordinary mutable object. Two suites agreeing is not evidence about the artifact
+  // when both are reading the same reconstruction.
   const first = parseSubId(node(), 'nonsense');
   const second = parseSubId(link(), 'something else');
-  assert.strictEqual(first, second, 'the same object, not an equal one');
+  assert.deepStrictEqual(first, { subId: undefined, type: undefined }, 'the documented miss shape');
+  assert.notStrictEqual(first, second, 'a distinct object per call');
+  first.type = 'annotated';
+  assert.strictEqual(parseSubId(node(), 'third').type, undefined, 'and writes do not leak between calls');
 }
 {
   // A spread of malformed and hostile sub-ids, none of which should match and none of which should throw.

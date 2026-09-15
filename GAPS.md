@@ -13292,13 +13292,43 @@ The artifact does not do this. `ip` at 9077 (`MAPPING.md` §1: `ip` -> `parseSub
 object. There is no lost declaration here, no substitution residue, and no shared binding for the literal to
 have come from: hoisting it is a choice made while porting.
 
-**Verdict: introduced by the port, not the artifact's, and the suite's "pinned as found" label is wrong on
+**Verdict: introduced by the port, not the artifact's, and the suite's "pinned as found" label was wrong on
 this one block.** It is not merely cosmetic. The two behaviours differ observably for any caller that writes
 to the result — `const part = parseSubId(item, id); part.type = 'fallback';` corrupts every subsequent failed
 parse process-wide under `src/`, and is harmless under the artifact. `UNKNOWN` is also not frozen, so nothing
-catches the write. Consequence for a library user: a latent cross-call corruption that does not exist in the
-artifact. Left in place for your decision, since fixing it means changing both `src/` and the assertion that
-pins the identity — the change is one line each way, and I have not made it.
+catches the write, which makes the suite's "frozen-by-convention" description wrong as well as its verdict.
+
+**FIXED.** The constant is gone and the fallthrough returns a literal, matching artifact 9116; the block that
+asserted `first === second` now asserts the opposite, plus the consequence directly — writing to one failed
+parse leaves the next untouched. **This is the second port error found in the sweep**, after
+`shadowHitTest.js`, and the two were found the same way and hidden the same way: in both cases the suite had
+observed the deviation, written it down accurately, and labelled it *pinned as found* without checking the
+artifact. Neither was a subtle piece of code. What was missing was one lookup.
+
+That is worth generalising, because it is the failure mode of the whole pinning discipline: **"pinned as
+found" is a claim about the artifact, and a suite has no way to check it.** A comment saying "as found" reads
+as evidence when it is only an assumption, and it reads *more* convincingly than an unexplained assertion
+would. Every one of the ~70 findings in these sections is now backed by an artifact line and a snippet, which
+is the only form of the claim that can be audited — and two of the seventy turned out to be false.
+
+**Two suites had pinned this aliasing, independently, and that made it look more settled rather than less.**
+The fix broke `npm test`, because `core-sub-item-ids.mjs` — a first-wave suite, written long before the second
+wave — asserts the same identity. Its comment reads: *"Pinned by identity so the sharing is explicit rather
+than incidental, and so that a change to returning a fresh object each time is a visible decision."* That is
+the discipline working exactly as intended: the change was visible, it was a decision, and it was caught within
+seconds.
+
+But the agreement between the two suites was worth nothing as evidence, and it is the kind of thing that reads
+as corroboration. Both were describing the same reconstruction, and the later suite went further than the
+earlier one by calling the object *frozen-by-convention* — which it was not; it was an ordinary mutable object,
+and nothing anywhere froze it. So the second description was less accurate than the first while sounding more
+authoritative. **Independent agreement between two readings of `src/` is not independent.** The only
+independent check available in this project is `test.js`, which is why `cross-check.mjs` — two *separately
+ported* implementations run against each other — is the one place agreement does count for something.
+
+`subItemIds.js` also has no row in the mutation table, so neither assertion had ever been mutation-validated.
+A mutant replacing the shared constant with a literal would have survived both suites; a mutant doing the
+reverse would have been killed by both. That asymmetry is what a wrong pin looks like from the inside.
 
 ### `selection.toggle` tests membership with the raw id while `add`/`remove` canonicalise it
 `toggle` in `src/selectionAnimation.js` at 118 is `selectedIds.has(id) ? remove(id) : add(id)`, and the id it

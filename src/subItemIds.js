@@ -52,8 +52,16 @@ const END_LABEL = /^t(1|2)$/;
 /** `nw-resize`: a resize handle, doubling as its CSS cursor name. */
 const RESIZE_HANDLE = /^(n|s|w|e|ne|nw|se|sw)-resize$/;
 
-/** Nothing recognised. */
-const UNKNOWN = { subId: undefined, type: undefined };
+/*
+ * There is deliberately NO shared `UNKNOWN` constant here.
+ *
+ * The artifact returns a fresh object literal from the final fallthrough — artifact 9116 ends
+ *   `return "node" === t.type && ep.test(e) ? {subId: e, type: "resize"} : {subId: undefined, type: undefined};`
+ * — so every failed parse yields a distinct object. An earlier port hoisted that literal into a
+ * module-level `const UNKNOWN` and returned it by reference, which is observably different: the object
+ * is not frozen, so a caller that writes to a failed parse (`part.type = 'fallback'`) corrupts every
+ * later failed parse process-wide. Restored to a literal; see GAPS.md.
+ */
 
 /**
  * Resolves a glyph sub-id against an item's glyph list.
@@ -165,5 +173,5 @@ export function parseSubId(item, subId) {
 
   if (item.type === 'node' && RESIZE_HANDLE.test(subId)) return { subId, type: 'resize' };
 
-  return UNKNOWN;
+  return { subId: undefined, type: undefined };
 }

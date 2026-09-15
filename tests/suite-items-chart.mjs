@@ -617,12 +617,24 @@ const encodeSubId = (id, subId) => `${id}${ID_SUFFIX_SEPARATOR}${subId}`;
   );
 }
 {
-  // THE UNKNOWN SENTINEL IS A SHARED FROZEN-BY-CONVENTION OBJECT: two failed parses return the very
-  // same reference. Harmless today, but a caller that annotated the result would corrupt every
-  // later miss. Pinned as found, not repaired.
+  // A FAILED PARSE RETURNS A FRESH OBJECT EVERY TIME, so a caller that annotates the result cannot
+  // corrupt any other caller's.
+  //
+  // This assertion is a REPAIR of a port error, not a pinned defect, and it used to say the opposite.
+  // The artifact returns an object literal from the fallthrough — artifact 9116 ends
+  //   `: {subId: undefined, type: undefined};`
+  // — while the port had hoisted it into a module-level `const UNKNOWN` returned by reference. The
+  // earlier version of this block asserted `first === second` and called it "pinned as found", which
+  // was wrong twice over: the aliasing is not the artifact's, and `UNKNOWN` was never frozen, so
+  // "frozen-by-convention" protected nothing. See GAPS.md.
   const first = parseSubId({ type: 'node' }, 'nonsense');
   const second = parseSubId({ type: 'link' }, 'other-nonsense');
-  assert.strictEqual(first, second, 'identity, not just deep equality');
+  assert.deepStrictEqual(first, { subId: undefined, type: undefined });
+  assert.notStrictEqual(first, second, 'a distinct object per call, not a shared sentinel');
+  // The consequence, stated directly: writing to one result leaves the next untouched.
+  first.type = 'annotated-by-a-caller';
+  assert.strictEqual(parseSubId({ type: 'node' }, 'third-nonsense').type, undefined,
+    'a caller writing to a failed parse cannot corrupt a later one');
 }
 
 /* ======================================================== itemSelection ======================================================== */
