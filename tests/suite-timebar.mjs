@@ -74,6 +74,7 @@ import * as pointer from '../src/timebarPointer.js';
 import { throwDestroyed } from '../src/timebarComponent.js';
 import { drawSmoothArea } from '../src/canvasSmoothArea.js';
 import { PathCommand } from '../src/constants.js';
+import { scaleAlpha } from '../src/color.js';
 import { CATEGORY_PALETTE, TIME_UNIT, darkenPalette } from '../src/dateFormat.js';
 
 /* ------------------------------------------------------------------ harness */
@@ -329,6 +330,25 @@ function createHarness({ load = true, options } = {}) {
   settings.setOptions({ groups: { categories: ['ok', { bad: true }] } });
   assert.deepStrictEqual(settings.options.groups.categories, ['x', 2]);
 }
+{
+  const settings = createTimebarOptions();
+  // An EXPLICIT hiColours palette overrides the darkened fallback verbatim, and is validated by
+  // the same all-or-nothing rule as `colours`: one unparseable entry rejects the whole array and
+  // leaves the previous palette standing. Without this the `!some(...)` negation in the hiColours
+  // branch is unobserved — the fallback path alone cannot distinguish "all valid" from "none".
+  settings.setOptions({ groups: { hiColours: ['#010203', '#040506'] } });
+  assert.deepStrictEqual(settings.options.groups.hiColours, ['#010203', '#040506']);
+  assert.deepStrictEqual(settings.computedGroupHiColours, ['#010203', '#040506'], 'supplied wins over darkened');
+  settings.setOptions({ groups: { hiColours: ['#070809', 'not-a-colour'] } });
+  assert.deepStrictEqual(settings.options.groups.hiColours, ['#010203', '#040506'], 'one bad entry rejects all');
+  // An empty array is not a palette: it fails the `.length` guard and is neither stored nor a reset.
+  settings.setOptions({ groups: { hiColours: [] } });
+  assert.deepStrictEqual(settings.options.groups.hiColours, ['#010203', '#040506']);
+  // null is the reset, and drops back to the darkened copy of the computed palette.
+  settings.setOptions({ groups: { hiColours: null } });
+  assert.strictEqual(settings.options.groups.hiColours, null);
+  assert.deepStrictEqual(settings.computedGroupHiColours, darkenPalette(CATEGORY_PALETTE));
+}
 
 // --- the zoom-rate ladder --------------------------------------------------------------------
 {
@@ -388,6 +408,13 @@ function createHarness({ load = true, options } = {}) {
   // formatYearSpan is inclusive of both ends: a 10-year span reads 2020 - 2029.
   assert.strictEqual(settings.formatYearSpan(JAN_01, 10), '2020 - 2029');
   assert.strictEqual(settings.formatYearSpan(JAN_01, 1), '2020 - 2020', 'a one-year span repeats');
+  // The century rows (the two `year by 100` rungs) carry `formatCenturyLabel`, which is a decade
+  // label with an `s` appended — "1900s", not "1900". Nothing else in the ladder formats a century,
+  // so if this is not read the whole function is unobserved.
+  const century = settings.rates[27].major.f;
+  assert.strictEqual(century, settings.rates[28].major.f, 'both century rungs share one formatter');
+  assert.strictEqual(century(Date.UTC(1900, 0, 1)), '1900s');
+  assert.strictEqual(century(Date.UTC(2000, 5, 30)), '2000s', 'the year is truncated, not rounded');
 }
 {
   const settings = createTimebarOptions();
@@ -433,6 +460,30 @@ function createHarness({ load = true, options } = {}) {
   const marked = histogramBarHitPoint(histogram, layout, TIMEBAR_BAR_LINE_ID, 0, 60, 45);
   assert.strictEqual(marked.groupIndex, undefined);
   assert.strictEqual(marked.groupValues, undefined);
+  // LOAD-BEARING BOUNDARY: the scan advances while the SUCCESSOR's x is strictly less than the
+  // probe, so a probe landing exactly on a bar edge stays in the LOWER bar. `<=` would hand back
+  // bar 1 — the marked bar — for x=40, and every edge pixel would report the wrong bucket.
+  const onEdge = histogramBarHitPoint(histogram, layout, TIMEBAR_BAR_LINE_ID, 0, 40, 45);
+  assert.strictEqual(onEdge.v, 4, 'x on a bar edge belongs to the bar that ends there');
+  assert.strictEqual(onEdge.x, 20, 'still bar 0 centre');
+}
+{
+  const layout = { x1: 0, x2: 100, histogram: { ybase: 50, maxbarh: 40, maxselh: 30 } };
+  // A bar whose height does not divide evenly: 40 * 2/3 is 26.666. The height is FLOORED, so the
+  // bar top sits a pixel below where rounding up would put it. Every fixture above divides
+  // exactly, which leaves `Math.floor` indistinguishable from `Math.ceil`.
+  const fractional = {
+    count: 2,
+    bars: [
+      { x: 0, mark: false, groupValues: [2], value: 2 },
+      { x: 40, mark: false, groupValues: [1], value: 1 },
+      { x: 80, mark: false, groupValues: [0], value: 0 },
+    ],
+    maxvalue: 3,
+  };
+  const hit = histogramBarHitPoint(fractional, layout, TIMEBAR_BAR_LINE_ID, 0, 20, 45);
+  assert.strictEqual(hit.y, 50 - Math.floor((40 * 2) / 3));
+  assert.strictEqual(hit.y, 24, 'floored to 26px, not 27');
 }
 {
   const layout = { x1: 0, x2: 100, histogram: { ybase: 50, maxbarh: 40, maxselh: 30 } };
@@ -458,6 +509,12 @@ function createHarness({ load = true, options } = {}) {
   assert.deepStrictEqual(hit, { x: 20, y: 10, v: 4, groupIndex: 0, groupValues: [4] });
   // Note the call shape differs from `histogramBarHitPoint`: x is the FOURTH argument here.
   assert.strictEqual(histogramLineHitPoint(histogram, layout, '_tbBar', 50, 0).v, 1);
+  // Same strict-less-than edge rule as the bar form: a probe exactly on bar 1's x still reads
+  // bar 0's value. The two scans must agree, or the line and bar hit tests disagree on edges.
+  assert.strictEqual(histogramLineHitPoint(histogram, layout, '_tbBar', 40, 0).v, 4, 'edge stays low');
+  // And its own height is floored, checked on a value that does not divide: 40 * 1/3 is 13.333.
+  const fractional = { count: 1, bars: [{ x: 0, value: 1 }, { x: 40, value: 0 }], maxvalue: 3 };
+  assert.strictEqual(histogramLineHitPoint(fractional, layout, '_tbBar', 10, 0).y, 50 - 13);
 }
 
 // --- layers and line ids ---------------------------------------------------------------------
@@ -479,6 +536,46 @@ function createHarness({ load = true, options } = {}) {
   // `removeAllItems` is the layer REBUILD, not a targeted clear.
   assert.strictEqual(typeof layers.removeAllItems, 'function');
   assert.doesNotThrow(() => layers.removeAllItems());
+}
+{
+  const layers = createTimebarLayers();
+  /** The layer paths in render order, read off the primitive list itself. */
+  function layerOrder(set) {
+    const paths = [];
+    set.forEach(() => {}, data => { paths.push(data.path); }, false, true);
+    return paths;
+  }
+  function primitiveCount(set) {
+    let count = 0;
+    set.forEach(() => { count++; }, () => {}, false, false);
+    return count;
+  }
+  // LOAD-BEARING ORDER: the layers are appended in creation order and painted in list order, so
+  // TIMEBAR must be created first and OVERLAYS second. The watermark is drawn into OVERLAYS and
+  // has to land on top of the bar; creating them the other way round buries it.
+  assert.deepStrictEqual(layerOrder(layers), ['TIMEBAR', 'OVERLAYS']);
+  assert.deepStrictEqual(layerOrder(layers), [...Object.keys(TimebarLayer)], 'enum order is render order');
+  // The rebuild calls `setup()` FIRST, which discards the old list and tree. Without it the two
+  // createLayer calls would append a second copy of each layer every time the bar is emptied.
+  layers.removeAllItems();
+  layers.removeAllItems();
+  assert.deepStrictEqual(layerOrder(layers), ['TIMEBAR', 'OVERLAYS'], 'rebuild replaces, never appends');
+}
+{
+  const layers = createTimebarLayers();
+  function primitiveCount(set) {
+    let count = 0;
+    set.forEach(() => { count++; }, () => {}, false, false);
+    return count;
+  }
+  layers.useItem('_tbBar', false);
+  layers.setLayer(TimebarLayer.TIMEBAR);
+  layers.rect(0, 0, 10, 10, undefined, -1, '#ffffff', true, '_tbBar', -1);
+  assert.strictEqual(primitiveCount(layers), 1);
+  // `setShadowColourMap` REBUILDS afterwards: an installed shadow colour invalidates every
+  // recycled primitive, so the whole list has to be thrown away rather than repainted over.
+  layers.setShadowColourMap({ _tbBar: '#000000' });
+  assert.strictEqual(primitiveCount(layers), 0, 'installing a shadow map empties the list');
 }
 {
   const emitted = [];
@@ -515,6 +612,10 @@ function createHarness({ load = true, options } = {}) {
   assert.strictEqual(normaliseTimebarLineId('_tbLineA'), '_tbLine');
   assert.strictEqual(normaliseTimebarLineId('_tbBar'), '_tbBar');
   assert.strictEqual(normaliseTimebarLineId('_tbleft'), '_tbleft');
+  // The pattern is ANCHORED. An id that merely contains `_tbLine` is not a selection line, so it
+  // passes through untouched — unanchoring it would collapse unrelated ids onto the shared key.
+  assert.strictEqual(normaliseTimebarLineId('x_tbLine0'), 'x_tbLine0');
+  assert.ok(!TIMEBAR_LINE_ID_PATTERN.test('x_tbLine0'));
   // `_tbLine` with nothing after it does NOT match: the pattern requires a trailing character.
   assert.strictEqual(normaliseTimebarLineId('_tbLine'), '_tbLine');
   assert.ok(!TIMEBAR_LINE_ID_PATTERN.test('_tbLine'));
@@ -604,6 +705,100 @@ function drawFixture() {
   const flat = { ...drawFixture(), maxvalue: 0 };
   assert.doesNotThrow(() => drawHistogramBars(zeroed, flat, settings, DRAW_LAYOUT, { x: -1, y: -1 }, () => 0));
   assert.strictEqual(zeroed.calls.length, 3, 'a zero max still paints, clamped to maxbarh');
+  // The `|| 1` fallback is load-bearing, and only on FRACTIONAL totals. With an integer total the
+  // divide-by-zero would produce Infinity, which the `Math.min(maxbarh, ...)` clamp absorbs — so
+  // the two forms agree. A total below 1 (item weights need not be whole) does not: dividing by
+  // the fallback 1 gives a SHORT bar, dividing by zero gives a full-height one.
+  const fractional = createRecordingRenderer();
+  const weighted = {
+    count: 1,
+    bars: [{ x: 0, mark: true, groupValues: [0.5], value: 0.5 }, { x: 40, mark: false, groupValues: [0], value: 0 }],
+    maxvalue: 0,
+  };
+  drawHistogramBars(fractional, weighted, settings, DRAW_LAYOUT, { x: -1, y: -1 }, () => 0);
+  assert.strictEqual(fractional.calls.length, 1);
+  assert.strictEqual(fractional.calls[0][2], 50 - Math.floor((40 * 0.5) / 1), 'eased max 0 falls back to 1');
+  assert.strictEqual(fractional.calls[0][2], 30);
+}
+{
+  const settings = createTimebarOptions();
+  // The `total > 0` guard is what skips an EMPTY bucket outright. A zero-value bar is invisible
+  // even when it is marked — the mark colour does not paint a bucket that has nothing in it.
+  const empty = {
+    count: 2,
+    bars: [
+      { x: 0, mark: true, groupValues: [0], value: 0 },
+      { x: 40, mark: false, groupValues: [0], value: 0 },
+      { x: 80, mark: false, groupValues: [0], value: 0 },
+    ],
+    maxvalue: 4,
+  };
+  const renderer = createRecordingRenderer();
+  drawHistogramBars(renderer, empty, settings, DRAW_LAYOUT, { x: -1, y: -1 }, value => value);
+  assert.deepStrictEqual(renderer.calls, [], 'an empty marked bucket paints nothing');
+  // Within a non-empty bar, a group holding zero is likewise skipped rather than emitted as a
+  // zero-height rect: the segment count is the number of NON-EMPTY groups.
+  const sparse = {
+    count: 1,
+    bars: [{ x: 0, mark: false, groupValues: [2, 0, 2], value: 4 }, { x: 40, mark: false, groupValues: [0], value: 0 }],
+    maxvalue: 4,
+  };
+  const sparseRenderer = createRecordingRenderer();
+  drawHistogramBars(sparseRenderer, sparse, settings, DRAW_LAYOUT, { x: -1, y: -1 }, value => value);
+  assert.strictEqual(sparseRenderer.calls.length, 2, 'the empty middle group is not painted');
+  // The palette index is the GROUP position, not the painted position, so the skipped group still
+  // consumes its colour and the third group is still the "last" one taking the histogram colour.
+  assert.strictEqual(sparseRenderer.calls[0][7], settings.computedGroupColours[0]);
+  assert.strictEqual(sparseRenderer.calls[1][7], settings.options.histogram.colour);
+}
+{
+  // The group palette WRAPS with `%`. With a one-colour palette a three-group bar reuses colour 0
+  // for both non-final groups instead of running off the end of the array.
+  const settings = createTimebarOptions();
+  settings.setOptions({ groups: { colours: ['#ff0000'] } });
+  const bar = {
+    count: 1,
+    bars: [{ x: 0, mark: false, groupValues: [1, 1, 1], value: 3 }, { x: 40, mark: false, groupValues: [0], value: 0 }],
+    maxvalue: 3,
+  };
+  const renderer = createRecordingRenderer();
+  drawHistogramBars(renderer, bar, settings, DRAW_LAYOUT, { x: -1, y: -1 }, value => value);
+  assert.strictEqual(renderer.calls.length, 3);
+  assert.strictEqual(renderer.calls[0][7], '#ff0000');
+  assert.strictEqual(renderer.calls[1][7], '#ff0000', 'group 1 wraps back onto colour 0');
+  const hovered = createRecordingRenderer();
+  drawHistogramBars(hovered, bar, settings, DRAW_LAYOUT, { x: 20, y: 40 }, value => value);
+  assert.strictEqual(hovered.calls[1][7], settings.computedGroupHiColours[0], 'and so does the highlight');
+}
+{
+  const settings = createTimebarOptions();
+  // A bar height that does not divide evenly is FLOORED: 40 * 2/3 is 26.666, so the bar is 26px.
+  const fixture = {
+    count: 1,
+    bars: [{ x: 0, mark: true, groupValues: [2], value: 2 }, { x: 40, mark: false, groupValues: [0], value: 0 }],
+    maxvalue: 3,
+  };
+  const renderer = createRecordingRenderer();
+  drawHistogramBars(renderer, fixture, settings, DRAW_LAYOUT, { x: -1, y: -1 }, value => value);
+  assert.strictEqual(renderer.calls[0][2], 50 - 26, 'floored, so 26px and not 27');
+}
+{
+  const settings = createTimebarOptions();
+  // The hover box is CLOSED on all four sides. Both extremes are checked, because `>` for `>=`
+  // on either axis would drop the outermost pixel of every bar out of the hit region.
+  const atLeftEdge = createRecordingRenderer();
+  drawHistogramBars(atLeftEdge, drawFixture(), settings, DRAW_LAYOUT, { x: 1, y: 40 }, value => value);
+  assert.strictEqual(atLeftEdge.calls[0][7], settings.computedGroupHiColours[0], 'left edge hovers');
+  const atBaseline = createRecordingRenderer();
+  drawHistogramBars(atBaseline, drawFixture(), settings, DRAW_LAYOUT, { x: 20, y: 50 }, value => value);
+  assert.strictEqual(atBaseline.calls[0][7], settings.computedGroupHiColours[0], 'the baseline itself hovers');
+  const atTop = createRecordingRenderer();
+  drawHistogramBars(atTop, drawFixture(), settings, DRAW_LAYOUT, { x: 39, y: 10 }, value => value);
+  assert.strictEqual(atTop.calls[0][7], settings.computedGroupHiColours[0], 'top and right edges hover');
+  // And a pixel outside any of them does not.
+  const justOutside = createRecordingRenderer();
+  drawHistogramBars(justOutside, drawFixture(), settings, DRAW_LAYOUT, { x: 20, y: 51 }, value => value);
+  assert.strictEqual(justOutside.calls[0][7], settings.computedGroupColours[0]);
 }
 
 // --- drawSmoothAreaHistogram -----------------------------------------------------------------
@@ -639,6 +834,19 @@ function drawFixture() {
   // The tallest bar reaches the top of the box; the shortest is held one pixel clear of the base.
   assert.strictEqual(barRun[1].value[1], 10);
   assert.strictEqual(path[path.length - 2].value[1], 50 - Math.max(1, (40 * 1) / 4));
+  // The fill is the line colour at EXACTLY 0.3 alpha, not merely "some other colour".
+  assert.strictEqual(fillColour, scaleAlpha(settings.options.area.colour, 0.3));
+}
+{
+  const settings = createTimebarOptions();
+  // Same fractional argument as the bar painter: the `|| 1` fallback only shows on a total below
+  // 1, where dividing by zero would otherwise give a full-height area instead of a short one.
+  const renderer = createRecordingRenderer();
+  const areaData = { count: 1, bars: [{ x: 10, value: 0.5 }, { x: 20, value: 0 }], maxvalue: 0 };
+  drawSmoothAreaHistogram(renderer, areaData, settings, DRAW_LAYOUT, { x: -1, y: -1 }, () => 0);
+  const [, path] = renderer.calls[0];
+  assert.strictEqual(path[2].value[1], 50 - (40 * 0.5) / 1, 'eased max 0 falls back to 1');
+  assert.strictEqual(path[2].value[1], 30);
 }
 
 // --- selection overlays ----------------------------------------------------------------------
@@ -660,6 +868,36 @@ function drawFixture() {
   assert.strictEqual(renderer.calls[1][6], settings.options.backColour);
   assert.strictEqual(renderer.calls[3][6], settings.selection.colour0);
   assert.strictEqual(renderer.calls[1][3], settings.selection.dotsize);
+  // The overlay is stroked 2px wide, matching the dot's own border width, so the dots read as
+  // beads on the line rather than as separate markers.
+  assert.strictEqual(renderer.calls[0][7], 2, 'segment width');
+  assert.strictEqual(renderer.calls[1][5], 2, 'dot border width');
+}
+{
+  const settings = createTimebarOptions();
+  settings.selection.colour0 = '#00ff00';
+  const renderer = createRecordingRenderer();
+  // Both endpoint heights are FLOORED. 30 * 2/3 is 20 exactly, which hides the rounding; 30 * 1/3
+  // is 10.0 and 30 * 2/7 is not integral, so a 7-max fixture separates floor from ceil on the
+  // segment's far end as well as its near one.
+  const histogram = {
+    count: 2,
+    bars: [{ x: 0 }, { x: 40 }, { x: 80 }],
+    maxselvalue: 7,
+    hasSel: [true],
+    selvalues: [[1, 2, 4]],
+  };
+  drawSelectionLine(renderer, histogram, settings, DRAW_LAYOUT, 0, null, v => v);
+  assert.strictEqual(renderer.calls[0][2], 50 - Math.floor((30 * 1) / 7), 'y floored to 4px');
+  assert.strictEqual(renderer.calls[0][4], 50 - Math.floor((30 * 2) / 7), 'nextY floored to 8px');
+  assert.strictEqual(renderer.calls[0][2], 46);
+  assert.strictEqual(renderer.calls[0][4], 42);
+  // And the `|| 1` fallback on a zero eased max, again on a sub-unit value.
+  const weighted = { count: 1, bars: [{ x: 0 }, { x: 40 }], maxselvalue: 0, hasSel: [true], selvalues: [[0.5, 0]] };
+  const zeroed = createRecordingRenderer();
+  drawSelectionLine(zeroed, weighted, settings, DRAW_LAYOUT, 0, null, () => 0);
+  assert.strictEqual(zeroed.calls[0][2], 50 - Math.floor((30 * 0.5) / 1));
+  assert.strictEqual(zeroed.calls[0][2], 35);
 }
 {
   const settings = createTimebarOptions();
@@ -714,6 +952,17 @@ function drawFixture() {
   xs.forEach((x, index) => {
     if (index > 0) assert.ok(x > xs[index - 1], `path x is monotone at ${index}`);
   });
+  // The bar heights rise ABOVE the baseline and are clamped to a minimum of one pixel, exactly as
+  // the aggregate area is. Without this the y arm of the subtraction is unobserved: a flipped sign
+  // would draw the whole overlay below the bar box and every assertion above would still hold.
+  assert.deepStrictEqual(path[1].value, [10, 50 - Math.max(1, (30 * 1) / 3)]);
+  assert.deepStrictEqual(path[2].value, [20, 50 - Math.max(1, (30 * 3) / 3)]);
+  assert.strictEqual(path[1].value[1], 40);
+  assert.strictEqual(path[2].value[1], 20);
+  path.slice(1, -1).forEach(segment => {
+    assert.ok(segment.value[1] < 50, 'the overlay is above the baseline');
+    assert.ok(segment.value[1] >= 50 - DRAW_LAYOUT.histogram.maxselh, 'and inside the overlay box');
+  });
   // Areas honour the same active-last ordering as the lines.
   const all = createRecordingRenderer();
   const multi = { ...areaData, hasSel: [true, true, true], selvalues: [[1, 3], [1, 3], [1, 3]] };
@@ -762,6 +1011,10 @@ function drawFixture() {
   assert.strictEqual(rangeHasMarkedItem([{ dt1: JAN_01, dt2: JAN_05 }], JAN_05, JAN_07), false, 'touching is not overlap');
   // A half-open span is ignored: both ends must be present.
   assert.strictEqual(rangeHasMarkedItem([{ dt1: JAN_01 }], JAN_05, JAN_07), false);
+  // The span test is STRICT at both ends. A span that begins exactly where the bar ends does not
+  // overlap it — the bar is half-open, and a `<=` here would mark one bucket too many.
+  assert.strictEqual(rangeHasMarkedItem([{ dt1: JAN_06, dt2: JAN_07 }], JAN_05, JAN_06), false, 'span starts at the bar end');
+  assert.strictEqual(rangeHasMarkedItem([{ dt1: JAN_06, dt2: JAN_07 }], JAN_06, JAN_07), true, 'and does overlap the next bar');
   assert.strictEqual(rangeHasMarkedItem([], JAN_05, JAN_07), false);
   // `some` short-circuits, so one hit among many is enough.
   assert.strictEqual(rangeHasMarkedItem([JAN_01, JAN_05, JAN_20], JAN_05, JAN_06), true);
@@ -805,6 +1058,32 @@ function drawFixture() {
     time => time, visit => visit(totals), () => {}, []);
   assert.strictEqual(unaligned.bars[0].x, JAN_05, 'truncated to the day boundary');
   assert.strictEqual(settings.options.type, 'histogram', 'the histogram form is the default');
+  // The truncation snaps to a multiple of `by`, not just to the unit. With `by: 6` hours, an
+  // 08:00 start snaps back to 06:00, and the bars step six hours at a time. A `by: 1` truncation
+  // would leave it at 08:00 and every bucket boundary would be offset by two hours.
+  const sixHourly = { bars: [], hasSel: [], selvalues: [], count: 0, maxvalue: 0, maxselvalue: 0 };
+  buildHistogram(sixHourly, { t1: Date.UTC(2020, 0, 5, 8), t2: Date.UTC(2020, 0, 5, 12) },
+    { histogram: { units: TIME_UNIT.hour, by: 6 } }, timeToEventIndex, time => time,
+    visit => visit(totals), () => {}, []);
+  assert.strictEqual(sixHourly.bars[0].x, Date.UTC(2020, 0, 5, 6), 'snapped to the 6-hour boundary');
+  assert.strictEqual(sixHourly.bars[1].x, Date.UTC(2020, 0, 5, 12), 'and stepped by six hours');
+}
+{
+  // The selvalues arrays are RECYCLED across rebuilds — `|| []` keeps the existing array so the
+  // per-selection buffers are not reallocated on every range change. Bars, by contrast, are
+  // replaced outright each time.
+  const histogram = { bars: [], hasSel: [], selvalues: [], count: 0, maxvalue: 0, maxselvalue: 0 };
+  const config = { histogram: { units: TIME_UNIT.day, by: 1 } };
+  const totals = { startTotals: [0, 1], endTotals: [0, 1] };
+  const forEachSelection = visit => visit({ startTotals: [0, 1], endTotals: [0, 0] }, 0);
+  const build = () => buildHistogram(histogram, { t1: JAN_05, t2: JAN_06 }, config, () => 0, time => time,
+    visit => visit(totals), forEachSelection, []);
+  build();
+  const buffer = histogram.selvalues[0];
+  const bars = histogram.bars;
+  build();
+  assert.strictEqual(histogram.selvalues[0], buffer, 'the selection buffer is reused, not reallocated');
+  assert.notStrictEqual(histogram.bars, bars, 'the bar array is replaced');
 }
 {
   // The sampler pads either side of the range by the kernel's reach so the convolution has data
@@ -823,6 +1102,29 @@ function drawFixture() {
   });
   // The last sample is the first one past `to`, so the loop always overshoots by one.
   assert.ok(samples[samples.length - 1].t > JAN_06 + 864e5);
+}
+{
+  // The three recorded numbers are DIFFERENT reductions of the same prefix sums, and the suite has
+  // to separate them or the whole `accumulate` body is unobserved:
+  //   solidValue  startTotals[i] - endTotals[i]              items straddling this instant
+  //   startValue  startTotals[i] - startTotals[previous]     items that STARTED in this step
+  //   endValue    endTotals[i]   - endTotals[previous]       items that ENDED in this step
+  // One item spanning Jan 5 -> Jan 7, sampled a day at a time: event index 0 before the start,
+  // 1 inside, 2 after. So `startTotals` steps at Jan 5 and `endTotals` only at Jan 7.
+  const totals = { startTotals: [0, 1, 1], endTotals: [0, 0, 1] };
+  const timeToEventIndex = time => (time <= JAN_05 ? 0 : time <= JAN_07 ? 1 : 2);
+  const samples = sampleSmoothTotals(864e5, 1, 1, { t1: JAN_05, t2: JAN_07 }, timeToEventIndex, visit => visit(totals));
+  // from = Jan 4, to = Jan 8, stepping one day: Jan 5 through Jan 9, plus the overshoot at Jan 10.
+  assert.deepStrictEqual(samples.map(sample => sample.t),
+    [JAN_05, JAN_06, JAN_07, Date.UTC(2020, 0, 8), Date.UTC(2020, 0, 9), Date.UTC(2020, 0, 10)]);
+  // Index is still 0 at Jan 5 and at the previous sample, so nothing has started yet.
+  assert.deepStrictEqual(samples.map(sample => sample.startValue), [0, 1, 0, 0, 0, 0], 'the start edge lands once');
+  assert.deepStrictEqual(samples.map(sample => sample.endValue), [0, 0, 0, 1, 0, 0], 'the end edge lands once, later');
+  // Solid is the straddle count, high only while the span is open.
+  assert.deepStrictEqual(samples.map(sample => sample.solidValue), [0, 1, 1, 0, 0, 0]);
+  // `previousIndex` advances every step, so the deltas partition the span rather than repeating it.
+  assert.strictEqual(samples.reduce((sum, sample) => sum + sample.startValue, 0), 1);
+  assert.strictEqual(samples.reduce((sum, sample) => sum + sample.endValue, 0), 1);
 }
 {
   const kernel = buildGaussianKernel(8, 2 * 4 * 4, 3);
@@ -874,6 +1176,139 @@ function drawFixture() {
 }
 {
   const settings = createTimebarOptions();
+  // ANALYTIC CASE. One item open across the whole padded window: every sample sees the same event
+  // index, so every start/end delta is zero and the only contribution is `solidValue`, which is
+  // `startTotals - endTotals` = 1. The convolution therefore has to report exactly 1 per bar.
+  // This is the one fixture that isolates the solid term from the kernel entirely.
+  const totals = { startTotals: [0, 1], endTotals: [0, 0] };
+  const emitted = [];
+  accumulateSmoothArea(
+    settings,
+    { t1: JAN_05, t2: JAN_07 },
+    { timeRate: 864e5 },
+    () => 1,
+    time => time,
+    visit => visit(totals),
+    (barIndex, x, value) => emitted.push(value),
+    () => {},
+  );
+  assert.ok(emitted.length > 1);
+  emitted.forEach((value, index) => {
+    assert.strictEqual(value, 1, `bar ${index} carries the straddling item and nothing else`);
+  });
+}
+{
+  const settings = createTimebarOptions();
+  // REFERENCE CONVOLUTION. The suite's other smooth-area assertions pin the shape of the output
+  // (bar count, monotone x, finiteness) but not the arithmetic, which leaves the kernel's identity,
+  // the sample window, and which side of the centre reads `endValue` all unobserved. This
+  // transcribes the convolution over the module's OWN already-pinned primitives — `buildGaussianKernel`
+  // and `sampleSmoothTotals`, both asserted directly above — and compares value for value.
+  //
+  // What it proves: every named constant and index feeds where the docstring says it does
+  // (sigma = timeRate * stdDev, the 2 in 2*sigma^2, ceil(4 * stdDev) bars of reach, 8 samples per
+  // bar, the centre at halfWidth + bar * 8, `i <= centre` reading the END edge, and the kernel
+  // indexed by `i - centre + halfWidth`). What it does not prove: that the algorithm is the right
+  // one — only the artifact can say that.
+  function referenceBars(stdDev, timeRate, range, timeToEventIndex, forEachGroup) {
+    const sampleInterval = timeRate;
+    const radiusInBars = Math.ceil(4 * stdDev);
+    const halfWidth = radiusInBars * SMOOTH_SAMPLES_PER_BAR;
+    const samples = sampleSmoothTotals(
+      sampleInterval, radiusInBars, SMOOTH_SAMPLES_PER_BAR, range, timeToEventIndex, forEachGroup,
+    );
+    const sigma = timeRate * stdDev;
+    const kernel = buildGaussianKernel(sampleInterval, sigma * 2 * sigma, halfWidth);
+    const values = [];
+    let barTime = range.t1;
+    let done;
+    do {
+      done = barTime > range.t2;
+      barTime += sampleInterval;
+      const centre = halfWidth + values.length * SMOOTH_SAMPLES_PER_BAR;
+      let value = 0;
+      for (let i = Math.max(0, centre - halfWidth); i < Math.min(samples.length, centre + halfWidth); i++) {
+        value += kernel[i - centre + halfWidth] * (i <= centre ? samples[i].endValue : samples[i].startValue);
+      }
+      values.push(value + samples[centre].solidValue);
+    } while (!done);
+    return values;
+  }
+
+  // A fixture with BOTH edges inside the window and at different instants, so `startValue` and
+  // `endValue` are distinguishable and the profile is asymmetric about the span.
+  const totals = { startTotals: [0, 1, 1], endTotals: [0, 0, 1] };
+  const timeToEventIndex = time => (time <= JAN_06 ? 0 : time <= JAN_07 ? 1 : 2);
+  const range = { t1: JAN_05, t2: JAN_09 };
+
+  function run(stdDev) {
+    settings.options._area.stdDev = stdDev;
+    const emitted = [];
+    accumulateSmoothArea(
+      settings, range, { timeRate: 864e5 }, timeToEventIndex, time => time,
+      visit => visit(totals),
+      (barIndex, x, value) => emitted.push(value),
+      () => {},
+    );
+    return emitted;
+  }
+
+  // Two std devs, one of them FRACTIONAL: 4 * 1.1 is 4.4, so the reach rounds UP to five bars.
+  // With a whole std dev `Math.ceil` and `Math.floor` agree and the rounding is invisible.
+  // The small std devs matter for the rounding: 4 * 0.3 is 1.2, so the reach is TWO bars and not
+  // one, and at that width the ring of samples the extra bar adds still holds live edges. At the
+  // larger std devs the outermost ring is empty in this fixture and the rounding is invisible.
+  [0.3, 1, 1.1, 2].forEach(stdDev => {
+    const actual = run(stdDev);
+    const expected = referenceBars(stdDev, 864e5, range, timeToEventIndex, visit => visit(totals));
+    assert.strictEqual(actual.length, expected.length, `bar count at stdDev ${stdDev}`);
+    actual.forEach((value, index) => {
+      assert.ok(Math.abs(value - expected[index]) < 1e-9, `bar ${index} at stdDev ${stdDev}`);
+    });
+    // The profile is not flat, so the assertions above are actually discriminating.
+    assert.ok(Math.max(...actual) - Math.min(...actual) > 1e-3, `stdDev ${stdDev} produces a profile`);
+  });
+  // The std dev genuinely changes the output rather than only the window size: the kernel is
+  // UNNORMALISED (peak weight 1), so a wider one gathers more total weight and the peak RISES.
+  // UNNORMALISED (peak weight 1) and additive on top of the solid term, so the bars in the tail
+  // past the span rise as the reach widens while the plateau over the span stays pinned at 1.
+  const narrow = run(1);
+  const wide = run(2);
+  assert.strictEqual(narrow[1], 1, 'the plateau is the solid term alone');
+  assert.strictEqual(wide[1], 1);
+  assert.ok(wide[4] > narrow[4] * 2, 'a wider kernel reaches further into the tail');
+  settings.options._area.stdDev = 7;
+}
+{
+  const settings = createTimebarOptions();
+  settings.options._area.stdDev = 1;
+  // A RISING ramp, so the overshoot bar past t2 is the tallest of all. That is what makes the
+  // `!done` term in the max guard observable: without it the y-scale would be set by the partial
+  // bar and the whole chart would be squashed against the top of the box.
+  const totals = { startTotals: [0, 0, 1, 3, 7], endTotals: [0, 0, 1, 3, 7] };
+  const edges = [JAN_07, Date.UTC(2020, 0, 8), Date.UTC(2020, 0, 9)];
+  const timeToEventIndex = time => 1 + edges.filter(at => at < time).length;
+  const emitted = [];
+  let finalised;
+  accumulateSmoothArea(
+    settings,
+    { t1: JAN_05, t2: JAN_07 },
+    { timeRate: 864e5 },
+    timeToEventIndex,
+    time => time,
+    visit => visit(totals),
+    (barIndex, x, value) => emitted.push(value),
+    (count, maxValue) => { finalised = { count, maxValue }; },
+  );
+  const values = emitted.map(value => value);
+  assert.strictEqual(values.length, 4);
+  assert.ok(values[3] > values[2], 'the trailing bar is the tallest');
+  assert.strictEqual(finalised.maxValue, Math.max(...values.slice(0, 3)), 'and is still excluded from the max');
+  assert.ok(finalised.maxValue < values[3]);
+  settings.options._area.stdDev = 7;
+}
+{
+  const settings = createTimebarOptions();
   const events = [JAN_05, JAN_06, JAN_07];
   const timeToEventIndex = time => events.filter(at => at < time).length;
   const groupTotals = { startTotals: [0, 1, 2, 3], endTotals: [0, 1, 2, 3] };
@@ -901,6 +1336,30 @@ function drawFixture() {
   assert.deepStrictEqual(areaData.selvalues[1], [], 'a null selection is primed but not filled');
   assert.ok(areaData.maxselvalue > 0 && areaData.maxselvalue <= areaData.maxvalue,
     'a subset of the items cannot exceed the aggregate');
+  // The selection pass is fed the SELECTION's own totals, not the group iterator: its series must
+  // be strictly below the aggregate everywhere, since it holds one of three items.
+  assert.ok(areaData.maxselvalue < areaData.maxvalue, 'strictly a subset');
+  areaData.selvalues[0].forEach((value, index) => {
+    assert.ok(value <= areaData.bars[index].value, `selection bar ${index} does not exceed the aggregate`);
+  });
+  assert.notDeepStrictEqual(areaData.selvalues[0], areaData.bars.map(bar => bar.value),
+    'the selection series is its own convolution, not a copy of the aggregate');
+  // `maxselvalue` is RESET at the top of the selection pass, so a stale maximum from a previous
+  // frame cannot survive into this one and hold the overlay scale down.
+  areaData.maxselvalue = 1e9;
+  const previousBars = areaData.bars;
+  const previousBuffer = areaData.selvalues[0];
+  buildSmoothArea(
+    areaData, settings, { t1: JAN_05, t2: JAN_07 }, { timeRate: 864e5 }, timeToEventIndex,
+    time => (time - JAN_05) / 864e5,
+    visit => visit(groupTotals),
+    visit => { visit(selectionTotals, 0); visit(null, 1); visit(null, 2); },
+  );
+  assert.ok(areaData.maxselvalue < 1e9, 'the stale maximum is discarded');
+  // Bars are replaced outright each build; the per-selection buffers are recycled in place.
+  assert.notStrictEqual(areaData.bars, previousBars, 'bars are rebuilt, never appended to');
+  assert.strictEqual(areaData.bars.length, previousBars.length, 'so a rebuild does not grow them');
+  assert.strictEqual(areaData.selvalues[0], previousBuffer, 'the selection buffer is reused');
 }
 {
   // `createTimeBarDrawing` is a factory over the image cache and only exposes `generate`. Painting

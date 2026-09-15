@@ -1647,7 +1647,16 @@ const walkOrder = layers => {
   layers.drawShadowCanvas(context, { settings: () => ({ zoom: 1 }) });
   assert.strictEqual(context.callsTo('arc').length, 1, 'the circle was drawn');
   assert.strictEqual(context.setsOf('fillStyle').includes('rgb(7,8,9)'), true, 'in the shadow colour');
-  assert.strictEqual(context.callsTo('clearRect').length >= 1, true, 'and the context was cleared first');
+  // "Cleared FIRST" has to be asserted positionally. `drawToCanvas` issues its own `clearRect` calls,
+  // so a count of one or more was satisfied even with `drawShadowCanvas`'s own clear removed -- the
+  // stale frame simply stayed underneath. The clear must be the very first recorded call.
+  // "Cleared first" has to be asserted by COUNT as well as order. `drawToCanvas` issues a clear of its
+  // own, so `>= 1` was satisfied even with `drawShadowCanvas`'s own `clearCanvas` removed -- the stale
+  // frame simply stayed underneath. There are exactly TWO clears here, both ahead of any path work.
+  assert.strictEqual(context.callsTo('clearRect').length, 2, 'the shadow pass clears, then drawToCanvas does');
+  assert.ok(context.lastIndexOf('clearRect') < context.indexOf('beginPath'), 'both before any drawing');
+  assert.deepStrictEqual(context.orderOf(['clearRect', 'beginPath', 'arc', 'fill', 'stroke']),
+    ['clearRect', 'clearRect', 'beginPath', 'arc', 'fill', 'stroke'], 'fill before stroke, as always');
   assertBalanced(context, 'shadow canvas');
 }
 {
@@ -1660,6 +1669,203 @@ const walkOrder = layers => {
   layers.destroy();
   assert.deepStrictEqual(Object.keys(layers), [], 'every method deleted');
   assert.throws(() => layers.setLayer('back'), TypeError);
+}
+{
+  // MUTATION EVIDENCE. `BASE_LAYER_FLAGS` is the floor under a caller's flag set, and every case above
+  // passed a `LAYER_DEFAULTS` that already declared `isContentLayer` and `alwaysUpdate` -- so flipping
+  // either base value, and swapping the two arguments to `applyDefaults`, changed nothing observable.
+  // A defaults object that declares NEITHER is what exercises the floor: a layer must default to
+  // non-content and non-always-update, or every layer notifies and nothing can be skipped.
+  const layers = createPrimitiveLayers({ bare: {} }, { bg: false });
+  const layer = layers.createLayer('bare');
+  assert.strictEqual(layer.getValue().data.isContentLayer, false);
+  assert.strictEqual(layer.getValue().data.alwaysUpdate, false);
+  // Which is observable through the walk: a non-content layer notifies nobody, and `skipUnchanged`
+  // jumps over it.
+  layers.setLayer('bare');
+  layers.useItem('n1', false);
+  layers.circle(0, 0, 1, 'rgb(0,0,0)', 1, 'rgb(0,0,0)', true, 'n1', -1);
+  const notified = [];
+  const seen = [];
+  layers.forEach(primitive => seen.push(primitive.id), data => notified.push(data.path));
+  assert.deepStrictEqual(notified, [], 'not a content layer by default');
+  assert.deepStrictEqual(seen, ['n1']);
+  const skipped = [];
+  layers.forEach(primitive => skipped.push(primitive.id), () => {}, true);
+  assert.deepStrictEqual(skipped, [], 'not always-update by default either');
+  // And a caller's own value still wins over the floor, which is the direction `applyDefaults` is
+  // called in -- swapping its arguments makes the floor win instead.
+  const overridden = createPrimitiveLayers({ bare: {} }, { isContentLayer: true });
+  assert.strictEqual(overridden.createLayer('bare').getValue().data.isContentLayer, true);
+}
+{
+  // NO DEFINITIONS AT ALL is legal -- the argument defaults to an empty map, and dropping that fallback
+  // makes the first `createLayer` throw on a property read of undefined. Every case above passed a
+  // definitions object, so the fallback was never exercised.
+  const layers = createPrimitiveLayers(undefined, LAYER_DEFAULTS);
+  assert.doesNotThrow(() => layers.createLayer('plain'));
+  assert.strictEqual(layers.getLayerAt(['plain']).getValue().data.path, 'plain');
+}
+{
+  // SURPRISING, recorded as observed: the computed `path` is the SEED of the layer's data object and a
+  // definition is assigned OVER it, so a definition carrying its own `path` wins and the layer lies
+  // about where it sits in the tree. Building the object the other way round -- `Object.assign({},
+  // definition, { path })` -- would make the computed path authoritative, and survived unnoticed.
+  const layers = createPrimitiveLayers({ liar: { path: 'somewhere.else' } }, LAYER_DEFAULTS);
+  assert.strictEqual(layers.createLayer('liar').getValue().data.path, 'somewhere.else');
+}
+{
+  // RECYCLING REFRESHES THE TYPE. A recycled object is last frame's, and only its `type` is reset before
+  // the builder overwrites the rest -- so the same slot can hold a circle one frame and a rect the next.
+  // Every recycling case above re-emitted the SAME primitive type, so dropping the refresh survived.
+  const layers = layersHarness();
+  layers.setLayer('back');
+  layers.useItem('n1', false);
+  layers.circle(0, 0, 5, 'rgb(0,0,0)', 1, 'rgb(255,0,0)', true, 'n1', -1);
+  layers.useItem('n1', true);
+  layers.rect(0, 0, 10, 10, 'rgb(0,0,0)', 1, 'rgb(0,255,0)', true, 'n1', -1);
+  assert.deepStrictEqual(walkOrder(layers), ['n1:rectangle'], 'the slot changed type in place');
+}
+{
+  // The dummy stand-in is anchored at SLOT 0 and its border style is `solid`. Neither was asserted, so
+  // an anchorIndex of -1 -- which means "no anchor" elsewhere in this codebase and would leave the
+  // stand-in unpositioned -- and a dashed border on an invisible shape both survived.
+  const layers = layersHarness();
+  layers.useItem('n1', false);
+  const box = layers.createDummyShapePrimitive('n1', 30, 10, 'box');
+  assert.strictEqual(box.anchorIndex, 0);
+  assert.strictEqual(box.borderStyle, 'solid');
+  assert.strictEqual(box.fillColour, undefined);
+  assert.strictEqual(box.webglFillColour, undefined);
+}
+{
+  // WITHOUT RECYCLING the item's list is REWOUND as well as unlinked, so the list itself holds one
+  // primitive rather than growing every frame. The render order was asserted; the list was not, and
+  // dropping the `reset()` left a list that accumulated forever while still drawing correctly.
+  const layers = layersHarness();
+  layers.setLayer('back');
+  layers.useItem('n1', false);
+  layers.circle(0, 0, 5, 'rgb(0,0,0)', 1, 'rgb(0,0,0)', true, 'n1', -1);
+  layers.useItem('n1', false);
+  layers.circle(1, 1, 6, 'rgb(0,0,0)', 1, 'rgb(0,0,0)', true, 'n1', -1);
+  const held = [];
+  layers.getItem('n1').forEach(shape => held.push(shape));
+  assert.strictEqual(held.length, 1, 'the list was rewound, not appended to');
+  assert.strictEqual(held[0].r, 6);
+}
+{
+  // `startGeneratingForExtras` ALSO LEAVES RECYCLING, and it has to: the extras list is not the list the
+  // recycling cursor was walking, so allocating from it while still in recycling mode reads off the end
+  // of an empty list. Reached here by switching to extras mid-recycle, which nothing above did.
+  const layers = layersHarness();
+  layers.setLayer('back');
+  layers.useItem('n1', false);
+  layers.circle(0, 0, 5, 'rgb(0,0,0)', 1, 'rgb(0,0,0)', true, 'n1', -1);
+  layers.useItem('n1', true);
+  layers.startGeneratingForExtras();
+  layers.rect(1000, 1000, 1100, 1100, undefined, 0, 'rgb(0,0,0)', true, EXTRAS_LIST_ID, -1);
+  assert.deepStrictEqual(walkOrder(layers), ['n1:circle', '_extras:rectangle']);
+}
+{
+  // `resetExtras` SWITCHES LIST as well as clearing it, and the switch is what matters: called while an
+  // item is current, without it every subsequent extras primitive would land in that ITEM's list and
+  // stretch the chart's extents by the size of the selection chrome. Reaching that needs an item
+  // current at the call, which no case above had.
+  const layers = layersHarness();
+  layers.setLayer('back');
+  layers.useItem('n1', false);
+  layers.rect(0, 0, 10, 20, undefined, 0, 'rgb(0,0,0)', true, 'n1', -1);
+  layers.resetExtras();
+  layers.rect(1000, 1000, 1100, 1100, undefined, 0, 'rgb(0,0,0)', true, EXTRAS_LIST_ID, -1);
+  const extras = [];
+  layers.getItem(EXTRAS_LIST_ID).forEach(shape => extras.push(shape));
+  assert.strictEqual(extras.length, 1, 'the chrome went to the extras list');
+  assert.strictEqual(layers.itemExtents().x2, 10, 'so the item extents are untouched');
+}
+{
+  // `useItem` RETURNS the shape list, which is what lets a caller hold it rather than looking it up
+  // again. Returning undefined survived, since nothing above read the result.
+  const layers = layersHarness();
+  const list = layers.useItem('n1', false);
+  assert.strictEqual(list, layers.getItem('n1'));
+  assert.strictEqual(layers.useItem('n1', true), list, 'the same list on a recycle pass');
+}
+{
+  // THE CHANGED-FLAG SET, exactly. Only `changed.bg` was read before, so a whole family of mutants
+  // survived: seeding the running flag state empty (which reports every flag as changed on the first
+  // layer), never writing back to it (which reports every layer as changed), returning `true`
+  // unconditionally from `copyIfChanged`, and starting the flag loop at index 1 (which drops
+  // `isContentLayer` from the diff entirely).
+  //
+  // THE OBJECT IS REUSED between notifications, so it must be snapshotted. Note the shape that follows
+  // from that: cleared flags are set to `false` rather than deleted, so the second notification carries
+  // every key -- most of them false.
+  const layers = createPrimitiveLayers({
+    back: { bg: true, isContentLayer: true },
+    front: { isContentLayer: true },
+    front2: { isContentLayer: true },
+  }, LAYER_DEFAULTS);
+  layers.createLayer('back');
+  layers.createLayer('front');
+  layers.createLayer('front2');
+  for (const [layer, id] of [['back', 'n1'], ['front', 'n2'], ['front2', 'n3']]) {
+    layers.setLayer(layer);
+    layers.useItem(id, false);
+    layers.circle(0, 0, 1, 'rgb(0,0,0)', 1, 'rgb(0,0,0)', true, id, -1);
+  }
+  const notifications = [];
+  layers.forEach(() => {}, (data, changed) => notifications.push({ path: data.path, changed: { ...changed } }));
+  // `front2` has flags identical to `front`, so NOTHING changed at it and it is not reported. That is
+  // what pins `anyChanged` being reset after a notification -- leaving it latched reports every
+  // subsequent content layer whether or not anything differs.
+  assert.deepStrictEqual(notifications.map(entry => entry.path), ['back', 'front']);
+  // `back` differs from the defaults in exactly two flags.
+  assert.deepStrictEqual(notifications[0].changed, { isContentLayer: true, bg: true });
+  // `front` differs from `back` in exactly one -- `bg` -- and the rest are the previous set cleared to
+  // false. Setting them to `true` on clear, or not clearing at all, both survived the old assertion.
+  assert.deepStrictEqual(notifications[1].changed, {
+    isContentLayer: false, bg: true, alwaysUpdate: false, gh: false, overview: false,
+    hideFromExport: false, useView: false, perItemAlpha: false,
+  });
+}
+{
+  // IN DESCENT MODE ANY TRUTHY RETURN ENDS THE WALK. The linked list assigns the returned value to its
+  // cursor and then reads `_next` off it, so a callback returning `true` -- not a node -- terminates
+  // silently rather than skipping a group. That is the sharp edge behind the note above about the skip
+  // being unexpressible from the callback's argument, and it is also the only way the return value is
+  // observable at all: ignoring it survived every earlier case, which returned `false`.
+  const layers = layersHarness();
+  layers.setLayer('back');
+  layers.useItem('n1', false);
+  layers.circle(0, 0, 1, 'rgb(0,0,0)', 1, 'rgb(0,0,0)', true, 'n1', -1);
+  layers.setLayer('front');
+  layers.useItem('n2', false);
+  layers.circle(0, 0, 1, 'rgb(0,0,0)', 1, 'rgb(0,0,0)', true, 'n2', -1);
+
+  const seen = [];
+  const paths = [];
+  layers.forEach(primitive => seen.push(primitive.id), data => {
+    paths.push(data.path);
+    return true;
+  }, false, true);
+  assert.deepStrictEqual(paths, ['back'], 'the walk stopped at the first layer');
+  assert.deepStrictEqual(seen, [], 'and drew nothing at all');
+}
+{
+  // `registerExtraBuilders` is called with `(emit, allocate)`, IN THAT ORDER. A caller builds its own
+  // primitive types from the pair, so swapping them breaks every custom primitive -- and survived,
+  // because nothing above registered any. Pinned by arity, which distinguishes them unambiguously, and
+  // then by using the pair to build and place a primitive.
+  let captured;
+  const layers = createPrimitiveLayers({ back: { isContentLayer: true } }, LAYER_DEFAULTS,
+    (emit, allocate) => { captured = { emit, allocate }; });
+  assert.strictEqual(captured.emit.length, 1, 'emit takes the finished primitive');
+  assert.strictEqual(captured.allocate.length, 2, 'allocate takes (id, type)');
+  layers.createLayer('back');
+  layers.setLayer('back');
+  layers.useItem('custom', false);
+  captured.emit(captured.allocate('custom', 'custom-shape'));
+  assert.deepStrictEqual(walkOrder(layers), ['custom:custom-shape']);
 }
 
 // ================================================================ itemLayerScope
@@ -1939,6 +2145,149 @@ const scopeHarness = (path, existing = []) => {
   assert.strictEqual(resolveFillAndStroke({ ...shape, shadowColour: undefined }, 2, true, 1, 1), null);
 }
 
+{
+  // MUTATION EVIDENCE. Every geometric assertion above was structural -- segment *counts* and types --
+  // so a dozen mutants that moved the geometry survived: swapping the corner start/end directions,
+  // flipping any single component of `CORNER_DIRECTIONS`, building a corner at the wrong `x`, reading
+  // `radii[2]` for the top-right corner, and setting the normal-corner `leg` to `radius / 2` all
+  // produced four arcs and four edges in one closed run, exactly as asserted. So the whole outline is
+  // pinned coordinate by coordinate here, with FOUR DISTINCT RADII -- equal radii let the
+  // wrong-index mutants through, since `radii[1] === radii[2]`.
+  //
+  // The traversal is top-left, top-right, bottom-right, bottom-left; at each corner the path arrives
+  // along one edge and leaves along the next, and `initialTangentTo` is the corner point itself, which
+  // is what lets the backend derive the arc without being given a sweep.
+  const emit = collector();
+  buildRoundedRectPath({ x1: 0, y1: 0, x2: 100, y2: 50 }, emit, 4, [10, 8, 6, 4]);
+  assert.strictEqual(emit.commands.length, 1);
+  assert.deepStrictEqual(emit.commands[0].segments, [
+    { type: 'M', x: 0, y: 10 },
+    { type: 'A', x: 10, y: 0, radius: 10, initialTangentTo: { x: 0, y: 0 } },
+    { type: 'L', x: 92, y: 0 },
+    { type: 'A', x: 100, y: 8, radius: 8, initialTangentTo: { x: 100, y: 0 } },
+    { type: 'L', x: 100, y: 44 },
+    { type: 'A', x: 94, y: 50, radius: 6, initialTangentTo: { x: 100, y: 50 } },
+    { type: 'L', x: 4, y: 50 },
+    { type: 'A', x: 0, y: 46, radius: 4, initialTangentTo: { x: 0, y: 50 } },
+    { type: 'L', x: 0, y: 10 },
+  ]);
+  // The solved pattern is the only observable of the accumulated `length`, so it is pinned exactly.
+  // Mutants that mis-accumulate -- dropping the edge distance, negating the y term inside `distance`,
+  // taking the arc contribution as `radius * PI` rather than half it, leaving the cursor on the
+  // corner's start instead of its end, or SUBTRACTING the trailing run's length when rejoining -- all
+  // survived a bare `assert.ok(dashing)`.
+  assert.strictEqual(emit.commands[0].dashing.dash, 8);
+  assert.ok(Math.abs(emit.commands[0].dashing.gap - 3.9992623812607135) < 1e-12);
+  assert.strictEqual(emit.commands[0].dashing.dashOffset, 0);
+}
+{
+  // A radius EXACTLY equal to half the stroke width is NORMAL, not tight: the test is `radius <
+  // tightThreshold` in both `buildCorner` and `addCorner`, and relaxing either to `<=` turned this
+  // one closed run into four solid pieces plus four dashed stretches. Neither boundary was pinned.
+  const emit = collector();
+  buildRoundedRectPath({ x1: 0, y1: 0, x2: 100, y2: 50 }, emit, 8, [4, 4, 4, 4]);
+  assert.strictEqual(emit.commands.length, 1, 'radius == strokeWidth / 2 is dashable');
+  assert.strictEqual(emit.commands[0].isClosed, true);
+  // The two `<` tests are in DIFFERENT functions and must agree. Relaxing only `buildCorner`'s leaves
+  // `addCorner` on the normal path, so the corner's move-line-arc-line gets APPENDED to the run instead
+  // of becoming its own piece -- still one closed run, still four arcs, but twelve extra segments. So
+  // the boundary case is pinned segment by segment too, not just by run count.
+  assert.deepStrictEqual(emit.commands[0].segments, [
+    { type: 'M', x: 0, y: 4 },
+    { type: 'A', x: 4, y: 0, radius: 4, initialTangentTo: { x: 0, y: 0 } },
+    { type: 'L', x: 96, y: 0 },
+    { type: 'A', x: 100, y: 4, radius: 4, initialTangentTo: { x: 100, y: 0 } },
+    { type: 'L', x: 100, y: 46 },
+    { type: 'A', x: 96, y: 50, radius: 4, initialTangentTo: { x: 100, y: 50 } },
+    { type: 'L', x: 4, y: 50 },
+    { type: 'A', x: 0, y: 46, radius: 4, initialTangentTo: { x: 0, y: 50 } },
+    { type: 'L', x: 0, y: 4 },
+  ]);
+  // And the threshold really is HALF the stroke width, not a quarter: at radius 3 with the same stroke
+  // the corners are tight and the outline breaks into eight pieces. `strokeWidth / 4` left the
+  // count-only assertions above untouched, because every radius tested was well clear of both.
+  const tight = collector();
+  buildRoundedRectPath({ x1: 0, y1: 0, x2: 100, y2: 50 }, tight, 8, [3, 3, 3, 3]);
+  assert.strictEqual(tight.commands.length, 8);
+}
+{
+  // THE SQUARE-CORNER RUNS, coordinate by coordinate. Each is a single edge extended half a stroke
+  // width PAST the corner at both ends -- that is the mitre -- and the run that wraps the start point
+  // carries the trailing segments SPLICED OVER its opening move, so it has two segments, not three.
+  // `splice(0, 0, ...)` instead of `splice(0, 1, ...)` leaves the stray `M` behind and survived every
+  // count-based assertion.
+  const emit = collector();
+  buildRoundedRectPath({ x1: 0, y1: 0, x2: 100, y2: 50 }, emit, 4, [0, 0, 0, 0]);
+  assert.deepStrictEqual(emit.commands.map(run => run.segments), [
+    [{ type: 'M', x: 0, y: 52 }, { type: 'L', x: 0, y: -2 }],
+    [{ type: 'M', x: -2, y: 0 }, { type: 'L', x: 102, y: 0 }],
+    [{ type: 'M', x: 100, y: -2 }, { type: 'L', x: 100, y: 52 }],
+    [{ type: 'M', x: 102, y: 50 }, { type: 'L', x: -2, y: 50 }],
+  ]);
+  // A square corner sets NEITHER end flag, so no run is offset and the two short runs and two long
+  // runs solve to different gaps. `endOnGap = radius >= 0` -- true for a square corner -- changed the
+  // end-dash count and so every gap here, and survived unasserted.
+  assert.deepStrictEqual(emit.commands.map(run => run.dashing.gap), [3.5, 4, 3.5, 4]);
+  assert.deepStrictEqual(emit.commands.map(run => run.dashing.dashOffset), [0, 0, 0, 0]);
+  assert.deepStrictEqual(emit.commands.map(run => run.dashing.dash), [8, 8, 8, 8]);
+}
+{
+  // THE TIGHT-CORNER DECOMPOSITION, coordinate by coordinate. The solid piece overshoots the corner by
+  // `3 * strokeWidth / 2` on BOTH adjoining edges -- 12 at stroke 8 -- so it certainly covers the
+  // stroke either side; dropping that to `strokeWidth / 2` still produced a move-line-arc-line and
+  // survived. The line lands on `radius` from the corner along the ARRIVAL direction, so `inX * radius`
+  // negated survived too.
+  const emit = collector();
+  buildRoundedRectPath({ x1: 0, y1: 0, x2: 100, y2: 50 }, emit, 8, [1, 1, 1, 1]);
+  assert.strictEqual(emit.commands.length, 8);
+  assert.deepStrictEqual(emit.commands[1].segments, [
+    { type: 'M', x: 0, y: 12 },
+    { type: 'L', x: 0, y: 1 },
+    { type: 'A', x: 1, y: 0, radius: 1, initialTangentTo: { x: 0, y: 0 } },
+    { type: 'L', x: 12, y: 0 },
+  ]);
+  assert.strictEqual(emit.commands[1].dashing, undefined, 'and it is the solid piece');
+  // The top-left corner arrives straight UP, so its `inX` is zero and `inX * radius` negated there is
+  // invisible. The TOP-RIGHT corner arrives leftward along the top edge, where `inX` is -1, so its line
+  // lands at 99 rather than 101. A second corner with a non-zero arrival x is what catches the sign.
+  assert.deepStrictEqual(emit.commands[3].segments, [
+    { type: 'M', x: 88, y: 0 },
+    { type: 'L', x: 99, y: 0 },
+    { type: 'A', x: 100, y: 1, radius: 1, initialTangentTo: { x: 100, y: 0 } },
+    { type: 'L', x: 100, y: 12 },
+  ]);
+  // Runs adjoin a solid corner piece at BOTH ends here, so each is offset by a whole dash and each
+  // asks `solveDashPattern` to skip both end dashes. `run.isClosed && run.endOnGap` instead of `||`
+  // changes that count on the closed case; the four gaps here pin the open case exactly.
+  const dashed = emit.commands.filter(run => run.dashing);
+  assert.deepStrictEqual(dashed.map(run => run.dashing.gap), [5, 7, 5, 7]);
+  assert.deepStrictEqual(dashed.map(run => run.dashing.dashOffset), [16, 16, 16, 16]);
+}
+{
+  // WHEN NO PATTERN FITS the run falls back to ONE DASH THE LENGTH OF THE RUN and a zero gap, which
+  // draws it solid. A 10x10 rect at stroke 10 makes every run exactly two dashes long, so
+  // `solveDashPattern` rounds to zero repeats and declines. `dash = 0` as the fallback would emit an
+  // invisible stroke instead, and survived -- the fallback was never reached by any earlier case.
+  const emit = collector();
+  buildRoundedRectPath({ x1: 0, y1: 0, x2: 10, y2: 10 }, emit, 10, [0, 0, 0, 0]);
+  assert.strictEqual(emit.commands.length, 4);
+  assert.deepStrictEqual(emit.commands.map(run => run.dashing), [
+    { dash: 20, gap: 0, dashOffset: 0 },
+    { dash: 20, gap: 0, dashOffset: 0 },
+    { dash: 20, gap: 0, dashOffset: 0 },
+    { dash: 20, gap: 0, dashOffset: 0 },
+  ]);
+}
+{
+  // The fade threshold is `fillRemaining < 4`, STRICTLY -- and the boundary is only observable when the
+  // requested width is under 1, since at 4px of fill remaining the fade is a no-op multiply by 1 and
+  // the two branches agree on anything the `Math.max(1, ...)` floor would not raise. Radius 4.5 at
+  // width 0.5 leaves exactly 4px: the pass-through floors it to 1, the fade would leave it at 0.5.
+  assert.strictEqual(resolveBorderWidth(4.5, 0.5, false), 1);
+  // Just inside the margin it is the fade that applies, floor and all.
+  assert.strictEqual(resolveBorderWidth(4.4, 0.5, false), 0.5 * ((4.4 - 0.5) / 4));
+}
+
 /** A circle primitive, as the factory would have built it. */
 const circleShape = (over = {}) => ({
   type: PrimitiveType.circle, x: 0, y: 0, r: 20, anchorIndex: -1,
@@ -2027,6 +2376,117 @@ const circleShape = (over = {}) => ({
   const onScreen = collector();
   renderCircle(circleShape(), view, false, 1, 1, onScreen, { _rendering: { canvasSkipItemsOutOfView: true } });
   assert.strictEqual(onScreen.commands.length, 1);
+}
+
+/**
+ * MUTATION EVIDENCE. The unbounded viewport is the identity on every axis and reports Infinity for its
+ * size, which makes it blind to a whole class of defect: `x` and `y` are interchangeable, `sw` and `w`
+ * are interchangeable, and no culling comparison can ever fire. Mutants that swapped the anchor's x and
+ * y, read `circleScratch[0]` for the centre's y, swapped the two emitted coordinates, or swapped the
+ * shadow and normal border scalers all survived against it.
+ *
+ * This viewport distinguishes all four axes: a different translation on x and y, a different multiplier
+ * for `sw` and `w`, and a FINITE 200x100 extent so the two right/bottom culling comparisons are live.
+ */
+const skewView = {
+  getZoomScale: () => 1,
+  width: () => 200,
+  height: () => 100,
+  scale: value => value,
+  sw: value => value * 3,
+  w: value => value * 2,
+  x: value => value + 5,
+  y: value => value + 7,
+  worldToViewDistance: value => value,
+  viewToWorldDistance: value => value,
+};
+
+{
+  // x and y are mapped through DIFFERENT viewport functions and land in the matching field of the
+  // command. With x=1, y=2 the four possible confusions -- anchor swap, scratch index, emit swap -- all
+  // give different answers, and only one is right.
+  const emit = collector();
+  renderCircle(circleShape({ x: 1, y: 2, r: 20 }), skewView, false, 1, 1, emit, {});
+  assert.deepStrictEqual([emit.commands[0].x, emit.commands[0].y], [6, 9]);
+  // `w` scales a normal border, `sw` a shadow's. They are distinct functions and the choice is not
+  // symmetric, so swapping them is a real defect the identity viewport cannot see.
+  assert.strictEqual(emit.commands[0].stroke.width, 4, 'w: 2 * 2');
+  const shadow = collector();
+  renderCircle(circleShape({ x: 1, y: 2, r: 20, shadowColour: 'rgb(1,2,3)' }), skewView, true, 1, 1, shadow, {});
+  assert.strictEqual(shadow.commands[0].stroke.width, 6, 'sw: 2 * 3');
+}
+{
+  // CULLING is a four-sided test against the viewport's own extent, and each side compares the NEAR
+  // edge of the circle: `centre + radius < 0` on the left and top, `centre - radius > extent` on the
+  // right and bottom. Both far-side mutants -- `centreX + radius > width()` and reading `width()` where
+  // the bottom test needs `height()` -- survived, because the unbounded viewport never reaches either.
+  const cull = { _rendering: { canvasSkipItemsOutOfView: true } };
+  // Straddling the right edge: 195 - 10 is inside 200, so it is KEPT. The `+ radius` form culls it.
+  const straddling = collector();
+  renderCircle(circleShape({ x: 190, y: 2, r: 10 }), skewView, false, 1, 1, straddling, cull);
+  assert.strictEqual(straddling.commands.length, 1, 'still partly on screen');
+  // Clear of the right edge: culled.
+  const beyond = collector();
+  renderCircle(circleShape({ x: 250, y: 2, r: 10 }), skewView, false, 1, 1, beyond, cull);
+  assert.strictEqual(beyond.commands.length, 0);
+  // Below the BOTTOM, which is `height()` at 100 and not `width()` at 200: y=143 puts the centre at
+  // 150, so 140 clears 100 but not 200.
+  const below = collector();
+  renderCircle(circleShape({ x: 0, y: 143, r: 10 }), skewView, false, 1, 1, below, cull);
+  assert.strictEqual(below.commands.length, 0, 'culled against the height, not the width');
+  // And culling is OPT-IN: the same off-screen circle is emitted when the flag is absent, which is what
+  // keeps the policy in one place rather than baked into the renderer.
+  const uncalled = collector();
+  renderCircle(circleShape({ x: 250, y: 2, r: 10 }), skewView, false, 1, 1, uncalled, {});
+  assert.strictEqual(uncalled.commands.length, 1);
+}
+{
+  // The small-circle fade boundary is INCLUSIVE at 2.5 and the constant is 2.5, not larger: at exactly
+  // 2.5 the fade applies, at 3 it does not. Neither boundary was pinned, so both `radius <
+  // TINY_CIRCLE_RADIUS` and a raised constant survived.
+  const options = { zoom: { adaptiveStyling: true } };
+  const atBoundary = collector();
+  renderCircle(circleShape({ r: 2.5 }), view, false, 1, 1, atBoundary, options);
+  assert.strictEqual(atBoundary.commands[0].fill.opacity, 0.5, '(2.5 - 1.5) / 2, so the bound is <=');
+  const above = collector();
+  renderCircle(circleShape({ r: 3 }), view, false, 1, 1, above, options);
+  assert.strictEqual(above.commands[0].fill.opacity, 1, 'above 2.5 nothing is faded');
+}
+{
+  // `noMinBorderWidth` floors at 1, not 0. A zero floor would leave a sub-pixel width, and since
+  // `resolveFillAndStroke` tests `borderWidth > 0` a floor of 0 at a zero requested width drops the
+  // stroke entirely -- which is exactly what the mutant did, unnoticed.
+  const emit = collector();
+  renderCircle(circleShape({ r: 40, borderWidth: 0.5, noMinBorderWidth: true }), view, false, 1, 1, emit, {});
+  assert.strictEqual(emit.commands[0].stroke.width, 1);
+}
+{
+  // A SHADOW never gets a dash pattern, whatever its border style -- the shadow pass is a solid
+  // silhouette, and dashing it would let the shape show through its own shadow. The gate is
+  // `!isShadow &&`, and dropping it survived because no shadow was ever rendered with a patterned
+  // border.
+  const emit = collector();
+  renderCircle(circleShape({ borderStyle: 'dashed', shadowColour: 'rgb(1,2,3)' }), view, true, 1, 1, emit, {});
+  assert.strictEqual(emit.commands.length, 1);
+  assert.strictEqual(emit.commands[0].dashing, undefined);
+}
+{
+  // The dash pattern is fitted to the FULL CIRCUMFERENCE. The earlier assertion checked only that the
+  // solved pattern tiles the circumference exactly, which is a scale-free property: halving `TWO_PI` to
+  // a bare `Math.PI` solved against half the length and still tiled. So the solved pair is pinned
+  // outright.
+  const emit = collector();
+  renderCircle(circleShape({ borderStyle: 'dashed' }), view, false, 1, 1, emit, {});
+  assert.strictEqual(emit.commands[0].dashing.dash, 4, '2 * the stroke width');
+  assert.ok(Math.abs(emit.commands[0].dashing.gap - 1.983986006837701) < 1e-12);
+}
+{
+  // The emitted `type` is CARRIED THROUGH from the primitive rather than restated as 'circle', which is
+  // what lets one renderer serve several primitive types. Hardcoding it survived, because every circle
+  // tested was of type circle.
+  const emit = collector();
+  renderCircle(circleShape({ type: PrimitiveType.arc }), view, false, 1, 1, emit, {});
+  assert.strictEqual(emit.commands[0].type, PrimitiveType.arc);
 }
 
 // ============================================================== rectRendering
@@ -3126,6 +3586,243 @@ const viewOptionsOf = () => ({ easingValue: 1, unzoom: 1, stillDirty: new Map() 
   // An undefined row behaves the same, rather than throwing on `.length`.
   assert.doesNotThrow(() => emitGlyphRow(glyphEmitter(), measureContext, undefined, 0, 0, 1, false, false,
     'n', undefined, {}, () => 'rgb(0,0,0)', viewOptionsOf(), {}, 0, imageStoreOf()));
+}
+
+/* ------------------------------------------------- glyphRendering: mutation evidence */
+
+{
+  // MUTATION EVIDENCE. Both of `emitFontIcon`'s measurements are NON-BOLD and in the ICON family, and
+  // neither was observable through a measured width -- the measuring double returns the same width for
+  // bold and non-bold, so `measureText(..., true, ...)` survived. What IS observable is the `font`
+  // string the measurement assigns to the context, which is why it sits in `RECORDED_STATE`. A fresh
+  // context and an unused character are needed: `textMeasurement` caches by text+bold+family and a
+  // cache hit skips the font assignment entirely.
+  const probeContext = recordingContext();
+  emitFontIcon(glyphEmitter(), { fontFamily: 'Arial' }, probeContext, 'n1', 0, 0, 0, 13,
+    '\ue0a1', 'rgb(0,0,0)', 'IconFontA', imageStoreOf());
+  const fonts = probeContext.setsOf('font');
+  assert.strictEqual(fonts.length >= 1, true, 'the measurement did assign a font');
+  assert.ok(fonts.every(font => !/bold/.test(font)), 'measured non-bold');
+  // And in the ICON family, not the chart's text family: `fontFamily || options.fontFamily`, in that
+  // order. Reversing the fallback picks Arial whenever both are set, which no width could reveal.
+  assert.ok(fonts.every(font => font.includes('IconFontA') && !font.includes('Arial')));
+}
+{
+  // The `extent` handed to the text primitive is the extent at the CORRECTED size, from the SECOND
+  // measurement -- measuring the second time at the box diameter again survived, because the emitted
+  // width was never asserted. And `e` from the image record scales the FONT SIZE as well as the box, so
+  // dropping it from the size left an icon in a box too large for it.
+  const plain = glyphEmitter();
+  emitFontIcon(plain, { fontFamily: 'Arial' }, measureContext, 'n1', 0, 0, 0, 10,
+    'ij', 'rgb(0,0,0)', 'icons', imageStoreOf());
+  const scaled = glyphEmitter();
+  emitFontIcon(scaled, { fontFamily: 'Arial' }, measureContext, 'n1', 0, 0, 0, 10,
+    'ij', 'rgb(0,0,0)', 'icons', imageStoreOf({ ij: { e: 2, dx: 0, dy: 0 } }));
+  const [bare] = plain.of('text');
+  const [doubled] = scaled.of('text');
+  assert.ok(Math.abs(bare.args[4] - 25.25658350974743) < 1e-9, 'the corrected size');
+  assert.strictEqual(doubled.args[4], bare.args[4] * 2, '`e` scales the font size, not just the box');
+  assert.ok(Math.abs(bare.args[10] - 12.649110640673518) < 1e-9, 'the extent at the corrected size');
+  assert.strictEqual(doubled.args[10], bare.args[10], 'which `e` does NOT touch');
+  assert.strictEqual(doubled.args[15], ICON_BOX_FACTOR * 10 * 2);
+}
+{
+  // THE FILLED TEXT BRANCH, previously covered only for its `emitter.circle` call shape. It routes
+  // through `emitLinkLabel`, but the arguments `emitGlyph` computes are all visible in the emitted text
+  // primitive, and eight mutants lived in them: the disc losing its fill, the four-character cap, the
+  // font-size table index, easing not reaching the font size, the white default font colour, and both
+  // halves of the bold test.
+  const emitter = glyphEmitter();
+  emitGlyph(emitter, measureContext, 'n1', 100, 50, 1,
+    { c: 'rgb(255,0,0)', t: 'ABCDEF' }, viewOptionsOf(), { fontFamily: 'Arial' }, 0, imageStoreOf());
+  assert.deepStrictEqual(emitter.names(), ['circle', 'text'], 'disc under, text over');
+  assert.strictEqual(emitter.of('circle')[0].args[5], 'rgb(255,0,0)', 'the disc IS filled');
+  const [text] = emitter.of('text');
+  assert.strictEqual(text.args[2], 'ABCD', 'capped at four characters -- a glyph never wraps');
+  assert.strictEqual(text.args[3], NAMED_COLORS.white, 'white by default');
+  assert.strictEqual(text.args[4], STYLE.glyphFontSizes[3], 'sized by text LENGTH minus one');
+  assert.strictEqual(text.args[5], true, 'bold unless switched off');
+  // The sub-id: a glyph's text is a label on the glyph, so it carries its own suffix.
+  assert.strictEqual(text.args[6], 'n1\u2704t');
+}
+{
+  // BOLD IS TESTED WITH `hasOwnProperty`, not truthiness, so `fb: false` reads as "not bold" while an
+  // ABSENT `fb` still defaults to bold. Both mutations of that expression -- inverting the
+  // `hasOwnProperty` test, and `&&` for `||` -- leave an absent `fb` reading as NOT bold, and neither
+  // was caught while only image glyphs were tested.
+  const absent = glyphEmitter();
+  emitGlyph(absent, measureContext, 'n1', 0, 0, 1, { c: 'rgb(255,0,0)', t: 'A' },
+    viewOptionsOf(), {}, 0, imageStoreOf());
+  assert.strictEqual(absent.of('text')[0].args[5], true, 'no `fb` at all: bold');
+  const off = glyphEmitter();
+  emitGlyph(off, measureContext, 'n1', 0, 0, 1, { c: 'rgb(255,0,0)', t: 'A', fb: false, fc: 'rgb(1,2,3)' },
+    viewOptionsOf(), {}, 0, imageStoreOf());
+  assert.strictEqual(off.of('text')[0].args[5], false, '`fb: false`: not bold');
+  assert.strictEqual(off.of('text')[0].args[3], 'rgb(1,2,3)', 'and `fc` overrides the white default');
+  assert.strictEqual(off.of('text')[0].args[4], STYLE.glyphFontSizes[0], 'one character: the largest size');
+  const on = glyphEmitter();
+  emitGlyph(on, measureContext, 'n1', 0, 0, 1, { c: 'rgb(255,0,0)', t: 'A', fb: true },
+    viewOptionsOf(), {}, 0, imageStoreOf());
+  assert.strictEqual(on.of('text')[0].args[5], true, '`fb: true`: bold');
+}
+{
+  // EASING SCALES THE FONT SIZE TOO, so the text grows with the disc instead of overflowing it. Only the
+  // disc radius was asserted before, so dropping easing from the font size survived. The dirty map is
+  // keyed by ITEM: an id carrying a glyph sub-id is stripped back before it is recorded, and using the
+  // full id survived because no test used an id with a suffix.
+  const emitter = glyphEmitter();
+  const viewOptions = { ...viewOptionsOf(), easingValue: 0.5 };
+  emitGlyph(emitter, measureContext, `n1${'\u2704'}3`, 0, 0, 1,
+    { c: 'rgb(255,0,0)', t: 'AB', a: true }, viewOptions, {}, 0, imageStoreOf());
+  assert.strictEqual(emitter.of('text')[0].args[4], STYLE.glyphFontSizes[1] * 0.5);
+  assert.strictEqual(emitter.of('circle')[0].args[2], STYLE.glyphBaseRadius * 0.5);
+  assert.deepStrictEqual([...viewOptions.stillDirty], [['n1', 2]], 'keyed by item, suffix stripped');
+}
+{
+  // `maxWidth` is 1.7 TIMES THE RADIUS, not the diameter -- text sits over a circle, so some overflow
+  // past the diameter still reads as inside the badge. It only binds when the text is wider than that,
+  // which the shared measuring double's 6px-per-character never is, so the constant survived. A
+  // deliberately fat measuring context makes the clamp bite, and then the emitted width IS the clamp.
+  const fat = recordingContext();
+  fat.measureText = text => ({ width: `${text}`.length * 60 });
+  const emitter = glyphEmitter();
+  emitGlyph(emitter, fat, 'n1', 0, 0, 1, { c: 'rgb(255,0,0)', t: 'MMMM', ff: 'FatFontB' },
+    viewOptionsOf(), {}, 0, imageStoreOf());
+  const [text] = emitter.of('text');
+  assert.strictEqual(text.args[10], Math.round(1.7 * STYLE.glyphBaseRadius), 'shrunk to 1.7 * radius');
+  assert.ok(text.args[4] < STYLE.glyphFontSizes[3], 'and the font size came down with it');
+}
+{
+  // A FILLED GLYPH WITH NO CONTENT draws the disc and stops. The `hasContent` guard inside the fill
+  // branch is what makes that safe: without it the icon path reads `glyph.fi.t` off an absent `fi` and
+  // throws inside the draw loop, killing the whole frame. Nothing above reached the branch, because the
+  // no-content case tested carried `t` and so went down the text path instead.
+  const emitter = glyphEmitter();
+  const outer = emitGlyph(emitter, measureContext, 'n1', 0, 0, 1, { c: 'rgb(255,0,0)' },
+    viewOptionsOf(), {}, 0, imageStoreOf());
+  assert.deepStrictEqual(emitter.names(), ['circle'], 'the disc alone');
+  assert.strictEqual(outer, STYLE.glyphBaseRadius + STYLE.glyphBorderWidth / 2);
+}
+{
+  // A FILLED glyph with a font ICON inscribes the icon in the disc -- `radius / √2` -- and defaults the
+  // icon colour to BLACK, since it sits on a coloured fill. Only the UNFILLED icon path was covered, so
+  // passing the full radius here, and defaulting to white, both survived.
+  const emitter = glyphEmitter();
+  emitGlyph(emitter, measureContext, 'n1', 0, 0, 1, { c: 'rgb(255,0,0)', fi: { t: 'i' } },
+    viewOptionsOf(), { iconFontFamily: 'icons' }, 0, imageStoreOf());
+  assert.deepStrictEqual(emitter.names(), ['circle', 'rect', 'text'], 'disc, hit box, icon');
+  const inscribed = STYLE.glyphBaseRadius / 1.41421;
+  assert.ok(Math.abs(emitter.of('rect')[0].args[0] + inscribed) < 1e-9, 'inscribed, not the full radius');
+  assert.strictEqual(emitter.of('text')[0].args[3], NAMED_COLORS.black);
+}
+{
+  // AN UNFILLED IMAGE GLYPH recomputes its own offsets against the RADIUS rather than reusing
+  // `writeHaloBounds`, and that arithmetic was entirely untested -- every unfilled-image case above used
+  // a store with no record at all. Six mutants lived in these four lines: the `e` fallback, `dx`/`dy`
+  // read as absolute rather than as a percentage of the radius, `dy` taken from `dx`, `e` dropped from
+  // the extent, and the offset subtracted at the far corner.
+  const emitter = glyphEmitter();
+  emitGlyph(emitter, measureContext, 'n1', 0, 0, 1, { u: 'a.png' }, viewOptionsOf(), {}, 0,
+    imageStoreOf({ 'a.png': { e: 2, dx: 50, dy: -25 } }));
+  const radius = STYLE.glyphBaseRadius;
+  // e 2 doubles the extent; dx 50 shifts by half a radius, dy -25 by a quarter, BOTH corners the same way.
+  assert.deepStrictEqual(emitter.of('image')[0].args.slice(0, 4), [
+    -2 * radius + 0.5 * radius, -2 * radius - 0.25 * radius,
+    2 * radius + 0.5 * radius, 2 * radius - 0.25 * radius,
+  ]);
+}
+{
+  // THE HORIZONTAL ROW, coordinate by coordinate, at a scale that is NOT 1 and with glyphs of DIFFERENT
+  // sizes. Both omissions mattered: every row case above used scale 1 and identical glyphs, so dropping
+  // `* scale` from the step, dropping `GLYPH_GAP`, measuring the gap from the left glyph twice, taking
+  // the trailing shift from the first glyph rather than the last, dropping `GLYPH_LABEL_GAP`, and
+  // passing `row[slot]` instead of the walked glyph were all invisible.
+  //
+  // Anchor 500, scale 2, glyphs of `e` 1 and 3. The row ends before the anchor: the last glyph's radius
+  // (9 * 3 + 1, the border's outer half) plus the 3px label gap, all times 2, back off 500 -> 434. The
+  // step to the next is (28 + 1 + 10) * 2 = 82, so 352.
+  const emitter = glyphEmitter();
+  emitGlyphRow(emitter, measureContext, [{ c: 'rgb(1,0,0)', u: 'a.png' }, { c: 'rgb(0,1,0)', u: 'b.png', e: 3 }],
+    500, 100, 2, false, false, 'node1', undefined, {}, () => 'rgb(0,0,0)', viewOptionsOf(), {}, 0, imageStoreOf());
+  assert.deepStrictEqual(emitter.of('circle').map(call => call.args.slice(0, 3)), [
+    [434, 100, 54],
+    [352, 100, 18],
+  ]);
+  // The ids are `baseId + separator + slot`, and the separator is a literal character rather than a
+  // punctuation mark an id could contain. Dropping it, or decrementing the slot, both survived a
+  // regex that only anchored the trailing digit.
+  assert.deepStrictEqual(emitter.of('image').map(call => call.args[5]), ['node1\u27040', 'node1\u27041']);
+}
+{
+  // THE CENTRED HORIZONTAL ROW is the same walk with the start pre-shifted by HALF the row length. With
+  // unequal glyphs the midpoint test above was satisfied by the wrong halving too, so the positions are
+  // pinned outright: half of the single 82px step is 41 either side.
+  const emitter = glyphEmitter();
+  emitGlyphRow(emitter, measureContext, [{ c: 'rgb(1,0,0)', u: 'a.png' }, { c: 'rgb(0,1,0)', u: 'b.png', e: 3 }],
+    0, 0, 2, true, false, 'n', undefined, {}, () => 'rgb(0,0,0)', viewOptionsOf(), {}, 0, imageStoreOf());
+  assert.deepStrictEqual(emitter.of('circle').map(call => call.args.slice(0, 3)), [
+    [41, 0, 54],
+    [-41, 0, 18],
+  ]);
+}
+{
+  // ALONG A TANGENT, with a tangent that is neither axis-aligned so `tdx` and `tdy` are distinguishable,
+  // and at scale 2. The earlier vertical-tangent case could not see the two advance functions swapped,
+  // nor the half-row pre-shift dropped, nor its sign flipped.
+  const emitter = glyphEmitter();
+  emitGlyphRow(emitter, measureContext, [{ c: 'rgb(1,0,0)', u: 'a.png' }, { c: 'rgb(0,1,0)', u: 'b.png' }],
+    0, 0, 2, true, false, 'n', undefined, { tdx: 0.6, tdy: 0.8 },
+    () => 'rgb(0,0,0)', viewOptionsOf(), { glyphsAlongLink: true }, 0, imageStoreOf());
+  const circles = emitter.of('circle');
+  // Row length (10 + 1 + 10) * 2 = 42; half of it along (0.6, 0.8) is (12.6, 16.8).
+  assert.ok(Math.abs(circles[0].args[0] - 12.6) < 1e-9 && Math.abs(circles[0].args[1] - 16.8) < 1e-9);
+  assert.ok(Math.abs(circles[1].args[0] + 12.6) < 1e-9 && Math.abs(circles[1].args[1] + 16.8) < 1e-9);
+}
+{
+  // ALONG AN ARC, pinned by coordinate rather than by symmetry. The symmetry argument above holds under
+  // a NEGATIVE `signf`, a non-zero starting tangent, a scale of 1 and equal glyph sizes, so eleven
+  // mutants walked through it: the sweep losing its sign, the sweep pairing a glyph with itself, the
+  // start angle not seeded from the tangent, the end angle taking the full sweep or negating it, three
+  // separate errors in the chord, the chord's sine and cosine swapped, its sign flipped, and
+  // `advanceX`'s sign flipped. All four of those degeneracies are removed here at once.
+  const emitter = glyphEmitter();
+  emitGlyphRow(emitter, measureContext,
+    [{ c: 'rgb(1,0,0)', u: 'a.png' }, { c: 'rgb(0,1,0)', u: 'b.png', e: 2 }, { c: 'rgb(0,0,1)', u: 'c.png', e: 3 }],
+    0, 0, 2, true, false, 'n', undefined, { R: 200, signf: -1, tangent: 0.3 },
+    () => 'rgb(0,0,0)', viewOptionsOf(), { glyphsAlongLink: true }, 0, imageStoreOf());
+  const circles = emitter.of('circle');
+  const expected = [
+    [16.07788098276822, -80.43476597399403, 54],
+    [-6.422585433589877, 19.052564933244312, 36],
+    [-32.1472374191492, 75.46393152032371, 18],
+  ];
+  circles.forEach((call, index) => {
+    assert.ok(Math.abs(call.args[0] - expected[index][0]) < 1e-9, `arc x ${index}`);
+    assert.ok(Math.abs(call.args[1] - expected[index][1]) < 1e-9, `arc y ${index}`);
+    assert.strictEqual(call.args[2], expected[index][2]);
+  });
+}
+{
+  // THE ARC LAYOUT NEEDS BOTH an anchor radius AND `glyphsAlongLink`. A link anchor carries `R` whether
+  // or not glyphs are meant to follow the link, so dropping the flag from the test would bend every
+  // centred row on a link -- and survived, since no case supplied `R` with the flag off.
+  const emitter = glyphEmitter();
+  emitGlyphRow(emitter, measureContext, [{ c: 'rgb(1,0,0)', u: 'a.png' }, { c: 'rgb(0,1,0)', u: 'b.png' }],
+    0, 0, 1, true, false, 'n', undefined, { R: 200, signf: -1, tangent: 0.3 },
+    () => 'rgb(0,0,0)', viewOptionsOf(), {}, 0, imageStoreOf());
+  assert.deepStrictEqual(emitter.of('circle').map(call => call.args.slice(0, 2)), [[10.5, 0], [-10.5, 0]],
+    'a plain horizontal row, on the anchor');
+}
+{
+  // The BACKING DISCS are scaled, and sized per glyph. Both discs were the same size at scale 1 with
+  // identical glyphs, so dropping `* scale` from the disc radius survived.
+  const emitter = glyphEmitter();
+  emitGlyphRow(emitter, measureContext, [{ c: 'rgb(1,0,0)', u: 'a.png' }, { c: 'rgb(0,1,0)', u: 'b.png', e: 3 }],
+    0, 0, 2, true, true, 'n', undefined, {}, () => 'rgb(9,9,9)', viewOptionsOf(), {}, 0, imageStoreOf());
+  assert.deepStrictEqual(emitter.of('circle').map(call => call.args.slice(0, 3)), [
+    [41, 0, 75], [-41, 0, 25],
+    [41, 0, 54], [-41, 0, 18],
+  ]);
 }
 
 console.log('suite-rendering: all assertions passed');

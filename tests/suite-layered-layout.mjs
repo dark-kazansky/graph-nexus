@@ -492,6 +492,38 @@ const arc = (id, tail, head) => ({ id, id1: tail, id2: head, tail, head });
   });
 }
 {
+  // The walk is RECURSIVE, not one hop. A chain a->b->c reached from `a` only puts b->c in the tree if
+  // the walk continues out of `b`; a fixture whose every tight edge touches the root cannot tell the
+  // difference. Both edges must come back tight and every vertex must be reached.
+  const edges = [arc('r1', 'a', 'b'), arc('r2', 'b', 'c')];
+  const graph = buildIncidence(edges, false);
+  const inTree = [false, false];
+  const reached = growTightTree(graph, inTree, 'a', { a: 0, b: 1, c: 2 });
+  assert.deepStrictEqual(reached, { a: true, b: true, c: true }, 'the walk went two hops, not one');
+  assert.deepStrictEqual(inTree, [true, true]);
+}
+{
+  // MAXIMAL, not merely spanning. In a diamond a->b, a->c, b->d, c->d with b and c on one level every
+  // edge is tight, but the depth-first walk only *follows* three of them -- it reaches `c` through d->c
+  // and then finds a->c leading back to a vertex already visited. That fourth edge still belongs in the
+  // tree, and the only code path that puts it there is the `visited && inTreeVertices[other]` branch.
+  // Without this assertion that branch is untested: every earlier fixture sets its edges on the
+  // unvisited path first.
+  const edges = [
+    arc('m1', 'a', 'b'), arc('m2', 'a', 'c'), arc('m3', 'b', 'd'), arc('m4', 'c', 'd'),
+  ];
+  const graph = buildIncidence(edges, false);
+  const inTree = [false, false, false, false];
+  const reached = growTightTree(graph, inTree, 'a', {
+    a: 0, b: 1, c: 1, d: 2,
+  });
+  assert.deepStrictEqual(reached, {
+    a: true, b: true, c: true, d: true,
+  });
+  assert.deepStrictEqual(inTree, [true, true, true, true],
+    'every tight edge is recorded, including the one closing the cycle');
+}
+{
   // `seedTightTree` grows from the first vertex with any tight edge and then reports what is left over.
   // Here the tree already spans everything, so there are no candidates to pull in later.
   const graph = buildIncidence([arc('t1', 'a', 'b'), arc('t2', 'a', 'c'), arc('t3', 'c', 'b')], false);
@@ -500,6 +532,22 @@ const arc = (id, tail, head) => ({ id, id1: tail, id2: head, tail, head });
   assert.deepStrictEqual(seeded.vertsInTightTree, { a: true, b: true, c: true });
   assert.deepStrictEqual(seeded.nonTreeEdges, [], 'nothing has an end outside the tree');
   assert.deepStrictEqual(inTree, [true, true, false]);
+}
+{
+  // The SEED TEST is "has a tight edge", not "has a slack edge". Every fixture where the whole graph is
+  // one tight component cannot tell those apart, because a depth-first walk from any vertex reaches the
+  // same tree. This one can: `a-b` is tight and `c-d` is not, so seeding on the wrong predicate lands on
+  // `c`, whose only edge is slack -- and `growTightTree` then returns an EMPTY vertex set with every edge
+  // left as a candidate. The correct seed is `a`, giving {a, b} and one leftover edge.
+  const graph = buildIncidence([arc('s1', 'a', 'b'), arc('s2', 'c', 'd')], false);
+  const inTree = [false, false];
+  const seeded = seedTightTree(graph, inTree, {
+    a: 0, b: 1, c: 0, d: 5,
+  });
+  assert.deepStrictEqual(seeded.vertsInTightTree, { a: true, b: true },
+    'seeded on the tight edge, not the slack one');
+  assert.deepStrictEqual(seeded.nonTreeEdges.map(one => one.id), ['s2']);
+  assert.deepStrictEqual(inTree, [true, false]);
 }
 {
   // A slack edge: c starts three levels below a, so a->c cannot be tight. `buildTightTree` shifts the
@@ -519,6 +567,143 @@ const arc = (id, tail, head) => ({ id, id1: tail, id2: head, tail, head });
   });
   // Vertices already adjacent were not torn apart to achieve it.
   assert.strictEqual(levels.b, levels.c, 'both children of `a` sit on one level');
+}
+{
+  /*
+   * TIES ARE ALL KEPT, and the SHIFT DIRECTION comes from the FIRST edge of the tie.
+   *
+   * Tree {a, b} via the tight a->b. Two candidates then tie on slack 1, but they touch the tree from
+   * opposite ends: a->c has its TAIL inside, d->b has its HEAD inside. The round shifts by +1 because the
+   * first of the tie (a->c) reaches outwards, absorbs a->c, and picks d->b up on a second round at slack
+   * 0 -- leaving d where it started.
+   *
+   * Keeping only the LAST tied edge instead (a `<=` where the code has `<`) takes its head-inside flag
+   * too, shifts the tree the other way by -1, and then has to shift back by 2 to reach a->c. Same tree,
+   * DIFFERENT levels: d ends at 5 rather than 3. So the exact levels are what pin the tie handling; the
+   * `inTree` array alone does not distinguish the two.
+   */
+  const edges = [arc('y1', 'a', 'b'), arc('y2', 'a', 'c'), arc('y3', 'd', 'b')];
+  const graph = buildIncidence(edges, false);
+  const inTree = [false, false, false];
+  const levels = {
+    a: 0, b: 1, c: 2, d: 3,
+  };
+  buildTightTree(graph, inTree, levels);
+
+  assert.deepStrictEqual(inTree, [true, true, true]);
+  assert.deepStrictEqual(levels, {
+    a: 1, b: 2, c: 2, d: 3,
+  });
+  edges.forEach((one, at) => {
+    if (inTree[at]) assert.strictEqual(Math.abs(levels[one.id1] - levels[one.id2]), 1, `${one.id} tight`);
+  });
+}
+{
+  /*
+   * ONLY THE CHOSEN EDGE IS ABSORBED, not every non-tree edge that happens to touch the tree.
+   *
+   * Only c->a is tight to start with (c:3, a:4), so the seed tree is {a, c}. b->a and d->c are then
+   * pulled in one round each -- b->a first, at slack -1 and needing no shift, then d->c at slack 2, which
+   * shifts the tree by -2. The whole point is that the tree MOVES: levels end at a:2 b:2 c:1 d:0.
+   *
+   * Treating "touches the tree" as sufficient (an `||` where the code has `&&` on `chosen[id]`) absorbs
+   * every candidate on the first round instead, so no shift is ever needed and the levels come back
+   * exactly as they went in. Asserting the levels is therefore the load-bearing part; `inTree` is
+   * [true, true, true] either way.
+   */
+  const edges = [arc('c1', 'b', 'a'), arc('c2', 'c', 'a'), arc('c3', 'd', 'c')];
+  const graph = buildIncidence(edges, false);
+  const inTree = [false, false, false];
+  const levels = {
+    a: 4, b: 4, c: 3, d: 0,
+  };
+  buildTightTree(graph, inTree, levels);
+  assert.deepStrictEqual(levels, {
+    a: 2, b: 2, c: 1, d: 0,
+  }, 'the tree was shifted to reach the candidates');
+  assert.deepStrictEqual(inTree, [true, true, true]);
+}
+{
+  /*
+   * THE ABSORB BRANCHES DO NOT REQUIRE THE EDGE TO BE TIGHT, and that is what makes the recursion
+   * terminate. Both branches read `(headIsInside || leastSlack === 0)`; the first disjunct absorbs at ANY
+   * slack. Two fixtures, one per branch, and in both cases an edge ends up marked as a tree edge while
+   * spanning more than one level -- which contradicts the "tight tree" name and is pinned here as fact.
+   *
+   * Head-side branch: b->a is tight (a:1, b:0), so the tree is {a, b}. c->a has slack 2 and its HEAD is
+   * the inside end, so `headIsInside` is true and the shift is NEGATIVE -- which moves the tree AWAY from
+   * `c` and leaves the edge spanning five levels. It is absorbed regardless.
+   */
+  const edges = [arc('n1', 'b', 'a'), arc('n2', 'c', 'a')];
+  const graph = buildIncidence(edges, false);
+  const inTree = [false, false];
+  const levels = { a: 1, b: 0, c: 4 };
+  buildTightTree(graph, inTree, levels);
+  assert.deepStrictEqual(levels, { a: -1, b: -2, c: 4 });
+  assert.deepStrictEqual(inTree, [true, true]);
+  assert.strictEqual(Math.abs(levels.c - levels.a), 5,
+    'a TREE edge spanning five levels: the tight-tree invariant does not hold here');
+  // Requiring tightness instead (`&&` in place of that `||`) never absorbs it, and the recursion has no
+  // other exit -- so the alternative is not a different layering, it is a stack overflow.
+}
+{
+  /*
+   * Tail-side branch, same point. a->b is tight; a->c has slack -1 because `a` and `c` share a level.
+   * `leastSlack` is -1, so no shift happens at all, yet a->c is absorbed through
+   * `(!headIsInside || leastSlack === 0)` on the strength of the first disjunct alone. Levels come back
+   * untouched and both edges are tree edges, one of them spanning zero levels.
+   */
+  const edges = [arc('g1', 'a', 'b'), arc('g2', 'a', 'c')];
+  const graph = buildIncidence(edges, false);
+  const inTree = [false, false];
+  const levels = { a: 0, b: 1, c: 0 };
+  buildTightTree(graph, inTree, levels);
+  assert.deepStrictEqual(levels, { a: 0, b: 1, c: 0 }, 'a negative least slack shifts nothing');
+  assert.deepStrictEqual(inTree, [true, true]);
+  assert.strictEqual(levels.a, levels.c, 'and this tree edge spans no levels at all');
+}
+{
+  /*
+   * THE TWO CLEAN-UP BRANCHES, both of which need an edge that becomes both-ends-inside WITHOUT being
+   * absorbed. That takes an earlier edge in the same filter pass pulling in the outside end of a later
+   * one, which no simpler fixture produces -- every earlier block leaves `nonTreeEdges` empty by the time
+   * the tree spans.
+   *
+   * Tree {a, w} from the tight a->w. Candidates a->v (slack 2) and v->w (slack 1); v->w wins, is
+   * absorbed, and brings `v` in -- so a->v is now both-ends-inside but was never chosen. With three
+   * vertices the tree is then spanning, so the check lands in the SPANNING branch, which records the
+   * edge as a tree edge only if the shift left it tight. It did not: a->v spans four levels, so
+   * `inTree[1]` stays false.
+   */
+  const edges = [arc('k1', 'a', 'w'), arc('k2', 'a', 'v'), arc('k3', 'v', 'w')];
+  const graph = buildIncidence(edges, false);
+  const inTree = [false, false, false];
+  const levels = { a: 0, w: 1, v: 3 };
+  buildTightTree(graph, inTree, levels);
+  assert.deepStrictEqual(levels, { a: -1, w: 0, v: 3 });
+  assert.deepStrictEqual(inTree, [true, false, true],
+    'the left-over edge is NOT a tree edge, because the shift did not make it tight');
+  assert.strictEqual(Math.abs(levels.a - levels.v), 4, 'and it is genuinely slack');
+}
+{
+  // The same construction with one more vertex still outside, so the round is NOT spanning and the
+  // left-over edge falls to the `inTreeVertices[tail] && inTreeVertices[head]` branch instead. Same
+  // decision, different code path: tight or nothing. a->v spans three levels at the end, so it stays out.
+  const edges = [
+    arc('j1', 'a', 'w'), arc('j2', 'a', 'v'), arc('j3', 'v', 'w'), arc('j4', 'w', 'z'),
+  ];
+  const graph = buildIncidence(edges, false);
+  const inTree = [false, false, false, false];
+  const levels = {
+    a: 0, w: 1, v: 3, z: 9,
+  };
+  buildTightTree(graph, inTree, levels);
+  assert.deepStrictEqual(levels, {
+    a: 7, w: 8, v: 11, z: 9,
+  });
+  assert.deepStrictEqual(inTree, [true, false, true, true],
+    'left out on the both-ends-inside path, for the same reason');
+  assert.strictEqual(Math.abs(levels.a - levels.v), 4);
 }
 {
   // FRAGILITY PINNED. The recursion's only exit is the tree spanning every vertex, so a DISCONNECTED
@@ -568,6 +753,43 @@ const arc = (id, tail, head) => ({ id, id1: tail, id2: head, tail, head });
   const levels = { a: 0, b: 1 };
   assert.deepStrictEqual(optimiseLayering(graph, [true], levels), [0, 1]);
   assert.deepStrictEqual(levels, { a: 0, b: 1 });
+}
+{
+  /*
+   * AN ACTUAL SIMPLEX EXCHANGE. Every other fixture in this file reaches `optimiseLayering` with nothing
+   * to improve -- `buildTightTree`'s shifting already leaves the layering optimal -- so the whole body of
+   * the exchange loop goes unexercised unless the tree is handed in by hand. This is that fixture.
+   *
+   * x1 a->b is the only tree edge. Two edges run back into `a` (x2 from b, x3 from c), so the cut it
+   * induces has value 1 - 2 = -1 and x1 is worth exchanging. Of the two edges crossing that cut into the
+   * tail segment {a}, only x3 has slack to give: x2 is already tight. So the least slack is 2, the tail
+   * segment {a} is shifted DOWN by 2 (`-=`, towards `c` at -3), which makes x3 tight, x3 joins the tree
+   * and x1 leaves it.
+   *
+   * Both halves have to be asserted. The levels alone do not distinguish "x3 became tight and joined"
+   * from "x3 became tight and was ignored"; the `inTree` array alone does not distinguish the shift's
+   * direction or size. Together they pin the exchange.
+   */
+  const edges = [arc('x1', 'a', 'b'), arc('x2', 'b', 'a'), arc('x3', 'c', 'a')];
+  const graph = buildIncidence(edges, false);
+  const inTree = [true, false, false];
+  const levels = { a: 0, b: 1, c: -3 };
+
+  const leaving = findNegativeCutEdge(graph, inTree);
+  assert.strictEqual(leaving.id, 'x1', 'the exchange candidate exists before we start');
+  assert.deepStrictEqual(leaving.tailSegmentVerts, { a: true });
+
+  const numbers = optimiseLayering(graph, inTree, levels);
+  assert.deepStrictEqual(inTree, [false, false, true],
+    'x1 left the tree and x3 -- made tight by the shift -- joined it');
+  // Rebased afterwards, so these are the post-`normaliseLevels` numbers: a moved from 0 to -2, then the
+  // whole layering was lifted by 3 to put `c` at zero.
+  assert.deepStrictEqual(levels, { a: 1, b: 4, c: 0 });
+  assert.deepStrictEqual(numbers, [0, 1, 2, 3, 4]);
+  // And the tree edge really is tight, which is the invariant the exchange has to maintain.
+  assert.strictEqual(Math.abs(levels.c - levels.a), 1);
+  // Nothing left to exchange: one round was enough, which is why the loop terminated.
+  assert.strictEqual(findNegativeCutEdge(graph, inTree), undefined);
 }
 
 // --- networkSimplex: layering a component ---------------------------------------------------------
@@ -798,6 +1020,27 @@ function threeParents(childSpec) {
   assert.strictEqual(orderLevelByBarycenter(ids2, items2, true, 'parents', 1), false);
 }
 {
+  // The strict-mode bail is a `break`, so it abandons the WHOLE level, not just the offending node. The
+  // return value alone cannot show that -- it is false either way -- so this asserts that no barycenter
+  // was computed at all: both nodes have usable parents and would otherwise have been given values.
+  const { items, ids } = threeParents({ c0: ['p2'], c1: ['p0'] });
+  items.c0.barycenter = Infinity;
+  items.c1.barycenter = Infinity;
+  assert.strictEqual(orderLevelByBarycenter(ids, items, false, 'parents', 1), false);
+  assert.strictEqual(items.c0.barycenter, Infinity, 'bailed before computing anything');
+  assert.strictEqual(items.c1.barycenter, Infinity, 'and never reached the second node');
+}
+{
+  // The mean is over the neighbours' `orderPos`, NOT their `barycenter`. Everywhere else in this file the
+  // two happen to be equal, which makes them indistinguishable; here they are deliberately different.
+  // `orderPos` is the position the neighbour actually occupies on its level, which is what the heuristic
+  // is defined over -- its barycenter is only the value that got it there.
+  const p = item('p', { level: 0, orderPos: 2, barycenter: 7 });
+  const target = item('t', { level: 1, orderPos: 0, parents: ['p'] });
+  orderLevelByBarycenter(['t'], byId(p, target), true, 'parents', 1);
+  assert.strictEqual(target.barycenter, 2, 'the parent POSITION, not the parent barycenter');
+}
+{
   /*
    * The "first node is pinned to 0" rule, pinned as it ACTUALLY behaves.
    *
@@ -842,6 +1085,29 @@ function threeParents(childSpec) {
   assert.strictEqual(items.gapA.barycenter, 3);
   assert.strictEqual(items.gapB.barycenter, 6);
   assert.deepStrictEqual(ids, ['first', 'gapA', 'gapB', 'last'], 'so the run keeps its order');
+}
+{
+  // The same gap with the anchors the OTHER way round: 9 at the front, 0 at the back. Interpolation runs
+  // from the lower of the two, so the run still gets 3 and 6 -- but ascending, which means the gap nodes
+  // now sort BETWEEN the two anchors in reverse. The load-bearing extra here is that the interpolation
+  // loop starts at n = 1: starting at n = 0 would write `from` over the PREVIOUS ANCHOR itself, silently
+  // dragging `first` from 9 down to 0. Only a descending pair of anchors exposes that, because with an
+  // ascending pair `from` already equals the previous anchor's value.
+  const p0 = item('p0', { level: 0, orderPos: 0, barycenter: 0 });
+  const p9 = item('p9', { level: 0, orderPos: 9, barycenter: 9 });
+  const first = item('first', { level: 1, orderPos: 0, parents: ['p9'] });
+  const gapA = item('gapA', { level: 1, orderPos: 1, barycenter: 4 });
+  const gapB = item('gapB', { level: 1, orderPos: 2, barycenter: 4 });
+  const last = item('last', { level: 1, orderPos: 3, parents: ['p0'] });
+  const items = byId(p0, p9, first, gapA, gapB, last);
+  const ids = ['first', 'gapA', 'gapB', 'last'];
+  orderLevelByBarycenter(ids, items, true, 'parents', 1);
+
+  assert.strictEqual(items.first.barycenter, 9, 'the anchor itself is not overwritten');
+  assert.strictEqual(items.last.barycenter, 0);
+  assert.strictEqual(items.gapA.barycenter, 3);
+  assert.strictEqual(items.gapB.barycenter, 6);
+  assert.deepStrictEqual(ids, ['last', 'gapA', 'gapB', 'first'], 'and the level reverses accordingly');
 }
 {
   // THE COL POLARITY, verified against the artifact rather than assumed: ascending, a node that HAS a
@@ -1236,6 +1502,45 @@ function sweepFixture(pairs) {
 /** The pairs used below. Dense enough that barycenters propagate to every node and the sweep settles. */
 const SWEEP_PAIRS = [[0, 1], [0, 2], [1, 0], [1, 1], [2, 0], [2, 2]];
 
+/**
+ * A fixture of arbitrary depth. `widths` gives the node count per level; each link is
+ * `[levelIndex, fromIndex, toIndex]` and joins that level to the one below it.
+ *
+ * Needed because two-level fixtures cannot exercise the sweep's *propagation* at all -- with one gap the
+ * downward and upward passes see the same pair of levels, so the strict extra passes have nothing to
+ * carry outwards and the round count never rises.
+ */
+function deepFixture(widths, links) {
+  const items = {};
+  const names = widths.map((width, level) => Array.from({ length: width }, (_, at) => `n${level}_${at}`));
+  names.forEach((row, level) => row.forEach((id, at) => {
+    items[id] = item(id, { level, orderPos: at });
+  }));
+
+  const levels = names.map(row => ({ vertices: [...row], edges: [] }));
+  links.forEach(([level, from, to], at) => {
+    const parent = names[level][from];
+    const child = names[level + 1][to];
+    const one = {
+      id: `d${at}`, id1: parent, id2: child, numLinks: 1, level: level + 1,
+    };
+    items[parent].children.push(child);
+    items[parent].childEdges.push(one);
+    items[child].parents.push(parent);
+    items[child].parentEdges.push(one);
+    levels[level + 1].edges.push(one);
+  });
+
+  return { items, levels };
+}
+
+/** Total crossings over every gap, which is what the sweep is actually minimising. */
+function totalCrossings(levels, itemsById) {
+  let sum = 0;
+  for (let at = 1; at < levels.length; at++) sum += countCrossingsBetweenLevels(levels, at, itemsById);
+  return sum;
+}
+
 {
   const { items, levels } = sweepFixture(SWEEP_PAIRS);
   const before = countCrossingsBetweenLevels(levels, 1, items);
@@ -1257,6 +1562,56 @@ const SWEEP_PAIRS = [[0, 1], [0, 2], [1, 0], [1, 1], [2, 0], [2, 2]];
   Object.values(items).forEach((one) => {
     assert.ok(Number.isFinite(one.barycenter), `${one.id} settled`);
   });
+}
+{
+  /*
+   * A ROUND IS ONLY SCORED WHEN THE DOWNWARD SWEEP REPORTED EVERYTHING SETTLED, and the way to see that
+   * from outside is the RETURN IDENTITY. Scoring a round means snapshotting it first, and a snapshot that
+   * exists is always what gets returned -- so if the caller's own array comes back, no round was ever
+   * scored. This fixture never settles by that measure, and the ordering it produces is already optimal,
+   * so the two facts can be asserted together.
+   *
+   * Force `allSettled` true after the downward sweep and a snapshot is taken on the next round; the
+   * ordering is unchanged but the caller gets a copy, which is the silent-breakage case the block above
+   * warns about.
+   */
+  const { items, levels } = deepFixture([3, 5], [[0, 1, 4], [0, 1, 3], [0, 0, 4], [0, 2, 2], [0, 0, 2]]);
+  assert.strictEqual(totalCrossings(levels, items), 4, 'before');
+
+  const result = reduceCrossingsBySweeping(levels, items, 9999, 'descending');
+  assert.strictEqual(result, levels, 'no round was ever scored, so no snapshot was taken');
+  assert.strictEqual(totalCrossings(result, items), 0, 'and it is crossing-free anyway');
+  assert.deepStrictEqual(result.map(level => level.vertices),
+    [['n0_2', 'n0_0', 'n0_1'], ['n1_2', 'n1_4', 'n1_3', 'n1_0', 'n1_1']]);
+}
+{
+  /*
+   * FOUR LEVELS, so the EXTRA STRICT PASSES have somewhere to propagate to.
+   *
+   * The switch that turns them on starts ON -- `extraPasses = true` before the first round -- and that
+   * initial value is only observable across three or more gaps: with two levels the strict passes see the
+   * same pair the ordinary pass just handled, and every arrangement converges to the same place either
+   * way. Here it does not. Starting with the strict passes off leaves 3 crossings instead of 2.
+   *
+   * The count is asserted rather than the ordering, because the ordering is a long list of arbitrary tie
+   * resolutions and the count is the thing the module claims to reduce.
+   */
+  const widths = [1, 5, 5, 2];
+  const links = [
+    [0, 0, 2], [0, 0, 4], [0, 0, 1], [0, 0, 0],
+    [1, 4, 0], [1, 0, 0], [1, 0, 3], [1, 0, 4], [1, 3, 3], [1, 2, 1], [1, 0, 2], [1, 4, 3],
+    [2, 2, 1], [2, 2, 0], [2, 0, 0],
+  ];
+  const { items, levels } = deepFixture(widths, links);
+  assert.strictEqual(totalCrossings(levels, items), 10, 'the starting arrangement');
+
+  // Refinement deliberately off (edgeCount at the limit), so what is measured is the sweep alone.
+  const result = reduceCrossingsBySweeping(levels, items, 10000, 'ascending');
+  assert.strictEqual(totalCrossings(result, items), 2, 'the sweep alone gets it to 2');
+  // A snapshot was rolled back here, on a graph deep enough for rounds to be scored at all.
+  assert.notStrictEqual(result, levels);
+  assert.deepStrictEqual(result.map(level => level.vertices.length), widths,
+    'and every level still holds exactly its own nodes');
 }
 {
   // Deterministic: identical input gives an identical ordering, so a re-layout of unchanged data does not
@@ -1296,11 +1651,199 @@ const SWEEP_PAIRS = [[0, 1], [0, 2], [1, 0], [1, 1], [2, 0], [2, 2]];
     [['p0', 'p1', 'p2'], ['c0', 'c1', 'c2']]);
 }
 {
+  /*
+   * THE INCREMENTAL SEED, in detail. `seedFromExistingDrawing` is the only place the incoming drawing
+   * reaches the ordering, and everything in it -- the dummy interpolation, the two collapse rules, the
+   * borrow-from-an-existing-neighbour rule -- shows up only as a coordinate on `itemsById`. The sweep
+   * that follows sorts by those coordinates but never rewrites them, so they can be read back afterwards.
+   *
+   * A chain P(level 0, x 0) -> d1 -> d2 -> C(level 3, x 30). Each dummy sits a fraction of the way down
+   * the chain and takes the coordinate at that fraction: d1 one third along, d2 two thirds. The starting
+   * coordinates of the dummies are deliberately nonsense (-99) so that anything failing to write them is
+   * obvious.
+   */
+  const chainSeed = (newNodes) => {
+    const p = item('P', { level: 0, x: 0, children: ['d1'] });
+    const d1 = item('d1', {
+      level: 1, x: -99, duType: 'chain', parents: ['P'], children: ['d2'],
+    });
+    const d2 = item('d2', {
+      level: 2, x: -99, duType: 'chain', parents: ['d1'], children: ['C'],
+    });
+    const c = item('C', { level: 3, x: 30, parents: ['d2'] });
+    const items = byId(p, d1, d2, c);
+    const levels = [
+      { vertices: ['P'], edges: [] }, { vertices: ['d1'], edges: [] },
+      { vertices: ['d2'], edges: [] }, { vertices: ['C'], edges: [] },
+    ];
+    reduceCrossingsBySweeping(levels, items, 3, 'ascending', { newNodes, axisAlongLevel: 'x' });
+    return { d1: items.d1.x, d2: items.d2.x };
+  };
+
+  // Interpolated by LEVEL fraction, from the parent end towards the child end.
+  assert.deepStrictEqual(chainSeed({}), { d1: 10, d2: 20 });
+  // A NEW child has no meaningful old coordinate, so the whole chain collapses onto the PARENT.
+  assert.deepStrictEqual(chainSeed({ C: true }), { d1: 0, d2: 0 });
+  // A NEW parent collapses it the other way, onto the child -- and this test runs second, so it also
+  // pins that the parent rule is applied AFTER the child rule and therefore wins when both are new.
+  assert.deepStrictEqual(chainSeed({ P: true }), { d1: 30, d2: 30 });
+  assert.deepStrictEqual(chainSeed({ P: true, C: true }), { d1: 30, d2: 30 },
+    'both new: the parent rule, applied last, decides');
+  // A dummy that is ITSELF new keeps its interpolated coordinate: the dummy branch returns, so the
+  // borrow-a-neighbour rule below never sees it. Falling through instead would hand d1 its parent's
+  // coordinate and throw the interpolation away.
+  assert.deepStrictEqual(chainSeed({ d1: true, d2: true }), { d1: 10, d2: 20 });
+}
+{
+  // Each level is then ORDERED by that coordinate, ascending. Three siblings seeded at 30, 10 and 20 come
+  // back as 10, 20, 30 with `orderPos` following -- and since they are otherwise indistinguishable, the
+  // seed order is the only thing that can have decided it.
+  const sibling = (id, x) => item(id, { level: 1, x, parents: ['top'] });
+  const top = item('top', { level: 0, x: 0, children: ['a', 'b', 'c'] });
+  const a = sibling('a', 30);
+  const b = sibling('b', 10);
+  const c = sibling('c', 20);
+  const items = byId(top, a, b, c);
+  const levels = [{ vertices: ['top'], edges: [] }, { vertices: ['a', 'b', 'c'], edges: [] }];
+  const result = reduceCrossingsBySweeping(levels, items, 3, 'ascending',
+    { newNodes: {}, axisAlongLevel: 'x' });
+  assert.deepStrictEqual(result[1].vertices, ['b', 'c', 'a']);
+  assert.deepStrictEqual([a.orderPos, b.orderPos, c.orderPos], [2, 0, 1]);
+}
+{
+  // An ORPHANED chain -- the hazard pinned in the dummy-chain block -- reports itself as both ends. The
+  // level difference is then 0, so the same-level fallback fraction is used, but since both ends are the
+  // SAME OBJECT any fraction gives that object's own coordinate back. So the dummy keeps its position and
+  // the fallback constant is unobservable here.
+  const orphan = item('o', { level: 2, x: 42, duType: 'chain' });
+  const below = item('z', { level: 3, x: 1 });
+  const levels = [
+    { vertices: [], edges: [] }, { vertices: [], edges: [] },
+    { vertices: ['o'], edges: [] }, { vertices: ['z'], edges: [] },
+  ];
+  reduceCrossingsBySweeping(levels, byId(orphan, below), 1, 'ascending',
+    { newNodes: {}, axisAlongLevel: 'x' });
+  assert.strictEqual(orphan.x, 42);
+}
+{
+  /*
+   * NEW NODES borrow from a neighbour that already existed, and the search runs PARENTS FIRST.
+   *
+   * `N` is new and sits between P0 (x 100, existing) and C0 (x 7, existing). It takes 100, which is what
+   * pins the order of the concatenation as well as the "not new" test -- reversing either gives 7, and
+   * looking for a NEW neighbour instead finds none and leaves N at 0.
+   *
+   * `G` is a group with one new member and one old one, so it is NOT wholly new and must be left exactly
+   * where it was. `some` in place of `every` would move it to 100.
+   */
+  const p0 = item('P0', { level: 0, x: 100, children: ['N', 'G'] });
+  const fresh = item('N', { level: 1, x: 0, parents: ['P0'], children: ['C0'] });
+  const group = item('G', {
+    level: 1, x: 55, parents: ['P0'], group: { ids: ['m1', 'm2'] },
+  });
+  const c0 = item('C0', { level: 2, x: 7, parents: ['N'] });
+  const items = byId(p0, fresh, group, c0);
+  const levels = [
+    { vertices: ['P0'], edges: [] },
+    { vertices: ['N', 'G'], edges: [] },
+    { vertices: ['C0'], edges: [] },
+  ];
+  reduceCrossingsBySweeping(levels, items, 3, 'ascending',
+    { newNodes: { N: true, m1: true }, axisAlongLevel: 'x' });
+
+  assert.strictEqual(fresh.x, 100, 'borrowed from the first EXISTING neighbour, parents first');
+  assert.strictEqual(group.x, 55, 'a partly-new group is not treated as new');
+  assert.strictEqual(p0.x, 100, 'existing nodes are not touched');
+  assert.strictEqual(c0.x, 7);
+}
+{
+  /*
+   * THE ROUND-TO-ROUND BOOKKEEPING: the extra strict passes go OFF once everything is settled, and the
+   * loop stops at the first round that fails to IMPROVE rather than the first that fails to match.
+   *
+   * Four levels, dense enough to be scored and to keep one crossing at the end. Both `extraPasses` being
+   * driven by `!allSettled` and the strict `<` in the loop condition are visible here as the order the
+   * middle level ends in; the crossing count is 1 either way, which is why the ordering is what is
+   * asserted.
+   */
+  const { items, levels } = deepFixture([2, 2, 3, 2], [
+    [0, 0, 0], [0, 1, 0], [0, 0, 1],
+    [1, 0, 1], [1, 1, 2], [1, 0, 0], [1, 0, 2],
+    [2, 0, 0], [2, 1, 0], [2, 2, 0], [2, 1, 1],
+  ]);
+  const result = reduceCrossingsBySweeping(levels, items, 10000, 'descending');
+  assert.deepStrictEqual(result.map(level => level.vertices), [
+    ['n0_1', 'n0_0'], ['n1_0', 'n1_1'], ['n2_0', 'n2_2', 'n2_1'], ['n3_0', 'n3_1'],
+  ]);
+  assert.strictEqual(totalCrossings(result, items), 1);
+  assert.notStrictEqual(result, levels, 'a round was scored, so a snapshot came back');
+}
+{
   // Early return: when the first non-empty level is the LAST one there is nothing below to order against,
   // so the caller's own array comes straight back by identity.
   const levels = [{ vertices: [], edges: [] }, { vertices: ['a'], edges: [] }];
-  assert.strictEqual(reduceCrossingsBySweeping(levels, byId(item('a')), 0, 'ascending'), levels);
+  const only = item('a');
+  assert.strictEqual(reduceCrossingsBySweeping(levels, byId(only), 0, 'ascending'), levels);
   assert.deepStrictEqual(levels[1].vertices, ['a'], 'and untouched');
+  // Untouched means the ITEM too. Identity of the returned array is not enough to prove the early return
+  // fired -- the function returns `working` on the ordinary path as well, whenever no snapshot was rolled
+  // back. What only the early return can explain is that `a` never got pinned: past that point the seed
+  // node's barycenter is forced to 0.
+  assert.strictEqual(only.barycenter, Infinity, 'never pinned, so the sweep never started');
+}
+{
+  /*
+   * THE REFINEMENT BOUNDARY, and with it the fact that the swap refinement is load-bearing.
+   *
+   * This arrangement is one the barycenter sweep cannot finish: it settles on p1/p2/p0 over c0/c1/c2 with
+   * one crossing left, and only the adjacent-swap pass gets that last crossing out. So the same input
+   * gives two different answers depending on `edgeCount` alone, which is what makes the guard observable.
+   *
+   * The comparison is strict (`edgeCount < REFINEMENT_EDGE_LIMIT`), so 9999 refines and 10000 does not.
+   * Both sides are asserted; a fixture that only ever refines cannot tell the limit from zero.
+   */
+  const REFINEMENT_PAIRS = [[2, 1], [1, 0], [1, 1], [0, 2]];
+
+  const cheap = sweepFixture(REFINEMENT_PAIRS);
+  const refined = reduceCrossingsBySweeping(cheap.levels, cheap.items, 9999, 'ascending');
+  assert.deepStrictEqual(refined.map(level => level.vertices),
+    [['p1', 'p0', 'p2'], ['c0', 'c1', 'c2']]);
+  assert.strictEqual(countCrossingsBetweenLevels(refined, 1, cheap.items), 0, 'refinement finished it');
+
+  const dear = sweepFixture(REFINEMENT_PAIRS);
+  const unrefined = reduceCrossingsBySweeping(dear.levels, dear.items, 10000, 'ascending');
+  assert.deepStrictEqual(unrefined.map(level => level.vertices),
+    [['p1', 'p2', 'p0'], ['c0', 'c1', 'c2']]);
+  assert.strictEqual(countCrossingsBetweenLevels(unrefined, 1, dear.items), 1,
+    'at the limit the expensive pass is skipped and the crossing survives');
+
+  // BUSIEST NODE FIRST. `p1` carries two of the four edges, `p0` and `p2` one each, so the seed level is
+  // reordered to put p1 at the front before any barycenter is computed -- and it is still at the front
+  // afterwards. Every other sweep fixture here gives all three parents the same out-degree, which makes
+  // that sort a no-op and its direction unobservable.
+  assert.deepStrictEqual(cheap.items.p1.childEdges.length, 2);
+  assert.strictEqual(refined[0].vertices[0], 'p1', 'the busiest parent anchors the sweep');
+}
+{
+  // `directionSign` reaches ONLY the `col` tie-break, so it is invisible unless something is pinned to a
+  // column -- which is why the fixtures above get the same answer either way. Pin two children to columns
+  // and the two directions come apart, exactly reversing each other.
+  const cols = { c0: 1, c2: 5 };
+  const up = sweepFixture(SWEEP_PAIRS);
+  Object.entries(cols).forEach(([id, col]) => { up.items[id].col = col; });
+  const down = sweepFixture(SWEEP_PAIRS);
+  Object.entries(cols).forEach(([id, col]) => { down.items[id].col = col; });
+
+  const ascending = reduceCrossingsBySweeping(up.levels, up.items, 6, 'ascending');
+  const descending = reduceCrossingsBySweeping(down.levels, down.items, 6, 'descending');
+  assert.deepStrictEqual(ascending.map(level => level.vertices),
+    [['p1', 'p0', 'p2'], ['c1', 'c0', 'c2']]);
+  assert.deepStrictEqual(descending.map(level => level.vertices),
+    [['p2', 'p0', 'p1'], ['c2', 'c0', 'c1']]);
+  // Each level is the exact reverse of the other, which is what "only the col tier flips" looks like.
+  ascending.forEach((level, at) => {
+    assert.deepStrictEqual([...level.vertices].reverse(), descending[at].vertices);
+  });
 }
 {
   // DEVIATION PINNED. An empty `levels` array throws instead of returning early -- the early return only
@@ -1308,6 +1851,14 @@ const SWEEP_PAIRS = [[0, 1], [0, 2], [1, 0], [1, 1], [2, 0], [2, 2]];
   // `working.length - 1` is -1. Not corrected: a guard would invent behaviour for an input the artifact
   // never handles.
   assert.throws(() => reduceCrossingsBySweeping([], {}, 0, 'ascending'), TypeError);
+  // A SINGLE empty level throws too, and that is the case that pins `seedLevel`'s initial value. It starts
+  // at `working.length`, i.e. one past the end, so with nothing non-empty to find it stays at 1 while
+  // `working.length - 1` is 0 -- the early return does not fire and the seed lookup walks off the array.
+  // Had it started at 0 the two would have matched and this would have returned quietly instead.
+  assert.throws(
+    () => reduceCrossingsBySweeping([{ vertices: [], edges: [] }], {}, 0, 'ascending'),
+    TypeError,
+  );
   // Same for a levels array whose every level is empty.
   assert.throws(
     () => reduceCrossingsBySweeping([{ vertices: [], edges: [] }, { vertices: [], edges: [] }], {}, 0, 'ascending'),
