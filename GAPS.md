@@ -11594,6 +11594,45 @@ Three secondary patterns are worth naming, because each recurred across unrelate
   `forceDirected.biasedRepulsionKernel` as 1/d; `paintBackgroundColour` applies its opacity twice where
   `paintBackgroundGradient` applies it once. Preserved, because picking one changes output.
 
+## Three findings were called safe repairs before being checked, and all three were wrong
+
+Recorded because it is a fresh instance of the oldest mistake in this file, and because what caught it was a
+process rule rather than anyone being careful.
+
+Between the suites landing and this sweep starting, three findings were written up in a session summary as
+*unambiguous repairs with no design question attached*, and recommended for fixing:
+
+| finding | claimed | artifact |
+|---|---|---|
+| `webglRendererCore.finish(true)` leaks the bezier program | one missing line | 28060-28063 delete exactly arc, line, rtt, triangle — none for bezier |
+| `selectionAnimation.toggle` reads a raw id | asymmetry with `add`/`remove` | 21398 is `c.has(t) ? p(t) : g(t)`, raw, while `p`/`g` canonicalise |
+| `mapNavigation.zoom`/`pan` drop the callback | missing `else` | the artifact's `zoom` is a `switch` with **no `default`** |
+
+All three are the artifact's own and all three stay. The reasoning behind the claim was that each has an obvious
+correct form, no ambiguity about what the fix would be, and no competing reading — which is all true, and all
+beside the point. **A defect being easy to fix says nothing about whether it is ours to fix.**
+
+The substitution that produced the error is the one this file has already recorded three times in a different
+costume:
+
+- the coverage metric counted a **provenance arrow** as proof of porting, so writing `X -> name` was evidence
+  that `X` had been ported;
+- it counted a **backticked mention in a comment** as the same, so `componentBuilder.js` saying "the WebGL
+  renderer (`LS`) — **not yet ported**" marked `LS` ported;
+- it counted **`GAPS.md` prose** as source, so writing about an unportable function counted as porting it.
+
+Each time, a *description of the artifact* was read in place of the artifact. This is the fourth: `src/` and its
+suite comments describe the artifact accurately and carefully, and reading them is not reading `test.js`. The
+file's existing formulation — *a provenance claim is a claim, not a proof* — covers defect claims too, including
+one's own, and that is now written down.
+
+What actually prevented it was mechanical, and is worth keeping as a rule rather than as an intention: **every
+finding in the sections below had to carry an artifact line number and a snippet under fifteen words.** Nothing
+else changed. That single requirement turned three confident repairs into three preserved defects, and it is
+also what found the one real port error — which was not among the suspects, because nothing in `src/` looked
+wrong. The suite had transcribed the broken walk as intended behaviour and written a paragraph explaining why it
+"doubles back". A rule that forces you to look at the primary source finds the thing you were not looking for.
+
 The per-suite sections follow, in the order the suites run in `npm test`.
 
 
@@ -15246,3 +15285,81 @@ well covered, including the mutate-while-iterating splice that makes the fill tr
   A missing key gives `undefined`, where both yield `0`. No reachable input distinguishes them. The guard
   itself is load-bearing: `alfp-level-no-fallback` (dropping it entirely) is **killed**, since an unmapped
   item would then be left `undefined` and render as NaN geometry.
+
+---
+
+# Workspace and tooling changes made during the second wave
+
+Five changes outside `src/`, recorded here because each one either removes a standing hazard this file has
+been describing for a long time, or fixes a measurement that was reporting the work as further along than it
+was. The second kind is the one this project keeps having to relearn.
+
+## The workspace is under git
+
+`git init`, then a baseline commit of all 252 modules, 97 suites, `test.js`, `PROGRESS.md` and `GAPS.md`, then
+one commit per unit of work. `.gitignore` covers `node_modules/` and `.kirograph/`.
+
+This file warned about the absence three times and `PROGRESS.md` five, always in the same terms — *there is no
+git in this directory, so a collision on `index.js` or a shared module is unrecoverable*. Two entries above
+(6317 and 8099) justify a decision by it: 6317 declines to touch shared dependencies partly on those grounds.
+Those mentions are **left as they stand**, because they record why a choice was made at the time and rewriting
+them would falsify the history. They are not current advice.
+
+Worth naming why it went undone through the whole reconstruction: every session could see the hazard, since it
+is written down eight times between the two files, and each one treated it as a constraint to work carefully
+within rather than as a task to close. It cost about a minute. **A warning that is repeated and never acted on
+stops functioning as a warning.** The same shape as the audit failures below, where the problem was visible in
+the output for several sessions before anyone read it as a defect rather than as a number.
+
+## `mutate.mjs` silently tested nothing against every new suite
+
+The driver matched a hardcoded success banner, `MODULE: all assertions passed`. The fifteen domain suites print
+`suite-<name>: all assertions passed` instead, because one suite covers eight to nineteen modules and calling
+itself `MODULE` would be a lie. So against any of them the driver reported `BASELINE FAILS - not mutating` and
+exited — no mutants run, no error, nothing to notice except an absence.
+
+The banner is now an optional fourth argument, defaulting to the old value so every existing call site is
+unchanged. What makes this worth an entry rather than a line in a commit message: the file's own docstring
+already warned that kill detection must be an **exact** line match because *"a substring match reports false
+survivals, because assertion messages contain the word passed"*. The author had thought carefully about how
+banner matching could lie, and the failure landed one step earlier, in whether the banner could be found at all.
+Reasoning about how a check might give the wrong answer is not the same as reasoning about whether it runs.
+
+## `npm run status` counted unexplained survivors as kills
+
+The kill rate was `(run - explained) / run`, where `explained` parsed `N equivalent` or `N dead code` out of a
+table cell. A survivor that was neither killed nor argued away had nowhere to be counted, so it was silently
+counted as killed. `crossingSweep.js`'s seven unresolved survivors would have been reported as part of a **91%**
+kill rate where the honest figure is **79%**.
+
+Fixed: `N unresolved` in a verdict cell is now parsed and subtracted, and the generated row says so in words
+when the figure is non-zero. This is the **fourth** time a derived figure in this project has been able to
+recognise evidence of success and not evidence of failure — after the coverage metric's three variants (prose
+counted as source, a "not yet ported" comment counted as ported, an arrow counted as a proof) and the suite
+audit building its rows from `importers.entries()` so that zero-fan-in modules were structurally invisible. The
+common structure is worth stating plainly, since it has now cost four separate corrections: **a metric assembled
+by searching for the marks of done-ness cannot see un-done-ness, because un-done-ness leaves no mark to find.**
+The remedy each time has been the same — enumerate the whole population first, then classify it, and give the
+"neither" case a name so it has somewhere to go.
+
+## `rank-unmeasured.mjs`, and why it excludes what it excludes
+
+`npm run rank-unmeasured` derives the mutation queue: modules whose only suite is one of the fifteen, ordered by
+fan-in. The exclusion is the interesting part. A second-wave suite imports plenty of support modules —
+`coreUtils.js`, `color.js`, `box.js`, `layoutGeometry.js` — that have had their own dedicated suite and their
+own mutation run for a long time. Treating an import as ownership put `coreUtils.js` at the head of the queue on
+fan-in **124**, which would have meant re-measuring the best-tested module in the tree first. Ownership has to
+mean *this is the only suite that covers it*, which drops the population from 191 to 132.
+
+One thing the ranking then showed, which is worth knowing before anyone uses it: **fan-in caps at 3 across all
+132.** These are leaf modules and top-level entry points, so the tie-breaker that ordered the first wave barely
+discriminates here, and the queue should be read as "blast radius, then fan-in" rather than fan-in alone. That is
+the same correction `PROGRESS.md` records for the suite queue, arrived at again from the other end.
+
+## Six scratch files removed from `tests/`
+
+`tmp-explore.mjs` and `tmp2`-`tmp6.mjs`, timebar exploration probes left by an earlier session. Nothing
+referenced them and they were not in the `npm test` chain, but they imported from `../src/`, which means
+`audit-suites.mjs` counted them as coverage — a suite-shaped file that asserts nothing is worse than no file,
+because it satisfies the audit. Coverage stayed at 252/252 after deleting them, confirming they were not the
+only reference to anything.

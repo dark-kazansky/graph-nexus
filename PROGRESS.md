@@ -61,8 +61,8 @@ list in fan-in order.
 | Exports from `src/index.js` | 1,300 |
 | Reconstructed source lines | 76,069 |
 | Artifact lines | 28,823 |
-| `GAPS.md` | 15,248 lines |
-| Audit scripts | 17, plus the `mutate.mjs` driver, the `build-mapping.mjs` generator and this script |
+| `GAPS.md` | 15,365 lines |
+| Audit scripts | 17, plus the `mutate.mjs` driver, the `build-mapping.mjs` generator, the `rank-unmeasured.mjs` queue and this script |
 
 <!-- END GENERATED STATUS -->
 
@@ -215,8 +215,12 @@ reports none.
 ### What the new suites found
 
 Writing a suite against a module is the only thing that has reliably surfaced defects in this project, and the
-fifteen new ones did it again. Nothing below was fixed: each is pinned by an assertion so a later repair has
-to be deliberate, and the reasoning sits at the assertion. The ones with the widest blast radius:
+fifteen new ones did it again. **Everything below is the artifact's own behaviour and none of it was fixed**:
+each is pinned by an assertion so a later repair has to be deliberate, the artifact line is quoted in
+`GAPS.md`, and the reasoning sits at the assertion. One finding in the same sweep *was* a porting error and was
+repaired — `shadowHitTest.js`, described under `### Suite coverage is closed` — and it is not in this list,
+because nothing about it looked wrong until it was read against `test.js`. The ones with the widest blast
+radius:
 
 - **Two repulsion laws.** `nbodyRepulsion.applyRepulsion` falls off as 1/d²; `forceDirected.biasedRepulsionKernel`
   multiplies the raw offset by 1/d² without normalising the direction, so its magnitude falls off as **1/d**.
@@ -237,11 +241,17 @@ to be deliberate, and the reasoning sits at the assertion. The ones with the wid
 - **`organicOrchestrator.collapseUnpinnedToCentre` disagrees with itself**: the centroid loop keys on the
   dictionary key while the skip test keys on the vertex's own `id`, so when they diverge a pin is honoured for
   "do not move me" but contributes nothing to the centroid and free nodes collapse to the origin.
-- **`webglRendererCore.finish(true)` never deletes the bezier program** — a per-context program leak.
+- **`webglRendererCore.finish(true)` never deletes the bezier program** — a per-context program leak, so a page
+  that creates and destroys charts leaks one compiled program per cycle. Artifact 28060-28063 deletes exactly
+  arc, line, rtt and triangle.
 - **`selectionAnimation.toggle`** reads membership with the raw id while `add`/`remove` canonicalise it, so a
-  suffixed id selects but never deselects.
+  suffixed id selects but never deselects. Artifact 21398: `c.has(t) ? p(t) : g(t)`.
 - **`mapNavigation.zoom`/`pan` drop the callback** on an unrecognised command or an empty selection, leaving
-  the caller waiting forever and a one-shot `moveend` listener registered for a move that never comes.
+  the caller waiting forever and a one-shot `moveend` listener registered for a move that never comes. The
+  artifact's `zoom` is a `switch` with no `default`.
+
+Those last three were briefly written up as safe repairs before being checked; see the subsection below for why
+that was wrong and what stopped it.
 
 Also worth knowing, because they are traps rather than defects: `paddingMultiplier([])` is NaN, not 1;
 `ringPlacement` reports the radius *sum*, not the ring radius; `radialPlacement` with a zero item radius
@@ -251,6 +261,37 @@ undirected graph's double-counting, so a normalised score is twice what dividing
 
 One general lesson, and it is the same one as the label predicates and the dimension predicate: **a comment
 is not a test.** Several of the defects above sit directly beneath a comment describing the correct behaviour.
+
+### Every one of these was checked against the artifact, and three were checked only after being called repairs
+
+The findings above are not a list of bugs to fix. Each one was read against `test.js` to answer the question
+that decides what to do about it: is this the **artifact's own** behaviour, faithfully transcribed — in which
+case it is preserved and pinned — or an error introduced **while porting**, in which case the code is wrong and
+so is the suite that pins it. That verdict is recorded per finding in `GAPS.md`. Of about seventy, sixty-nine
+are the artifact's and one was a port error.
+
+The wrong turn is worth recording, because it is a new instance of a pattern this file already has three
+entries for. Three of the findings — the leaked bezier program in `finish(true)`, `selectionAnimation.toggle`
+reading a raw id, and `mapNavigation` dropping its callback — were written up in a session summary as
+**unambiguous repairs with no design question attached**, and recommended for fixing. They are not repairs.
+Checked afterwards:
+
+- `test.js` has exactly four `deleteProgram` calls, at 28060-28063, and none for bezier;
+- artifact 21398 is `c.has(t) ? p(t) : g(t)` — the raw id, while `p` and `g` canonicalise, exactly as ported;
+- the artifact's `zoom` is a `switch` with no `default`, so it drops the callback the same way.
+
+All three are the artifact's own defects and all three must stay. The claim was made from reading `src/` and
+the suite comments, which are *descriptions* of the artifact, and treating them as the artifact. **This is the
+same error as the coverage metric counting a provenance arrow as a proof of porting, and as
+`componentBuilder.js`'s "not yet ported" comment being read as evidence of porting** — in each case a claim
+about the artifact was substituted for the artifact. The file already says "a provenance claim is a claim, not
+a proof". It applies to defect claims too, and to one's own.
+
+What made the difference was mechanical: the sweep that produced the `GAPS.md` sections required an artifact
+line number and a short snippet for every single finding. That requirement is what turned three confident
+repairs into three preserved defects, and it is what found the one real port error — which was **not** on the
+list of suspects, because nothing in `src/` or in the suite looked wrong. The suite had transcribed the broken
+walk as intended behaviour and reasoned about why it "doubles back".
 
 **Fan-in is not the only ranking, but it is the tie-breaker — not size.** The largest modules in the
 project — `itemGenerator.js` (1,970 lines), `interactionController.js` (1,511), `viewport.js` (1,044),
@@ -286,14 +327,26 @@ Four equivalent mutants are recorded in the suites at the assertion that would o
 `unionBoxes` is idempotent, `swap`'s arguments are symmetric, a binary search's pivot choice is a
 performance decision, and `take`'s counter reads the same either way.
 
-> **Concurrent writes to this workspace.** During the last session, 14 modules (~2,300 lines)
+> **Concurrent writes to this workspace.** During an earlier session, 14 modules (~2,300 lines)
 > appeared in `src/` that I did not write, and `src/index.js` was edited to wire them in. They
 > follow this project's conventions and most now carry `GAPS.md` entries, so another agent or
-> session is working here under the same rules. **I cannot vouch for their correctness**: they have
+> session was working here under the same rules. **I cannot vouch for their correctness**: they have
 > not been through the smoke-suite and mutation process below, and the coverage audit has no way to
 > tell authorship apart. The regions I can speak to directly are **1-11,999** and **28,000-28,823**.
-> There is no git in this directory, so a collision on `index.js` or a shared module is
-> unrecoverable — worth confirming whether a second session is still running.
+>
+> **This is now recoverable rather than merely risky: the workspace is under git.** Every earlier
+> version of this warning ended "there is no git in this directory, so a collision on `index.js` or a
+> shared module is unrecoverable", and that sentence appears four more times in this file and three
+> times in `GAPS.md`. It was true for the whole reconstruction and it is no longer true. `git init`
+> plus a baseline commit of all 252 modules, 97 suites, `test.js`, `PROGRESS.md` and `GAPS.md` cost
+> about a minute, against 76,000 lines of work that had no history at all.
+>
+> The reason it went so long undone is worth naming, because it is the same shape as the audit
+> failures recorded below: every session could see the hazard — it is written down five times — and
+> each one treated it as context to work around rather than as a task. A warning that is repeated and
+> never acted on stops being a warning and becomes scenery. **The remaining mentions of "no git" in
+> both files are left as they stand**, because they are the historical record of decisions taken under
+> that constraint (`GAPS.md` 6317 and 8099 both justify a choice by it); they are not current advice.
 
 ### Where did a given artifact line go?
 
@@ -1263,8 +1316,18 @@ directions, or the test can pass by accident.
 
 ## Working notes
 
-- **No git in this directory.** Never blind-overwrite a file that has not been read; a scripted
-  section replacement once destroyed ~80 lines of `GAPS.md`.
+- **The workspace is under git now**, so a destructive edit is recoverable — but still never
+  blind-overwrite a file that has not been read: a scripted section replacement once destroyed ~80
+  lines of `GAPS.md`, and `git checkout` only helps if you notice. Commit before a batch that rewrites
+  anything large.
+- **Append to `GAPS.md` and `PROGRESS.md`, do not rewrite them.** Both are past 13,000 lines and every
+  scripted rewrite of a `##` section in either has cost content. The fifteen suite sections and the six
+  mutation sections were each written as a separate fragment file and concatenated on, which is slower
+  to read back but cannot lose a neighbour.
+- **`mutate.mjs` needs the suite's banner as its fourth argument** for any of the fifteen domain
+  suites, since they print `suite-<name>: all assertions passed` rather than the per-module `MODULE:`
+  banner. Without it every mutant reports `BASELINE FAILS` and nothing is tested — a silent no-op, not
+  an error.
 - BSD `sed` has no `\b`. Use `perl -pi -e` or a `python3` heredoc.
 - Avoid `|` as a delimiter in shell loops — it collides with `||` in the code being edited.
 - The shell times out often (exit `-1`). Treat a timed-out mutation run as **state unverified** and
