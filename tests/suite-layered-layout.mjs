@@ -1865,6 +1865,131 @@ function totalCrossings(levels, itemsById) {
     TypeError,
   );
 }
+{
+  /*
+   * THE ROUND SCORE ITSELF, gap by gap. Everything above pins that scoring *happens*; this pins WHAT IS
+   * SUMMED. The accumulator is `crossings += countCrossingsBetweenLevels(working, at, itemsById)` inside
+   * the upward loop, and the level index it is handed is load-bearing in both directions:
+   *
+   *  - counting the gap BELOW instead (`at + 1`) shifts the whole sum by one gap. The top gap then falls
+   *    off the end and returns 0, and the gap just above the seed level is never counted at all.
+   *  - `-=` in place of `+=` drives the sum negative, so every round looks like an improvement.
+   *
+   * Both change the score, the score decides how many rounds run, and the ordering that comes back is the
+   * snapshot taken at the top of the LAST round -- so a wrong score lands on a different snapshot. Here
+   * the middle level comes back n1_0/n1_2/n1_1 with one crossing left; both mutants stop a round earlier
+   * or later and hand back n1_0/n1_1/n1_2 with two. The count is asserted alongside the ordering because
+   * it is the thing the module claims to minimise, and the ordering because it is what callers read.
+   *
+   * Found by a differential sweep over randomised layered graphs; minimised by dropping links while the
+   * divergence survived, so every link below is required.
+   */
+  const { items, levels } = deepFixture([3, 3, 2], [
+    [0, 0, 1], [0, 1, 1], [0, 2, 0], [0, 2, 2],
+    [1, 0, 0], [1, 2, 1], [1, 1, 0],
+  ]);
+  const result = reduceCrossingsBySweeping(levels, items, 9999, 'ascending');
+  assert.deepStrictEqual(result.map(level => level.vertices), [
+    ['n0_2', 'n0_0', 'n0_1'], ['n1_0', 'n1_2', 'n1_1'], ['n2_0', 'n2_1'],
+  ]);
+  assert.strictEqual(totalCrossings(result, items), 1, 'and one crossing, not two');
+  assert.notStrictEqual(result, levels, 'a snapshot was taken, so the accumulator did run');
+}
+{
+  /*
+   * THE LOOP CONDITION IS STRICT, and `previousCrossings` really carries the PREVIOUS round's score.
+   *
+   * `while (... crossings === Infinity || crossings < previousCrossings)`. Two ways to break it that the
+   * fixtures above cannot see:
+   *
+   *  - `<=` lets a round that merely MATCHES the previous score run again, so the loop goes one round
+   *    further and the snapshot it returns is one round later.
+   *  - `previousCrossings = Infinity` instead of `= crossings` makes every finite score look like an
+   *    improvement, so the loop runs to MAX_ROUNDS.
+   *
+   * Both leave the crossing count at 2 -- the sweep has converged by then -- and differ only in the
+   * ORDERING, which is why the ordering is what is asserted. The top level is the clearest tell: the
+   * original settles on n0_0/n0_1 and both mutants come back with it reversed.
+   *
+   * Note this only bites on a graph where the scored rounds are NOT all identical. A fixture whose first
+   * scored round is already a fixed point gives the same answer however many extra rounds run, which is
+   * why these two survived every earlier attempt.
+   */
+  const { items, levels } = deepFixture([2, 5, 2, 1], [
+    [0, 1, 1], [0, 1, 2], [0, 0, 1], [0, 0, 3], [0, 0, 0],
+    [1, 2, 1], [1, 2, 0], [1, 3, 1], [1, 0, 0], [1, 4, 1],
+    [2, 0, 0],
+  ]);
+  const result = reduceCrossingsBySweeping(levels, items, 9999, 'ascending');
+  assert.deepStrictEqual(result.map(level => level.vertices), [
+    ['n0_0', 'n0_1'], ['n1_0', 'n1_1', 'n1_2', 'n1_3', 'n1_4'], ['n2_0', 'n2_1'], ['n3_0'],
+  ]);
+  assert.strictEqual(totalCrossings(result, items), 2);
+  assert.notStrictEqual(result, levels, 'rounds were scored here, so the condition is live');
+}
+{
+  /*
+   * THE TOLERANCE WINDOW `at < round + 2` on the upward pass.
+   *
+   * That flag is `allowUncomputed`: while it is true the pass places nodes whose barycenter has not been
+   * computed yet, giving values time to propagate up from the bottom; while it is false the pass bails out
+   * at the first such node and leaves the level alone. `round + 2` admits the top two gaps in round 0 and
+   * widens by one gap per round. Narrowing it to `round + 1` admits one fewer, so in the early rounds one
+   * level near the bottom is left unordered that the original reorders.
+   *
+   * This fixture never settles -- the caller's own array comes back by identity, so no round was ever
+   * scored -- which is the case the window actually decides, because once the extra strict passes go off
+   * `round` has already outgrown the window either way. The original leaves 3 crossings and the narrowed
+   * window leaves 2: a MUTANT THAT PRODUCES A BETTER ANSWER, which is exactly why only an ordering
+   * assertion catches it and a "no worse than" assertion never would.
+   *
+   * Four levels with two five-wide middles: three gaps are the minimum for the window to admit a
+   * different set of levels in round 0 than in round 1.
+   */
+  const { items, levels } = deepFixture([3, 5, 5, 2], [
+    [0, 1, 0], [0, 0, 3], [0, 1, 4], [0, 2, 1], [0, 0, 4],
+    [1, 0, 3], [1, 1, 4], [1, 3, 0], [1, 3, 3], [1, 4, 1], [1, 3, 4],
+    [2, 0, 0], [2, 1, 1], [2, 4, 1],
+  ]);
+  const result = reduceCrossingsBySweeping(levels, items, 9999, 'ascending');
+  assert.strictEqual(result, levels, 'never settled, so no snapshot was taken');
+  assert.deepStrictEqual(result.map(level => level.vertices), [
+    ['n0_0', 'n0_2', 'n0_1'],
+    ['n1_3', 'n1_1', 'n1_4', 'n1_0', 'n1_2'],
+    ['n2_0', 'n2_4', 'n2_3', 'n2_1', 'n2_2'],
+    ['n3_0', 'n3_1'],
+  ]);
+  // Pinned as found: the narrower window would have got this to 2. The artifact leaves 3.
+  assert.strictEqual(totalCrossings(result, items), 3);
+}
+{
+  /*
+   * THE PREMISE BEHIND THE REFINEMENT GUARD, pinned so it cannot rot.
+   *
+   * `if (crossings > 0 && edgeCount < REFINEMENT_EDGE_LIMIT)` skips the swap refinement when the last
+   * round scored zero. That is only safe because a zero score means the arrangement being RETURNED is
+   * itself crossing-free -- and it is, for a reason: the score for gap `at` is taken immediately after the
+   * upward pass reorders level `at - 1`, and neither level touching that gap is reordered again in the
+   * same round. So a round's score is the exact total crossing count of the arrangement that round ends
+   * with, which is the snapshot the NEXT round takes. The loop only exits on `crossings >= previous`, so a
+   * zero exit score forces `previous` to zero as well, and `previous` is the score of the arrangement that
+   * comes back.
+   *
+   * This fixture exits with a zero score and comes back crossing-free with a snapshot, which is the
+   * conjunction the guard relies on. If a future change ever makes a zero-scoring round return an
+   * arrangement with crossings in it, the guard becomes a real bug and this assertion is where to look.
+   */
+  const { items, levels } = deepFixture([2, 3, 3], [
+    [0, 0, 0], [0, 1, 2],
+    [1, 0, 2], [1, 2, 2], [1, 2, 0], [1, 2, 1], [1, 1, 2],
+  ]);
+  const result = reduceCrossingsBySweeping(levels, items, 9999, 'ascending');
+  assert.notStrictEqual(result, levels, 'scored, so the guard was reached with a finite value');
+  assert.strictEqual(totalCrossings(result, items), 0, 'zero score, zero crossings in what came back');
+  assert.deepStrictEqual(result.map(level => level.vertices), [
+    ['n0_0', 'n0_1'], ['n1_0', 'n1_1', 'n1_2'], ['n2_2', 'n2_0', 'n2_1'],
+  ]);
+}
 
 // --- dummyChains: the inserter closure ------------------------------------------------------------
 /** Fresh mutable collections for one inserter, since everything here is a closure over them. */

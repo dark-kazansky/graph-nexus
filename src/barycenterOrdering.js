@@ -48,9 +48,18 @@ function pullWeight(neighbour, itemsById) {
  * collapsing to one end. Where the two anchors are `Infinity` apart the step falls back to 1, which just spaces
  * the run out in array order.
  *
- * The first node of the level is a special case: if it has no neighbours it is *assigned* barycenter 0 rather than
- * being skipped. That is what guarantees an anchor exists before any interpolation is attempted, so the lookup of
- * "the previous anchor" can never run off the front of the array.
+ * The first node of the level is a special case, **but it does not guarantee what an earlier version of this
+ * comment claimed.** The branch order at artifact 11855 is
+ *   `d > 0 ? … : c.barycenter === Infinity ? s = false : 0 === i ? c.barycenter = 0 : f = false`
+ * — the `=== Infinity` test comes FIRST. So a genuinely neighbourless first node still carries the initial
+ * `Infinity` and takes that branch; the `index === 0` pin only fires for a node that already holds a finite
+ * value from a previous pass, and when it fires it overwrites that value with 0.
+ *
+ * The old comment said the pin was what "guarantees an anchor exists before any interpolation is attempted, so
+ * the lookup of the previous anchor can never run off the front of the array". That guarantee does not hold on
+ * the first pass. What actually keeps the lookup safe is the `Infinity` seed itself: an unresolved node counts
+ * as an anchor at `Infinity`, and the fallback step of 1 handles a run bounded by one. Both sides are pinned in
+ * `suite-layered-layout.mjs`, so the assertions are the thing to trust over this paragraph.
  *
  * **The sort has three tiers.** A pinned `col` wins outright. Note the polarity: ascending, a node that *has* a
  * `col` sorts **after** one that does not, so unpinned nodes gather at the low end. Verified against the artifact

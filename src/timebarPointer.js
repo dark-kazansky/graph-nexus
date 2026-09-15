@@ -463,9 +463,21 @@ export function handleWheel(wheelInput, context) {
 /**
  * Wires every handler onto an input source.
  *
- * A context menu suppresses the click that follows it: `contextmenu` records whether the click is
- * still wanted, and `pointerdown` re-arms the flag. Drag and gesture handlers are limited to the
- * primary pointer.
+ * `clickWanted` is set from `handleContextMenu`'s return value, and **the polarity is the opposite of what
+ * the name suggests.** That return value is `payload.defaultPrevented`, so a context menu a listener
+ * *consumed* leaves the following synthetic click WANTED, and an *unconsumed* one suppresses it.
+ * `pointerdown` re-arms the flag either way, so a click is never lost permanently.
+ *
+ * Faithful to the artifact: `lk` at 25082 assigns `o = UE(t, e)` at 25090, `UE` returns
+ * `r.defaultPrevented` at 24970, and the gate at 25102 is `o && NE(t, e)`. The chart's own input wiring has
+ * the identical shape (`inputWiring.js`, `pressWasValid`), which is what makes it legible as the original's
+ * behaviour rather than a local slip.
+ *
+ * An earlier version of this comment said "a context menu suppresses the click that follows it", which is
+ * the intent and not the code. Corrected here rather than in the code, because changing the behaviour means
+ * choosing between negating the assignment and changing what `handleContextMenu` returns.
+ *
+ * Drag and gesture handlers are limited to the primary pointer.
  *
  * @param {{on: function(string, function(object): void): void}} inputSource
  * @param {TimeBarInputContext} context

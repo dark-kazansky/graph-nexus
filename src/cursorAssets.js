@@ -51,5 +51,13 @@ export const CURSOR_ASSETS = Object.freeze({
   "openhand.png": "data:image/png;base64,AAACAAEAICACAAgACAAwAQAAFgAAACgAAAAgAAAAQAAAAAEAAQAAAAAAAAEAAAAAAAAAAAAAAgAAAAAAAAAAAAAA////AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD8AAAA/AAAAfwAAAP+AAAH/gAAB/8AAA//AAAd/wAAGf+AAAH9gAADbYAAA2yAAAZsAAAGbAAAAGAAAAAAAAA//////////////////////////////////////////////////////////////////////////////////////gH///4B///8Af//+AD///AA///wAH//4AB//8AAf//AAD//5AA///gAP//4AD//8AF///AB///5A////5///8="
 });
 
-/** Every asset name, sorted. */
+/**
+ * Every asset name, in **declaration order** — which is `Object.keys` order, not a sort.
+ *
+ * The previous comment here said "sorted", and the list does come out alphabetical, but only because the
+ * literal above happens to have been written that way. Nothing enforces it: adding an asset out of
+ * alphabetical position would silently make the claim false, and a caller relying on the order would
+ * break with no failing test. Call `.slice().sort()` at the call site if order matters — no current
+ * caller needs it.
+ */
 export const CURSOR_ASSET_NAMES = Object.freeze(Object.keys(CURSOR_ASSETS));

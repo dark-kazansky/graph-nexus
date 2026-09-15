@@ -2321,9 +2321,12 @@ function imageRig({ preferHighRes = false, baseUrl = '', resolveCrossOrigin } = 
   );
 }
 {
-  // `chainsHorizontally` IS A REVISED RECONSTRUCTION, and the open question is NOT resolved here:
-  // only `'next'` chains, and whether `'inherit'` should also chain is undetermined. Pinned exactly
-  // as the module stands so a future decision is visible as a change to this block.
+  // `chainsHorizontally` IS A REVISED RECONSTRUCTION. Only `'next'` chains. The former open
+  // alternative — that `'inherit'` chains too — is now SETTLED AGAINST: see the two closing blocks of
+  // `label-layout.mjs` and `tests/resolution-fragments/label-metrics.md`. In short, `placeLabel`
+  // places a row's later labels beside their predecessor only on `'next' === horizontal`, and every
+  // `'inherit'` horizontal is a `vertical: 'next'` label, so chaining it both overlaps the labels and
+  // makes the stacking path unreachable — the same defect that condemned the previous reading.
   const labels = labelsFor([
     { t: 'a', position: { vertical: 'top', horizontal: 'left' } },
     // The vertical is spelt out on each: `resolveHorizontal` rewrites a `'next'` horizontal to
@@ -2335,7 +2338,7 @@ function imageRig({ preferHighRes = false, baseUrl = '', resolveCrossOrigin } = 
   assert.strictEqual(chainsHorizontally(labels[0], labels[1]), true, 'next joins the row');
   assert.strictEqual(
     chainsHorizontally(labels[1], labels[2]), false,
-    'inherit does NOT — the open alternative would make this true',
+    'inherit does NOT — the rejected alternative would make this true',
   );
   assert.strictEqual(chainsHorizontally(labels[2], labels[3]), false);
   assert.strictEqual(
@@ -2346,8 +2349,11 @@ function imageRig({ preferHighRes = false, baseUrl = '', resolveCrossOrigin } = 
 {
   // `continuesPreviousLine` READS THE FIRST LABEL'S RAW VERTICAL, not the group's resolved one —
   // `resolveLabelGroup` walks `'next'` away, so the resolved value almost never says `'next'` and a
-  // predicate reading it would form no stacks at all. The `getLastNonInheritedVertical` alternative
-  // is likewise left open.
+  // predicate reading it would form no stacks at all. The `getLastNonInheritedVertical` alternative is
+  // now SETTLED AGAINST too: a line whose vertical walks to `'next'` through an `'inherit'` is DRAWN
+  // overlaid on the line above (`placeLabel` gives it `previousBox.y1`), and `unitHeight` sums a
+  // unit's lines, so folding it into the stack reserves one whole line that nothing occupies. Measured
+  // in `label-layout.mjs`; argued in `tests/resolution-fragments/label-metrics.md`.
   const labels = labelsFor([
     { t: 'a', position: { vertical: 'top' } },
     { t: 'b', position: { vertical: 'next' } },
@@ -2357,7 +2363,7 @@ function imageRig({ preferHighRes = false, baseUrl = '', resolveCrossOrigin } = 
   assert.strictEqual(continuesPreviousLine(groupOf(labels[0]), groupOf(labels[1])), true);
   assert.strictEqual(
     continuesPreviousLine(groupOf(labels[1]), groupOf(labels[2])), false,
-    'an inherit row does not join the stack under the reading that is kept',
+    'an inherit row does not join the stack — settled, not merely preferred',
   );
   assert.strictEqual(
     resolveLabelGroup([labels[1]]).position.vertical, 'top',

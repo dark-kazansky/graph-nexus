@@ -21,10 +21,21 @@
  * was never intended rather than merely never reached.
  *
  * ### Two scratch buffers, not one
- * `emitFontIcon` and `emitGlyph` each own a module-level `Float32Array`, and they must: `emitGlyph`
- * calls `emitFontIcon` while its own buffer still holds the offsets it is about to read. Sharing one
- * buffer would corrupt every icon-in-a-filled-glyph. Both are module state rather than locals so
- * that drawing a few thousand glyphs a frame does not allocate.
+ * `emitFontIcon` and `emitGlyph` each own a module-level `Float32Array`. Both are module state rather
+ * than locals so that drawing a few thousand glyphs a frame does not allocate.
+ *
+ * **The separation is a guard against a future change, not against current behaviour.** An earlier
+ * version of this comment said the two "must" be separate because `emitGlyph` calls `emitFontIcon`
+ * while its own buffer still holds offsets it is about to read. That interleaving does not happen:
+ * `glyphScratch` is written and read only inside the `glyph.u` (image) branches, which never call
+ * `emitFontIcon`, and the `glyph.fi` branch calls `emitFontIcon` without touching `glyphScratch`. A
+ * mutation run confirmed it — merging the two buffers is byte-identical across the whole suite.
+ *
+ * What the separation *does* protect is real, and is the reason to keep it: a glyph carrying **both**
+ * an image and a font icon, or hoisting `writeHaloBounds` out of its branch, would make the two
+ * buffers live at once, and the corruption would be silent and per-frame. So the invariant is worth
+ * keeping and worth stating — as a constraint on future edits, which is what it is, rather than as a
+ * description of code that currently depends on it.
  */
 import { NAMED_COLORS } from './color.js';
 import { ID_SUFFIX_SEPARATOR, STYLE } from './constants.js';

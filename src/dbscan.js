@@ -137,7 +137,17 @@ export class Dbscan {
    *   - If every node OVERLAPS its neighbours, all gaps clamp to zero, the
    *     per-vertex average is zero, and the scaling computes `mean / 0` = `0/0`
    *     = NaN. Every comparison against NaN is false, so again each node ends up
-   *     in its own cluster. Pass a non-zero `minCutoff` to avoid this.
+   *     in its own cluster.
+   *
+   *     **`minCutoff` does NOT rescue this**, contrary to what this comment used
+   *     to say. The floor is applied as `Math.max(minCutoff, mean + deviation *
+   *     deviations)`, but the per-edge limit each gap is tested against is then
+   *     scaled by the vertex's own average — `cutoff * (localAverage / mean)` —
+   *     and with every gap zero that factor is `0 / 0`. So the limit is
+   *     `minCutoff * NaN` = NaN whatever `minCutoff` is, and all four nodes still
+   *     land in separate clusters. Pinned from both sides in
+   *     `suite-graph-analysis.mjs` (`minCutoff` 0 and 1, four clusters either
+   *     way), so the claim cannot quietly come back.
    */
   findClusters(radii, deviations = 0, minCutoff = 0) {
     const { mesh, xs, ys } = this;

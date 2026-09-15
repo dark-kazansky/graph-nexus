@@ -2488,13 +2488,24 @@ const storeOf = (images, missing) => ({
   const store = storeOf(images, missing);
   const banks = packImageAtlas(store, false);
 
-  // The renderer binds a FIXED number of banks, so short atlases are padded with 1x1 placeholders and
-  // the shader's sampler array never changes shape.
-  assert.strictEqual(banks.length, 7);
+  // THREE IMAGE BANKS, for texture units 4, 5 and 6. The renderer binds a fixed number, so a short
+  // atlas is padded with 1x1 placeholders and the shader's sampler array never changes shape.
+  //
+  // This assertion is a REPAIR of a port error and it used to read 7. `bankIndex` starts at the
+  // artifact's 4 — 4 is the texture UNIT of the first image bank, not a miscopied pixel inset. Units
+  // 0-2 are the text atlas and 3 the font-icon atlas, and the triangle fragment shader samples those
+  // four through a colour-channel coverage path; only 4-6 sample an image as an image. The decisive
+  // count is the artifact's own: `webglRendererCore`'s empty-scene fallback pushes exactly THREE
+  // placeholder image atlases. Seven banks would also have `bindTextures` upload to units 4..10,
+  // clobbering the anchor texture at 7 and overrunning the 8-unit budget. See GAPS.md.
+  assert.strictEqual(banks.length, 3, 'units 4, 5 and 6');
   assert.ok(banks.every(bank => bank.alphaChannel === true && bank.rebuild === false));
   assert.strictEqual(banks[banks.length - 1].img.width, 1, 'the tail banks are 1x1');
-  // DEVIATION FLAGGED IN src/: the bank index starts at 0, not the artifact's 4. If it started at 4 the
-  // pad loop would produce four banks rather than seven, so this count is the assertion that pins it.
+  // The tag is the texture unit, and the array index is the tag minus the first unit. That
+  // relationship is what `bindTextures` relies on, and it is what a bank index of 0 would break.
+  assert.ok(images.filter(image => !image.isMissing)
+    .every(image => image.textureBank >= 4 && image.textureBank <= 6),
+  'every packed image is tagged with an image texture unit, never a text or font-icon one');
   const atlasSize = banks[0].img.width;
   assert.ok([1024, 2048, 4096].includes(atlasSize));
 
@@ -2504,7 +2515,7 @@ const storeOf = (images, missing) => ({
     for (const key of ['u1', 'v1', 'u2', 'v2', 'cu1', 'cv1', 'cu2', 'cv2']) {
       assert.ok(image[key] >= 0 && image[key] <= 1, `${key} is inside the texture`);
     }
-    assert.strictEqual(image.textureBank, 0, 'these all fit on one bank');
+    assert.strictEqual(image.textureBank, 4, 'these all fit on one bank, and the first image bank is unit 4');
     assert.strictEqual(image.colourComponentTexture, -1,
       'an image atlas entry uses no colour channel — that is the text atlas\'s trick');
     assert.strictEqual(image.maxDimension, image.nonSquare);
@@ -2561,10 +2572,11 @@ const storeOf = (images, missing) => ({
 }
 
 {
-  // An empty store still yields the full bank count, because the draw loop cannot run with fewer bound
-  // than the shader declares.
+  // An empty store still yields the full image bank count -- three, for units 4, 5 and 6 -- because the
+  // draw loop cannot run with fewer bound than the shader declares. Same count as the placeholder
+  // fallback in webglRendererCore, which is the artifact's own statement of how many there are.
   const banks = packImageAtlas(storeOf([], { u1: 0, v1: 0, u2: 0, v2: 0 }), false);
-  assert.strictEqual(banks.length, 7);
+  assert.strictEqual(banks.length, 3);
 }
 
 {
@@ -2968,7 +2980,7 @@ const optionsFor = (overrides = {}) => ({
   updater.updateImageTextures(core, false);
   assert.deepStrictEqual(core.cleared, [previousAtlases],
     'the old atlas textures are released before the new ones are packed');
-  assert.strictEqual(scene.imageAtlases.length, 7, 'and the scene gets a full set of banks');
+  assert.strictEqual(scene.imageAtlases.length, 3, 'and the scene gets a full set of image banks -- units 4, 5, 6');
   // FINDING recorded in src/, pinned here: the second argument is a `showDebugCanvases` flag, but the
   // renderer facade calls this as `updateImageTextures(core, changedImageIds)` — an ARRAY, which is
   // always truthy and so attaches every bank's canvas to the document. Asserted as passed straight

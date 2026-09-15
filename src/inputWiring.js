@@ -203,9 +203,19 @@ export function handleWheel(wheel, chart) {
  *
  * Two pieces of state are threaded across handlers:
  *
- *   - **`pressWasValid`** — set true on every press and false when a context menu consumed it. A click is only
- *     acted on when the press before it was valid, which is what stops a right-click's synthetic click from
- *     selecting something.
+ *   - **`pressWasValid`** — set true on every press, and set from `handleContextMenu`'s return value on a
+ *     context menu. **Read the polarity carefully, because the name suggests the opposite of what happens.**
+ *     `handleContextMenu` returns `payload.defaultPrevented`, so a context menu a listener *consumed* sets the
+ *     flag TRUE and the synthetic click that follows is acted on; an *unconsumed* one sets it FALSE and swallows
+ *     that click. Faithful to the artifact — `Ox` at 14526 is `r = bx(t, e)`, `bx` at 14320 ends
+ *     `return l.defaultPrevented`, and the click gate at 14538 is `r && yx(t, e)`.
+ *
+ *     An earlier version of this comment described the intended behaviour instead — "false when a context menu
+ *     consumed it … which is what stops a right-click's synthetic click from selecting something" — which is
+ *     backwards in both directions and reads as licence to "fix" the assignment. The code is not the defect
+ *     here; the comment was. Both branches are pinned in `suite-input.mjs`, so changing the behaviour is
+ *     possible but has to be deliberate: the repair could be negating the assignment or changing what
+ *     `handleContextMenu` returns, and those differ in what a listener sees.
  *   - **`gestureStartZoom`** — captured when a gesture begins, because each `gesturechange` reports scale relative
  *     to the gesture's start rather than to the previous frame.
  *

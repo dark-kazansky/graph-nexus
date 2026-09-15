@@ -40,10 +40,29 @@ const ATLAS_SIZES = [1024, 2048, 4096];
 const PROBE_SIZE = 1024;
 
 /**
- * The renderer always binds this many banks, so short atlases are padded with 1x1 placeholders.
- * Keeping the count fixed means the shader's sampler array never changes shape.
+ * The exclusive upper bound on image bank indices: the shader declares `uniform sampler2D u_image[7]`,
+ * so unit 6 is the last one that exists. Short atlases are padded with 1x1 placeholders up to it, which
+ * keeps the sampler array's shape fixed.
+ *
+ * NOT a bank count — see `IMAGE_ATLAS_FIRST_BANK`. Banks run 4, 5, 6, so there are three of them, and
+ * reading this as a count is what led an earlier port to start `bankIndex` at 0.
  */
-const BANK_COUNT = 7;
+const BANK_LIMIT = 7;
+
+/**
+ * The texture unit of the first image bank, and therefore the first bank index.
+ *
+ * Units 0-2 are the text atlas's banks and 3 is the font-icon atlas; the triangle fragment shader
+ * samples those four through a colour-channel coverage path and only units 4-6 as images. Mirrors
+ * `IMAGE_ATLAS_FIRST_UNIT` in `webglShaders.js`, which is what `bindTextures` adds to each atlas's
+ * array index. Declared here rather than imported to keep this module free of a shader dependency,
+ * which is how the artifact has it.
+ */
+const IMAGE_ATLAS_FIRST_BANK = 4;
+
+// That leaves three image banks — units 4, 5 and 6 — which is exactly the number of placeholder
+// atlases `webglRendererCore` pushes for an empty scene. Not declared as a constant because nothing
+// computes with it; the loop bound and the first bank are what the code reads.
 
 /** Images are given at most this many pixels on their longest side when rasterised from SVG. */
 const SVG_RASTER_SIZE = 256;
@@ -218,7 +237,7 @@ export function chooseAtlasSize(images) {
  *
  * @param {object} imageStore supplies `forEach` and `getMissingImage()`
  * @param {boolean} showDebugCanvases attach each bank's canvas to the document
- * @returns {object[]} exactly `BANK_COUNT` texture banks
+ * @returns {object[]} the three image banks, for texture units `IMAGE_ATLAS_FIRST_BANK`..6
  */
 export function packImageAtlas(imageStore, showDebugCanvases) {
   const banks = [];
@@ -233,22 +252,31 @@ export function packImageAtlas(imageStore, showDebugCanvases) {
   let shelfHeight = 0;
 
   /**
-   * DEVIATION FROM THE ARTIFACT, FLAGGED. The artifact initialises this to `4` alongside `x` and `y`
-   * — `let o = 4, i = 4, r = 4, s = 0` — but it is a **bank index**, not a pixel offset, and 4 is
-   * wrong three ways over:
+   * **4 is the TEXTURE UNIT of the first image bank, not a miscopied pixel inset.**
    *
-   *   1. the first canvas is created explicitly as bank `0`, so every image on it would be tagged as
-   *      belonging to bank 4 and sampled from the wrong texture;
-   *   2. the trailing pad loop runs while `bankIndex < 7`, and only reaches the intended seven banks
-   *      if counting starts at 0 — starting at 4 yields four;
-   *   3. `bankIndex` is incremented *before* each new canvas is created with that same index, a
-   *      relationship that only holds if it begins at 0.
+   * The artifact has `let o = 4, i = 4, r = 4, s = 0`, and an earlier port read the third `4` as
+   * constant-coalescing damage and started this at 0. That was wrong, and the shader settles it: the
+   * triangle fragment shader dispatches `textureBank` as a literal sampler index, and units 0-2 are
+   * the *text* atlas's banks while 3 is the font-icon atlas. Those four go through a colour-channel
+   * coverage path (`bL`); only units **4, 5 and 6** sample an image as an image. Tagging an image
+   * `bank 0` does not merely renumber it — it reads it out of the text atlas as an alpha mask.
    *
-   * Most likely the three `4`s were merged by the minifier's constant coalescing. Recorded in GAPS
-   * section 4 rather than changed silently, since it is an inference from consistency rather than
-   * from a corruption signature.
+   * Three further constraints agree, and the last is decisive because it is the artifact counting for
+   * itself:
+   *   - `IMAGE_ATLAS_FIRST_UNIT` is 4, and `bindTextures` uploads `imageAtlases[i]` to unit `i + 4`
+   *     with the anchor texture at unit 7 — seven image banks would clobber the anchor and overrun
+   *     `TEXTURE_UNITS` (8);
+   *   - the pad loop's `bankIndex < 7` is the *sampler array bound*, not a target bank count, so
+   *     starting at 4 fills exactly the 4/5/6 window;
+   *   - `webglRendererCore`'s empty-scene fallback pushes exactly **three** placeholder image
+   *     atlases (artifact: three consecutive `a.push(E())`), because "the triangle shader samples a
+   *     fixed number of image atlases". Starting at 4 yields three banks. Starting at 0 yields seven.
+   *
+   * The three arguments the earlier deviation note gave all dissolve: the `0` passed to
+   * `createDebugCanvas` is only a DOM id suffix and has no functional effect; `< 7` is the sampler
+   * bound; and the increment-then-create order holds for any starting value. See GAPS.md.
    */
-  let bankIndex = 0;
+  let bankIndex = IMAGE_ATLAS_FIRST_BANK;
 
   let context = createDebugCanvas(atlasSize, 0, showDebugCanvases, ATLAS_KIND);
   const missingEntries = [];
@@ -342,7 +370,7 @@ export function packImageAtlas(imageStore, showDebugCanvases) {
   bankIndex += 1;
 
   // Pad to a fixed bank count with 1x1 placeholders, so the shader's samplers never change shape.
-  while (bankIndex < BANK_COUNT) {
+  while (bankIndex < BANK_LIMIT) {
     const placeholder = createDebugCanvas(1, bankIndex, false, ATLAS_KIND);
     bankIndex += 1;
     banks.push(newTextureBank(placeholder.canvas));

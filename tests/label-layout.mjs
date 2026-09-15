@@ -21,6 +21,11 @@
 import assert from 'node:assert';
 import { buildLabelWidgets } from '../src/labelWidgets.js';
 import { createLabel } from '../src/labelObject.js';
+import {
+  chainsHorizontally, continuesPreviousLine, groupHeight, groupWidth, measureLabelBounds,
+  resolveLabelGroup, toLabelLineGroup, unitHeight,
+} from '../src/labelMetrics.js';
+import { groupConsecutive } from '../src/coreUtils.js';
 
 globalThis.document = {
   body: { appendChild() {}, removeChild() {} },
@@ -724,4 +729,97 @@ const CENTRED = { vertical: 'middle', horizontal: 'centre' };
   assert.strictEqual(def.content[0].text, 'abcd');
 }
 
+// --- WHAT IS MEASURED IS WHAT IS DRAWN: the two open predicate alternatives, settled ---------------
+// `labelMetrics.js` carried two undetermined alternatives: whether an `'inherit'` horizontal should
+// also chain a row (`chainsHorizontally`), and whether `continuesPreviousLine` should read
+// `getLastNonInheritedVertical()` instead of the raw vertical. Both are settled against by the one
+// invariant that spans this module and `measureLabelBounds`: the extent reserved for a node's labels
+// equals the extent its labels are drawn in. `buildLabelWidgets` and `measureLabelBounds` group with
+// the *same* two predicates, so the invariant is a genuine constraint on them.
+//
+// Recorded in tests/resolution-fragments/label-metrics.md.
+{
+  // (i) A label that only says `vertical: 'next'` has its horizontal resolved to `'inherit'`
+  // (`resolveHorizontal`, artifact 22692) -- and `'next'`/`'inherit'` horizontals cannot be supplied
+  // through the item normaliser at all, so EVERY `'inherit'` horizontal reaching here is a
+  // `vertical: 'next'` label. That is the label the alternative would chain into the row above.
+  const stack = [
+    { t: 'aaa', position: { vertical: 'top', horizontal: 'centre' } },
+    { t: 'bbb', position: { vertical: 'next' } },
+  ];
+  const stackLabels = labelsFor(stack, { inside: true });
+  assert.strictEqual(stackLabels[1].getPosition().horizontal, 'inherit',
+    "a bare 'next' vertical resolves its horizontal to 'inherit'");
+
+  const drawn = build(stack, { inside: true }).labelWidgetDefs;
+  assert.notStrictEqual(drawn[1].y1, drawn[0].y1, 'as it stands the two lines are distinct');
+  assert.strictEqual(drawn[1].x1, drawn[0].x1,
+    'and share a column: an `inherit` horizontal is NOT placed beside its predecessor, because '
+    + "placeLabel's beside-branch tests `'next' === horizontal` exactly");
+
+  const drawnWidth = Math.max(...drawn.map(d => d.x2)) - Math.min(...drawn.map(d => d.x1));
+  const drawnHeight = Math.max(...drawn.map(d => d.y2)) - Math.min(...drawn.map(d => d.y1));
+  const bounds = measureLabelBounds(stackLabels);
+  assert.ok(Math.abs(bounds.width - drawnWidth) < 1e-9,
+    `reserved width equals drawn width: ${bounds.width} vs ${drawnWidth}`);
+  assert.ok(Math.abs(bounds.height - drawnHeight) < 1e-9,
+    `reserved height equals drawn height: ${bounds.height} vs ${drawnHeight}`);
+
+  // The alternative collapses both labels into ONE row. Widths then sum while the labels are drawn in
+  // the same column, so the reserved width is double the drawn one and the reserved height is one
+  // line where two are drawn. Both halves of the invariant break at once.
+  const alsoChainsOnInherit = (previous, current) =>
+    ['next', 'inherit'].includes(current.getPosition().horizontal);
+  const altGroups = groupConsecutive(stackLabels, alsoChainsOnInherit).map(resolveLabelGroup);
+  assert.strictEqual(altGroups.length, 1, 'the alternative makes one row of the two labels');
+  assert.ok(groupWidth(altGroups[0]) > drawnWidth + 1e-9,
+    `and reserves ${groupWidth(altGroups[0])} of width for ${drawnWidth} drawn`);
+  assert.ok(groupHeight(altGroups[0]) < drawnHeight - 1e-9,
+    `while reserving only ${groupHeight(altGroups[0])} of height for ${drawnHeight} drawn`);
+}
+{
+  // (ii) The smallest input the two readings disagree on: a third label whose vertical is `'inherit'`
+  // and whose horizontal is named, so it does not chain into a row and becomes a line of its own. Its
+  // raw vertical is `'inherit'` (no stack) while `getLastNonInheritedVertical()` walks to `'next'`
+  // (stack). Nothing else separates them: when the raw vertical IS `'next'` the walk stops there and
+  // both readings agree.
+  const styles = [
+    { t: 'aaa', position: { vertical: 'top', horizontal: 'centre' } },
+    { t: 'bbb', position: { vertical: 'next' } },
+    { t: 'ccc', position: { vertical: 'inherit', horizontal: 'left' } },
+  ];
+  const labels = labelsFor(styles, { inside: true });
+  assert.strictEqual(labels[2].getPosition().vertical, 'inherit');
+  assert.strictEqual(labels[2].getLastNonInheritedVertical(), 'next', 'the walk reaches a `next`');
+
+  const drawn = build(styles, { inside: true }).labelWidgetDefs;
+  assert.strictEqual(drawn[2].y1, drawn[1].y1,
+    'the third line is drawn OVERLAID on the second -- placeLabel gives a walked `next` '
+    + '`previousBox.y1`, not `.y2`');
+  const drawnHeight = Math.max(...drawn.map(d => d.y2)) - Math.min(...drawn.map(d => d.y1));
+
+  const groups = groupConsecutive(labels, chainsHorizontally).map(resolveLabelGroup);
+  assert.strictEqual(groups.length, 3, 'three lines');
+  const rawUnits = groupConsecutive(groups, continuesPreviousLine).map(toLabelLineGroup);
+  const altContinues = (previous, current) =>
+    'next' === current.labels[0].getLastNonInheritedVertical();
+  const altUnits = groupConsecutive(groups, altContinues).map(toLabelLineGroup);
+  assert.deepStrictEqual(rawUnits.map(u => u.labelLines.length), [2, 1],
+    'the raw vertical leaves the overlaid line as a unit of its own');
+  assert.deepStrictEqual(altUnits.map(u => u.labelLines.length), [3],
+    'the alternative folds it into the stack');
+
+  // `unitHeight` SUMS a unit's lines. The raw reading therefore reserves exactly the drawn extent;
+  // the alternative reserves one whole overlaid line more than anything occupies.
+  const rawReserved = Math.max(...rawUnits.map(unitHeight));
+  const altReserved = Math.max(...altUnits.map(unitHeight));
+  assert.ok(Math.abs(rawReserved - drawnHeight) < 1e-9,
+    `raw reading reserves the drawn extent: ${rawReserved} vs ${drawnHeight}`);
+  const overlaidLine = groupHeight(groups[2]);
+  assert.ok(Math.abs(altReserved - (drawnHeight + overlaidLine)) < 1e-9,
+    `the alternative over-reserves by exactly the overlaid line: ${altReserved} `
+    + `= ${drawnHeight} + ${overlaidLine}`);
+  assert.ok(Math.abs(measureLabelBounds(labels).height - drawnHeight) < 1e-9,
+    'and the node sizes to the drawn extent, which is what nodeWidgetBuilder consumes');
+}
 console.log('MODULE: all assertions passed');

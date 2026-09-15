@@ -249,10 +249,23 @@ export function mergeMaxMargins(left, right) {
  * `isOutside()`, because a label chaining horizontally inherits its vertical from the label it chains onto. That is
  * an expectation, not an invariant.
  *
- * STILL UNDETERMINED. `'inherit' === current.getPosition().horizontal || 'next' === ...` fits every behaviour
- * `label-layout.mjs` pins, so whether an inherited horizontal *also* continues the row is an open question. It
- * matters: under that reading a label saying "same side as the one before" would join its row instead of starting a
- * new one. Nothing in the artifact separates the two.
+ * SETTLED (was undetermined). The alternative — `'inherit' === current.getPosition().horizontal ||
+ * 'next' === ...` — is rejected on surviving-consumer evidence, not on taste:
+ *
+ *  - `placeLabel` (artifact 22923) places a row's later labels with `'next' === horizontal ? previousBox.x2 +
+ *    halfWidth : horizontalLabelOffset({...alignment, horizontal: groupHorizontal}, ...)`. It tests the raw
+ *    horizontal for **exactly** the value this predicate tests, and an `'inherit'` label can therefore never be
+ *    placed beside its predecessor: it goes down the else branch, against the *group's* anchor, which is where
+ *    label 1 already is. So a chained `'inherit'` label overlaps — the same measured defect that condemned the
+ *    `isOutside()` reading.
+ *  - Every `'inherit'` horizontal reaching here is a `vertical: 'next'` label. `resolveHorizontal` (artifact
+ *    22692) rewrites `'next'` to `'inherit'` precisely when the vertical is `'next'`, and the item normaliser
+ *    (artifact 1587) accepts only a number, `'left'`, `'centre'` or `'right'` from a caller — neither `'next'`
+ *    nor `'inherit'` can be supplied. Chaining those labels makes them non-first members of a group, so
+ *    `continuesPreviousLine` never sees their `'next'` and no stack forms: `layOutLines`' stacking path is dead
+ *    again.
+ *  - Measured in `label-layout.mjs`: under the alternative the reserved width is double the drawn width and the
+ *    reserved height one line where two are drawn.
  */
 export const chainsHorizontally = (previous, current) => 'next' === current.getPosition().horizontal;
 
@@ -268,12 +281,20 @@ export const chainsHorizontally = (previous, current) => 'next' === current.getP
  * argument — that `resolveLabelGroup` would not bother producing `'next'` unless something examined it — is
  * satisfied either way, since `layOutLines` reads `position.vertical` when sizing a row.
  *
- * STILL UNDETERMINED. `getLastNonInheritedVertical()` in place of `getPosition().vertical` fits every behaviour
- * `label-layout.mjs` pins. It was tried and rejected on a different ground: it makes an `'inherit'` row join the
- * stack, and `placeLabel`'s walked-`'next'` branch then places that row at `previousBox.y1` — on top of the row
- * above it rather than below. Since `'inherit'` means "the same position as the label before", landing in the same
- * place is arguably correct and the raw reading keeps it, so the raw reading is kept. But the two are not separated
- * by evidence, only by which overlap looks more deliberate.
+ * SETTLED (was undetermined). The `getLastNonInheritedVertical()` alternative differs only for a line whose first
+ * label's raw vertical is `'inherit'` and whose walk reaches a `'next'` — when the raw vertical *is* `'next'` the
+ * walk stops there and the two agree. On that one input the alternative is wrong, and measurably:
+ *
+ *  - `placeLabel` draws such a line at `previousBox.y1 + halfHeight` — **overlaid** on the line above, not below
+ *    it. That branch (artifact 22927) is the artifact's own answer to "is this line stacked?", and it says no.
+ *  - `unitHeight` **sums** a unit's lines. Folding an overlaid line into the unit therefore reserves a whole line
+ *    of height that nothing occupies: measured at 51.36 reserved against 34.24 drawn, over by exactly the overlaid
+ *    line's 17.12. The raw reading reserves 34.24 — the drawn extent exactly.
+ *  - What is reserved is what `nodeWidgetBuilder` sizes the node to, so the alternative is visible as a node with a
+ *    blank line's worth of space at the bottom.
+ *
+ * Note also that `getLastNonInheritedVertical` is **not** dead in the artifact — `placeLabel` calls it at 22927 —
+ * so the dead-function argument that corroborated `Jb`/`Kb` gives no support to the alternative here.
  */
 export const continuesPreviousLine = (previous, current) =>
   'next' === current.labels[0].getPosition().vertical;
