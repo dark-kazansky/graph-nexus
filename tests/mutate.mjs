@@ -23,8 +23,20 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 
-const [target, smoke, mutantsJson] = process.argv.slice(2);
-const BANNER = 'MODULE: all assertions passed';
+const [target, smoke, mutantsJson, bannerArg] = process.argv.slice(2);
+
+/**
+ * The exact line a passing suite prints. Kill detection matches it whole (see the note above), so it
+ * has to be the suite's own banner rather than a substring.
+ *
+ * The fifteen domain suites added for the last 164 modules print `suite-<name>: all assertions
+ * passed` instead of the per-module `MODULE:` banner, because one suite covers eight to nineteen
+ * modules and calling itself MODULE would be a lie. Against those, a hardcoded banner made every
+ * mutant look like BASELINE FAILS — the driver reported nothing wrong, it simply refused to start,
+ * which is the failure mode this file's own docstring warns about for substring matching. Passed as
+ * an optional fourth argument so every existing call site keeps working unchanged.
+ */
+const BANNER = bannerArg || 'MODULE: all assertions passed';
 const TIMEOUT_MS = 20000;
 const original = readFileSync(target, 'utf8');
 

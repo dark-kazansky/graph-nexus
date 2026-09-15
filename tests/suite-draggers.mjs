@@ -640,16 +640,22 @@ const makeShadowContext = (background) => {
   // An unknown (non-background) colour DOES spiral: the initial read plus five steps.
   assert.strictEqual(reads.length, MAX_SEARCH_STEPS + 1,
     'one read per step, plus the requested point');
-  // The step grows by one each time (1, 2, 3, 4, 5), so the offsets accumulate as 1, 3, 6, 10, 15.
-  // DEFECT (as-found, contradicting the module's own comment): for any point more than five pixels
-  // from the origin the guard `x + step > MAX_SEARCH_STEPS && y + step > MAX_SEARCH_STEPS` is TRUE,
-  // and the true branch subtracts -- so the search walks up and to the LEFT, not outwards in the
-  // sense the comment claims. The behaviour is symmetric enough to still find nearby items, but
-  // only on one diagonal. Pinned as found; src is not modified.
-  assert.deepStrictEqual(reads.map(read => read.x), [100, 99, 97, 94, 90, 85],
-    'the search walks one diagonal, with a growing step');
-  assert.deepStrictEqual(reads.map(read => read.y), [100, 99, 97, 94, 90, 85],
+  // THE STEP IS ONE PIXEL PER TRY, and the recursion counter only bounds the number of tries.
+  // Artifact 14670 is
+  //   `l + y > s && d + y > s ? u(l - 1, d - 1, f, ++y) : u(l + 1, d + 1, f, ++y)`
+  // so the offsets are the literal 1 while `y` appears only in the guard. This assertion is a
+  // REPAIR of a port error, not a pinned defect: the module had substituted the counter for the
+  // offset, giving 100, 99, 97, 94, 90, 85 -- an accelerating walk that skipped the four nearest
+  // pixels on the diagonal and reached fifteen pixels out instead of five. See GAPS.md.
+  assert.deepStrictEqual(reads.map(read => read.x), [100, 99, 98, 97, 96, 95],
+    'one pixel per try, five tries');
+  assert.deepStrictEqual(reads.map(read => read.y), [100, 99, 98, 97, 96, 95],
     'and the same on y -- it is a diagonal, not a ring');
+  // DEFECT (as-found, and genuinely the artifact's): the guard compares pixel COORDINATES against a
+  // step COUNT, so for any point more than five pixels from the origin it is TRUE and the true
+  // branch subtracts -- the search walks up and to the LEFT rather than outwards, contradicting the
+  // module's own comment. Only one diagonal is ever searched. Preserved; see GAPS.md §5.
+  assert.ok(reads.every((read, at) => read.x === 100 - at), 'and it walks inwards, not outwards');
 }
 {
   // THE OUTWARD SEARCH IS WHAT MAKES A THIN ITEM CLICKABLE: a one-pixel link two pixels off the
@@ -657,10 +663,11 @@ const makeShadowContext = (background) => {
   const context = makeShadowContext('rgb(0,0,0)');
   const tester = createShadowHitTester(context, { webgl: false }, 'state');
   const renderer = {
-    // Three pixels off the aim point, on the diagonal the search actually walks (see above).
+    // Three pixels off the aim point, on the diagonal the search actually walks (see above). With the
+    // one-pixel step this is the third try, comfortably inside the five-try budget.
     drawShadowCanvas: () => context.paint(47, 47, tester.getShadowColourMap().getColour('thin').rgb),
   };
-  assert.strictEqual(tester.test(50, 50, renderer), 'thin', 'found two steps along the diagonal');
+  assert.strictEqual(tester.test(50, 50, renderer), 'thin', 'found three steps along the diagonal');
   // The opposite diagonal is NOT searched, which is the practical cost of the defect above.
   const mirror = makeShadowContext('rgb(0,0,0)');
   const mirrorTester = createShadowHitTester(mirror, { webgl: false }, 'state');
@@ -669,6 +676,24 @@ const makeShadowContext = (background) => {
   };
   assert.strictEqual(mirrorTester.test(50, 50, mirrorRenderer), null,
     'three pixels the other way is a miss');
+  // THE REACHABLE RADIUS IS FIVE PIXELS, not fifteen: five tries at one pixel each. This is the
+  // assertion that would have caught the accelerating-step port error, and it did not exist before.
+  const edge = makeShadowContext('rgb(0,0,0)');
+  const edgeTester = createShadowHitTester(edge, { webgl: false }, 'state');
+  assert.strictEqual(
+    edgeTester.test(50, 50, {
+      drawShadowCanvas: () => edge.paint(45, 45, edgeTester.getShadowColourMap().getColour('e').rgb),
+    }),
+    'e', 'exactly five pixels away is the last reachable pixel',
+  );
+  const beyond = makeShadowContext('rgb(0,0,0)');
+  const beyondTester = createShadowHitTester(beyond, { webgl: false }, 'state');
+  assert.strictEqual(
+    beyondTester.test(50, 50, {
+      drawShadowCanvas: () => beyond.paint(44, 44, beyondTester.getShadowColourMap().getColour('b').rgb),
+    }),
+    null, 'and six pixels away is out of reach',
+  );
   // But not beyond the step limit.
   const far = makeShadowContext('rgb(0,0,0)');
   const farTester = createShadowHitTester(far, { webgl: false }, 'state');
@@ -688,11 +713,17 @@ const makeShadowContext = (background) => {
   const context = { getImageData(x, y) { reads.push({ x, y }); return { data: [9, 9, 9, 255] }; } };
   const tester = createShadowHitTester(context, { webgl: false }, 'state');
   tester.test(0, 0, { drawShadowCanvas: () => {} });
-  // The direction flips mid-search as the coordinate crosses the step count, so the walk doubles
-  // back over pixels it has already read (0 appears twice) and ends up nearer the origin than it
-  // started. Pinned as the literal behaviour -- there is no residue to reconstruct an intent from.
-  assert.deepStrictEqual(reads.map(read => read.x), [0, 1, 3, 0, 4, -1],
+  // The direction flips mid-search as the coordinate crosses the try count, so the walk turns round
+  // and doubles back over pixels it has already read: out to 3, then back to 1. Pinned as the literal
+  // behaviour -- there is no residue to reconstruct an intent from.
+  //
+  // With the one-pixel step restored (see the block above and GAPS.md) the sequence is a clean
+  // out-and-back. Under the accelerating-step port error it read 0, 1, 3, 0, 4, -1 -- reaching a
+  // NEGATIVE coordinate, i.e. off the canvas entirely, which `getImageData` would have rejected in a
+  // real context rather than a recording double. That is the sharpest evidence the step was wrong.
+  assert.deepStrictEqual(reads.map(read => read.x), [0, 1, 2, 3, 2, 1],
     'DEVIATION: near the origin the walk changes direction and revisits pixels');
+  assert.ok(reads.every(read => read.x >= 0), 'and it never leaves the canvas');
 }
 {
   // FLOORED COORDINATES: a fractional pointer position reads a whole pixel, since `getImageData`

@@ -11510,3 +11510,2034 @@ The two figures differ by one — `le`, the deliberately dropped `Object.assign`
 into "ported" would claim code that intentionally does not exist. The row therefore reads
 `1,012 / 1,012 functions (1,011 ported, 1 dropped by decision)`. The bar is at 100% because nothing is
 owed, and the parenthetical is there so nobody has to take that on faith.
+
+---
+
+# Phase 2, second wave: the fifteen domain suites for the last 164 modules
+
+Everything above this line documents a module that was mutation-tested when its suite was written. **Nothing
+below this line has been mutation-tested.** That is the single most important thing to know about this half of
+the file, and every section repeats it, because a reader skimming for "is this module verified?" will otherwise
+read a long careful entry as evidence of strength it does not have.
+
+What these sections *are* is the record of a sweep: 164 modules that had no standing suite got one, grouped
+into fifteen suites by domain rather than one per module, and writing them surfaced roughly seventy behaviours
+worth recording. Each was then **checked against `test.js`** to answer the only question that decides what to
+do about it:
+
+- **the artifact's own defect, faithfully transcribed** — preserve it, pin it, and say what it costs a user;
+- **an error introduced while porting** — a real bug in the reconstruction, and the suite's assertion is wrong
+  along with the code.
+
+That verdict is stated for every finding. Of about seventy, **one turned out to be a port error**
+(`shadowHitTest.js`, below) and it has been repaired. A handful more are pre-existing *accepted repairs* whose
+properties the new suites now pin, and those are labelled as repairs so nobody reads them as transcription.
+
+**Why the grouping.** The older sections are one suite per module because those modules are separable. These are
+not: a repulsion kernel means nothing without its tree, a renderer means nothing without a recording context,
+a dragger means nothing without a chart. One harness serves eight to nineteen modules, and the harness was most
+of the cost — which is also why the five modules previously deferred as "needing a substantial harness" turned
+out not to be the expensive ones.
+
+## PORT ERROR, FOUND AND FIXED: `shadowHitTest.js` stepped outward by its own try counter
+
+The one place in this sweep where the reconstruction, not the artifact, was wrong. Worth its own section
+because of how it was found and how nearly it was missed.
+
+`test()` retries diagonally when the aimed-at pixel holds no known colour, which is what makes a one-pixel link
+clickable without pixel-perfect aim. The artifact at 14670 is
+
+```js
+l + y > s && d + y > s ? u(l - 1, d - 1, f, ++y) : u(l + 1, d + 1, f, ++y)
+```
+
+The offsets are the **literal 1**. `y` is the recursion counter and appears only in the guard and in `++y`. The
+port had substituted `nextStep` — the counter — for both offsets, so the walk accelerated: from (100, 100) it
+probed 100, 99, 97, 94, 90, 85 where the artifact probes 100, 99, 98, 97, 96, 95. Two consequences, in opposite
+directions and both wrong:
+
+- **the four nearest pixels on the diagonal were never read**, so a thin item one or two pixels off the aim
+  point was missed — exactly the case the search exists to handle;
+- **the reachable radius grew from five pixels to fifteen**, so a hit could be attributed to an item far enough
+  away that the user did not plausibly aim at it.
+
+Repaired in `src/shadowHitTest.js`, with the artifact line quoted at the site. Three assertions in
+`suite-draggers.mjs` were asserting the accelerated sequence and have been corrected; two more were **added**,
+because the suite as written could not have caught this — it pinned the sequence it observed without ever
+asking what the reachable radius *should* be. The new ones pin five pixels as reachable and six as not.
+
+The near-origin block is the sharpest evidence, and it is why this is worth reading twice. Under the port error
+the walk from (0, 0) read `0, 1, 3, 0, 4, -1` — a **negative coordinate**, off the canvas. A recording double
+returns pixel data for it happily; a real `CanvasRenderingContext2D` would not. The suite had transcribed that
+sequence as a pinned deviation and reasoned about why the walk "doubles back", when the truth was that the code
+was wrong. **A suite that pins whatever it observes will document a bug as a feature.** The guard comparing
+pixel coordinates against a try count is a genuine artifact deviation and is still preserved; the step was not.
+
+## The verdict pattern, and what it says about the reconstruction
+
+Sixty-odd findings checked, one port error. That is a good result for the porting work and it is also the
+expected one: the sessions that wrote these modules were transcribing, and transcription errors are rare and
+local. The failures that *do* happen cluster where the artifact's own code is already strange — the substituted
+step above sits two lines from a genuinely bizarre guard, and the strangeness of the guard is what made the
+strangeness of the step invisible.
+
+Three secondary patterns are worth naming, because each recurred across unrelated suites:
+
+- **A doc comment can be the defect.** Three sites — `inputWiring`'s `pressWasValid`, the time bar's identical
+  click gate, and `barycenterOrdering`'s anchor guarantee — have faithful code and a reconstructed comment that
+  describes something else. The fix is prose, not behaviour, and it is much cheaper. Recorded per site.
+- **The same function can disagree with itself.** `organicOrchestrator.collapseUnpinnedToCentre` keys one test
+  on a dictionary key and another on the vertex's own id; `arcLinkGeometry` reads model coordinates in one
+  helper and screen coordinates in its sibling. Both are the artifact's. Neither shows up until the two
+  quantities diverge, which is exactly when a user is doing something unusual.
+- **Two implementations of one idea, obeying different rules.** `nbodyRepulsion` falls off as 1/d² and
+  `forceDirected.biasedRepulsionKernel` as 1/d; `paintBackgroundColour` applies its opacity twice where
+  `paintBackgroundGradient` applies it once. Preserved, because picking one changes output.
+
+The per-suite sections follow, in the order the suites run in `npm test`.
+
+
+## Standing suite: `suite-layered-layout.mjs` — the fifteen sequential-layout modules (2,114 lines of suite)
+`edgeDirection.js` (61), `cycleDetection.js` (309), `cycleRemoval.js` (171), `layerAssignment.js` (64),
+`networkSimplex.js` (433), `dummyChainEnds.js` (87), `dummyChains.js` (183), `dummyInsertion.js` (141),
+`twinMerging.js` (156), `barycenterOrdering.js` (169), `crossingCount.js` (164), `crossingReduction.js` (149),
+`crossingSweep.js` (239), `brandesKopf.js` (413), `nodeRanking.js` (179). Between two and three importers each;
+none of them is reachable except through the layered dispatcher, which is why they are tested as one chain.
+
+**No mutation evidence yet.** Not one of these fifteen modules has been through a mutation run. Everything below
+is pinned by assertion and cross-read against the artifact; nothing below is backed by a survivor count, and no
+claim about redundant or provably-equivalent code is made anywhere in this section. The `(N mutants run, N killed)`
+line that the older standing-suite sections carry is deliberately absent rather than estimated.
+
+All ten findings below were checked against `test.js` through the `MAPPING.md` line index. **Every one is the
+artifact's own behaviour, faithfully transcribed.** One — the tight-tree recursion — needs a caveat about *which*
+failure the artifact actually produces, and one is a header that overclaims rather than a behavioural deviation.
+Both are called out where they arise.
+
+### `findRealChainEnd` hands back the dummy it started from, and that poisons a whole level
+`fb` at 11972 initialises `let i = t` and loops `while (r.length > 0 && i === t)`, so when a dummy chain has no
+real node in the direction asked, the loop exhausts its frontier and `return i` returns the *starting dummy*.
+`dummyChainEndpoints` then reports `{parent: orphan, child: orphan}`, and the barycenter weighting at 11849
+computes `r = 1 / Math.sqrt(Math.abs(t.level - n.level))` over two identical nodes — `1 / Math.sqrt(0)`, which is
+`Infinity`. The weighted mean divides `Infinity * pos` by `Infinity` and the barycenter comes out `NaN`. The
+consequence for a library user is not a mis-drawn node but a mis-drawn *level*: one orphaned chain gives every
+node on its level a `NaN` barycenter, the sort comparator returns `NaN`, and the level's order becomes whatever
+the engine's sort does with an inconsistent comparator. Left alone because the only alternatives — returning
+`undefined`, or falling back to the dummy's own level — are both behaviour changes, and neither can be argued
+from the artifact. Whether the artifact ever produces an orphaned chain is **not known**: `dummyChains.js` always
+links both ends when it builds one, so the state may be unreachable in practice, but nothing in the artifact
+asserts that and nothing here proves it.
+
+### `findCyclicSubgraph` duplicates internal edges when handed an undirected incidence
+The subgraph rebuild at 10700 filters on `const c = l.head` — the edge's head vertex — rather than on which
+endpoint is currently being walked. In a directed incidence each edge is listed once, at its tail, so the filter
+is correct by accident. In an *undirected* incidence each edge is listed at both ends, both visits pass the
+`o.has(c)` test, and the edge is pushed twice: a two-edge cycle rebuilds as four edges. The suite pins the count
+at 4 and pins `sub.V` at 2, because the vertex count is unaffected. No user-visible consequence has been found:
+`vMap` indices are pushed in lockstep with `edges`, so the structure stays internally consistent, and the only
+caller (`enumerateCycles` via `cycleRemoval`) reaches it with the directed view. Left as found — the fix would be
+to test the walked endpoint, which changes the edge list every downstream consumer sees.
+
+### `sortEdgesByEndpointOrder` is a formally inconsistent comparator
+`ob` at 11875 ends `return r < a || r === a && s < l ? -1 : 1`. There is no zero branch, so two edges with
+identical endpoint positions compare as `1` in both directions: the comparator claims `a > b` **and** `b > a`.
+The resulting order for equal elements is unspecified by the language. This is tolerable rather than harmless
+by luck: equal endpoint positions means parallel edges between the same pair, which cross zero times in any
+arrangement — the suite asserts `countCrossingsWeighted` returns 0 whichever way they land. Left alone because
+adding a `0` branch would change the arrangement of parallel edges, and their arrangement is what determines
+which way round a bundled link is drawn.
+
+### `buildTightTree` recurses without bound on a disconnected edge set — but read the caveat
+The recursion's only exit is `treeVertices.length === vertexCount`. If some vertex is unreachable, no non-tree
+edge ever touches the tree, `leastSlack` stays `Infinity`, the filter removes nothing, and the round repeats
+identically until the stack is gone. The suite pins a `RangeError`.
+
+The caveat matters, and it is the one place in this section where the pinned behaviour is not literally the
+artifact's. `ry` at 10899 ends both its initial call and its self-call with `r(t, [])`, where `r` is
+`i.vertsInTightTree` — an object. As written, the artifact throws `TypeError` on entry and no tight tree is ever
+built. That is already recorded as **CORRUPTION FIXED, GAPS.md §2i, sites 13-14**, and the repair is not in
+question: a local function containing the entire body of the work is otherwise never invoked, which cannot be
+the original. So the `RangeError` is a property of the *repaired* algorithm, and this section is the first place
+it is written down. It is not a port error — it is the honest consequence of an accepted repair, and the same
+non-termination is present in Gansner et al.'s method, which assumes connectivity. `layerComponent` calls this
+once per connected component, so no caller in the library reaches it. A caller that did would get a stack
+overflow rather than a diagnostic, which is worth knowing.
+
+### `reduceCrossingsBySweeping` throws on an empty `levels` array instead of returning early
+`gb` at 11989 initialises `h = l.length` and only overwrites it on finding a level with vertices. The early
+return is `if (h === l.length - 1) return l` — "the first non-empty level is the last one". With an empty array
+`h` is 0 and `l.length - 1` is `-1`, so the guard misses and the function proceeds to index into levels that are
+not there. Same for a levels array whose every level is empty. Pinned as a `TypeError` from both directions.
+A user cannot reach this: the dispatcher only sweeps a layering that layering produced, and layering always
+produces at least one populated level. Not corrected, because a guard would have to invent a return value for an
+input the artifact never handles, and `l` (the caller's own array, returned by identity in the working case) is
+not obviously the right answer for "there was nothing to sweep".
+
+### The `col` tie-break sorts a *pinned* node after an unpinned one
+The comparator at 11868 reads, for the mixed case, `undefined !== o.col ? i : -i` with `i` the direction sign.
+Ascending (`i === 1`), a node that carries a pinned `col` therefore returns `1` against a node that does not —
+it sorts **after**. So unpinned nodes gather at the low end of every level and pinned ones are pushed to the
+high end, which is the opposite of the obvious reading ("a pin means put it where the pin says, relative to
+everything"). Verified against the artifact rather than assumed, and pinned explicitly in both directions,
+because this is exactly the kind of polarity a later reader corrects on sight. Two pinned nodes compare by `col`
+ascending, and that beats the barycenter outright. Consequence for a user: pinning one node in a level silently
+moves it to the far side of the level rather than leaving the unpinned ones around it.
+
+### The barycenter header claims an anchor guarantee the code does not provide
+Not a behavioural finding — a documentation one, and the only place in these two suites where the reconstruction
+says something the artifact does not. `barycenterOrdering.js`'s header states that a neighbourless first node is
+assigned 0 rather than skipped, and reads as though an anchor therefore always exists behind an interpolation
+gap. The artifact's branch order at 11855 is
+`d > 0 ? ... : c.barycenter === Infinity ? s = false : 0 === i ? c.barycenter = 0 : f = false`. The
+`=== Infinity` test comes **first**, so an entirely neighbourless node — which still carries the initial
+`Infinity` — takes that branch and keeps `Infinity`. The index-0 pin only fires for a node that already carries
+a finite value from a previous pass, and when it fires it *overwrites* that value with 0. So the guarantee does
+not hold on the first pass. The code is correct as transcribed and is left alone; the suite records the
+behaviour from both sides so the header cannot be trusted over the assertions. The header should be corrected,
+which is a decision for the maintainer rather than something to do inside a test fragment.
+
+### `alignToMedianNeighbour` passes a `groupIdx` that nothing can consume
+`Oy` at 11560 calls `a.sizeSplit = s(r.id, r.groupIdx)` — two arguments, the second the member's index within
+its group. The callback actually supplied is built in `Py` at 11569 as `f = t => Dy(e[t], n)`, a one-parameter
+arrow, and `Dy` at 11534 is `sizeSplitFor(item, ascending)`. So the group index is computed, threaded through
+the median selection, and discarded. The evident intent was for a grouped neighbour to contribute the *member's*
+extents; what it contributes is the group's overall extents. Consequence: alignment against a collapsed twin
+group is coarser than intended, which shows up as slightly wider spacing around merged nodes. Left as found —
+writing the per-member consumer means inventing a function that has no counterpart anywhere in the artifact.
+
+### `reconnectOrphans` throws when a component has no reachable root
+`My` at 11198 declares `let a, l = Infinity`, scans for a shortest path beating `l`, then unconditionally reads
+`a.one.length`. If every candidate path has `distance === Infinity`, `a` is never assigned and the read is a
+`TypeError`. A component with no level-0 node should not arise, because layering always produces one — but
+nothing here checks, and the suite pins the `TypeError` so the failure is a recorded fact. Left alone for the
+same reason as the sweep guard: there is no defensible thing to do with an orphan that cannot reach a root, and
+skipping it silently would leave a node with no position at all.
+
+### A vertex missing from `itemsById` leaks a raw `TypeError` past the friendly message
+`Yy` at 11486 pools the levels — `const i = zy(t, e, n)` — **before** the `try`. The `catch` at 11500 replaces
+whatever the Brandes-Kopf internals threw with the artifact's own advice string, *"Unable to calculate a
+sequential layout for the specified data and options…"*, deliberately discarding the cause rather than chaining
+it. A vertex named in a level but absent from `itemsById` entirely fails during pooling, outside the `try`, so
+the caller gets a bare `TypeError` instead. A dangling *edge* endpoint fails inside and does get the message.
+Both are pinned, including that the thrown error is a plain `Error` with `cause === undefined`. Consequence: two
+malformed-data shapes that are indistinguishable to a user produce completely different diagnostics. Pinned as
+found rather than widened, because moving the pooling inside the `try` would change which message the user sees
+and the artifact's choice of where the boundary sits is legible.
+
+## Standing suite: `suite-force-layout.mjs` — the seven force and levelling modules (1,542 lines of suite)
+`forceDirected.js` (795), `nbodyRepulsion.js` (287), `organic.js` (89), `organicOrchestrator.js` (195),
+`linkRelaxation.js` (524), `distanceLevels.js` (95), `customLevels.js` (204). Two or three importers each.
+
+**No mutation evidence yet**, on the same terms as the section above: no run, no survivor counts, no equivalence
+claims. There is a second and larger coverage gap here, stated up front because it bounds everything that
+follows.
+
+### Deliberate partial coverage of `linkRelaxation.js`, and two defects recorded rather than asserted
+`LinkRelaxation.run` and `initializeContraints` — and with them the internal `pickGroupSeeds`, `findAnchors`,
+`spreadCoincident` and `applyConstraints` — are unreachable from a suite at this level. None of the four is
+exported, and `run` needs the full property bag the layout dispatcher assembles: a grouping property map with
+`iterateGroups`/`iterateGroup`/`groupSize`, position, radius, degree and average-neighbour-degree maps, plus a
+graph supporting `adjacency()` and BFS. Standing that up tests the harness rather than the solver, and the
+constraint arithmetic would still be observed through several modules' worth of indirection. Two defects in that
+code are therefore **recorded, not asserted** — no input available at this level distinguishes them from correct
+behaviour.
+
+The first: `Wc` at 5299 minimises `const e = (s - t.x) * (a - t.y), o = e * e` — the squared **product** of the
+two centroid offsets, not the sum of their squares. As written it scores any node lying on the horizontal or
+vertical line through the centroid at zero and so prefers it over the node actually nearest. Already flagged as
+suspected corruption in the module header and in GAPS.md §2, with the intended expression argued there; the
+artifact's arithmetic is transcribed unchanged because the repair would alter layout output on a guess. Verdict:
+artifact's own, and the suspicion stands unresolved.
+
+The second is **new here**: `jc` at 5359 tests coincidence as `r.x - s.x <= rr && r.y - s.y <= rr` — *signed*
+differences against the epsilon, not absolute ones. Any `b` positioned below and to the left of `a` satisfies it
+however far apart the two are, so genuinely distant pairs get the coincidence nudge. Not flagged anywhere in the
+source. Verdict: artifact's own, transcribed faithfully. Consequence for a user: a spurious displacement applied
+to roughly a quarter of the pairs the solver examines, on every pass — visible as the relaxation layout being
+looser than its parameters suggest. Not repaired for the same reason as the seed choice.
+
+### Exactly coincident nodes receive zero repulsion
+`bm` at 10228 applies force as `t.dx -= o * s` where `o` is the offset component. For two bodies at the same
+point both offsets are 0, so both displacements are 0 — the `MAX_INVERSE_DISTANCE` clamp (`f = 1e5`) bounds the
+magnitude but cannot invent a direction. Stacked nodes therefore never separate through repulsion alone. The
+arithmetic stays finite, so there is no `NaN` either; and near-coincidence is rescued hard, which is the
+asymmetry the clamp creates — the suite pins a pair 0.0001 apart flying apart. Verdict: artifact's own.
+Consequence: the layout depends on jitter to break exact ties, and this is load-bearing, because
+`collapseUnpinnedToCentre` deliberately stacks every unpinned node on one point before the run starts. Left
+alone: any fix means choosing a direction out of nothing, which is a behaviour the artifact does not have.
+
+### `collapseUnpinnedToCentre` divides the centroid by the pins it was *asked* for
+`Bm` at 10394 accumulates only pins found in the graph (`if (n in e.vertices)`) but then divides by
+`n.length` — the length of the requested `fixed` list. A fixed id naming a node absent from this graph therefore
+drags the centroid toward the origin: one real pin at (100,100) plus one phantom gives (50,50). Verdict:
+artifact's own, and already noted in GAPS.md §5. The caller is expected to have filtered its fixed list and
+`layoutFactory` does exactly that, so a user reaches this only by driving the orchestrator directly. Pinned in
+both forms — with the phantom and filtered — so the dependence on the caller is written down rather than assumed.
+
+### The same function keys its two tests differently, and free nodes collapse to the origin
+**New here; not in GAPS.md §5.** The skip test at 10402 is `if (!o[e.vertices[n].id])` — keyed on the vertex's
+own `id`. The centroid loop at 10393 is `if (n in e.vertices)` — keyed on the **dictionary key**. Normally the
+two agree and nothing shows. When they diverge, the pin is honoured for "do not move me" but contributes nothing
+to the centroid, which stays at (0,0) and is then divided by the requested count anyway — so every free node
+collapses to the origin instead of onto the pinned node. Verdict: artifact's own; both reads are transcribed
+exactly. Consequence: a caller that keys its vertex dictionary by anything other than the vertex id gets its
+whole graph stacked at the origin with one node stranded elsewhere. Left alone because picking either keying
+changes behaviour for the divergent case, and the artifact genuinely does both. Pinned because a tidy-up to
+"use the key, it's the same thing" would be invisible until it wasn't.
+
+### On an empty graph, `runOrganicComponents` bypasses the packing runner entirely
+`Tm` ends at 10446 with `u.length > 0 ? x(0) : s(n.vertices, {})`: the zero-component branch calls `onComplete`
+directly rather than going through `v` (`finish`), which is the only place the packing runner is invoked. The
+suite asserts this through ordering, since ordering is the observable consequence — with a real single-component
+run, packing is shown to precede completion, and on an empty graph only `complete` fires. Verdict: artifact's
+own. Consequence: nil for a user, because there is nothing to pack; recorded so a future reader does not read
+the two branches as equivalent and unify them.
+
+### `assignLevelsByDistance` reports the highest level number where the other strategies report a count
+`vy` at 11160 returns `maxLevelNum: r` where `r = Math.max(r, t.level)` over the items — the deepest level
+*number*. `assignLevelsFromProperty` and `assignLevelsToComponents` both return a *count*. For the same
+three-level graph (0, 1, 2) the distance strategy reports 2 and the other two report 3; a single root alone
+reports 0, not 1. Verdict: artifact's own, GAPS.md §5 point 1. Consequence: anything consuming `maxLevelNum`
+across strategies — the dummy inserter takes it as a bound — is off by one for this one strategy. Not
+normalised, because which of the two conventions is "right" is a question about every consumer, not about this
+function.
+
+### One unreachable node makes `maxLevelNum` `NaN`, silently
+The same reduction runs over *every* item, and a node unreachable from every root never gains a `level` at all.
+`Math.max(n, undefined)` is `NaN`, so one orphan poisons the figure while leaving every real level correct.
+Verdict: artifact's own, GAPS.md §5 point 2. This is the load-bearing one of the pair, because the failure is
+silent: the levels are all right, only the reported count is `NaN`, and a `NaN` bound propagates into dummy
+insertion and from there into geometry. Pinned with all three facts asserted separately — the reachable node is
+levelled, the orphan has no level, the count is `NaN` — so a future fix has to decide explicitly which it
+changes.
+
+### Reaching network simplex requires `align` to be truthy
+`Ay` at 11171 is `return r ? by(...) : i && i.length > 0 || !o ? vy(t, e, i) : ny(n, t)`. With no roots and
+`align` falsy the condition still selects the distance strategy and calls it with no roots, which throws on
+`rootIds.length`. So the simplex branch is reachable **only** when `align` is truthy — an alignment flag coupled
+to the choice of levelling algorithm. Verdict: artifact's own, GAPS.md §5. Pinned across `false`, `0` and
+`null`, and separately for an *empty* roots array, where the same path is taken but nothing throws: the loop
+never runs, `topByComponent` is `{}`, nothing is levelled, and `maxLevelNum` is `NaN` again. Consequence: a user
+turning alignment off to get a different look silently changes which levelling algorithm runs, or gets a
+`TypeError`. Left alone — this is one boolean expression away from a fix and every branch of it is a
+behavioural decision.
+
+### A genuine next level of exactly 0 is treated as absent
+`xy` at 11133 computes the fill-in midpoint as `((r[t + 1] || n + 1) + n) / 2`. `0` is falsy, so for a level of
+-5 with a real next level of 0, the fallback substitutes -4 as "the next" and the midpoint comes out -4.5 where
+-2.5 is correct. Verdict: artifact's own, GAPS.md §5. Ordering survives — the suite asserts
+`low < mid < zero` — so the drawing still renders in the right order; the node is simply placed far closer to
+its lower neighbour than intended. Reachable only when a user's own level values straddle zero, which is why it
+has stayed. Not corrected: `!= null` instead of `||` is the obvious repair and it changes geometry for exactly
+the inputs it fixes, with no consumer evidence to say which the artifact's users saw.
+
+### The component lookup in `assignLevelsFromProperty` has no guard, unlike the level lookup beside it
+`by` at 11112 reads `a.customLevelMap[t.c][r[t.id]] || 0`. The `|| 0` handles an item whose level value is not
+in the map — it lands at level 0, at the top, rather than being left `undefined`, which would render as `NaN`
+geometry. The **component** index one bracket to the left has no equivalent guard, so an item whose `c` names no
+component throws a `TypeError`, as does *any* item at all when `components` is empty. No items and no components
+is fine, since the loop never runs. Verdict: artifact's own. Consequence, and the reason this is worth a
+paragraph: the derived-level equivalent `assignLevelsToComponents` tolerates exactly that input, so the two
+levelling strategies differ in robustness for the same malformed data, and which one a user hits depends on
+whether they passed a level property. Left alone because the two functions are separately transcribed and
+harmonising them means choosing a behaviour for one of them that the artifact does not have.
+
+## Standing suite: `suite-packing.mjs` — `src/binPacking.js` (3 importers, 286 lines), `src/rectPacking.js` (3, 280), `src/pack.js` (3, 85), `src/comboPacking.js` (3, 51), `src/concavity.js` (3, 223), `src/radialPlacement.js` (3, 171), `src/gridPlacement.js` (2, 144), `src/arrange.js` (2, 224)
+The packing and placement family: the first-fit grid packer and its lazily subdivided bins, the group-box packing
+layout and the pin layout, the strategy dispatcher that composes them, the combo constants and padding heuristic,
+concave hull extraction, the concentric and grid placers, and the shape x position dispatcher over all of it.
+
+**No mutation evidence yet.** Nothing in this family has been through a mutation sweep, so every claim below rests
+on the suite's own assertions plus a reading of `test.js`. Where a mutant would have been the decisive witness —
+most sharply for the `unpacked` index range and for the first-fit scan order — the suite substitutes invariants
+(no overlap, everything inside bounds, determinism across two runs) and says so at the site. Treat the coverage as
+argued rather than measured.
+
+### DEFECT, transcribed: `Solver.addRectangle` does not terminate on degenerate bounds
+`new Solver().solve([rect(0, 0), rect(0, 0)])` — two zero-size rectangles with the **default** bounds, which
+`estimateDimensions` returns as a 0x0 box — spins forever. The suite documents this in prose at
+`suite-packing.mjs` and deliberately does not assert it, because the assertion would hang the run.
+
+The mechanism is a scan loop whose only exit is `x > lastX`, with `x` advanced solely on the column-skip branch.
+With zero extent `lastX` is 0 and neither skip condition fires, so control reaches the descend-past-occupied-cells
+step; on the second rectangle the single cell is already claimed, `row` reaches `rowCount`, the placement `if` is
+skipped, and `x`, `y`, `row` and `column` all end the iteration where they began. The next iteration is identical.
+
+**Verdict: the artifact's own defect, transcribed faithfully.** `test.js` line 3818 opens `addRectangle` with
+`for (; r <= u;)` where `u = Hr.width(t) - i`, and `r` is advanced only inside `r += e.width(s++)` on the skip
+branch at 3823. The two skip predicates at 3822 are `o - (Hr.height(t) - a) > 0` and
+`d - e.totalFilled(s) < o` — both `0 > 0` and `0 < 0` on zero extent, both false. The inner descend at 3826 is
+`for (; l < c && !e.isEmpty(l, s);) a += e.height(l++);` and the placement guard at 3827 is `l < c && ...`, so
+once `l` has reached `c` the body is a no-op with no state change. The port's structure is statement-for-statement
+the same shape; the loop was not introduced here.
+
+Consequence for a library user: any call that reaches the packer with a zero-extent area hangs the thread, with no
+error and no timeout. The reachable surface is wider than the suite's first note claims. That note says
+`RectPacking` never takes the default-bounds path "its bounds come from real group boxes" — but `src/rectPacking.js`
+line 166 ends its setup with `return estimateDimensions(groupBoxes, aspectRatio)`, so degenerate group boxes
+produce degenerate bounds, and the suite's own later block on zero-size groups says exactly that: two radius-0
+groups make `createRectPacking({}).run(...)` fail to return. The two prose notes contradict each other and the
+later one is right. What keeps it out of practice is that group boxes come from node bounding boxes and
+`legacyRadius` does not return 0 — which is a caller-side accident, not a guard.
+
+Left alone because it is the artifact's behaviour and because no fix is mechanically determined: advancing `x` by a
+minimum step, bailing when a full iteration changes nothing, or rejecting zero-extent bounds outright are three
+different contracts, and nothing in the artifact says which was intended. A single zero-size rectangle is fine —
+the first claim always succeeds.
+
+### Degenerate arithmetic reaching `NaN` and `Infinity`, all four transcribed
+Four placement helpers produce a non-number on empty or zero-size input rather than throwing or defaulting. Each
+is the artifact's own arithmetic; none is a port artefact.
+
+- **`paddingMultiplier([])` is `NaN`, not the neutral 1.** `test.js` line 9694: `return 1 + 0.35 * (n / e / w - 1)`
+  with `e` the radius count, so an empty list divides 0 by 0. A caller padding a combo with no children gets `NaN`
+  padding, which then propagates silently into whatever extent it feeds. Left as found — a combo with no children
+  has nothing to pad — and asserted so the value is known rather than latent.
+- **`gridPlacement([])` computes a `NaN` column count and returns `{}` anyway.** `test.js` line 9920:
+  `r = Math.floor(Math.sqrt(t.length))` is 0 and `s = Math.ceil(t.length / r)` is `NaN`, so both nested loops are
+  simply skipped and the `NaN` never escapes. Harmless today; recorded because it is one refactor away from being
+  observable.
+- **`ringPlacement({}, [], 1)` divides a full turn by zero.** `test.js` line 9955 computes
+  `const r = 2 * Math.PI / e.length` — `Infinity` — before the placement loop that never runs. Radius comes back 0
+  and positions empty. Same reasoning: latent, not live.
+- **`radialPlacement(ids, 0, gap)` places nothing and reports a `NaN` extent.** `test.js` line 9987:
+  `let l = Math.sqrt(s / (Math.PI * a)) * a` with `a = 2 * e = 0`, so the shell radius is `NaN`, the per-shell
+  capacity is `NaN`, and the loop is skipped because `NaN >= 0` is false. That last accident is the only reason it
+  terminates rather than joining the defect above. Already carried as GAPS.md §5; the consequence for a user is
+  pinned here through `arrange` as well: `arrange('radial', ...)` with a zero radius completes, fires both progress
+  events, flags no node `arranged`, and moves nothing — the nodes keep finite coordinates because the placement map
+  is empty, so no `NaN` reaches them. A silent no-op rather than a visible failure, which is the worse of the two.
+  The `grid` and `circle` shapes survive a zero radius intact, so the shape choice decides whether the caller
+  notices.
+
+### Sharp edges pinned because a caller will trip over them
+- **The default bounds do not fit their own input.** `estimateDimensions` inflates total area by 1.2 and shapes it
+  to the aspect ratio; three 10x10 squares estimate to about 18.97 square, too narrow for two side by side. So
+  `solve(rectangles)` with no bounds routinely returns a non-empty `unpacked`. The source says as much; the suite
+  asserts it so the trap is written down rather than inferred.
+- **`unpacked` holds every index from the first failure onward**, not the ones that would not fit. The solver stops
+  rather than skipping, so a 1x1 following a 100x100 is reported unpacked even though it had room. `test.js` line
+  3858 returns `es(new Int32Array(t.length - o), o)` — a filled range from the failure index — which is where the
+  behaviour comes from and why it cannot be read as a bug.
+- **`tryToFit` claims the cells it merely tests.** A failed-then-retried attempt at the same corner cannot succeed,
+  because the first call already filled the span it validated. Public method, so a caller driving the bins directly
+  needs to know.
+- **The tolerance buys a fit at the price of a sliver of overlap.** Accepting a rectangle marginally larger than the
+  remaining span means the claimed region is up to `tolerance` smaller than the rectangle. `RectPacking` passes
+  `0.01 * padding.min`. Only observable through `tryToFit`: inside a `solve` the span grows into the next column and
+  the slack never binds.
+- **`createPackingStrategy` returns `undefined` when neither the name nor the fallback is recognised.** `test.js`
+  line 4834 is a bare `switch` over four cases with no `default`, so the function falls off the end. `createPack`
+  would then hand `undefined` to `PhasedLayout` as a phase. Every caller in the bundle passes a valid fallback, so
+  this is preserved rather than guarded.
+- **The `adaptive` branch mutates the caller's `packingOptions` in place.** `test.js` line 4839:
+  `Ql(js(t.packingOptions, fc))`, and `js` merges into its target. Reusing one options object across calls leaks
+  the adaptive overrides into a later non-adaptive pack. Caller-supplied values win where they collide, so the leak
+  is additive and correspondingly easy to miss.
+- **A duplicated id in `gridPlacement` gets its centring offset applied twice.** The centring loop walks `ids`, not
+  the map's keys, so a repeat visits the same entry twice; the last slot wins the position and then shifts again.
+  The centroid is computed over slots rather than keys, so the other ids are unaffected. This is the kind of thing a
+  refactor to `Object.keys` would silently change, which is why it is asserted rather than noted.
+- **`knownIds` filters on truthiness of the entry, not presence of the key.** `test.js` line 10031:
+  `t[e[o]] && n.push(e[o])`. A falsy item — `0`, `''` — counts as unknown and is dropped from the arrangement. Real
+  callers store node objects, so this is a preserved shape rather than a live bug. Duplicates are kept, since the
+  filter is on presence and not uniqueness, and order comes from the caller's `ids` rather than from the item map:
+  both load-bearing, because every placer in this family is order-dependent.
+
+### The three repaired corruptions, and the one argument still unresolved
+Three sites in this family were repaired and are recorded elsewhere in GAPS; the suite pins each by the assertion
+that would have passed on the broken version, which is the part worth restating.
+
+- **`concavity` (GAPS.md §2, four substitutions).** As found, every triangulation slot was treated as a boundary
+  edge, so the result was all three edges of every triangle rather than a hull. The load-bearing assertion is a
+  **count**: `n` points in `t` triangles give `3t` slots and the boundary is strictly fewer, with
+  `3t = 2 * interior + boundary` exactly. A test that only checked the returned edges were valid would have passed
+  on the broken version.
+- **`ringPlacement`'s one-item branch (GAPS.md §2d).** `test.js` line 9954 reads
+  `if (1 === e.length) i.arrange = {x: 0, y: 0};` — assigning to a property literally named `arrange`, so a
+  one-item ring came back with the item unplaced under a key no caller reads. The pin is that the **item's own id**
+  is the key; a test checking only the coordinates would pass either way, since the value is `{x: 0, y: 0}` in both
+  readings.
+- **`arrange`'s empty-selection early return (GAPS.md §2e).** `test.js` line 10064 reads `r(t, [])`, where `r` is
+  the *options* object — used as `Pt(r, {...})` four lines above, so certainly not callable — and `t` is the shape
+  name. Both callee and first argument are wrong. Reconstructed as the same completion route the committed path
+  takes, so an empty selection still pairs its `progress` with the `prechange` already fired. Pins: it does not
+  throw, it completes exactly once with the whole working copy, and both progress events fire — a version calling
+  `onComplete` directly satisfies the first two and leaves a progress indicator spinning.
+
+  **What is NOT known:** the `[]` second argument. It was left as found and surfaces as `result.updatedEdges === []`,
+  whereas the healthy analogue in the same file (`tidyArrange`, `test.js` line 10048) completes with `r(t, {})`, and
+  every other completion in the bundle passes an object. Since the surrounding call was corrupted in two of its
+  three positions, the third has no better evidence than the others; `{}` is a live alternative reading. It is not a
+  port error — nothing was introduced — but it is the one observable in this fragment that comes from a repaired
+  line rather than from the artifact, and it is asserted explicitly as the difference it is so a future decision has
+  something to move.
+
+### No port errors found in this suite
+Every finding above was checked against `test.js` and reproduces there. The non-terminating loop, the four
+degenerate-arithmetic cases, the missing `switch` default, the in-place options merge, the truthiness filter and the
+`unpacked` range are all present in the artifact with the same structure. Nothing in this family is a reconstruction
+bug.
+
+## Standing suite: `suite-graph-analysis.mjs` — `src/analysisCache.js` (2 importers, 321 lines), `src/graphAnalysis.js` (4, 97), `src/shortestPath.js` (3, 313), `src/shortestPaths.js` (2, 107), `src/betweenness.js` (2, 320), `src/eigenCentrality.js` (2, 183), `src/clusters.js` (2, 316), `src/dbscan.js` (3, 294), `src/neighbours.js` (2, 264), `src/standaloneAnalysis.js` (1, 105), `src/nodeGrouping.js` (2, 199), `src/groupTree.js` (2, 118), `src/linkedList.js` (2, 112)
+The whole analysis half of the reconstruction, covered as one suite rather than thirteen because the repairs are
+serial: `analysisCache` reconstructs `getNodes`/`getLinks`, and every measure above it reads the graph through those
+two accessors. Fixtures are graphs whose answers are known independently of the code — a 4-node path, a 3-leaf star,
+a weighted triangle, two triangles joined by a bridge, two separated point squares.
+
+**No mutation evidence yet.** None of these thirteen modules has been mutated. The substitute is cross-checking:
+independent measures over one graph are required to tell a consistent story (on the bridged triangles the bridge
+endpoints must top betweenness, `components` must report one component while `clusters` reports two, and
+`weightedDegrees` must agree with the construction). That catches disagreement between measures; it does not
+establish that any single measure's internals are pinned. Two modules are covered only partially and say so at the
+site: `nodeGrouping` (needs the layout's `sizes`/arranger, stubbed to a fixed box) and the widest-path branch of
+`dbscan.separations()`.
+
+### DEFECT, transcribed: `dbscan`'s `minCutoff` does not rescue the total-overlap `NaN`
+The module's doc claims a non-zero `minCutoff` avoids the `NaN` that total node overlap produces. It does not. With
+every node overlapping, every gap is 0, so the mean is 0 and each vertex's local average is 0; the per-edge limit is
+then `cutoff * (0 / 0)` = `NaN` whatever `minCutoff` is. Every edge fails the comparison and each node becomes its
+own cluster, identically at `minCutoff` 0 and 1.
+
+**Verdict: the artifact's own defect.** `test.js` line 4205 computes `p = Math.max(n, g + h * e)` — so `minCutoff`
+does reach `p` — and then line 4206 forms the per-edge limits as `r = p * (g / o)` and `s = p * (g / i)`, where `o`
+and `i` are per-vertex local averages. With `g` and both averages at 0 the ratio is `0 / 0`, and multiplying a
+finite `p` by `NaN` is `NaN`. The claim in the doc is defeated by the multiplication, not by the `max`. Structure
+matches the port exactly.
+
+Consequence for a library user: a clustering over fully overlapping nodes silently returns one cluster per node
+instead of one cluster, and the documented remedy has no effect. Left alone because the arithmetic is the artifact's;
+the doc comment is the thing that is wrong, and the suite asserts the behaviour so a reader trusts the test over the
+comment.
+
+### PRESERVED LATENT DEFECT: `standaloneAnalysis.load({})` throws inside the normaliser
+`load({})` dies with a `TypeError`, because `toArray(undefined)` yields `[undefined]` rather than `[]` and the
+normaliser then dereferences it. `load({items: []})` is the working way to load nothing. Already carried as
+GAPS.md §5; pinned here as a defect rather than repaired, with the working call asserted alongside it so the shape
+of any future fix is written down. Consequence: the obvious "load an empty graph" call is the one that fails, and it
+fails in a stack frame two modules away from the call site.
+
+### PRESERVED DEVIATION: `neighbourLinks` skips de-duplication for self-links
+The de-duplication that makes `neighbourLinks(model, ['a', 'b'])` report a shared link once does not cover loops, so
+`neighbourLinks(loop, ['a', 'a'])` returns `['aa', 'aa']`. Already carried as GAPS.md §5. Pinned so the deviation
+cannot be tidied away without a failure — it looks exactly like an oversight, which is why it needs an assertion
+rather than a comment.
+
+### Oddities in the artifact's own arithmetic and bookkeeping, all transcribed
+- **A link seed reports its endpoints but never itself.** `neighbours(model, 'bc', {})` returns
+  `{nodes: ['c', 'b'], links: []}`. `test.js` line 6516 onward: the link-seed branch sets the visited flag
+  `f[e] = true` and the node flags `a[t.id1]`/`a[t.id2]`, but never `s[e]` — and `s` is what becomes `links`. So the
+  seed marks itself visited and then falls out of the result. A caller expecting the seed back in `links` gets an
+  empty list; recorded as found, since the omission is unambiguous in the artifact.
+- **`betweenness` normalisation is not consistent with its own unnormalised output.** `test.js` line 5923: only the
+  `unnormalized` branch applies the undirected halving (`L = 0.5`), while `chart` (5910) and `component` (5916)
+  divide the *raw* accumulated score. So on the 4-node path the raw score is 4 where `unnormalized` reports 2, and a
+  normalised score is twice what dividing the unnormalised one would give. Faithful to the artifact, and worth
+  knowing before comparing these numbers against a textbook. Left alone: halving inside the normalisers would change
+  every published score.
+- **`groupTree.hasPath([])` is vacuously true and `get([])` returns `undefined`.** `test.js` line 8269 resolves a
+  path with `t.every(...)`, and `[].every` is `true`, so the empty path passes the check and then resolves to
+  nothing. No caller passes one. Recorded as found; the interesting half is that `get` returns rather than throwing,
+  so the failure would surface later as a missing group.
+- **`dbscan` has no noise label.** An outlier becomes its own single-member cluster, which is how a caller identifies
+  it. Not a defect, but it contradicts what the DBSCAN name promises, so it is pinned for anyone expecting a noise
+  marker.
+- **`eigenCentrality` is not reproducible.** Power iteration seeds from unseeded `Math.random()`, so exact scores
+  vary run to run and every assertion in that section is an ordering or a tolerance. A real limitation of the
+  module, not of the suite. Small components are answered by definition rather than by iteration, so those alone are
+  exact.
+- **An unrecognised `direction` permits nothing rather than throwing.** `neighbours(chain, 'b', {direction: 'x'})`
+  returns an empty result, where the same value on `shortestPaths` raises. The two validation regimes differ within
+  one family; both are asserted so the inconsistency is on record.
+- **`clear` on `linkedList` drops the ends without unlinking the items**, so a used item can be appended again. Not
+  wrong, but it means an item can carry stale links while apparently belonging to a fresh list.
+
+### Six reconstructions, pinned by identity rather than shape
+Recorded here because each is a place where a plausible-looking test would have passed on the broken version.
+- **`analysisCache.getNodes`/`getLinks`** resolved in the artifact to unrelated module bindings — a boolean and a
+  tokeniser — and the boolean was also handed to the cache as its `getLinks` accessor, where it is *called*.
+  `false()` throws, so the cache could never be built and nothing downstream could run. The pin is **identity**
+  (`getNodes() === nodes`), not shape, because identity is what the call sites need.
+- **`privateSetProperties`** ended in the artifact by calling the link map as a function. The reconstruction swaps
+  the collections *and* clears the cache; the clear is pinned from both sides, because a missing clear is silent
+  rather than loud — every measure would quietly read a stale graph.
+- **`dijkstra`'s main loop** called the queue array as a function and seeded the index from itself, so it threw on
+  the first iteration. `distances` and `shortestPaths` could never have returned anything.
+- **`closeness`'s `detectMode`** read `.links.length` off a substituted string literal. Reached only on a directed
+  query over a single component, which is exactly the case the suite drives.
+- **`shortestPaths`** skipped `resolveTraversalOptions`, so `direction` stayed undefined, no link was followable,
+  every weight came back `NaN`, and the function returned `Infinity` for every pair. A finite distance on any graph
+  at all is the pin.
+- **`linkedList.getFirst`/`getLast`** resolved to two unrelated adapter functions. They must be getters, since head
+  and tail are reassigned on every insert, so they are read *after* mutation rather than once.
+- **`createGroupNode`** read `itemsById.arrange` and dereferenced `.c` off `undefined`, so the function could never
+  have run. `"arrange"` decodes to `memberIds[0]` — the first member — from which the pseudo-node inherits `c`,
+  `level` and `col`. Those three inherited fields are the pin.
+
+### No port errors found in this suite
+Every pinned defect, deviation and oddity above reproduces in `test.js` with the same structure: the `dbscan`
+multiplication at 4206, the halving confined to `unnormalized` at 5923, the missing `s[e]` assignment in the
+link-seed branch at 6516, the `every`-based path resolution at 8269. The reconstructions are separately recorded as
+repairs. Nothing in this family is a reconstruction bug.
+
+## Standing suite: `suite-export.mjs` — the fourteen export modules (2,862 lines of suite)
+`svgElements.js` (98), `svgPaths.js` (111), `svgShapes.js` (287), `svgTextAndImages.js` (336),
+`svgExportPlugin.js` (299), `pdfShapes.js` (338), `pdfText.js` (308), `pdfExportPlugin.js` (404),
+`imageExportPlugin.js` (118), `exportSetup.js` (130), `exportView.js` (108), `exportOverlays.js` (85),
+`imageExporter.js` (97), `exportFonts.js` (303). Tested as one stack because none of the emitters is
+reachable except through a plugin, and the plugins are only reachable through `imageExporter`'s dispatch.
+
+**No mutation evidence yet.** Not one of these fourteen modules has been through a mutation run.
+Everything below is pinned by assertion and cross-read against the artifact through the
+`MAPPING.md` line index; nothing is backed by a survivor count, and **no claim of equivalence or
+redundancy is made anywhere in this section**. The `(N mutants run, N killed)` line the older
+standing-suite sections carry is deliberately absent rather than estimated.
+
+Every finding below was checked against `test.js`. Most are the artifact's own behaviour, faithfully
+transcribed. **Two are not**, and they are stated first because they are decisions rather than records.
+
+### PORT DEVIATION — the bezier segment-style fallback is a reconstruction, not a transcription
+`svgShapes.js` at 195 reads `strokeStyle || segments[0].strokeStyle`. The artifact at 16674 reads
+`f(a || "combo".strokeStyle, o, i, l)` — and `"combo"` is a decoder-table string, `n[0]`, where the
+local `n` is the segment array destructured one line above (16672: `const {segments: n, ...} = e`). As
+literally written the artifact's fallback evaluates to `undefined`, because a string has no
+`strokeStyle`, so a segment carrying no style of its own would emit `stroke: undefined`. The port reads
+it as `segments[0].strokeStyle`. The same corruption sits in the PDF path at 16383 and has been read the
+same way there. **Verdict: repaired reading, and the suite asserts the repair** (`'inherits the first
+segment style'`), so this section is where the assertion's provenance is written down. The argument for
+the repair is that the fallback otherwise does nothing at all, which is not a shape a minifier
+produces; the argument against is that nothing in the artifact confirms which segment supplies the
+fallback. Consequence for a library user either way: a multi-segment bezier whose later segments have no
+style of their own is stroked with the leading segment's colour rather than not stroked. **This is one to
+decide on rather than inherit.**
+
+### PORT DEVIATION — `drawExportBackground`'s gradient stops are three repairs in one expression
+`exportSetup.js` at 54 reads `.sort((a, b) => a.r - b.r).map(stop => ({offset: stop.r, ...toColorAndOpacity(stop.c)}))`.
+The artifact at 17749 reads `n.gradient.stops.sort((t,e) => n.gradient.r - e.r).map(t => ({offset: n.gradient.r, ...Fn(n.gradient.c)}))`
+— the *collection* in place of the *element*, three times over, which is the substitution class
+`audit:substitutions` reports. Taken literally the artifact sorts by a `NaN` comparator, gives every
+stop the same `undefined` offset, and gives every stop the same colour, so the "gradient" is flat and
+its geometry is unspecified. **Verdict: repaired reading; the suite asserts the repaired per-stop
+values**, including that the caller's out-of-order stops come back ascending. Each of the three is
+forced by its surroundings — a comparator must compare two elements, `offset` is consumed downstream as
+a per-stop position, and a one-colour gradient is not a gradient — but that is an inference from
+consistency and not a corruption signature in the sense of a syntax error. Consequence: a chart
+configured with a background gradient exports with the gradient it configured, rather than with a flat
+band of whichever colour happened to land first. **Also one to decide on.**
+
+### `pdfLinearGradient` reads its low clamp before the sort and its high clamp after
+`x` at 16336 opens with `const n = t.linearGradient(...), o = e.stops[0]` and emits `n.stop(0, ...)`
+from `o` — then sorts, walks the sorted stops, and only afterwards takes
+`const i = e.stops[e.stops.length - 1]` for the offset-1 clamp. So the high clamp sees the sorted array
+and the low clamp does not. Verdict: **the artifact's own defect, transcribed unchanged.** Consequence
+for a user: any caller handing over stops that do not already ascend gets the band below the first stop
+filled with the wrong colour — the suite pins a red/blue pair where the sub-0.3 band clamps to blue —
+while the band above the last stop is correct. Invisible whenever stops already ascend, which is every
+call inside the library, and that is why it survived. Left alone because moving the `stops[0]` read
+below the sort is a behaviour change on a guess about which clamp the author meant, and the asymmetry is
+legible in the source as it stands.
+
+### Both gradient builders sort the caller's array in place
+`pdfLinearGradient` at 16338 and the SVG `addLinearGradient` both call `.sort(...)` on the `stops` array
+they were handed, with no copy. Verdict: artifact's own. Every caller in the library builds a fresh stop
+list per primitive, so nothing is bitten today; a caller reusing one stop list across primitives would
+find it reordered underneath. Pinned by asserting the *caller's* array afterwards, not just the output,
+so the side effect is a recorded fact rather than an implementation detail someone might "tidy" into a
+copy — which would be a behaviour change for anyone who has come to rely on the reorder.
+
+### `createSvgExportPlugin.load` throws on a value it has just constructed
+`load` at 16797 builds the root `svg` element, assigns `let y = ..., b = m`, and then at 16799 tests
+`if (!b) throw new Error(Ov.SVG)`. `b` is `m`, created on the line above by `sA('svg', ...)`. The guard
+cannot fire. The same shape appears in `createTestExportPlugin` at 16845. Verdict: artifact's own;
+transcribed at `svgExportPlugin.js` 165-166 and 272-273. Consequence: none — but the error string
+`EXPORT_ERRORS.SVG` is therefore **unreachable**, so a maintainer looking for where it is produced will
+find nothing. Pinned as unreachable rather than deleted, because the guard is what documents the
+plugin's contract, and deleting it would erase the only mention of that error code.
+
+### The `@font-face` family for a bold face is the *key*, `arial-bold`, not the family name
+`appendText` records the resolved key — `arial-bold` — into `boldFonts`, `finish` walks those keys and
+emits an `@font-face` whose `font-family` is that key verbatim, and the `text` element's `font-family`
+asks for `arial-bold, sans-serif`. Self-consistent end to end, and unusual enough to be worth a
+paragraph: the exported SVG declares a font family that no system knows by that name. Verdict:
+artifact's own. Two couplings are asserted rather than assumed, because breaking either is silent in the
+source and loud at render time: every key in the used-font set must also be a key in `embeddedFonts`
+(otherwise `finish` throws reading `font.format`), and `boldFonts` is written for **non-bold** text too —
+it is really "families actually used" under a misleading name. Left alone; renaming the set would be
+cosmetic and re-keying the rule to the real family name would break the `text` element's reference.
+
+### `appendFontFace` interpolates family and src into CSS with no escaping at all
+The rule is built by template literal, so a `"` or `}` in a family name terminates the rule early. The
+suite pins it by embedding `a"; }` and asserting the mangled text appears verbatim. Verdict: artifact's
+own. Reachable only through the chart's own font table, which the library populates, so this is a
+robustness gap rather than a live defect — but it sits directly beside the emitter split that *is*
+load-bearing (attributes are stored raw and escaped only by `XMLSerializer` at the end of `finish`), and
+the two are easy to confuse. Both directions are asserted so the split cannot be collapsed by someone
+"fixing" one of them. Not repaired: escaping here would change the emitted markup for inputs the
+artifact never produced.
+
+### `preparePdfDocument`'s guard dereferences `undefined` on one branch
+The intended message is *"PDFKit was not found"*, and it is produced correctly when PDFKit is absent and
+no document was supplied. With a **supplied** document and no global `PDFDocument`, the first clause of
+the guard is false and evaluation falls through to `!PdfDocumentClass.prototype`, which throws a bare
+`TypeError`. Verdict: artifact's own. Unreachable in practice — a caller holding a PDFKit document has
+PDFKit loaded — and pinned as a `TypeError` so the precedence is recorded rather than tidied. Left as-is
+because reordering the clauses changes which error a user sees and no evidence says the artifact's users
+saw the other one.
+
+### `commitBackground` replaces the backdrop but leaves `target` pointing at the old one
+In the raster plugin the artifact at 16577 assigns `a = lh(o.width, o.height)` — a fresh backdrop — and
+never touches `r`, the current draw target. So a primitive drawn after a commit while still in
+background mode goes to a canvas that will never be composited, and is **silently lost**. Verdict:
+artifact's own. The SVG plugin has the identical gap with the opposite outcome: there the stale target is
+the group that was *just attached*, so the primitive is drawn and visible. Both are pinned, in both
+places, because the two plugins disagree about what happens to the same call sequence and that
+disagreement is the interesting fact. Harmless today only because every caller re-enters a draw mode
+before drawing again. Not changed: no corruption signature, and the two outcomes cannot be harmonised
+without picking a behaviour for one plugin that the artifact does not have.
+
+### An unknown primitive type throws rather than being skipped
+The emitter table is treated as total: `drawPrimitive` looks the type up and calls the result, so an
+unrecognised type is a `TypeError` on the call. `smootharea` by contrast is a registered **no-op** — a
+canvas-only fill effect with no SVG equivalent, omitted rather than approximated. Verdict: artifact's
+own, and pinned as the seam it is: the difference between "deliberately not drawn" and "not known" is
+one entry in a table, and a new primitive type added anywhere upstream fails at export rather than
+degrading.
+
+### Known hazard outside these modules: attribution wrapping can hang the export
+Recorded here because this is where a caller reaches it. `createAttributionImage` wraps its text through
+`wrapTextByEstimate` in `textMeasurement.js`, which loops without terminating when no break point fits
+the box — so an attribution box narrower than its longest word hangs the export rather than overflowing.
+**Not this module's defect and not provoked by the suite**, which keeps its boxes wide enough for the
+longest word; noted so the constraint on the box width is written down somewhere. Two neighbouring facts
+are pinned instead: the raster is produced at the CSS size while the box it is drawn into is scaled by
+the export scale, so a scaled-up export **stretches** the attribution rather than re-rendering it sharp;
+and successive wrapped baselines step by exactly one line height.
+
+## Standing suite: `suite-webgl.mjs` — the ten WebGL modules (3,666 lines of suite)
+`webglQuadPacking.js` (583), `webglLineWriters.js` (714), `webglPrimitiveWriters.js` (1,110),
+`webglShaders.js` (907), `webglRendererCore.js` (815), `webglRenderer.js` (238),
+`webglAtlasLayers.js` (1,036), `shaderProgram.js` (108), `textureAtlas.js` (384),
+`atlasGlyphs.js` (222). Grouped because the vertex writers and the shader attribute declarations are two
+halves of one layout: a writer that puts a float one slot out, or a stride that disagrees with a
+`vertexAttribPointer`, produces wrong geometry rather than an error, and only the pair together is
+checkable.
+
+**No mutation evidence yet**, on the same terms as the section above: no run, no survivor counts, no
+equivalence claims. Assertions here are *exact* — byte offsets, per-vertex counts, winding order, uv
+rectangles — because nothing downstream of this stack would notice an approximation.
+
+One finding below is a **deviation from the artifact** and is stated first. The rest are the artifact's
+own behaviour.
+
+### PORT DEVIATION — `packImageAtlas`'s bank index starts at 0, where the artifact starts it at 4
+The artifact at 15635 declares `let o = 4, i = 4, r = 4, s = 0`. `o` and `i` are the pixel inset (half
+the padding, so the first sprite is not flush against the edge); `r` is a **bank index**, and it is used
+three ways that only cohere from 0: the first canvas is created explicitly as bank `0` (15637,
+`dv(c, 0, e, mv)`), every image is tagged `a.textureBank = r` at 15663, and the trailing pad loop at
+15706 runs `for (; r < 7;)`. `textureAtlas.js` initialises it to `0` and flags the change at line 236.
+**Verdict: repaired reading, and the suite's `banks.length === 7` assertion is a property of the
+repaired code, not of the artifact.** Verified directly: with `r = 4`, a single-bank atlas pushes bank 0,
+increments to 5, and pads for 5 and 6 — **three banks, not seven**. Worth noting that the src comment
+says starting at 4 "yields four"; the artifact as written yields three, so the comment's count is wrong
+even though its conclusion is not. Consequence for a user of the artifact's own arithmetic: every image
+tagged as bank 4 while sitting on bank 0's texture, and a renderer that binds a fixed seven samplers
+handed three. The port's reading is the one in which the renderer works at all, which is the whole
+argument for it — and it is still an inference from consistency rather than from a corruption signature.
+Recorded in GAPS §4 as flagged; repeated here because the suite now pins it.
+
+### `finish(true)` never deletes the bezier program — the settled case
+`webglRendererCore.finish` at its destructive level deletes exactly four programs. `test.js` has exactly
+four `deleteProgram` calls, at 28060-28063: arc, line, rtt, triangle. There is none for bezier.
+**Verdict: the artifact's own leak, faithfully transcribed, and it stays.** Consequence for a library
+user: a chart destroyed and recreated leaks one compiled program per cycle for the life of the page —
+small, unbounded, and invisible until a long-lived page has cycled charts many times. Pinned two ways,
+because only the pair is a real record: the four deletions are asserted **in order** as an exact list,
+and the bezier program is asserted **absent** from that list. If the leak is ever fixed, the second
+assertion is the flag that says so deliberately. Left alone because src/ is not to be touched here and
+because a fifth `deleteProgram` is a behaviour the artifact does not have.
+
+Two neighbouring teardown facts are pinned in the same block, since they bound what "destroyed" means:
+every key is stripped from the scene object, and `scene.gl` comes back as `undefined` because the strip
+runs *before* the teardown's final assignments — so the scene ends holding exactly one key with nothing
+in it. Unusable rather than merely empty, which is the useful distinction for a caller wondering whether
+a finished renderer can be restarted.
+
+### `packTriangle` writes `NaN` into the anchor slot of an un-anchored primitive
+`packTriangle` reads `shapeList.positionIndex[anchorIndex]` with no guard, where its sibling
+`writeQuadPositions` tests `anchorSlot > -1` first. An `anchorIndex` of `-1` therefore indexes off the
+array, and `undefined` reaches the position buffer as `NaN` — on **every vertex** of the triangle, which
+the suite asserts separately from the first. Verdict: artifact's own, already recorded in src/ as known
+and deliberately not repaired. Consequence: an un-anchored triangle primitive vanishes rather than
+drawing at the origin, because a `NaN` vertex position is discarded by the rasteriser — a silent
+disappearance, not a visible misplacement. Whether any caller in the library produces an `anchorIndex`
+of `-1` for a triangle is **not known**; the quad path's guard is evidence that the state was expected
+somewhere, but nothing here traces a producer. Left alone: adding the guard means choosing an offset for
+the un-anchored case, and the quad writer's choice cannot simply be assumed to be the triangle's.
+
+### `writeLineVertices` never writes byte 27 of its 40-byte vertex
+Byte 26 is a reserved zero that *is* written; byte 27 is a genuine gap in the layout, accounted for by
+both the stride arithmetic and the shader's attribute pointers. Verdict: artifact's own. The suite
+asserts it **unchanged** — the buffer is pre-filled with `0xAB` and byte 27 is required to still hold
+`0xAB` after the write — rather than asserting it is zero. That is deliberate: a later tidy-up that
+zeroed the padding would be a behaviour change on any *re-pack* of a buffer that already held data, and
+this assertion is what catches it. No consequence for a user as things stand, since no shader reads the
+byte. Left alone for the obvious reason: writing it costs a store per vertex and buys nothing.
+
+### `shouldRebuildItem` is a countdown dressed as a flag, and it runs negative
+`Fk` at 26207-26210 computes `i = 2 === n || e || o.dirty > 0`, then decrements `o.dirty` and returns
+`i`. Two things follow. The decrement happens on **every** call, including calls that answered `true`
+for a different reason entirely — a forced rebuild, or level 2 — so those spend a tick they never
+needed. And nothing clamps, so `dirty` walks off below zero indefinitely. Verdict: artifact's own,
+transcribed exactly. Consequence: `dirty` is a *number of frames still to rebuild*, not a boolean, and a
+caller setting it to `1` expecting "rebuild until I clear it" gets one frame. The value is also not
+readable as state afterwards, since a negative figure carries no information about how many rebuilds
+were requested. `webglAtlasLayers.js` notes at line 705 that its packing loop must therefore run exactly
+once per primitive per frame — a real constraint imposed by a side effect inside a predicate. Pinned
+across all four entry conditions plus the negative walk. Left alone: clamping changes the counter's
+value for every caller, and moving the decrement below the `force`/level tests changes how many frames a
+forced rebuild consumes.
+
+### `packArc`'s level-1 branch is an `else if` where `packQuad`'s is not
+At level 1 `packArc` writes positions **only** and does not fall through to the appearance writers,
+because the appearance branch is chained to the position branch rather than standing alone. `packQuad`
+in the same stack uses independent guards. Verdict: artifact's own, transcribed as found, and asserted
+by reading all four buffer cursors after a level-1 call: positions advance, colours, shadow ids and core
+data do not. Consequence for a user: a level-1 rebuild moves an arc without recolouring it, which is the
+intent — but the two packers reach that outcome by different structures, and unifying them into "two
+independent guards" would silently start writing appearance data on arc position updates. Pinned so the
+refactor cannot happen quietly.
+
+### `packArrowhead` accepts a `shouldWrite` argument and never reads it
+The three writers it delegates to decide from `force` and `rebuildLevel` on their own, so the parameter
+is inert — `shouldWrite === false` writes anyway, which the suite asserts by reading the line buffer's
+cursor at 30 afterwards. Verdict: artifact's own. This matters more than a dead parameter usually would
+because `packTrianglePrimitive` passes it **positionally**: anyone adding a parameter, or reading the
+signature as documentation of what the function honours, will be wrong. No user-visible consequence
+found. Left alone; honouring the flag would suppress writes that currently happen.
+
+### `atlasGlyphs` records missing emoji in the set the *text* atlas packs from
+Missing characters are silently omitted from the resolved glyph list and added to a rebuild set, so the
+first frame after new text appears draws it incompletely and the frame after the rebuild draws it in
+full — that asymmetry is what the rebuild flags exist for, and it is pinned. The defect is that the
+insert into the glyph set is **unconditional**, so a missing *emoji* — which comes from the separate
+image atlas and is flagged for it correctly — also lands in the "non-emoji" set, and the text-atlas
+packer packs an entry for it that `getGlyphsFromText` will never look up. Verdict: artifact's own; src/
+records the competing reading. Consequence: wasted atlas space rather than a wrong result, which is why
+it has stayed — though atlas space is what forces a bank upgrade, so it is not free. Pinned by asserting
+the emoji is present in `getNonEmojiGlyphs()`, and separately that a mixed label raises **both** rebuild
+flags at once, which is the shape that makes the double-accounting reachable.
+
+### `buildFontIconAtlas` writes `fillStyle` twice, and lets the last cell of a row overhang
+Two findings in one function, and they are different in kind. The first: `fillStyle` is set to
+`'rgb(0,0,0)'` and immediately overwritten with `'black'` — the same colour, so the first write is dead
+and harmless. Verdict: artifact's own, transcribed; asserted indirectly by requiring that the value
+surviving into the glyph painting is the red-channel fill, i.e. that neither black leaked into it. No
+consequence for a user; recorded so the pair is not read as two different intentions.
+
+The second is **by design rather than a defect**, and is written down because it looks exactly like one:
+the last cell of a row may hang half a cell past the right edge of the atlas. Only `usableCellSize`
+around each cell's *centre* is ever sampled, so the overhang is never read. Asserted as the pair of
+facts that makes it safe — the sampled rectangle stays inside the texture while the nominal cell does
+not, and each cell's centre sits on the cell pitch. Consequence: nil, provided the sampling rectangle
+and the cell pitch stay in step, which is precisely what the two assertions couple.
+
+### `updateImageTextures` is called with an array where it expects a boolean
+The second parameter is a `showDebugCanvases` flag. The renderer facade calls
+`updateImageTextures(core, changedImageIds)` — an **array**, which is always truthy, so every atlas
+bank's canvas is attached to the document on every image update. Verdict: artifact's own; recorded in
+src/ and pinned here by asserting the argument reaches `packImageAtlas` unchanged, which is what makes
+the mismatch observable at all. Consequence for a library user: debug canvases in the DOM of a
+production page whenever images change — visually disruptive, and enough of them to matter, since the
+bank count is fixed at seven. Left alone because the fix is a choice between two behaviours the artifact
+does not have: drop the argument at the call site, or give the callee a real parameter list. Which one
+is right depends on whether the changed-id list was ever meant to reach the packer, and nothing here
+answers that.
+
+### `updateTextures` clears the store's dirty set unconditionally
+`webglRenderer.updateTextures` hands the core to the buffer builder and then clears the image store's
+dirty set whether or not the upload consumed it, so an image that changed during the upload is missed
+and will not be picked up until something else dirties the store. Verdict: artifact's own, pinned as
+found. The window is a single synchronous block, so on today's call graph nothing can change inside it;
+the suite asserts the ordering and the pass-through of the changed ids rather than trying to provoke the
+race, because provoking it would need an asynchronous upload the artifact does not have. Recorded
+because the guarantee rests entirely on the upload staying synchronous.
+
+### `drawShadowCanvas` reassigns its shared pixel buffer on the out-of-bounds path
+The in-bounds path reads one pixel into a shared four-byte buffer, with `readPixels`' bottom-left origin
+handled by subtracting y from the buffer height and both coordinates scaled by the device pixel ratio —
+all asserted exactly, since a wrong ratio here samples a plausible but wrong pixel. Out of bounds is
+guarded rather than attempted, because `readPixels` outside the buffer is undefined behaviour rather
+than an error. The finding is that the guard returns a **different array object**, so a caller holding
+the previous buffer sees its own reference stop tracking. Verdict: artifact's own, transcribed as found,
+and asserted with `notStrictEqual` so the aliasing cannot be lost to a "reuse the buffer" tidy-up.
+Consequence: a caller that cached the buffer once and reads it after an out-of-bounds probe gets stale
+values instead of zeros.
+
+### A substring test decides whether a layer is positioned absolutely
+A layer whose id *contains* `"LINK"` is treated as absolutely positioned whenever glyphs run along
+links, regardless of the float-texture capability answer that otherwise decides it. Verdict: artifact's
+own, transcribed as found. Consequence: a caller naming a layer anything containing that substring
+changes its positioning mode — id strings are load-bearing in a way nothing announces. Pinned alongside
+the capability-driven path so the two reasons a layer ends up absolute are separately visible. Left
+alone: any narrowing of the test is a behaviour change for layer names the artifact accepted.
+
+## Standing suite: `suite-timebar.mjs` — the time bar region (2,043 lines of suite)
+`timebarOptions.js` (554), `timebarDrawing.js` (875), `timebarModel.js` (1,319),
+`timebarController.js` (1,468), `timebarPointer.js` (523), `timebarComponent.js` (406),
+`canvasSmoothArea.js` (55). One region: an option store feeds a model that owns ranges, ticks and
+item aggregates; a controller facade sits over it; a pointer module turns chart events into range
+and zoom calls; a drawing module paints frames through a primitive renderer, with
+`canvasSmoothArea` the one painter that touches a 2D context directly. Nothing below the controller
+is reachable from the public API except through it.
+
+**No mutation evidence yet.** None of these seven modules has been through a mutation run.
+Everything here is pinned by assertion and cross-read against `test.js`, either through the
+`Artifact provenance` line in the module header or through the `MAPPING.md` §1 line index where the
+header carries none. No survivor counts, and **no equivalence claim is made anywhere in this
+section** — where two expressions look interchangeable they are described as looking
+interchangeable, not proved to be.
+
+Two properties of the region constrain what can be pinned at all. `timebarModel` is a **partial
+reconstruction**: eleven of its inner functions are named only by the returned facade and have no
+surviving body, and two more are injected seams that throw when unsupplied. `timebarComponent` needs
+a DOM element and a canvas API, so only its destroyed-poison sentinel is reachable. Both limits are
+stated at their sites in the suite as well as here.
+
+### The click gate in `bindTimeBarInput` — the CODE IS FAITHFUL, so the DOC COMMENT is the defect
+The suite pins this as a code defect. It is not one, and the reason it is not is the same reason
+already settled for the equivalent site in `inputWiring.js`.
+
+`bindTimeBarInput`'s header says that `contextmenu` "records whether the click is still wanted".
+`src/timebarPointer.js` at 483 is `clickWanted = handleContextMenu(pointerEvent, context)`, and
+`handleContextMenu` ends at 126 with `return contextMenuEvent.defaultPrevented`. So a context menu a
+listener **consumed** sets the flag **true** and the click at 495 (`if (clickWanted) handleClick(...)`)
+goes through; an unconsumed one sets it **false** and the click is swallowed. Inverted in both
+directions relative to the name and the comment.
+
+Artifact evidence, and it is decisive. `lk` at 25082 assigns `o = UE(t, e);` at 25090, `UE` at 24966
+ends `return r.defaultPrevented;` at 24970, and the click handler at 25102 is `o && NE(t, e)`. Operand for operand
+this is the artifact, and operand for operand it is the same shape as `Ox`/`bx` at 14526/14320/14538
+in the input layer — the same three lines, the same polarity, in a second independent place in the
+bundle.
+
+**Verdict: the transcription is correct and the defect is in the reconstructed doc comment (and in
+the suite's own `DEFECT` label, which mis-scopes it to the code).** The consequence of getting this
+wrong is a fix priced at the wrong thing: correcting the behaviour means either negating the
+assignment or changing what `handleContextMenu` returns, and both are user-visible changes to what
+happens after a right-click on the time bar; correcting the comment costs one sentence.
+**The comment should be corrected; the code should not.** Consequence for a library user as it
+stands: a right-click on the time bar whose `context-menu` handler calls `preventDefault()` — the
+ordinary way to say "I have handled this" — is followed by a click that still acts, and a right-click
+nobody handled loses the next click entirely. `pointerdown` re-arms the flag unconditionally at 479,
+so the loss is bounded to one click. Both directions are asserted in the suite, so the inversion is
+unambiguous whichever way a maintainer later resolves it, and a second site now says the same thing
+as the first.
+
+### `offsetRanges({ keepStart: true })` does not hold `t1` still, and the drift is the clamp's
+`keepStart` exists so the extend-while-playing mode can grow the inner range from a fixed left edge.
+`src/timebarModel.js` at 1022 is
+`setInner(previousT1 + (keepStart ? 0 : offset), previousT2 + offset)` — the left edge is passed
+through unchanged. It still moves, by one millisecond in the suite's fixture.
+
+The movement comes from `limitInnerRange`, not from `offsetRanges`. `mt` at 25792 clamps an
+over-wide span with `o = Math.ceil(a - l.max / 2); i = Math.floor(a + l.max / 2);` — a re-centre on
+the *previous* midpoint plus an asymmetric `ceil`/`floor` pair. `src/` transcribes those four lines
+exactly. A grown span that exceeds the auto maximum (twice the data span) is therefore re-centred and
+rounded, and `t1` picks up the rounding.
+
+Verdict: the observed drift is the **artifact's own**, in `limitInnerRange`. It is worth separating
+from the site that appears to cause it, because `offsetRanges` itself is a **partial
+reconstruction**: the artifact preserves the mutating statement only as the discarded predicate
+`undefined !== n + (e ? 0 : t)`, which fixes the first argument verbatim and says nothing about the
+second. So the first argument is evidence and the second is inference from the name, and no claim is
+made that the artifact's `Rt` computed `previousT2 + offset`. Consequence for a library user:
+extending the range while playing walks the left edge by a millisecond per step once the span passes
+the auto maximum, which over a long playback is visible drift on a range the caller asked to be
+pinned. Left alone because the clamp is shared by every range write in the model and its rounding is
+transcribed, so changing it moves every range the time bar produces.
+
+### The Gaussian kernel is not symmetric about its own array, and the consumer is written for that
+`buildGaussianKernel(halfWidth, …)` returns `2 * halfWidth` weights with the peak at index
+`halfWidth` — so three weights below the peak and two above it for a half-width of three. The
+asymmetry is the artifact's. It does not matter because the sampler indexes with
+`i - centre + halfWidthSamples` rather than walking the array from its ends, so equidistant offsets
+resolve to equidistant indices. Verdict: artifact's own, recorded rather than corrected. Consequence
+for a user: none as wired. It is pinned because the array *looks* like it should be symmetric, and a
+tidy-up that made it symmetric would shift every weight the smooth-area painter applies.
+
+### `buildHistogram` runs one bar past the range end, so `count` is one less than `bars.length`
+`src/timebarDrawing.js` at 619 is `histogram.count = barCount - 1`, and the loop above it runs one
+iteration past `range.t2` so that every drawn bar can read its successor's `x`. Every consumer loops
+to `count`, not to `bars.length` — four such loops in the module. Verdict: artifact's own, and
+correct as found; the trailing bar is geometry, not data. Recorded because the two lengths disagree
+by design and code that treats `bars` as the bar list draws one bar too many, at a position past the
+right edge of the range.
+
+### `drawSmoothArea` strokes before it fills
+`canvasSmoothArea` writes `strokeStyle`, then `lineWidth`, then `fillStyle`, then calls `stroke()`
+and only then `fill()`. A canvas stroke straddles its path, so filling afterwards covers the stroke's
+inner half. Verdict: artifact's own (`$v`, 16537–16555), correct as found, and **load-bearing** —
+reversing the two calls changes the rendering of every smooth-area frame. Pinned as an exact call
+sequence for that reason. Unrecognised path segments are skipped rather than thrown on, which is also
+as found: the segment list is built from user data.
+
+### The erased seams throw rather than default, and that is deliberate
+`inMainBarOrHistogram` (`yt`) and the tail of `updateOptions` (`Nt`) in the model, and `getWidgets`
+and `applyZoomStep` in the controller, have no surviving body. The reconstruction installs defaults
+that throw a message naming the erased function. Verdict: not a defect — a declared seam. It is
+recorded here because a silent no-op default would be the natural-looking choice and would be worse:
+the artifact preserves only the *direction sign* of `zoomIn`/`zoomOut`, so a defaulted `applyZoomStep`
+would zoom by an invented amount, and a defaulted `inMainBarOrHistogram` would make every pointer
+position read as inside the bar. Consequence for a library user: none, since the real component
+supplies all four; a direct caller of the factory gets a loud failure instead of a plausible wrong
+answer. Asserted in both states — throwing when unsupplied, used verbatim when supplied.
+
+## Standing suite: `suite-combos.mjs` — the ten combo modules (2,259 lines of suite)
+`comboGeometry.js` (229), `comboLayoutAdapter.js` (66), `comboLayouts.js` (258),
+`comboLinkRouting.js` (281), `comboPendingChanges.js` (547), `comboTransfer.js` (271),
+`comboHelpers.js` (72), `comboQueries.js` (221), `comboItemBuilders.js` (360),
+`comboConcentricLayout.js` (366). A combo is not a structure the model knows about — it is a node
+carrying a `_combo` record plus a set of conventions that keep membership lists, parent pointers,
+link routing and geometry agreeing with one another. None of those conventions is visible at the type
+level, which is why they are pinned as conventions rather than as function results.
+
+**No mutation evidence yet**, on the same terms as the section above: no run, no survivor counts,
+**no equivalence claims**. Coverage is partial by declaration in two places — `comboLayoutAdapter`
+is pure wiring over the layout dispatcher and is pinned only for its shape and its freedom from
+construction-time side effects, and `comboTransfer` is driven against a stub accumulator for the
+reason set out immediately below.
+
+### `comboTransfer`'s eleven unmatched method names are a KNOWN SEAM, not an inconsistent rename
+This is the verdict the section exists for, and the answer is that the port renamed nothing. All
+eleven names — `getNodeProperty`, `getProperty`, `getNodeComboProperty`, `getChangingComboNodeIds`,
+`getIdsToRemove`, `removingItem`, `forEachChild`, `transferNodesToCombo`, `layoutCombo`,
+`getDiameterFromExtents`, `adjustForNewComboSize` — appear verbatim in `test.js`, and they appear in
+exactly one place: the object `ex` returns at 13287, which maps them onto its internal single- and
+double-letter bindings (`getProperty: A, getNodeProperty: I, getNodeComboProperty: S, …,
+layoutCombo: Wt, getDiameterFromExtents: At, adjustForNewComboSize: wt`). `comboTransfer` is
+`Y`/`Z`/`O`/`P`, extracted from `ax` at 13543–13610, and it calls that export table. So the
+vocabulary is the artifact's, transcribed.
+
+What was not ported is the table. `comboPendingChanges` declares itself "the intact half of `ex`
+(artifact lines 12425–13288)" and renames `ex`'s internals to intent-revealing names —
+`A`/`I` become `propertyOf`, `L` becomes `forEachComboMember`, `j` becomes `addNodesToCombo`. The
+sizing half is deliberately absent: `comboLayouts`' header names `wt`, `Et`, `kt`, `Ct`, `St` and
+`Zt` as "badly damaged and deliberately not ported", and `wt` is precisely
+`adjustForNewComboSize`, `At` precisely `getDiameterFromExtents`. Reading the eleven names against
+the two halves gives three groups, not one:
+
+- **Ported under a different name** (5): `getProperty` and `getNodeProperty` are both `propertyOf`,
+  `forEachChild` is `forEachComboMember`, `transferNodesToCombo` is `addNodesToCombo`, `layoutCombo`
+  is `comboLayouts`' `Wt`.
+- **In the unported sizing half** (3): `adjustForNewComboSize` (`wt`, 12818),
+  `getDiameterFromExtents` (`At`, 12815), `getChangingComboNodeIds` (`$`, 12625 — defined, but its
+  only consumer is the sizing pass).
+- **Absent from the artifact itself** (3): `getNodeComboProperty` (`S`), `getIdsToRemove` (`dt`) and
+  `removingItem` (`ut`) occur nowhere in `ex` except in the return object at 13287. They are
+  referenced and never declared. `getParentId` (`k`) is a fourth in the same state.
+
+**Verdict: a known seam, and not a port error.** The two modules cannot be composed, but neither can
+the artifact's two halves — three of the eleven names are erased bindings in the bundle, so `ex` as
+recovered would throw on the first `getNodeComboProperty` call. Wiring `comboTransfer` to
+`comboPendingChanges` therefore means porting the missing sizing functions and reconstructing three
+absent readers, not renaming methods.
+
+One hedge in the suite's comment can be closed. It says `getProperty` and `getNodeProperty` "may or
+may not be the same call". They are the same call: `I` at 12470 is `function I(t, e, n = true) {
+return A(t, e, n); }`, a bare delegation. Collapsing both onto `propertyOf` is faithful.
+
+Consequence for a library user: none through the public API, because the public combo API is `ax`
+and the transfer path is not reachable without the sizing half. For a direct caller, `applyTransfer`
+against the real store throws on the first accumulator call. Left alone for the obvious reason —
+composing them means inventing three functions the artifact does not contain. The suite pins the
+mismatch as an assertion that none of the eleven names exists on the store, so wiring them up has to
+be a deliberate, failing-test change rather than a quiet one.
+
+### `addMissing`'s bulk path appends a duplicate that occurs twice within one addition
+`ox` at 13293 builds its lookup from `target` once (`for (let e = 0; e < t.length; e++) n[t[e]] = true;`)
+and then never records what it appends. `addMissing([], ['b', 'b'])` yields `['b', 'b']`. The
+single-addition fast path cannot exhibit it, so the two paths disagree about a repeated id. Verdict:
+artifact's own, transcribed. Consequence for a library user: a combo whose membership is set from a
+list containing a repeat carries the duplicate in `nodeIds`, and every membership count and every
+iteration over members sees it twice. Left as found; updating the lookup inside the loop changes what
+`addMissing` reports as changed for callers who currently rely on the count.
+
+**Labelled so it is not misread:** the fast path in this same function is a **repair**, not a
+transcription. The artifact reads `if (-1 === t.indexOf("arrange")) { t.push("arrange"); return true; }`
+— `"arrange"` is a substituted literal from the §2 decoder table, and left as found the fast path
+would test for and append the string `"arrange"` instead of the caller's id. **CORRUPTION FIXED,
+GAPS.md §2.** The suite asserts the id is appended, so the repair cannot silently regress.
+
+### The empty top-level bounds fallback is the INVERTED INFINITE box, and the comment says otherwise
+`comboLayouts.js` at 246 is
+`onBoundsReady(boundsOfNodes(result.vertices, metrics.box) ?? createUniformBox())`, with the comment
+"a degenerate box keeps downstream arithmetic finite". `createUniformBox`'s default extent is
+`-Infinity`, so the fallback is `{x1: Infinity, y1: Infinity, x2: -Infinity, y2: -Infinity}` and a
+width computed from it is `-Infinity`, not zero.
+
+`Mt` at 12850 is `i(null !== (e = Mg(t.vertices, s.box)) && undefined !== e ? e : We())`, and `We` is
+`createUniformBox`. The artifact passes the same no-argument call.
+
+**Verdict: the code is faithful; the reconstructed comment is wrong about what it produces.** The
+value is the right identity for a union — which is presumably why it was chosen — and it is not
+finite. Consequence for a library user: a `layoutTopLevel` over a graph with no top-level nodes hands
+the bounds callback an inverted infinite box, so any caller doing arithmetic on it (a width, a
+centre) gets `-Infinity` or `NaN` rather than a degenerate zero-size box at the origin. Left alone:
+substituting `createUniformBox(0)` would break the union identity for callers that fold this box into
+a larger one. The comment is the thing to correct.
+
+### Two read paths over the pending store disagree about a property cleared to `undefined`
+Already on the register as **GAPS §5**; the property is pinned here so the deviation cannot regress
+quietly. `propertyOf` tests each tier with `!== undefined` — `A` at 12455 is three `undefined !== i`
+guards over the patch map, the merge list and the model — so a patch that sets a property *to*
+`undefined` is invisible to it and the read falls through to the model's stale value. `resolvedItem`
+merges rather than tests, and does honour it.
+
+Where it bites: `reparent(id, null)` clears `_offset` by writing `undefined`. Moving a node out of a
+combo and back in within one pending change therefore finds the old offset still readable, skips
+measuring, and keeps an offset relative to the **old** parent. The suite drives exactly that against
+a node carrying an offset in the model and pins the wrong result: `{x: 10, y: 0}` where a measurement
+against the new parent would give `{x: 410, y: 0}`. Consequence for a library user: a node moved
+between two combos in one operation lands 400 units from where it belongs in that fixture, and in
+general at its old parent's offset. Left as found because both read paths have callers and changing
+either changes what an in-progress edit reports about itself.
+
+## Standing suite: `suite-draggers.mjs` — the seven draggers and their three helpers (2,855 lines of suite)
+`createLinkDragger.js` (169), `marqueeDragger.js` (295), `nodeMoveDragger.js` (321),
+`resizeDragger.js` (433), `viewPanDragger.js` (180), `panDragger.js` (69),
+`linkOffsetDragger.js` (218), `selectionHandles.js` (154), `hitRegions.js` (55),
+`shadowHitTest.js` (153). Every dragger is driven through its real lifecycle — construct,
+`dragMove` one or more times, `endDrag(false)` or `endDrag(true)` — against a recording chart double.
+The draggers mutate a shared model in place and commit or rewind at the end, so "what is in the model
+after `endDrag`" is the contract, and that is what the assertions are about.
+
+**No mutation evidence yet**, on the same terms as the sections above: no run, no survivor counts,
+**no equivalence claims**. The suite's own limit is that the recording doubles do **not** alias the
+way the production pointer layer does — the pointer layer mutates one props object in place, the
+doubles hand out fresh frames. Two findings below are visible only because of that, and are marked.
+
+**One finding in this suite is a PORT ERROR and is reported first.** Everything after it is the
+artifact's own or an already-registered deviation.
+
+### PORT ERROR: `shadowHitTest`'s outward search steps by a GROWING amount; the artifact steps by ONE
+`src/shadowHitTest.js` at 129–133:
+
+```js
+const nextStep = step || 1;
+if (nextStep > MAX_SEARCH_STEPS) return null;
+return x + nextStep > MAX_SEARCH_STEPS && y + nextStep > MAX_SEARCH_STEPS
+  ? test(x - nextStep, y - nextStep, renderer, nextStep + 1)
+  : test(x + nextStep, y + nextStep, renderer, nextStep + 1);
+```
+
+`zx`'s `u` at 14669:
+
+```js
+let y = h || 1;
+return y > s ? null : l + y > s && d + y > s ? u(l - 1, d - 1, f, ++y) : u(l + 1, d + 1, f, ++y);
+```
+
+The artifact offsets by the **literal 1** in both branches and uses `y` only as the step *counter*.
+The port substitutes `nextStep` for the literal, so the offset grows with the counter. Reading from
+(100, 100), the artifact probes 100, 99, 98, 97, 96, 95; the port probes 100, 99, 97, 94, 90, 85.
+The reachable radius goes from five pixels to fifteen, and the four pixels nearest the aim point on
+that diagonal are never read at all.
+
+This is a behaviour change, not a cosmetic one. Hit testing is how a click finds an item, so the port
+makes a thin link clickable from three times further away while making it *unclickable* at offsets 2,
+3, 5 and so on along the search diagonal. The suite has pinned the port's sequence
+(`[100, 99, 97, 94, 90, 85]`) and its arithmetic in a comment ("the step grows by one each time … so
+the offsets accumulate as 1, 3, 6, 10, 15"), so the assertions currently lock the error in.
+**Reported for decision, not fixed; `src/` and the suite are both untouched.** Note that a fix
+changes three assertions in this suite, including the "found two steps along the diagonal" case,
+whose fixture paints its target at (47, 47) — three pixels off, reachable under the artifact's
+unit walk as well, but at a different step index.
+
+The direction logic around it *is* faithful. The condition
+`x + step > MAX_SEARCH_STEPS && y + step > MAX_SEARCH_STEPS` compares pixel coordinates against a
+step count, which is the deviation already on the register as **GAPS §5**, and the artifact's
+`l + y > s && d + y > s` is the same comparison. So the search walks up-and-left for any point more
+than five pixels from the canvas origin and doubles back on itself near it. Artifact's own; only the
+step magnitude is the port's.
+
+### `shadowHitTest`'s debug copy is drawn onto the RENDER MODE object, not the debug canvas
+`src/shadowHitTest.js` at 112 is `if (debugTarget) renderer.drawShadowCanvas(renderMode, drawState);`
+— the flag object is passed where a canvas belongs, and `debugTarget` is used only as the guard.
+`zx` at 14658 is `a && f.drawShadowCanvas(e, n);` with `e` the `renderMode` parameter and `a` the
+debug target. Verdict: artifact's own, transcribed. Consequence for a library user: setting a debug
+canvas costs an extra full shadow-canvas draw per stale read and paints nothing visible. It is drawn
+*first*, which is correct as found — the debug copy shows the same frame the real read sees. Left
+alone because passing `debugTarget` would start painting into a caller-supplied canvas that has never
+received anything, and no evidence says what the artifact's users saw.
+
+### `handleEdgesFor` returns `undefined` for an unrecognised direction, breaking its own contract
+`cx` at 14119 guards for a resize sub-item and then returns `lx[e]` where `e` is the part of the
+sub-id before the first dash. Two guarded paths return `[]` so a caller can iterate unconditionally;
+the table lookup returns `undefined` for anything not in the eight-way compass. Verdict: artifact's
+own. Consequence: a `resize` sub-id with an unexpected direction makes `edges.forEach` throw rather
+than resize nothing. Every producer of these sub-ids is `selectionHandles`, which emits only the
+eight, so the invariant lives there and nowhere else — pinned for that reason, so a later change to
+the handle names has to notice. Left as found: returning `[]` here would silence a case the guards
+above deliberately distinguish.
+
+### `resizeDragger` never records the frame, and never guards `dragMove` after the end
+Two findings at one site. `dx`'s `dragMove(t)` (14190–14212) neither assigns the last-props binding
+`w` nor tests the ended flag `A`; `w` is initialised to the construction props at 14132
+(`let A = false, w = n`) and changed only by `setLastProps`. Both are the artifact's, and both make
+this dragger the odd one out — `mp`, `yp` and `Ap` all assign their frame in `dragMove`, and the
+other three guard on their ended flag.
+
+Consequences for a library user, and they differ. The missing assignment means `dragend` and
+`dragcomplete` report the **drag-start** position: the suite pins
+`['dragcomplete', 'resize', 'n1', 0, 0]` after a gesture that finished at x = 70. A legacy handler
+reading the end coordinates of a resize gets where the gesture began. The missing guard means a frame
+delivered after `endDrag` still mutates the item's width — the suite drives one and the item goes
+from 100 to 250 — while the end events do not fire again, so the model is changed with nothing
+announced. Left alone because both are visible behaviour: adding the guard drops a mutation some
+caller may depend on, and assigning `w` changes the coordinates every legacy resize handler receives.
+
+### `resizeDragger` and `viewPanDragger` read `started` from the construction props, not the frame
+Already on the register as **GAPS §5**, pinned here as a property. `dx` destructures
+`dragging: {startX: m, startY: y, started: b}` from its props argument at 14132 and tests `b`;
+`Ap`'s `dragMove` at 9615 tests `e.dragging.started` — `e` being the construction props, not the
+incoming frame `t`. Every other dragger consults the current pointer. Visible in the suite only
+because the doubles do not alias: a frame reporting `started: true` against props that still say
+false leaves the view unmoved and the box unresized. In production the pointer layer mutates its props
+in place, so the two agree, which is why it stands. Consequence for a library user: none through the
+public path; a hard trap for anyone constructing a dragger directly and feeding it independent
+frames. `viewPanDragger` still records the frame below the threshold — `x = t` sits after the
+`started` branch — so `rebaseline` and the end report have a position even when nothing moved.
+
+### `panDragger` discards its `dragstart` return, so a pan cannot be vetoed
+**GAPS §5**, property pinned. `mp` at 9330 is `o.trigger("dragstart", a, c, i, r, Ht(e));` with the
+result dropped, where every sibling tests it and returns `null`. Verdict: artifact's own.
+Consequence for a library user: a legacy `dragstart` handler that returns truthy to refuse a gesture
+refuses every drag except a map pan, which proceeds. Left as found; honouring the veto here would
+make a previously-impossible refusal possible, which is a behaviour change for handlers that return
+truthy indiscriminately.
+
+### `marqueeDragger` notifies the two event buses on OPPOSITE branches
+**GAPS §5**, property pinned. `yp`'s `endDrag` at 9425–9435: the commit branch falls to
+`else n.trigger("selectionchange")` — legacy only — while the rollback branch fires the modern
+`o.fire("selection-change")` and no legacy event. Verdict: artifact's own, transcribed. Consequence
+for a library user: a modern listener hears about a marquee that was **cancelled** and not about one
+that **committed**; a legacy listener hears the reverse. Anyone using only the modern bus sees
+selection changes announced exactly when the selection did not change. Left alone because both buses
+have consumers and either correction starts firing an event somebody's handler has never seen.
+
+A second, smaller one at the same site: `f = t` at 9415 precedes the `if (!h)` guard, so a frame
+delivered after `endDrag` is still recorded even though it selects nothing. Artifact's own, harmless
+— the position is only ever reported — and pinned so the ordering is not tidied up by accident.
+
+### `createLinkDragger` fires the LEGACY `prechange` before the veto is consulted
+**GAPS §5**, property pinned. `gp`'s `endDrag` at 9245–9248 computes the veto
+(`const f = r.trigger("dragend", …) || t`), then fires `r.trigger("prechange", "move")`
+**unconditionally**, and only then enters `if (!f && …)` where the modern
+`i.fire("prechange", {type: "move"})` sits. Verdict: artifact's own. Consequence for a library user:
+a cancelled or refused link drag announces a `prechange` on the legacy bus for a change that never
+happens, so a handler snapshotting state on `prechange` snapshots for nothing. The modern bus is
+correct. `dragcomplete` also fires unconditionally, which is the pairing legacy handlers rely on.
+Left as found: moving the legacy trigger inside the guard removes an event from a branch that has
+always emitted it.
+
+### `createDragger`'s `create-link` branch is unreachable from `createDragger`
+`gx` at 14268 contains `if ("create-link" === d) return gp(t, u, n);`, and `d` comes from `hx` at
+14256, which can return `"map"`, `"resize"`, `"link"`, `"pan"`, `"node"`, `"marquee"`, whatever
+`chooseDefaultDragger` gives, or `null` — never `"create-link"`. Verdict: artifact's own; the branch
+is dead **through this entry point**. No claim is made that `createLinkDragger` is unreachable in the
+bundle: something else must construct it, since it is a complete and working dragger with its own
+event protocol. Recorded as *suspicious, pinned as found* rather than as a defect, and pinned by
+exhausting every input shape a link can present and asserting none of them produces `create-link`.
+Consequence for a library user: none. Left alone because removing the branch would assert something
+about the rest of the bundle that has not been established.
+
+### A combo keeps a negative extent where a node is clamped
+`dx` at 14209 applies `I.w = Math.abs(I.w); I.h = Math.abs(I.h);` under `if (!k)` — skipped for a
+combo. Verdict: artifact's own, and the one place the node and combo resize paths disagree about what
+counts as a valid size. In practice a combo resize is forced symmetric, so the extent is
+`2 * |distance|` and cannot go negative through this path; the collapsed `w`/`h` are never touched
+either. Consequence for a library user: nil as reachable, and a combo sized through some future
+asymmetric path would accept a negative width where a node would not. Pinned because the asymmetry
+looks like an oversight and harmonising it would clamp a dimension the combo path deliberately leaves
+alone.
+
+### Two correct-as-found properties worth writing down
+Neither is a defect; both are the kind of thing a later change breaks silently.
+- **`nodeMoveDragger` reapplies positions from the baseline every frame** rather than accumulating
+  deltas, so fifty one-pixel frames land in exactly the same place as one fifty-pixel frame. Pinned
+  by driving both and comparing. A refactor to incremental application would introduce drift that
+  only shows over long gestures.
+- **`marqueeDragger.generate` saves and restores the surrounding layer state** — the recorded call
+  sequence is `setLayerPath, setLayer, copy, setLayerPath, setLayer` — and emits the rectangle into
+  the handles layer with the path cleared, because the marquee is chart furniture and not part of any
+  item's tree. Pinned as the sequence, so the restore cannot be dropped.
+
+## Standing suite: `suite-input.mjs` — the eight input-layer modules (2,691 lines of suite)
+`pointerInput.js` (717), `inputWiring.js` (281), `pointerHandlers.js` (416), `keyboardHandlers.js` (149),
+`leafletInput.js` (154), `interactionsController.js` (184), `onceEvent.js` (11), `deferredCallbacks.js` (86).
+One chain: DOM events become chart vocabulary in `pointerInput`, are attached and lock-gated by
+`inputWiring`, and land in `pointerHandlers`/`keyboardHandlers`, with `leafletInput` substituting its own
+wiring for a map-hosted chart. Nothing below `inputWiring` is reachable from the public API except through it.
+
+**No mutation evidence yet.** None of these eight modules has been through a mutation run. Everything here is
+pinned by assertion and cross-read against `test.js` through the `MAPPING.md` line index. No survivor counts,
+and **no equivalence claim is made anywhere in this section** — where a line looks redundant it is described as
+looking redundant, not proved to be.
+
+Every behavioural finding below is the **artifact's own, faithfully transcribed**. One of them is a
+documentation defect rather than a behavioural one, and that distinction is the whole point of the entry.
+Two deliberate deviations from the artifact are already on the record as repairs (GAPS.md §2) and are named
+where they arise so that no reader mistakes them for transcription.
+
+### `pressWasValid` is threaded with inverted polarity — and the CODE IS FAITHFUL, so the DOC COMMENT is the defect
+`wireInputHandlers`' header says the flag is *"set true on every press and false when a context menu consumed
+it"*, and that a click is acted on only when the press before it was valid — the mechanism that stops a
+right-click's synthetic click from selecting something. The assignment in `src/inputWiring.js` at 240 is
+`pressWasValid = handleContextMenu(pointer, chart)`, and `handleContextMenu` returns
+`payload.defaultPrevented`. So a context menu a listener **consumed** sets the flag **true** and the click goes
+through; an unconsumed one sets it **false** and the click is swallowed. Inverted in both directions relative
+to the comment.
+
+Artifact evidence, and it is decisive. `Ox` at 14526 reads `r = bx(t, e);` and `bx` at 14320 ends
+`return l.defaultPrevented;`; the click handler at 14538 is `r && yx(t, e)`. The artifact does exactly what
+`src/` does, operand for operand.
+
+**Verdict: the transcription is correct and the defect is in the reconstructed doc comment.** That matters
+because it changes the price of the fix. Correcting the behaviour means choosing between negating the
+assignment and changing what `handleContextMenu` returns, and either is a user-visible change to what happens
+after a right-click. Correcting the comment costs one sentence and no behaviour. **The comment should be
+corrected; the code should not.** Consequence for a library user as it stands: a right-click whose
+`context-menu` handler calls `preventDefault()` — the ordinary way to say "I have handled this" — is followed
+by a click that still selects, and a right-click nobody handled loses the next click entirely. Both branches
+are asserted in the suite so the inversion is unambiguous whichever way a maintainer later resolves it.
+
+### `updatePointerState` never consults the `buttons` mask on a move, so `down` can outlive the press
+`md` at 7032 guards the button read with `l >= 0 && (t.button = bd(e))`. On a real DOM `pointermove`, `button`
+is `-1`, so the guard skips, the previously held button survives, and `t.down` — derived from it — stays
+`true` even though the mask says nothing is pressed. A pointer pressed on the chart and released off it keeps
+reporting `down: true` on every subsequent move. Only a `pointerup` clears it, via the `else` branch two lines
+down. Verdict: artifact's own. Consequence: `handlePointerMoveRaw`'s drag teardown is keyed on exactly this
+flag (`Tx` at 14464, `t.down || n(false)`), so its teardown branch is reachable only for pointers whose state
+began life un-pressed — a drag whose press was released outside the element is never torn down by a move.
+Left alone: reading the mask instead would change when drags end, which is the most visible behaviour in the
+module.
+
+### `cursorForItem` dereferences its sub-item without a guard
+`resizeSubIdOf` reads `subItem.subId` outright, so an absent sub-item is a `TypeError` rather than a null
+cursor. `Bx` at 14459 is `const n = ux(e);` and `ux` at 14127 is `t.subId && "resize" === t.type ? …` — the
+same unguarded read. Verdict: artifact's own. Every caller passes the event payload's `subItem`, which the
+payload builder sets to `{}` rather than `undefined` for precisely this reason, so the invariant lives in the
+payload builder and nowhere else. Pinned as a throw so that invariant cannot be quietly dropped by a later
+change to the payload shape. Consequence for a user: nil through the public API, and a hard failure for
+anyone calling the exported helper directly.
+
+### The lock gate has two deliberate holes, and they are load-bearing
+Twelve of the fourteen handlers are wrapped in `o(...)`, the lock-gating closure. `pointercancel` and
+`gesturestart` are not: `Ox` attaches them raw at 14535 and 14559. Both are correct as found. A locked chart
+that swallowed `pointercancel` would be stuck mid-drag forever, and a gesture that missed its `gesturestart`
+would have no zoom to scale from. Not a defect — recorded here because it reads like an oversight and a
+tidy-up that "gates every handler consistently" would break drag recovery on a locked chart. The suite drives
+all twelve gated events against a locked chart and asserts nothing at all happens, not even on the legacy bus.
+
+### `gestureend` is an empty handler, kept as found
+`Ox` ends at 14565 with `t.on("gestureend", t => {})`. Verdict: artifact's own. It is kept because the set of
+handled gestures is part of the module's contract and an absent registration reads as an unhandled event
+rather than a deliberately ignored one. No consequence for a user; asserted to return `undefined` so removing
+it has to be deliberate.
+
+### A `gesturechange` with no preceding `gesturestart` scales by `NaN`
+The gesture's starting zoom is threaded through a closure variable (`i` in `Ox`, assigned only by the
+`gesturestart` handler at 14559), and `applyGesture` multiplies the incoming scale by it. Arriving cold,
+`undefined` makes the product `NaN` and the zoom call receives it. Verdict: artifact's own, and an observed
+consequence of the threading rather than a coded branch. The pointer layer always emits a start before a
+change, so the shape does not arise through the public path; pinned because the failure is silent — a `NaN`
+zoom, not an exception. Left alone because a default would have to invent a starting zoom.
+
+### Leaflet zoom arbitration uses a MODULE-LEVEL flag, so two maps share it
+`hM` is declared at 19602, **outside** `gM` (`wireLeafletInput`), and the arbitration at 19636 reads
+`if (n.doubleClickZoom.enabled() || hM)`. Two charts on two maps therefore share one flag: after map A
+disables its zoom, map B — whose own zoom was never touched — is re-enabled on its next non-overlay press
+purely because A set the flag. Verdict: artifact's own, transcribed unchanged. Consequence for a user: bounded
+to a redundant `enable` on a map that was already enabled, which is why it has survived; it is nonetheless
+real shared state between two independent chart instances, and the same flag under a future rule that could
+*disable* rather than enable would cross-talk visibly. Left alone: moving it into the closure is a behaviour
+change for the two-map case, and the artifact genuinely shares it.
+
+### `handleContextMenu`'s drag cleanup — a repair, not a transcription
+Called out so it is not misread. The artifact's `bx` at 14319 calls `r(null, [])` — `stopDrag` with a null
+cancel flag and an empty array where a dragger belongs. `src/` stops the fake dragger and then clears it, the
+way every sibling handler does. This is **CORRUPTION FIXED, GAPS.md §2**, not a defect of the reconstruction
+and not a defect of the artifact's design; the suite asserts the repaired call order (`stopDrag` then
+`setFakeDragger`) so the deviation is written down at the assertion rather than only in the register.
+
+## Standing suite: `suite-rendering.mjs` — the fourteen canvas-rendering modules (3,131 lines of suite)
+`primitiveFactory.js` (372), `primitiveLayers.js` (512), `itemLayerScope.js` (89), `drawLoop.js` (157),
+`drawScheduler.js` (96), `shapeRendering.js` (371), `rectRendering.js` (431), `arcRendering.js` (341),
+`bezierRendering.js` (460), `glyphRendering.js` (467), `primitiveRenderers.js` (366), `canvasRenderer.js` (173),
+`canvas2dBackend.js` (412), `backgroundPaint.js` (99). One pipeline: a primitive is built, placed in a layer,
+walked, converted to a draw command, and replayed onto a 2D context. The last stage's load-bearing property is
+call *order*, so the backend is driven through a recording context that captures methods and state assignments
+in one sequence.
+
+**No mutation evidence yet**, on the same terms as the section above: no run, no survivor counts, **no
+equivalence claims**. Coverage is partial by declaration in three places — `emitGlyph`'s text branch reaches
+`linkPrimitives.js` and the whole label-layout stack, `drawImage` is not driven against a real
+`HTMLImageElement`, and `drawShadowCanvas` needs a DOM double. Those gaps are stated at their sites in the
+suite as well as here.
+
+Every behavioural finding below is the **artifact's own**. Three entries are pre-existing repairs
+(GAPS.md §2) whose *property* the suite pins rather than the artifact's broken behaviour; they are labelled.
+
+### `primitiveLayers.forEach`'s descent mode hands the callback the layer DATA, so the documented skip cannot be expressed
+`forEach`'s docstring says that in `layerCallbackControlsDescent` mode the callback's return value becomes the
+walk's jump target, and that returning a group's `endMarker._prev` skips its contents. But the callback is
+handed `node.data` — the layer's flag bag — and `data` carries no `endMarker`. The non-descent branch one line
+below reads `node.endMarker._prev` directly, so the marker exists at the call site and is simply not passed
+out.
+
+Artifact evidence, and this is the question that needed settling: `L`'s inner `d` at 8536 reads
+`if (i) return e(t.data);` where `t` is the start-marker node and `i` is the descent flag. The artifact passes
+the **data**, not the node. The `skipUnchanged` branch at 8537 is `if (n && !t.data.alwaysUpdate) return o.endMarker._prev;`
+— the node is right there, under a different binding.
+
+Verdict: artifact's own defect, transcribed exactly, docstring included. Consequence for a library user: the
+one advertised use of the mode — a caller steering the walk to skip groups it does not want descended — is
+unreachable. What the mode actually provides is a notification at *every* layer start, content layer or not,
+changed or not, with descent effectively forced. Left alone because passing the node instead widens the
+callback's contract and any consumer written against the current argument would break; and because the
+artifact's two branches disagree deliberately enough that guessing which one the original intended is not
+supportable. The suite pins the observable facts separately — every layer start is reported, every primitive
+is still drawn, and `'endMarker' in argument0` is `false` — so a fix has to decide explicitly what it changes.
+`skipUnchanged` is asserted alongside as the case where the marker *is* in hand and the skip does work.
+
+### `resetDash` is a complete, correct dash reset wrapped in `if (0)`
+`Vf` at 7765 opens `if (0) {` around four statements that clear the dash array, the offset and the `butt`
+line cap. The whole function is dead. `canvas2dBackend` calls it from four draw paths, each after a dashed
+stroke. Verdict: artifact's own; the constant is transcribed as a named `DASH_RESET_ENABLED = false` so the
+deadness is legible rather than hidden in a folded conditional. Consequence for a user: a dashed link leaks
+its pattern and its round `lineCap` onto whatever is drawn next in the same frame, which shows as unrelated
+solid shapes picking up dashes and rounded ends depending on draw order. Left alone because enabling it
+changes the appearance of every frame that contains a dashed shape, and no evidence says the artifact's users
+saw the reset version. Asserted as a total absence of calls, so flipping the constant fails the suite
+deliberately.
+
+### `paintBackgroundColour` applies the background opacity twice on the CSS route
+`wh` at 8146 folds the opacity into the colour once — `const s = En(e, n)` — then hands the result to the CSS
+gradient builder **with the opacity again**: `Ih(…, [{r: 0, c: s}, {r: 1, c: s}], n)` at 8152, and `Ih` at 8168
+applies `En(r.c, n)` to every stop. A background at 50% renders at 25%. Verdict: artifact's own. Its sibling
+`Mh` (`paintBackgroundGradient`) at 8162 passes raw stops through and so applies the opacity exactly once —
+the two disagree, and both are preserved. Consequence for a user: a semi-transparent flat background is
+visibly paler than the same value expressed as a two-stop gradient, and only on the non-canvas route. Left as
+found; the suite asserts the doubled string exactly, so correcting it in `src/` fails here on purpose.
+
+### `renderLine`'s shadow path emits an unpaintable colour where its siblings return early
+`Sf` at 7626 guards with `if (!t.shadowColour) return;` and then at 7627 builds the style from
+`Fn(t.colour && t.shadowColour)`. A line with no colour of its own passes the guard and is emitted with
+`rgb(undefined,undefined,undefined)`. `renderArc` and `renderBezier` both guard on the *combination* and
+return. Verdict: artifact's own. Consequence: a colourless line contributes a shape the canvas cannot paint,
+which browsers treat as a no-op assignment — so the previous `strokeStyle` is used instead, and the shadow
+picks up whatever colour the last shape had. Left alone because widening the guard removes a draw call, and
+the asymmetry with the arc and bezier renderers is exactly the sort of thing that gets harmonised on sight.
+
+### `renderCustomShape`'s fill ignores the layer opacity while the stroke beside it honours it
+`Lf` at 7648 is `a = t.fillColour ? Fn(t.fillColour) : undefined` — no opacity argument — where the stroke one
+line up is `Fn(t.lineColour, r)` with the resolved per-item alpha. Verdict: artifact's own, and consistent
+within the function, which is why it is legible as intent rather than a slip. Consequence for a user: a custom
+shape on a faded item keeps its fill at full strength while its outline fades, so fading a selection leaves
+custom shapes looking un-faded. Left as found: threading `r` into the fill changes the appearance of every
+custom shape on any partially transparent layer.
+
+### `hiddenByGenerator` is stored on the primitive and read from somewhere else
+`Gh` at 8449 sets `m.hiddenByGenerator = p` from the builder's last parameter. Every consumer reads the flag
+off `itemPrimitives`, not off the primitive. Verdict: artifact's own; the argument has no effect. Kept because
+it is part of the builder's public signature and dropping it would shift every caller's positional arguments.
+Consequence for a user: passing `true` hides nothing. Pinned in both states — stored, and ignored downstream.
+
+### `emitFontIcon` compares a DIAGONAL against a linear box dimension
+`Gw` at 18431 measures the icon and reduces the requested size by half the overshoot, where the overshoot is
+computed from `Math.sqrt(width² + height²)` — the text extent's diagonal — against the box's *diameter*. That
+is consistently the wrong quantity: it overstates a square glyph by a factor of root two. Verdict: artifact's
+own. It is applied identically in the probe and in the final measurement, so it behaves as a fixed shrink
+rather than a distortion, and there is exactly one half-correction step, not a convergence loop. Consequence:
+font icons render smaller than their box asks for, uniformly. Left as found — correcting the quantity changes
+the size of every font icon in every chart.
+
+### A glyph with neither a fill colour nor content reserves space and draws nothing
+`Vw` at 18463 falls to `else if (m)` where `m` is `!!(s.u || s.fi && s.fi.t)`. A glyph carrying only `t` (text)
+and no `c` (colour) satisfies neither branch, so nothing is emitted — but the radius computed at the top of the
+function is still returned. Verdict: artifact's own, and already flagged in the module's own docstring.
+Consequence for a user: the caller reserves space for a glyph that was never drawn, so a run of such glyphs
+appears as gaps in the glyph row rather than as a shorter row. Recorded as observed rather than corrected,
+because the alternatives — returning 0, or drawing a fallback — are both behaviour the artifact does not have.
+
+### An empty glyph row shifts the cursor UNSCALED, unlike every other branch
+`sM` at 18763 is `m.length > 0 ? v -= (Ep(m[m.length - 1], e) + kp) * r : v -= Ep({}, e) + kp`. The populated
+branch multiplies by the scale `r`; the empty branch does not. Verdict: artifact's own. Consequence: at any
+zoom other than 1, an empty row displaces the following content by the wrong amount — small, and only for rows
+with no glyphs at all. Transcribed as found and asserted so a "tidy-up" that factors the `* r` out has to be
+deliberate.
+
+### `withItemLayer` requires a wrapper around the layer builder, not the builder itself
+`Wg` at 9056 calls `t.hasPath(i) || t.createItemLayersAt(i)`. `createPrimitiveLayers` exposes neither name —
+it has `hasLayerPathAt` and no layer-creating equivalent at all. So the object `withItemLayer` is handed must
+be a wrapper over the primitive-layer builder. Verdict: artifact's own; the two names are genuinely absent
+from the builder in `test.js` as well. The wrapper is not in scope for these modules, so this is **recorded,
+not asserted against a real caller**: what the suite pins is the required surface — `hasLayerPathAt` present,
+`hasPath` and `createItemLayersAt` absent, and the four names `withItemLayer` needs that the builder does
+have. Consequence for a user: handing the bare builder in throws at the first item whose layer path is
+redirected. Left alone because inventing the wrapper means inventing dependencies.
+
+### Three repairs whose properties are pinned here, labelled so they are not misread
+None of these is a defect of the reconstruction, and none is transcription. Each is on the register already;
+the suite pins the property the corruption violated so the repair cannot silently regress.
+- **`drawRect`'s rounded-corner routing.** The artifact's `th` at 7913 reads
+  `e.cornerRadii.some(t => e > 0)` — the callback's parameter is `t` and the body compares the command object
+  `e` to zero, so no rect was ever drawn rounded and `drawRoundedRect` was unreachable. **GAPS.md §2.** Pinned
+  from both sides: a positive radius routes to four `arcTo` calls and no `fillRect`; all-zero radii stay
+  square; one positive corner rounds the whole rect.
+- **The overview snapshot hook.** The artifact called the `isShadow` boolean as a function, so taking an
+  overview snapshot threw. **GAPS.md §2.** Pinned as the hook receiving the *main* context — a snapshot of the
+  background accumulator would contain only the background — and as costing nothing when no capture function
+  is supplied.
+- **Four `ys` references in `buildBezierGradients`' fallback branches** had been replaced by string literals,
+  giving `Math.atan2` no usable direction and the gradient axis no orientation. **GAPS.md §2.** Pinned as the
+  property rather than the branch: any style produced for a split curve must have finite geometry and finite
+  stop offsets, whichever fallback is taken.
+
+## Standing suite: `suite-links.mjs` — the eight link-stack modules (2,068 lines of suite)
+`linkGeometry.js` (134), `arcLinkGeometry.js` (388), `bezierLinkGeometry.js` (272), `linkRendering.js` (370),
+`arcLinkRendering.js` (492), `internalLinkDetours.js` (207), `linkAggregation.js` (332), `bezierEasing.js` (106).
+One chain: an easing curve and a set of crossing-angle solvers feed the three geometry modules, which feed the
+two emitters, with `internalLinkDetours` deciding how a same-level link routes around what is in its way and
+`linkAggregation` collapsing parallel links before any of it runs. Nothing here is reachable from the public
+API except through the link renderer.
+
+**No mutation evidence yet.** None of these eight modules has been through a mutation run. Everything below is
+pinned by assertion and cross-read against `test.js` through the `MAPPING.md` line index (§1/§2), since none
+of the eight carries an `Artifact provenance` header line. No survivor counts, and **no equivalence claim is
+made anywhere in this section** — coordinates are asserted as relationships rather than as transcribed
+numbers, so where a value looks derived it is described as derived, not proved to be.
+
+Every behavioural finding below is the **artifact's own, faithfully transcribed**. No finding in this section
+was traced to the porting session. Two entries are not defects at all; they are recorded because they read
+like defects and a tidy-up would change drawn output.
+
+### `arcEndpointsVisible` reads the MODEL position where `trimArcAngleToNode` reads the SCREEN position
+The two functions sit in the same module and answer two halves of the same question — does this node get in
+the way of this arc, and where does the arc stop because of it — and they disagree about which coordinate pair
+identifies the node. `Kw` at 18547 opens `const s = r.x, a = r.y;`. Its sibling `$w` at 18597 opens
+`const l = r._sx, c = r._sy;`. Same parameter, same role, different fields.
+
+Verdict: artifact's own, transcribed in both places, and `src/` says so at both sites. Outside a combo the two
+pairs agree and nothing is observable. Inside one they differ by the combo's scaling, so the visibility test
+and the trimming step can be looking at a node in two different places at once — the arc is trimmed against
+the scaled position while the decision to draw it at all was taken against the unscaled one. Consequence for a
+library user: an arc between nodes inside a scaled combo can be trimmed to a sweep that the visibility test
+already judged unobstructed, or suppressed on the strength of a node the trim never touches. The suite pins
+the split directly — a node with a wildly stale `_sx`/`_sy` still fails the visibility test — so the two
+readings cannot be silently harmonised. Left alone: choosing either pair changes which arcs are drawn inside
+combos, and the artifact genuinely reads different fields.
+
+### `toNonNegativeNumber` rejects `null`, `false` and `''` but not arrays
+`vb` at 12149 is `null !== t && "boolean" != typeof t && "" !== t && xt(+t) && +t >= 0 ? +t : e`. The three
+explicit rejections exist because `+null`, `+false` and `+''` are all `0` and would otherwise be read as a
+deliberate setting of zero. `+[]` is also `0`, and `+[5]` is `5`, and neither is rejected. Verdict: artifact's
+own. Given the trouble the same expression goes to over the other three coercions this reads as an omission
+from the same list, but it is unambiguous in the artifact and stands. Consequence for a library user: an
+option passed as `[]` is silently accepted as `0` rather than falling back to the documented default, and a
+one-element array is accepted as its element — so `baseGap: []` produces a zero base gap instead of the
+default, and a two-element array falls back as expected. Pinned in all three states (`[]`, `[5]`, `[1, 2]`) so
+a later tidy-up that adds the array check is a deliberate change rather than an accident.
+
+### The detour's horizontal term DIVIDES by the base gap, so a tighter graph detours further
+`bb` at 12132 is `e += Math.abs(n[d.id1].x - n[d.id2].x) / i`, where `i` is the base gap. The offset a
+same-level link is pushed out by therefore grows as the graph is packed tighter and shrinks as it is loosened,
+which is the reciprocal of what both the name and the surrounding arithmetic suggest — every other term in
+that expression is a length added to a clearance. Verdict: artifact's own, unambiguous. Consequence for a
+library user: tightening a sequential layout makes its internal link detours bow out further, so the visual
+effect of the tightness control is partly inverted for these links; the cap at half the level gap
+(`e = Math.min(e, a)` two lines down) hides it on ordinary graphs and exposes it on roomy ones. Pinned with a
+deliberately roomy level gap so the cap does not mask the term, and asserted in both directions. Left alone:
+inverting the term changes the routing of every same-level link in every sequential chart.
+
+### On an exact tie the detour side is decided by a DIFFERENT metric over DIFFERENT nodes
+The primary test sums `numLinks` over the parent and child edges of every node BETWEEN the two endpoints
+(`bb` at 12119) and routes the detour round the less crowded side. When those sums tie, 12126 recomputes them
+as `f = n[m[x[0]]].parentEdges.length + n[m[x[1]]].parentEdges.length` — an edge COUNT that ignores
+`numLinks`, taken over the two ENDPOINT nodes rather than over anything in the way. Verdict: artifact's own.
+The fallback answers a different question from the test it is breaking the tie for, and the suite makes that
+observable: a fixture where the node in the way has equal summed `numLinks` flips sides purely on the
+endpoints' edge counts, with no `numLinks` value anywhere having changed and the obstructing node untouched.
+Consequence for a library user: for the symmetric case — the one where the choice is most visible, because
+neither side is obviously better — the side chosen is unrelated to what the link is routing around, so two
+mirror-image graphs can detour the same way. Left as found: any sensible tie-break is a different drawing, and
+the artifact's intent here is not recoverable from the code.
+
+### Label anchor slots follow property enumeration, not presence — correct as found
+`emitStraightLink` places an anchor only for positions the label reports as present, but the slot index each
+anchor is given comes from the enumeration order of `label.pos`, so an absent position still consumes its
+index. This reads like an off-by-one waiting to happen. It is not: a stable slot index is what keeps a label's
+anchor identity fixed when a sibling label appears or disappears between frames, which is exactly what a
+renderer diffing anchor lists needs. Not a defect — recorded because a tidy-up that made indices contiguous
+would renumber anchors whenever a label's optional end position toggled. Asserted as two anchors at slots 0
+and 1 for a label whose `t2` is absent, with `label.pos.t2` left untouched.
+
+### Coverage limitation, recorded
+`aggregateByDirection` is driven only as far as an injected model allows. The partition calls
+`getArrowheadsRelativeToParentAggregateIdOrder`, and the id-order semantics that method implements live in the
+real model, not in `linkAggregation.js`; they cannot be reconstructed from this module alone. What is pinned is
+the part the module does own — direction buckets become separate aggregates and the direction appears in the
+aggregate id. Stated at the site in the suite as well as here so the gap is not mistaken for coverage.
+
+## Standing suite: `suite-layout-infra.mjs` — the sixteen layout-infrastructure modules (2,456 lines of suite)
+`layoutDispatcher.js` (234), `layoutFactory.js` (229), `layoutProperties.js` (163), `layoutOrchestrator.js`
+(250), `layoutGraphBuilder.js` (193), `layoutMath.js` (108), `hierarchyLayout.js` (218), `radialHierarchy.js`
+(229), `structuralLayout.js` (300), `sequentialLayout.js` (285), `sequentialAlignment.js` (107),
+`sequentialSpacing.js` (197), `sequentialVertical.js` (138), `componentOrdering.js` (158),
+`componentFactory.js` (338), `componentInstantiation.js` (163). One seam: the public `layout(name, …)` call
+becomes a routing and option-policy decision, then a real driver run, then a packing pass — with the
+component-creation pipeline that sits underneath the chart at the other end of the file.
+
+**No mutation evidence yet**, on the same terms: no run, no survivor counts, **no equivalence claims**.
+Findings are cross-read against `test.js` through `MAPPING.md` §1/§2 by artifact identifier. Coverage is
+partial by declaration in two places: `layoutOrchestrator`'s `applyResult` and `boundsAfterLayout` need a
+model with combo ancestry, a widget cache and an animation runner, so only `updateEdges`, `isLayingOut` and
+`destroy` are reached; and `layoutMath.dot` has no artifact caller at all (**GAPS.md §1** reconstruction), so
+its shape is pinned here and nowhere else. `isLayingOut` is likewise a **§1** lost declaration, reconstructed
+as a reader of the in-progress flag.
+
+Every behavioural finding below is the **artifact's own**. **No finding in this section was traced to the
+porting session** — including the one that looked most likely to be, which is the first entry. Four entries
+are pre-existing repairs (**GAPS.md §2**) whose property the suite pins rather than the artifact's broken
+behaviour; they are labelled at the end.
+
+### `buildStructuralGraph` pushes collapsed edges with no `id`, and the ARTIFACT DOES THE SAME
+This is the entry worth settling first, because a dropped property in a reconstructed object literal is
+exactly the shape a porting error takes. It is not one. `Eb` — `buildStructuralGraph`, `MAPPING.md` §1 at
+12214, 40 lines — emits its inter-class edges at 12235:
+
+```js
+l < e && r.push({id1: l, id2: e});
+```
+
+Two properties, no `id`, and no later pass adds one: the loop at 12238 only increments the two endpoints'
+degree counts, and `r` is returned as `structure.edges` at 12249 untouched. The pseudo-node literal seven
+lines up at 12228 carries an explicit `id` (`i[l] = {id: l, …}`), so the omission is not the minifier folding
+a shared shape — the vertex has the property and the edge does not, in the same function, seven lines apart.
+`src/structuralLayout.js` at 161 transcribes it operand for operand.
+
+Verdict: **the artifact's own defect, transcribed faithfully. Not a reconstruction bug.** The downstream
+consequence follows from there: an edge with no `id` keys as `'[object Object]'` when the collapsed graph is
+indexed, so the SECOND inter-class edge collides with the first and the index rejects it with
+`Value must be unique`. Consequence for a library user: `layout('structural')` works only on graphs that
+collapse to at most one inter-class edge — a hub with identical leaves, which is the case the layout was built
+for and presumably the only case it was ever run on. Anything else throws. The suite pins it as a throw on a
+four-node path (four classes, three collapsed edges) rather than as a passing case, with the fix named in the
+assertion message — give each pushed edge an id such as `` `${key}-${otherKey}` ``. Left alone because that is
+a behaviour change from "throws" to "draws", and it is not this batch's call to make.
+
+### `groupByIdenticalNeighbourhood` builds its class key by concatenation with no separator
+`kb` at 12254 sorts each adjacency list and then folds it into a string: `for (let e = 0; e < t.length; e++)
+i += t[e];`. Two different neighbourhoods can therefore produce one key — `['a', 'bc']` and `['ab', 'c']` both
+key as `'abc'` — and the two nodes are treated as structurally equivalent when they share no neighbour at all.
+Verdict: artifact's own. Consequence for a library user: on a graph whose node ids are such that one id is a
+prefix of a concatenation of others, the structural layout collapses unrelated nodes into one class and draws
+them as a group; with the short, uniform ids most charts use it never fires. Left as found: inserting a
+separator changes which nodes group together, and so the drawing, on exactly the inputs where the current
+behaviour is wrong — the change is a visible improvement and still a change. Pinned as the collision.
+
+### Class pseudo-nodes are `fixed: false` unconditionally, so a pinned node with an edge moves anyway
+12228 is `i[l] = {id: l, x: u.x, y: u.y, r: y, fixed: false, lc: 0, jit: p};` — the class inherits nothing from
+its members' pins. The edgeless branch at 12246 does carry the member's own flag (`fixed: e.fixed`), so only a
+node with no edges keeps its pin. Verdict: artifact's own, and here the surrounding policy says it is intended
+rather than an oversight: `structural` is absent from `LAYOUTS_WITH_FIXED`, so the dispatcher DELETES the
+`fixed` option before the layout ever sees it. Consequence for a library user: none through the public API —
+the option cannot reach this code — and a silently ignored pin for anyone calling `layoutStructural` directly.
+Recorded because the two branches disagree and the asymmetry reads as a bug in isolation. The suite asserts
+both sides: a pinned leaf's class is unpinned, an edgeless pinned node is not.
+
+### `placeUnlessFixed`'s unfixed branch mutates its input and returns the same object
+`Ib` at 12212 is `t[e] = o ? n[e] : se(n[e], {x: i, y: r});`, and `se` at 385 is `Object.assign`. The result
+map therefore ALIASES the input item rather than describing a separate outcome. Verdict: artifact's own.
+Consequence for a library user: a caller holding the pre-layout item and comparing it against the post-layout
+result finds both already changed, so there is no before-and-after to diff — an animation that wanted to
+interpolate from the old position to the new has lost the old one. Left as found: copying instead would change
+what every downstream consumer of the returned map is holding, and the artifact's expansion step relies on the
+aliasing. Pinned as object identity (`out.a === itemsById.a`) so the aliasing cannot be quietly removed.
+
+### `meanRealNodeRadius` returns `NaN` for a graph with no levelled real nodes
+`By` at 11399 accumulates over items satisfying `"level" in t && !eg.test(t.id)` — levelled, and not a dummy —
+and ends `return e / n;` with no guard on `n`. An unlevelled graph, or one whose only levelled nodes are
+chain dummies, divides zero by zero. Verdict: artifact's own, preserved. Consequence for a library user: the
+radial layout's shell spacing is derived from this mean, so a `NaN` propagates into ring radii and every node
+lands at `NaN` — a blank chart rather than an exception. It does not arise through the public path because the
+dispatcher levels the graph first. Pinned because the failure is silent and because a caller guarding on
+`> 0` rather than `Number.isFinite` behaves differently from one that does not. Left alone: any fallback mean
+is a number the artifact does not have.
+
+### `assignVerticalCoordinates` applies the base gap TWICE
+`Vy` at 11649 computes each level gap as `(o + n) * r`, where `o` is the base gap and `n` is
+`Xy(e + 1, o, c, l)` from the line above — and `Xy` at 11663 already ends `+ Math.max(e, i)`, with `e` bound to that same base
+gap. So the base gap appears once as the floor under the extent-plus-arrowhead term and again as an additive
+term outside it: a base gap of 20 on two flat levels yields 40, not 20. Verdict: artifact's own, preserved.
+Consequence for a library user: the `baseGap` option has twice the effect its name implies on a sequential
+chart's level spacing, uniformly. It is consistent across every gap, which is why it reads as a scale choice
+rather than a slip, and why correcting it would rescale every sequential chart ever drawn against this build.
+Pinned at both scales (`40` at scale 1, `80` at scale 2) so the doubling is explicit.
+
+### `normaliseDefinition` throws for a detached element with the id omitted from the message
+The detached-element check at 28659 is `r.elementToReplace && !r.elementToReplace.parentNode && KS();` —
+`throwMissingElement` called with no argument, where the sibling call ten lines down passes `i`. `HS` at 28598
+interpolates its parameter, so the message reads `… No element with id "undefined" exists in the DOM`, and the
+id is in hand at the call site. Verdict: artifact's own; a documentation defect in an error path rather than a
+behavioural one, since an error is thrown either way and only the wording differs. Consequence for a library
+user: creating a chart on an element that is not in the document produces a message that names no element,
+which is the least useful moment to lose the identifier. Left as found and pinned on the message text, so
+passing the id becomes a deliberate choice rather than a drive-by improvement — it is the sort of change that
+breaks a consumer matching on the string.
+
+### `instantiateComponent`'s catch makes the WebGL fallback unreachable in practice
+`rL` at 28708 wraps construction in a `try`; the `catch` at 28719 is `if (r) { r(t); return; }` — with a
+callback the error is reported and the function returns, and with no callback the error is SWALLOWED and
+execution falls through to `GS[s].webgl = o` on an id that was never registered, which is a `TypeError`.
+`createComponent`'s WebGL fallback is keyed on exactly that `TypeError`. Verdict: artifact's own. Consequence
+for a library user: because the whole creation pipeline passes a callback, the fallback path can never engage —
+a chart that fails to build under WebGL reports the build error to the caller instead of retrying on canvas,
+which is the opposite of what the fallback exists for. The suite pins both directions: with a callback,
+nothing registered and no throw; without one, a `TypeError`. Left alone because making the fallback reachable
+means changing what a callback-bearing caller sees on failure.
+
+### Four repairs whose properties are pinned here, labelled so they are not misread
+None is a defect of the reconstruction and none is transcription. Each is on the register already; the suite
+pins the property the corruption violated so the repair cannot silently regress.
+- **`pinTo.firstFixed` resolution.** **GAPS.md §2b.** Pinned as: stale ids are filtered against the snapshot
+  before the first fixed node is chosen, so `'ghost'` cannot resolve to a bogus vertex index and the surviving
+  first fixed id is the one pinned to — not the fallback.
+- **Radial shell radii.** **GAPS.md §2l.** As found every radius came out `NaN` and the layout collapsed.
+  Pinned as finite coordinates for the shells the driver produces, including the lone-node-at-the-centre case.
+- **Sequential component packing.** **GAPS.md §2o.** As found the packing mode string was called as a
+  function. Pinned as each component starting from the previous component's right edge.
+- **The structural layout's packing runner.** **GAPS.md §2.** As found the call was `random(...)`, so the
+  layout threw the moment the inner organic run completed and could never return a result. Pinned as the
+  runner being invoked exactly once, after the class members have been fanned back out.
+
+## Standing suite: `suite-items-chart.mjs` — the nineteen item + chart-shell modules (2,843 lines of suite)
+`itemGenerator.js` (1,970), `itemNormalizer.js` (793), `imageStore.js` (631), `lens.js` (415),
+`labelMetrics.js` (411), `chartFadeAnimations.js` (402), `chartOptions.js` (397), `overlayManager.js` (239),
+`selectionAnimation.js` (231), `waitSpinner.js` (203), `itemSelection.js` (188), `subItemIds.js` (169),
+`chartControl.js` (163), `browserSupport.js` (242), `itemModel.js` (420), `iconAlignment.js` (114),
+`emojiRanges.js` (93), `brandingStrings.js` (71), `cursorAssets.js` (55). Not one chain but a slice: the item
+side (generate, normalise, select, identify sub-parts, measure labels) and the shell around it (options,
+fades, spinner, overlays, branding, capability probes). They are pinned together because the shell's
+validators and the item side's identifiers are the two places where a user's input is reinterpreted.
+
+**No mutation evidence yet.** None of these nineteen modules has been through a mutation run. Everything below
+is pinned by assertion and cross-read against `test.js`, through the module's own `Artifact provenance` line
+where it has one and through `../MAPPING.md` §1/§2 where it does not. No survivor counts, and **no equivalence
+claim is made anywhere in this section**.
+
+The suite covers nineteen modules and this section is deliberately not proportional to it: ordinary behaviour
+that the suite pins — the option validators' defaults, the fade and spinner state machines, the image-loading
+ladder — is not restated here. What follows is the findings only. All but one are the **artifact's own,
+faithfully transcribed**. **One is a deviation introduced by the porting session and is reported first.**
+
+### PORT DEVIATION — `parseSubId`'s failure sentinel is a shared module object in `src/`, and a fresh literal in the artifact
+This is the one entry in this section that is not the artifact's. `src/subItemIds.js` declares
+`const UNKNOWN = { subId: undefined, type: undefined };` at 56 and returns that same object from the final
+fallthrough at 168. The suite pins the aliasing as a property of the reconstruction — *"two failed parses
+return the very same reference … Pinned as found, not repaired"* — and asserts `first === second` by identity.
+
+The artifact does not do this. `ip` at 9077 (`MAPPING.md` §1: `ip` -> `parseSubId`) ends at 9116 with
+`return "node" === t.type && ep.test(e) ? {subId: e, type: "resize"} : {subId: undefined, type: undefined};`
+— an **object literal in the return expression**, so every failed parse in the artifact yields a distinct
+object. There is no lost declaration here, no substitution residue, and no shared binding for the literal to
+have come from: hoisting it is a choice made while porting.
+
+**Verdict: introduced by the port, not the artifact's, and the suite's "pinned as found" label is wrong on
+this one block.** It is not merely cosmetic. The two behaviours differ observably for any caller that writes
+to the result — `const part = parseSubId(item, id); part.type = 'fallback';` corrupts every subsequent failed
+parse process-wide under `src/`, and is harmless under the artifact. `UNKNOWN` is also not frozen, so nothing
+catches the write. Consequence for a library user: a latent cross-call corruption that does not exist in the
+artifact. Left in place for your decision, since fixing it means changing both `src/` and the assertion that
+pins the identity — the change is one line each way, and I have not made it.
+
+### `selection.toggle` tests membership with the raw id while `add`/`remove` canonicalise it
+`toggle` in `src/selectionAnimation.js` at 118 is `selectedIds.has(id) ? remove(id) : add(id)`, and the id it
+is given may carry a sub-item suffix. `add` strips the suffix before storing; `toggle` does not strip before
+testing. So a suffixed id that is *already selected* fails the raw `has`, falls to `add`, and `add` filters it
+out as a duplicate — the item stays selected and the toggle is a no-op. The unsuffixed case works, which is
+why this survives in normal use.
+
+Artifact evidence: `HM` at 21329 (`Artifact provenance (21329-21462)`). Its `A` — the exported `toggle` — is
+`c.has(t) ? p(t) : g(t)` at 21398, against the raw parameter, while `g` (`add`) at 21340 maps its input through
+the canonicaliser first (`Dt(t).map(Kt).filter(t => t && !c.has(t))`). Operand for operand the same asymmetry.
+
+Verdict: artifact's own. Consequence for a user: clicking a glyph or label sub-item to deselect its item does
+nothing on the second click; the item can only be deselected by an unsuffixed `toggle`, or by `remove`. Left
+alone because canonicalising in `toggle` changes which items a suffixed toggle affects, and that is the
+click-path behaviour of the whole selection layer.
+
+### `setSize`'s finite check is inside the chart branch, so a chart-less element takes `NaN`
+`src/chartControl.js` rounds both dimensions for a `<= 0` guard at 62, returns early for a non-positive one,
+then splits: with no chart registered for the element it writes `${width}px` straight into the style at 68-69;
+with a chart it reaches the `Number.isFinite` check and throws. `NaN` fails `<= 0`, so a `NaN` width on a bare
+element is written as `"NaNpx"`.
+
+Artifact evidence: `sL` at 28728 (`MAPPING.md` §1: `sL` -> `setSize`). `if (t <= 0 || i <= 0) return;` at
+28733, then `if (s) { … if (!xt(e) || !xt(n)) throw … } else { o.style.width = \`${e}px\`; … }` — the finite
+test at 28744 sits inside the chart arm, and the style write at 28746 is in the else. Same ordering.
+
+Verdict: artifact's own; **GAPS.md §5** already carries the ordering as preserved. Consequence for a user:
+`setSize(el, NaN, 150)` on an element that has no chart yet silently produces an unusable CSS width instead of
+the documented error, and the same call one line after chart creation throws. Left alone: hoisting the check
+above the branch adds a throw to a path that currently returns quietly.
+
+### `fullScreenCapable` probes only the prefixed spellings, and only for presence
+`src/browserSupport.js` answers on `document.webkitCurrentFullScreenElement` and
+`document.mozFullScreenElement` alone. `requestFullscreen`'s own candidate list includes the standard name, so
+the capability probe is narrower than the capability. And the test is presence, not truthiness — a browser
+exposing `mozFullScreenElement: null` reports capable.
+
+Artifact evidence: `fL` at 28765 (`MAPPING.md` §1) is
+`return !!(undefined !== document.webkitCurrentFullScreenElement) || !!(undefined !== document.mozFullScreenElement);`
+— both halves, prefix set and `undefined !==` test, as transcribed.
+
+Verdict: artifact's own, **GAPS.md §5**. This is stale feature detection, not substitution damage: the shape
+is intact and reads exactly as code written before the unprefixed API shipped. Consequence for a user: a
+current standards-only browser is reported as unable to go fullscreen even though `requestFullscreen` would
+work on it. Left as found — adding the standard name turns the feature on for browsers whose behaviour under
+this codebase has never been observed.
+
+### The lens repulsion kernel has no distance falloff
+`lensRepulsionKernel` accumulates `dx * (mass / distance)`, which is the **unit** direction scaled by the
+other body's mass: magnitude is the mass, at any separation. A body ten times further away pushes exactly as
+hard. There is a `0.001` floor on the separation, so coincident bodies give a finite push rather than `NaN`.
+
+Artifact evidence: `iu` at 5532 (`MAPPING.md` §1: `iu` -> `lensRepulsionKernel`):
+`const a = t - o, l = e - i, c = r / Math.max(0.001, Math.sqrt(a * a + l * l)); s.x += a * c;` — the division
+is by the distance and the multiplication is by the *component*, so the two cancel to a unit vector.
+
+Verdict: artifact's own, and it reads as intent rather than as a slip — it is the gradient of a potential
+linear in distance, which is what suits one large step per iteration, and the module documents it. Recorded
+because it contradicts the brief's description of a repulsion kernel and is exactly the kind of thing that
+gets "corrected" to an inverse-square law on sight. Consequence for a user: none observed; the layout it
+produces is the layout the artifact produced. Pinned at two separations three orders of magnitude apart so a
+falloff cannot be introduced quietly.
+
+### Two option validators disagree with their siblings, and both disagreements are load-bearing
+Recorded together because each looks like a bug in isolation and neither is transcription damage.
+
+- **`watermark` removes rather than defaults.** Every sibling validator answers a non-object by building its
+  default bag; `watermark` has no trailing `return`, so a truthy non-object yields `undefined` and the
+  watermark is deleted. Artifact: the `watermark` arm at 14900 closes after the `if` block with no fallback
+  expression, where its neighbours `truncateLabels` and `_rendering` on the same line both have one. Verdict:
+  artifact's own. Consequence: `options({watermark: true})` clears the watermark.
+- **An unusable `overview.size` resolves to the default size, not to no size.** The validator sets
+  `size = undefined` for a non-numeric or negative value, then hands the bag to `applyDefaults`, which fills
+  it back in. Artifact at 14893-14896: `if (null !== n.size && xt(n.size) && n.size >= 0) { … } else n.size = undefined;`
+  followed by `return Pt(n, rv());`. Verdict: artifact's own, and called out in the module's own comment.
+  Consequence: `overview: {size: -1}` gives a default-sized overview rather than none.
+
+Both are asserted so that a future harmonisation of the validators is a visible change here.
+
+### `cursorAssets`' doc comment promises a guarantee the export does not provide
+`CURSOR_ASSET_NAMES` is `Object.keys(...)` over the asset table — insertion order — while the comment
+describes the result as sorted. It *is* sorted today, incidentally, because the literal was written
+alphabetically and `openhand.png` sorts last anyway. Verdict: this is a defect in the **reconstruction's own
+documentation**, not in the artifact's code, and it is recorded as such rather than repaired with a `.sort()`,
+which would be a behaviour change to a frozen exported array that the overlay manager indexes by name.
+Consequence for a user: a caller relying on the documented ordering breaks the day a new cursor is added
+mid-literal. The correct fix is one sentence of prose; it should not be a `.sort()`.
+
+### `labelMetrics.js`: two predicate repairs, and two questions left open
+`labelMetrics` has no `Artifact provenance` header; its members are indexed in `MAPPING.md` §1 at 12341-12425.
+Five identifiers it consumes — `Gb`, `zb`, `Jb`, `Kb`, `Ub` — are **declared nowhere in the artifact** and
+leave no residue, so all five are reconstructions rather than transcriptions (**GAPS.md §1**). Two of the five
+were revised during this sweep, and each revision carries an alternative that the evidence does not settle.
+Recording both halves, and resolving neither.
+
+- **REPAIR — `chainsHorizontally` (`Gb`) now chains on `'next'`, not on `isOutside()` agreement.** The
+  earlier reading made every inside label one row, which put two `'next'` labels at the same point (measured:
+  both boxes `x -5..5, y -7..10.12`), left `layOutLines`' whole stacking path unreachable — a 122-line
+  function whose central mechanism is dead — and broke the per-axis symmetry with `zb`. The revision is a
+  repair of the reconstruction, not of the artifact.
+- **OPEN — whether an `'inherit'` horizontal also continues the row.**
+  `'inherit' === current.getPosition().horizontal || 'next' === …` fits every behaviour `label-layout.mjs`
+  pins. Nothing in the artifact separates the two readings. It matters: under the alternative a label saying
+  "same side as the one before" joins its row instead of starting a new one. **Left open.** The suite asserts
+  `chainsHorizontally(labels[1], labels[2]) === false` with the comment naming the open alternative, so
+  deciding it later shows up as an edit to that assertion.
+- **REPAIR — `continuesPreviousLine` (`zb`) now reads the first label's raw vertical, not the group's
+  resolved one.** `resolveLabelGroup` walks `'next'` away, re-emitting it only when the walk lands on a
+  number, so the old predicate fired in one narrow case and no stack ever formed. Repair of the
+  reconstruction.
+- **OPEN — `getLastNonInheritedVertical()` in place of `getPosition().vertical`.** It fits everything
+  `label-layout.mjs` pins too. It was set aside on judgement, not evidence: it makes an `'inherit'` row join
+  the stack, and `placeLabel` then puts that row at `previousBox.y1`, on top of the row above. Since
+  `'inherit'` means "the same position as the label before", landing in the same place is arguably right.
+  **Left open.** The suite pins the kept reading and states in the block that the alternative is open.
+
+Consequence for a user of the two open questions: label rows and stacks may be grouped differently from the
+original in the `'inherit'` cases specifically, and there is no evidence in the artifact that would tell us.
+If label measurement misbehaves, this is the first place to look.
+
+### A declared harness limitation, not a finding
+`browserSupport`'s passive-listener probe runs at **import** time, and the suite installs its DOM doubles
+after the imports, so `SUPPORTS_LISTENER_OPTIONS` latches `false` for the whole process and `addListener` only
+ever takes the bare-boolean branch. Reaching the options branch needs a second module realm. Recorded here
+because the coverage looks complete and is not: what the suite checks is that the capture flag reaches the
+listener on the branch it can reach.
+
+## Standing suite: `suite-map.mjs` — the five map-mode modules (2,340 lines of suite)
+`leafletMapController.js` (795), `mapTileCapture.js` (343), `mapFacade.js` (171), `mapNavigation.js` (135),
+`mapState.js` (99). One chain, and unusually thin: the controller builds the Leaflet map and the chart's
+canvas layer over it, the facade exposes the map surface to the chart, navigation forwards zoom and pan
+commands, `mapTileCapture` walks Leaflet's DOM to export what Leaflet drew, and `mapState` remembers which
+items were hidden because they have no geography. Almost nothing here computes a geographic result itself — it
+asks Leaflet for one — so most assertions are about which Leaflet calls are made, with which arguments, in
+which order, against a recording double.
+
+**No mutation evidence yet**, on the same terms as the section above: no run, no survivor counts, **no
+equivalence claims**. Two coverage limitations are declared at their sites in the suite as well as here.
+First, **there is no projection in `src/`**: `latLngToWorldCoordinates` is `map.latLngToContainerPoint(...)`
+followed by `view.worldCoordinates(...)`, so pole clamping and antimeridian wrapping are Leaflet's, and
+asserting them would assert a property of the double. What is pinned is the property that *is* `src/`'s — the
+pipeline is transparent, neither clamping, wrapping, validating nor rounding. Second,
+`leafletMapController.js`'s enter/leave transition choreography is **destroyed** and takes an injected
+callback, so `showMap`/`hideMap`/`restoreMapMode`/`restoreNetworkMode` are pinned only as the work they do
+around that callback, plus the artifact-line-naming error they raise without one.
+
+Every behavioural finding below is the **artifact's own, faithfully transcribed.** The two the brief singled
+out — `drawCapturedMapLayers`' cancelling origin arithmetic and `accumulateTranslate`'s fractional
+mis-parse — were both checked against `test.js` operand for operand and **both are the artifact's**; the
+working is given in full below. One repair of substitution damage is named where it arises.
+
+### `accumulateTranslate` splits a fractional offset into two coordinates
+The parser is `transform.split(/translate(3d)?\(|\);?/)` and then `args.match(/[-\d]+/g)`. That character class
+has no decimal point, so `translate(10.5px, 20.5px)` matches `['10','5','20','5']` and `values[0]`/`values[1]`
+are `10` and `5` — x loses its fraction and y *becomes* it. `translate(-3.25px, 4px)` gives `x = -3, y = 25`.
+
+Artifact evidence: `pA` at 16930 (`Artifact provenance (16880-16940)`: `pA` -> `accumulateTranslate`). Line
+16933 is `const t = "close".match(/[-\d]+/g).map(Number);` and 16934-16935 are `n.x += t[0] || 0; n.y += t[1] || 0;`.
+The regex in the artifact is `/[-\d]+/g`, character for character. **Verdict: the artifact's own defect.**
+
+One thing to separate out: the artifact's line 16932 reads `if ("close" && "close".length)` and 16933 matches
+against the literal `"close"` — the substituted binding is the transform's argument list, and `src/` restores
+it as `parts[2]`, which is where the split with its one capture group puts the arguments. That restoration is
+a **repair of substitution damage**, and it is the only deviation in the function; the regex it feeds is
+untouched.
+
+Consequence for a library user: Leaflet emits fractional transforms during some zoom animations, so a map
+export taken mid-animation places tiles **badly** wrong rather than slightly off — a 0.5px offset becomes a
+5px one, and a 0.25px offset a 25px one. Left alone because the fix (`/-?\d+(\.\d+)?/g`) changes every
+exported tile position, and because integer-only output is what the render step's `Math.floor` was written
+against — that floor is dead code today, and repairing the parser resurrects it. All three cases are asserted
+so a repair shows as a deliberate change.
+
+### `drawCapturedMapLayers`' origin arithmetic cancels, and the captured corner has no effect
+The function builds `origin = {x: -capture.minX, y: -capture.minY, scaledX: capture.minX * ratio, …}` and then
+places each tile at `(placement.x - origin.x) * ratio - origin.scaledX`. Substituting:
+`(x + minX) * ratio - minX * ratio` = `x * ratio`. The captured top-left corner drops out algebraically, on
+both axes, for every tile. The whole `origin` object is inert.
+
+Artifact evidence, and this is the question the brief asked to settle. `EA` at 17706
+(`Artifact provenance (17708-17724)`, declaration one line above the quoted range) opens
+`const r = e.settings().zoom / t.settings().zoom, s = {x: 0 - o.minX, y: 0 - o.minY, sx: o.minX * r, sy: o.minY * r};`
+and the per-tile line at 17718 is
+`const a = (t.x - s.x) * r - s.sx, l = (t.y - s.y) * r - s.sy, c = a + t.width * r, u = l + t.height * r;`.
+`s.x` is `0 - minX` and `s.sx` is `minX * r`, so the artifact computes `(x + minX) * r - minX * r` — the same
+cancellation, built from the same two terms. **Verdict: the artifact's own, transcribed exactly.**
+
+Consequence for a library user: none today. The output is correct — a tile at capture coordinate `x` belongs
+at `x * ratio` in the export — and it is correct *by cancellation* rather than by construction. The risk is
+one of reading: a maintainer will assume the captured corner is being subtracted for a reason and will
+preserve the shift while changing something else around it. Left alone because deleting `origin` is a
+readability change to a function whose numbers are otherwise right, and because if the corner ever *should*
+matter, this is the one place it would have to be reintroduced. Asserted numerically — `x1 === x * ratio`
+with a non-zero `minX` of 100 — so the cancellation is written down at the assertion.
+
+### `zoom` with an unrecognised command drops the callback and returns anyway
+`zoom`'s dispatch is a `switch` with no `default`, and the completion callback is registered per-arm rather
+than up front. So `zoom('fitToWhatever', …, callback)` moves nothing and calls nothing back — a caller
+awaiting completion waits forever — while the function still returns a normalised zoom as though it had acted.
+
+Artifact evidence: `bM` at 20234 (`Artifact provenance (20234-20388)`). Its `y` — the exported `zoom` — runs
+`switch (e)` from 20300 to the closing brace at 20339 with arms for `in`, `out`, `fitToExtents`,
+`fit`/`fitToModel`, `height`/`fitModelHeight` and no `default`, then `return n.getZoom() / n.getMaxZoom();` at
+20340 outside it. Verdict: artifact's own. Consequence: a typo'd zoom command is silent and the promise-shaped
+caller hangs. Left alone: adding an `else` is a behaviour change, and the module holds no list of valid
+commands to validate against.
+
+`pan` has the same shape from the other direction, and it is worse in one respect: `pan` registers the one-shot
+`moveend` listener **before** its dispatch (`x(r);` at 20353 in the artifact, ahead of the `selection` test),
+so an unrecognised direction — or an empty selection — leaves a listener attached that waits for a move that
+is never requested. Both branches are asserted, listener count included.
+
+### `pan('selection')` can hand Leaflet an undefined bounds
+The length test and the bounds are built from different sets: the guard is `if (selectedItems.length)`, and
+the bounds is built from the *geolocated* subset of those items. A selection of nodes with no coordinates
+passes the guard and produces an empty point array, and the bounds helper returns `undefined` for an empty
+array — which goes straight into `panInsideBounds`. Real Leaflet throws on it.
+
+Artifact evidence: 20352-20366. `const e = [], o = t.getItem(t.selection()); if (o.length) { … } n.panInsideBounds(s(e), c);`
+— `o` is the selection, `e` is the filtered geolocated array, and `s([])` returns `undefined` because `s` at
+20243 is `if (t.length) { … }` with no else. Verdict: artifact's own. Consequence for a user: panning to a
+selection of un-geolocated nodes throws from inside Leaflet rather than doing nothing. Left alone because the
+fix — testing `points.length` instead — changes which selections pan.
+
+### `fitMapToBounds(null, …)` substitutes a zoom level where a coordinate list belongs
+The first statement is `boundsFromLatLngs(points || map.getZoom())`. A null point set is therefore replaced by
+a **number**, whose `.length` is `undefined`, so the helper's guard fails, it returns `undefined`, and the
+world-view fallback runs. The fallback is what the caller wanted; the expression is nonsense.
+
+Artifact evidence: `u` in `bM` at 20272 is `const u = s(t || n.getZoom());`, and `s` is the bounds helper
+guarded on `t.length`. Verdict: artifact's own, and it reaches the right answer by the wrong route. Both call
+sites in `leafletMapController` pass `null`, so the wrong route is the only route those callers take.
+Consequence for a user: none observable — centre `(0,0)` at zoom 2, which is the intended empty-chart view.
+Recorded because a reader will try to make the expression mean something, and because any future change to
+`boundsFromLatLngs`' guard silently changes what a null point set does.
+
+### The chart layer's `onRemove` re-registers the `zoom` listener instead of removing it
+`onAdd` attaches four listeners and `onRemove` detaches three of them. The fourth line is
+`map.on('zoom', this._zoom, this)` — `on`, in `onRemove`. Every enter/leave cycle of map mode therefore leaks
+one more `zoom` listener, and the n-th cycle runs `_zoom` n times per zoom event.
+
+Artifact evidence: `onAdd` at 19793 has `s.on("zoom", this._zoom, this);` at 19797, and `onRemove` at 19804
+ends at 19809 with `s.on("zoom", this._zoom, this);` — `on`, not `off`, while `zoomend`, `moveend` and
+`zoomanim` immediately above it all pair correctly with `off`. Verdict: artifact's own, and the fact that every
+other line in the pair is correct is what makes this one legible as a slip rather than as intent.
+
+Consequence for a library user: bounded but real. `_zoom` only acts on `event.pinch`, so the symptom is n
+redundant `updateNodePositions` passes per pinch-zoom gesture after n map-mode cycles — wasted work and
+repeated position writes, not a wrong picture. Left alone deliberately: a one-character change here is
+indistinguishable from a transcription slip once it is in the source, and the point of this reconstruction is
+that its deviations are visible. Pinned from both sides — `zoomend` and `moveend` at zero after removal, `zoom`
+at two.
+
+### `redraw` is guarded on the map and `updateNodePositions` is not, so the guard is one level too high
+The layer's own redraw hooks are safe to call before map mode is up. `updateNodePositions` sits on the
+facade's internal API, is reachable at the same time, and converts each geolocated node's coordinates without
+checking that a map exists — so it throws `Map and chart view must be initialized before converting
+coordinates`. With no geolocated nodes there is nothing to convert and the same call is harmless, so whether
+the degenerate case throws depends on the data. Verdict: artifact's own, pinned as observed. Consequence:
+a caller that reads node positions early sees a hard failure on a geolocated chart and success on a
+non-geolocated one. Left alone because lowering the guard means choosing what an unconvertible position
+should become.
+
+### Two erased regions report their artifact lines rather than degrading
+Not defects — the reconstruction's declared policy, recorded so the errors are not read as bugs in calling
+code. `showMap`, `hideMap`, `restoreMapMode` and `restoreNetworkMode` each throw naming the destroyed range
+(`artifact mM lines 19898-19909`, `20031-20083`, `20132-20142`, `20143-20151`) when no transition callback is
+injected, and `mapFacade`'s `toDataURL` throws `xM.toDataURL was erased in artifact lines 20389-20511` with
+neither of its two dependencies. A silently missing animation or a blank exported image would look like a
+fault in the caller; these point at the reconstruction. All five messages are asserted, so the line ranges
+cannot drift from the register. `showMap`'s guard order is observable alongside: a chart that is mid-layout
+completes silently *before* the missing transition is reported.
+
+### `clearOverriddenOptions`' guard is a recorded loss, not a transcription
+Called out so it is not misread as either. The artifact's guard reads `!(true || false || …)` — every operand
+replaced by a literal, which makes the condition a constant and the guard a no-op. What `src/` transcribes is
+therefore the **observable** behaviour, an unconditional clear, with the lost guard recorded rather than
+guessed at. Nothing in the artifact says what the operands were. Consequence for a user: the clear happens in
+cases where the original may have skipped it, and there is no evidence available to say which. Asserted
+through a restore, which is the only route by which the cleared bag is visible.

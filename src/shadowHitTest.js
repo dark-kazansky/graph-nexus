@@ -127,13 +127,19 @@ export function createShadowHitTester(context, renderMode, drawState, webglRende
     // WebGL reads are authoritative, so there is nothing to search for.
     if (webglRenderer) return null;
 
-    const nextStep = step || 1;
-    if (nextStep > MAX_SEARCH_STEPS) return null;
+    const attempt = step || 1;
+    if (attempt > MAX_SEARCH_STEPS) return null;
 
-    // See the deviation note: this compares coordinates against a step count.
-    return x + nextStep > MAX_SEARCH_STEPS && y + nextStep > MAX_SEARCH_STEPS
-      ? test(x - nextStep, y - nextStep, renderer, nextStep + 1)
-      : test(x + nextStep, y + nextStep, renderer, nextStep + 1);
+    // The step is ONE PIXEL, and `attempt` only counts the tries. Artifact 14670 reads
+    //   `l + y > s && d + y > s ? u(l - 1, d - 1, f, ++y) : u(l + 1, d + 1, f, ++y)`
+    // — the offsets are the literal 1 and `y` is the recursion counter, used in the guard and nowhere
+    // else. An earlier port substituted the counter for the offset, which made the walk accelerate
+    // (100, 99, 97, 94, 90, 85 instead of 100, 99, 98, 97, 96, 95): the four nearest pixels on the
+    // diagonal were never read, and the reachable radius grew from 5 to 15. Restored.
+    // See the deviation note above: the guard compares coordinates against a step count.
+    return x + attempt > MAX_SEARCH_STEPS && y + attempt > MAX_SEARCH_STEPS
+      ? test(x - 1, y - 1, renderer, attempt + 1)
+      : test(x + 1, y + 1, renderer, attempt + 1);
   }
 
   return {
