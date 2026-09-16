@@ -55,13 +55,13 @@ list in fan-in order.
 
 | | |
 |---|---|
-| Mutation testing | **7,664** mutants across the 92 modules whose runs are tabulated below, **96.7%** killed; 251 were proved equivalent or dead code. The other 160 covered modules have **not** been mutation-tested under the current protocol: some were tested under the earlier one, which deleted the suite afterwards and left its evidence as prose in `GAPS.md`, and the rest carry a suite but no mutation evidence. Nothing here can tell those two groups apart — treat the distinction as unknown per module |
+| Mutation testing | **8,452** mutants across the 101 modules whose runs are tabulated below, **96.6%** killed; 290 were proved equivalent or dead code. The other 151 covered modules have **not** been mutation-tested under the current protocol: some were tested under the earlier one, which deleted the suite afterwards and left its evidence as prose in `GAPS.md`, and the rest carry a suite but no mutation evidence. Nothing here can tell those two groups apart — treat the distinction as unknown per module |
 | Suites in the `npm test` chain | **97** |
 | Modules in `src/` | 252 (plus the `index.js` barrel) |
 | Exports from `src/index.js` | 1,300 |
 | Reconstructed source lines | 76,186 |
 | Artifact lines | 28,823 |
-| `GAPS.md` | 17,607 lines |
+| `GAPS.md` | 18,587 lines |
 | Audit scripts | 18, plus the `mutate.mjs` driver, the `build-mapping.mjs` generator, the `rank-unmeasured.mjs` queue and this script |
 
 <!-- END GENERATED STATUS -->
@@ -76,7 +76,7 @@ carries risk, not by size.
 
 | # | outstanding | scale | blocked on |
 |---|---|---|---|
-| 1 | Mutation-test the remaining second-wave modules | **90 of 132** | nothing — `npm run rank-unmeasured` gives the queue |
+| 1 | Mutation-test the remaining second-wave modules | **94, derived** | nothing — `npm run rank-unmeasured --by-suite` gives the queue |
 | ~~2~~ | ~~Unresolved mutants in `crossingSweep.js`~~ | **closed** | 5 killed, 2 swept equivalent |
 | ~~3~~ | ~~Five doc comments describing behaviour the code does not have~~ | **closed** | corrected |
 | ~~4~~ | ~~Four port deviations awaiting a decision~~ | **closed** | 2 confirmed, 1 confirmed-and-strengthened, 1 reversed as a third port error |
@@ -361,6 +361,15 @@ so that two runs never edited the same file. `npm run rank-unmeasured` derives t
 | `marqueeDragger.js` | 2 | `suite-draggers.mjs` | 99, 1 equivalent |
 | `nodeMoveDragger.js` | 2 | `suite-draggers.mjs` | 122, 2 equivalent |
 | `resizeDragger.js` | 2 | `suite-draggers.mjs` | 167, 3 equivalent |
+| `cycleDetection.js` | 2 | `suite-layered-layout.mjs` | 85, 4 equivalent |
+| `crossingCount.js` | 2 | `suite-layered-layout.mjs` | 63, 8 equivalent |
+| `dummyInsertion.js` | 2 | `suite-layered-layout.mjs` | 57, 4 equivalent |
+| `shortestPath.js` | 2 | `suite-graph-analysis.mjs` | 69, 3 equivalent |
+| `analysisCache.js` | 1 | `suite-graph-analysis.mjs` | 85, 5 equivalent |
+| `clusters.js` | 1 | `suite-graph-analysis.mjs` | 102, 9 equivalent |
+| `shaderProgram.js` | 1 | `suite-webgl.mjs` | 51, 0 survived |
+| `webglQuadPacking.js` | 3 | `suite-webgl.mjs` | 124, 1 equivalent |
+| `webglLineWriters.js` | 2 | `suite-webgl.mjs` | 152, 5 equivalent |
 
 `crossingSweep.js` carried the project's only **unresolved** survivors for a while, and closing them is worth
 reading as a method note. Seven mutants in its round-scoring bookkeeping were neither killed nor provably

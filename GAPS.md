@@ -17605,3 +17605,983 @@ snapshots taken from inside the handler rather than `indexOf` comparisons (a `-1
 never happened satisfies an ordering test), and the "nothing wrote a position onto the link"
 assertion distinguishes an absent key from one assigned `undefined` by also asserting that the drag
 did move the node it was supposed to.
+
+---
+
+# Mutation evidence, fifth batch — a tenth disproved equivalence, and a caution about parallel runs
+
+**788 mutants across nine more modules; 749 killed, 39 argued equivalent, 0 unresolved.** Second wave now
+**101 of 131** measured; 8,452 mutants overall.
+
+| module | run | killed | survivors |
+|---|---|---|---|
+| `cycleDetection.js` | 85 | 81 | 4 equivalent |
+| `crossingCount.js` | 63 | 55 | 8 equivalent |
+| `dummyInsertion.js` | 57 | 53 | 4 equivalent |
+| `shortestPath.js` | 69 | 66 | 3 equivalent |
+| `analysisCache.js` | 85 | 80 | 5 equivalent |
+| `clusters.js` | 102 | 93 | 9 equivalent |
+| `shaderProgram.js` | 51 | 51 | 0 |
+| `webglQuadPacking.js` | 124 | 123 | 1 equivalent |
+| `webglLineWriters.js` | 152 | 147 | 5 equivalent |
+
+## Do not run two mutation waves against overlapping suites at once
+
+Recorded as a protocol constraint, because it nearly bit and the failure would have been silent.
+
+`mutate.mjs` works by **writing the mutant into `src/` and restoring afterwards**. That is safe for one run at a
+time. With two runs in the same workspace it is only safe while their *module sets are disjoint and no suite
+either of them executes imports the other's target.* During this batch the webgl run observed
+`src/clusters.js` dirty with an mtime it could not account for — the graph-analysis run was mid-mutation on it.
+Nothing was damaged, because each wave was instructed to run only its own suite and `suite-webgl.mjs` does not
+import `clusters.js`. But had either run executed the whole `npm test` chain, it would have loaded a mutated
+module and either failed spuriously or, worse, **attributed another run's mutant to its own baseline**.
+
+The rule that follows: **one wave per suite, module sets disjoint, and never `npm test` while a mutation run is
+in flight.** Verify `git status src/` is clean between batches — a leftover mutant is the one failure mode that
+would poison every subsequent measurement, and the driver's restore-on-exit is the only thing preventing it.
+
+## The tenth disproved equivalence: right about every value, wrong about key insertion order
+
+`analysisCache.addAdjacency` with its endpoints swapped was argued equivalent on strong grounds: the pair shares
+one array, `edgeOrder` stores a link id, and both buckets pre-exist. Every *value* is identical.
+
+It diverges on 168 lines of a 52,027-observation sweep. When **both** endpoints are outside `eachNode`, the
+argument order becomes `adjacency`'s own **key insertion order** — and `hopDistances` in `shortestPath.js` walks
+that object. So the observable was neither a return value nor a field, but the *iteration order of a plain
+object*, which is exactly the kind of thing a value-by-value comparison cannot see.
+
+This refines the "compare the whole observable surface" rule with something more specific: **for a container,
+the order is part of the surface.** The sweep found it only because it dumped key insertion order and aliasing
+relations alongside the values. Four of the ten disproved claims are now in this family (return value correct,
+something else observable wrong), and two of those four were about order rather than content.
+
+## An assertion that passed against its mutant because a no-op still counts
+
+Seventh in the running list, and the cleanest example yet:
+
+```js
+assert.strictEqual(gl.countOf('deleteShader'), 1);
+```
+
+**A delete of `null` is still one delete.** The mutant dropped the shader before deleting it, and the count was
+unchanged. Counting calls says nothing about their arguments — the same lesson as `indexOf` returning −1 for a
+call that never happened, from the opposite direction.
+
+Worth recording alongside it: the same run wrote a *replacement* assertion that also passed against its own
+mutant, claiming a dropped `||` chain would surface the palette grey when `undefined != null` is `false`. It was
+caught by re-running the mutant against the new assertion, which is the only reason it did not become the eighth
+entry in this list. **Re-running the mutant after adding the assertion is not a formality**; it is the step that
+catches the assertion you wrote in the belief that made you write it.
+
+## A shared double can make four defect classes structurally unobservable
+
+`suite-webgl.mjs`'s `makeGl` double ignored both arguments to `get*Parameter` and its info logs never went dark
+after a delete. So every mutant touching compile-status handling, argument order, or post-delete state was
+invisible — not because a fixture was symmetric, but because the *double* had no opinion about the thing under
+test. The run wrapped it in a stricter local double rather than changing the shared one, which is the right
+instinct: a shared double that is too permissive is a global blind spot, and tightening it in place would have
+churned every other block in the file.
+
+## What the suites were asserting vacuously, by pattern
+
+Four patterns recurred across the three waves, and all four are worth reading as templates:
+
+- **A length or a count standing in for an order.** `cycleDetection`'s documented comparator deviation was
+  pinned by asserting the array's *length* — but the deviation is about order, and every comparator satisfies a
+  length. Same shape in `clusters`, where `normalisedClusters` **sorted away** the seeded trajectory: eleven
+  mutants (the seed, the trial budget, both perturbation thresholds, the scatter half, the scatter snapshot, the
+  one-directional link scan) all still "cut the bridge".
+- **A return value that is provably symmetric in the thing being mutated.**
+  `countCrossingsBetweenLevels` was asserted only through its return, which does not depend on which level was
+  chosen; five branch mutants survived, one of which made both arms identical. The real observable was an
+  in-place sort nothing was reading.
+- **A map that nothing reads.** `dummyInsertion`'s `hasParent` was filled by two writers and read by none,
+  because no fixture set `reconnect`. Seven survivors.
+- **A self-cancelling default.** `writeLineVertices`' single-colour case passed both colours as `null` — and
+  the first colour *is* the default, so the assertion could not fail. The suite had already found and fixed this
+  exact trap in `writeArcColours` and it was still live one function away.
+
+One near-miss deserves its own line because the fix is transferable: *"a level-0 node is skipped"*, asserted as
+*"no edge was added for it"*, passes against the mutant that removes the skip — a processed level-0 node finds no
+shallower candidate and adds no edge either. Telling **"never looked"** from **"looked and found nothing"** needed
+a spy on the model's call list. Any assertion of the form "nothing happened" has this hazard.
+
+The per-batch records follow.
+
+
+# Mutation evidence: cycleDetection, crossingCount, dummyInsertion
+
+Suite: `tests/suite-layered-layout.mjs` (banner `suite-layered-layout: all assertions passed`).
+Driver: `node tests/mutate.mjs <target> tests/suite-layered-layout.mjs "$(cat /tmp/f.json)" '<banner>'`.
+Mutant arrays were kept under `/tmp` and are not in the repo. `src/` was never edited; the only file
+changed is the suite.
+
+## Totals
+
+| module | mutants run | killed | survivors | unresolved | skipped |
+|---|---|---|---|---|---|
+| `src/cycleDetection.js` | 85 | 81 | 4 | 0 | 0 |
+| `src/crossingCount.js` | 63 | 55 | 8 | 0 | 0 |
+| `src/dummyInsertion.js` | 57 | 53 | 4 | 0 | 0 |
+| **total** | **205** | **189** | **16** | **0** | **0** |
+
+**Mutants re-authored for non-uniqueness: 0.** Every `find` string was counted against the target by a
+scripted split-count pass (`/tmp/gen.mjs`, `original.split(find).length - 1`) before any batch ran, with
+duplicate-label detection alongside it. All 205 were unique on the first pass, so the driver reported no
+`SKIP` in any batch of any round. Where a bare expression repeated — `nextIndex++`, `if (excluded.has(other))
+continue;`, `if (found) return found;`, the two identical `tree[node] += multiplier;` lines, the two
+`for (let at = 0; at < …; at++)` loop headers in `findCyclicSubgraph`, the two `shallower =`/`deeper =`
+assignment pairs — the `find` was extended with the following or preceding line until it was unique, which
+is why the count came out clean rather than because the modules lack repetition.
+
+Every mutant label names the function it belongs to.
+
+First round: 132 killed, 73 survived. After the suite was strengthened: 189 killed, 16 survived. Of the 73
+first-round survivors, 57 were fixture symmetry and were killed by better fixtures; 16 remain and are all
+argued equivalent below, each backed by a differential sweep with a stated size and a control mutant that
+diverges over the same sweep.
+
+---
+
+## src/cycleDetection.js — 85 run, 81 killed, 4 survivors
+
+Mutant families: incidence guards and counters; the directed-adjacency ends; Tarjan's index/lowlink
+arithmetic, root test, stack unwinding, singleton bound and subgraph rebuild filter; Johnson's blocked set,
+`blockedBy` map, path push/pop, cycle cap, start retirement and level floor; both module constants.
+
+### Killed by new assertions (was surviving)
+
+The suite's Johnson coverage was a triangle plus `assert.ok(cycles.length >= 1)`. A triangle makes every
+vertex, every edge and every rotation interchangeable, so it could not see a wrong edge list, a dropped
+closing edge, a stale path prefix, or a blocked set that never wakes. Six fixtures were added:
+
+- **two cycles of different lengths sharing one edge, plus a vertex outside both** (`a→b→c→a`, `b→c→d→b`,
+  `c→e`), asserted as the exact ordered cycle-edge lists, the exact retired-start list and the exact final
+  `V`. Killed `closing-edge-omitted`, `path-push-dropped`, `path-pop-dropped`, `foundCycle-never-set`,
+  `start-off-by-one`, `blocked-not-reset`, `min-size-bound-le`, `min-size-bound-reversed`,
+  `acyclic-check-flipped`, `unblock-adds`, `search-unblocks-instead`, `MIN_CYCLIC_SIZE-4`.
+- **the same graph through Tarjan**, asserting the rebuilt subgraph's `V`, `vMap` (keys and indices) and
+  edge-id list, and that `ce` is absent. Killed `member-filter-or`, `member-filter-tail`.
+- **a DFS root outside the cycle** (`z→a`, `a↔b`, `z` first in `vMap`), so the component is completed inside
+  the recursion. Killed `early-unwind-dropped`, `lowlink-plus-one`.
+- **a diamond feeding a cycle**, where `d` is reached by two paths and must be unblocked between them.
+- **two disjoint components**, so the outer sweep has to continue past the first.
+- **the undirected incidence** (`a-b, a-c, b-a, b-c, b-d` and `a-d, b-c, b-d, c-b, c-d`), asserted as exact
+  nine- and seven-cycle lists. This is the mode in which the blocked set does real work; it killed
+  `cascade-guard-flipped`, `waiting-not-cleared`, `neighbours-not-recorded`,
+  `recursion-result-discarded`, `blockedBy-value-swapped`, `blockedBy-key-swapped`,
+  `search-returns-true`, `blockedBy-not-reset`, and — via a subgraph key-order assertion —
+  `outer-guard-and`.
+- **the cycle cap, three ways**: K5 = 83 (under), K6 = 102 (over, the only fixture reaching the `capped`
+  flag), and undirected K4-minus-one-arc = **exactly 100**, on the boundary. Killed `MAX_CYCLES-1`,
+  `cap-bound-reversed`, `cap-bound-le`.
+- **every vertex already excluded**, so the outer loop reaches its own bound. Killed
+  `outer-loop-overrun`.
+
+### Survivors — all EQUIVALENT
+
+Sweep A: `/tmp/sweep-cd.mjs` — **3796** digraphs (every labelled digraph on 4 vertices with 1–8 arcs),
+each observed across the whole exported surface: `buildIncidence` in both modes (`vMap`, `eMap`, `V`),
+`buildDirectedAdjacency`, `findCyclicSubgraph` for 2 incidence modes × 4 exclusion sets × both
+`wantSubgraph` values (returning `true`/`undefined`, or the subgraph's `V`, `vMap` and edge ids), and
+`enumerateCycles` for 2 modes × 4 exclusion sets (cycle-edge-id lists, the mutated `excluded`, the
+mutated `V`). Sweep B: `/tmp/sweep-cd2.mjs` — **2005** dense digraphs on 3–7 vertices including every
+complete digraph K3–K7, reaching a maximum true cycle count of 104 so the cap is genuinely crossed.
+Controls: `lowlink-tree-max` diverges 3149/3796, `cap-bound-reversed` 1989/2005, `MAX_CYCLES-1`
+1989/2005 — the harnesses do exercise the module.
+
+1. **`findCyclicSubgraph/nextIndex-seed-0`** (`let nextIndex = 1` → `0`). Every use of `index` and
+   `lowLink` is a comparison between two of them (`Math.min`, `index[vertex] !== lowLink[vertex]`) or an
+   `=== undefined` visited test, all of which are invariant under a constant shift. The one non-relational
+   use is the truthiness test `index[vertex]` in the outer loop, which the shift makes false for the
+   first-visited vertex — and that guard is itself redundant (see 3). Identical 0/3796 and 0/2005.
+2. **`findCyclicSubgraph/pop-bound-ge`** (`top > 0 &&` → `top >= 0 &&`). The `top > 0` conjunct can only be
+   what ends the scan if the walk passed index 0 without meeting `vertex`. It cannot: `visit(vertex)`
+   pushes `vertex` onto `stack` on entry and the only removal is this pop loop, so `vertex` is on the stack
+   at or below `top` and `popped !== vertex` terminates first. The relaxed bound is therefore never
+   reached. Identical 0/3796 and 0/2005; the sibling mutants `pop-cond-or` and `pop-cond-eq` are both
+   killed, so the loop condition is observed.
+3. **`findCyclicSubgraph/outer-visited-guard-dropped`** (`excluded.has(vertex) || index[vertex]` →
+   `excluded.has(vertex)`). The function returns as soon as any component is found, so the outer loop only
+   reaches a second iteration if every previous `visit` returned `undefined` — which means every visited
+   vertex was a singleton component and `onStack` is empty and `stack` is empty. Re-visiting such a vertex
+   finds every reachable vertex already `index`ed and absent from `onStack`, so no `lowLink` relaxation
+   happens, `index[v] === lowLink[v]` holds at the root, and the popped component is again a singleton
+   rejected by `component.size <= 1`. The guard is a cost optimisation, not a correctness one. Identical
+   0/3796 and 0/2005.
+4. **`enumerateCycles/capped-returns-false`** (`if (capped) return true` → `return false`). Once `capped`
+   is set, no frame can append to `cycles`: every `search` frame returns at the top of its neighbour loop
+   before reaching the `other === start` push, and `cycles` is the only value returned. `search`'s result
+   is read only into `foundCycle`, which gates `unblock` and the `blockedBy` bookkeeping; both mutate
+   `blocked`/`blockedBy`, which are cleared at the next start point and never read again because the
+   sweep's own exits fire first. Identical 0/3796 and 0/2005, including the 96 sweep-B graphs whose true
+   count exceeds the cap; the boundary control `cap-bound-reversed` diverges 1989/2005.
+
+---
+
+## src/crossingCount.js — 63 run, 55 killed, 8 survivors
+
+Mutant families: all four comparator lookups and both comparison directions plus the tie test and the
+returned signs; the neighbour pooling, distinctness count and the `common` conjunction; the short-circuit
+bound, the position sort, the slot map, the multiplier guard, the tree sizing, the leaf offset, the parity
+test, the sibling side, the product, the parent step and the return; the level guards, the level indices
+and the size test in `countCrossingsBetweenLevels`.
+
+### Killed by new assertions (was surviving)
+
+- **the exact order of two edges with identical endpoint positions** after `sortEdgesByEndpointOrder`. The
+  suite previously asserted only that nothing was lost. Killed `sort/secondary-boundary-le`.
+- **an asymmetric `compareNeighbourSets` pooling** (three distinguishable edges to three distinct
+  neighbours) asserted as exact `verts` and pooled-edge order, plus **two edges from one side to a single
+  neighbour** so `common` sits on its exact-equality boundary. Killed `compare/pool-order-swapped`,
+  `compare/common-ge`.
+- **two edges arriving at the same child**, and a **five-edge fixture with five distinct weights, a
+  duplicated free position and a non-reversal crossing pattern** (count 50), so the leaf count rounds 5 up
+  to 8 rather than landing on a power of two.
+- **the edge array's order after `countCrossingsBetweenLevels`**, for wide-above, wide-below and
+  equal-sized levels. The count is symmetric, so the return value cannot distinguish the two branches; the
+  in-place sort can, and the caller keeps using that array. Killed `between/above-is-same-level`,
+  `between/here-is-level-above`, `between/size-test-reversed`, `between/size-test-ge`,
+  `between/both-branches-same`.
+
+### Survivors — all EQUIVALENT
+
+Sweep A: `/tmp/sweep-cc.mjs` — **2538** configurations: every bipartite edge set over a 3×3
+position grid with 1–6 edges, each also in a variant with one pair duplicated so two edges share both
+endpoints, crossed with 3 weight vectors (all-ones, 1–6 ascending, and an irregular one). Sweep B:
+`/tmp/sweep-cc2.mjs` — **30000** random configurations with 2–14 edges and level widths 2–7, so the leaf
+count straddles 4, 8 and 16. Observed surface in both: `sortEdgesByEndpointOrder`'s resulting edge order,
+`compareNeighbourSets`' `verts`/pooled ids/`common`, `countCrossingsWeighted`'s return **and** the
+in-place-sorted edge order, and `countCrossingsBetweenLevels`' return and edge order for both level
+orientations at indices −1/0/1/2 — both `(fixedEnd, freeEnd)` orders throughout. Total **32538**
+configurations. Controls: `firstLeaf-plus-one` diverges 765/2538 and 6524/30000; `comparator-inverted`
+2511/2538 and 30000/30000.
+
+1. **`sort/comparator-returns-zero`** (`before ? -1 : 1` → `before ? -1 : 0`). `Array.prototype.sort` only
+   ever branches on whether the comparator's result is `< 0` — V8's binary insertion sort for short arrays
+   and the TimSort merge for long ones both test `comparefn(x, y) < 0` — so a positive result and zero are
+   indistinguishable through it. Identical 0/32538. The suite pins the documented deviation (the
+   comparator returns `1`, never `0`) as the resulting *order*, which is all the caller can see.
+2. **`weighted/short-circuit-dropped`** (`edges.length < 2` → `< 0`). With 0 or 1 edges the fall-through
+   does nothing observable: the in-place sort of a 0- or 1-element array is a no-op, `size` stays 1 so
+   `firstLeaf` is 0 and the single leaf is node 0, and `crossings` is only ever added to inside
+   `while (node > 0)`, which node 0 never enters. Returns 0 either way. Identical 0/32538.
+3. **`weighted/size-seed-2`** (`let size = 1` → `2`). The only input for which the two seeds differ is
+   `insertions.length === 1`, which the `edges.length < 2` guard above makes unreachable; for
+   `n >= 2` both seeds produce the same next-power-of-two. Identical 0/32538.
+4. **`weighted/size-bound-le`**, 5. **`weighted/tree-oversized`**, 6. **`weighted/tree-exact-double`**.
+   All three only add unused capacity above the highest occupied index. The counting reads
+   `tree[node + 1]` and writes `tree[Math.floor((node - 1) / 2)]`, both derived from an occupied leaf, so
+   nodes above the last occupied leaf's ancestors are written to zero and read as zero. A larger complete
+   tree relabels every index by the same shift of `firstLeaf`, which the leaf address `index + firstLeaf`
+   tracks exactly, so the right-sibling relation the count depends on is unchanged. Identical 0/32538
+   each, across leaf counts that straddle 4, 8 and 16 — including `n = 8`, where `size-bound-le` doubles 8
+   to 16.
+7. **`weighted/leaf-weight-assigned-not-added`** (`tree[leaf] += multiplier` → `=`). A leaf slot can hold
+   two insertions only when two edges share a free-level position; and because `slotOf[position] = slot`
+   is written for every entry of the *sorted* position list, a duplicated position collapses onto the
+   LAST slot of its run, leaving slot `s - 1` unused (this is the "leaves slot 0 unused" note in the
+   module header, generalised). A leaf's own accumulated value is read only as `tree[node + 1]` from its
+   immediate left-sibling leaf `s - 1`, which is never inserted into. The shared weight is read only
+   through the ancestor writes, which still use `+=`. Identical 0/32538.
+8. **`weighted/climb-bound-ge`** (`while (node > 0)` → `>= 0`). The extra iteration runs with `node === 0`:
+   `0 % 2` is falsy so no crossings accrue, then `node` becomes `Math.floor(-1 / 2) === -1` and
+   `tree[-1] += multiplier` is a discarded out-of-range write on an `Int32Array`, after which `-1 >= 0`
+   ends the loop. Identical 0/32538; the sibling `climb-bound-gt1` is killed.
+
+---
+
+## src/dummyInsertion.js — 57 run, 53 killed, 4 survivors
+
+Mutant families: the inserter's arguments; the loop bound; the two end lookups and both level reads; the
+exclusion and finiteness guards; the level stamp; both direction tests, both `hasParent` targets and both
+deeper/shallower assignments; the span's absolute value and the chain bound; the mode test and the
+internal-link ends; the reconnect flag; and in `reconnectOrphans` the skip guard, the root lookup, the
+nearest-root minimum and its seed, both loop bounds, the candidate guard's three conjuncts, the inserted
+edge's arguments, the chain bound and the `break`.
+
+### Killed by new assertions (was surviving)
+
+No fixture ran with `reconnect` true, so `hasParent` — written by both the edge loop and the dummy
+inserter, and read only by the orphan pass — was structurally unobservable. Nor was there any upward edge
+spanning more than one level, any span-2 edge, any multi-root component, or any assertion on which
+`(orphan, root)` pairs the model was asked for.
+
+- **an upward span-2 edge** (`id1` deeper), asserted as the level stamp, the one dummy's level and the
+  chain's `(id1, id2)` pairs. Killed `upward-test-reversed`, `deeper-shallower-swapped-b`,
+  `span-unsigned-backward`.
+- **a span-exactly-2 edge**, on the `span > 1` boundary. Killed `chain-bound-gt2`.
+- **the same-level detour's dummy ids and levels** (both named after `from`, one level above and one
+  below). Killed `ends-swapped`, `internal-link-ends-swapped`.
+- **`insertDummiesForEdges` with `reconnect` true**, over a three-level span plus two genuine orphans,
+  asserting the exact list of `(orphan, root)` pairs the model was asked for and the exact final edge
+  list. Killed `inserter-hasParent-detached`, `reconnect-hasParent-detached`.
+- **a fixture combining a downward edge, a same-level edge and an upward edge with `reconnect` true**, so
+  exactly one node is an orphan. Killed `downward-test-le`,
+  `upward-hasParent-marks-shallower`, and also `loop-bound-live`.
+- **an assertion that every edge the inserter appends spans exactly one level** — the invariant the
+  captured loop bound protects, stated rather than assumed.
+- **two roots at different distances, and two roots at equal distance**, with the call list asserted.
+  Killed `bestDistance-tracks-index`, `nearest-test-le`, `shortestPaths-args-swapped`.
+- **a level-0 node that must never be looked up**, asserted through the model's call list rather than
+  through the edge list — a level-0 node that *is* processed finds no shallower candidate and adds no
+  edge, which an edge-count assertion cannot tell from never having looked. Killed `root-guard-dropped`,
+  `root-level-1`.
+- **a path through an id absent from `itemsById`**. Killed `existence-guard-dropped`.
+
+### Survivors — all EQUIVALENT
+
+Sweep: `/tmp/sweep-di.mjs` — **3345** random layered configurations (2–6 nodes at levels 0–4 with a
+guaranteed root, 1–6 edges, both `mode` values, `reconnect` on and off, and a third of them with a path
+that runs through an id absent from `itemsById`). Each configuration is observed twice — once through
+`insertDummiesForEdges` and once through `reconnectOrphans` with a fresh inserter — and the observation is
+every item's `id`/`level`/`duType`/`c`/`orderPos`, the whole edge list with `id1`/`id2`/`level`, the
+`internalLinks` list, the component's edge list, the `hasParent` map, the exception type if any, and every
+`(from, to)` pair the model was asked for. The model double reuses the suite's own stub shape
+(`{ distance, one }`, `one` beginning at the source), not a fresh invention. Controls:
+`shallower-test-le` diverges 3306/3345 and `existence-guard-dropped` 1334/3345 — the latter is only
+reachable through the ghost-id configurations, so the harness is reaching the guard under test.
+
+1. **`reconnect/path-loop-skip-first`** (`at = 0` → `at = 1`) and 2. **`reconnect/path-index-off-by-one**
+   (`one[at]` → `one[at + 1]`). `shortestPaths` returns `one` in source-to-target order with the source
+   itself prepended (`src/shortestPaths.js`: the walk-back loop ends on the source and
+   `one.unshift(at)` adds it by hand), so `one[0]` is always the orphan's own id. The candidate test is
+   `candidate.level < item.level`, which for `candidate === item` is `item.level < item.level` — false
+   unconditionally. Index 0 can therefore never be selected, so skipping it, or shifting the window up by
+   one (whose trailing `one[length]` is `undefined` and is caught by the `candidate &&` conjunct), leaves
+   the selected candidate unchanged. Identical 0/3345 each.
+3. **`reconnect/level-key-guard-dropped`** (`'level' in candidate &&` removed). The `in` test is subsumed
+   by the comparison that follows it: a candidate without a `level` key yields `undefined < item.level`,
+   which is false, so the `continue` is taken either way. Identical 0/3345; the control
+   `shallower-test-le`, which changes that same comparison, diverges 3306/3345.
+4. **`reconnect/insertEdge-component-from-candidate`** (`item.c` → `candidate.c`). The roots searched are
+   `topByComponent[item.c]`, and `bestPath.one` is a connected walk in the model from `item` to one of
+   those roots, so every node on it — including the chosen candidate — lies in `item`'s own component.
+   `item.c === candidate.c` for every candidate the loop can select, which makes the two expressions the
+   same value. Identical 0/3345.
+
+---
+
+## What the run showed the suite asserting wrongly or vacuously
+
+Nothing was asserting a false fact, but four things were being asserted so weakly that they tested
+nothing:
+
+- **`assert.ok(cycles.length >= 1)`** on a triangle was the whole of the Johnson coverage. It is satisfied
+  by an enumeration that reports the wrong edges, drops the closing edge, keeps a stale path prefix, never
+  unblocks, or blocks the wrong vertex — 15 of the 34 first-round `cycleDetection` survivors lived behind
+  this one assertion.
+- **`assert.strictEqual(parallel.length, 2, 'nothing is lost, whichever way they land')`** pinned the
+  documented comparator deviation by asserting the array's *length*. The deviation is about *order*; the
+  length is true of any comparator whatever.
+- **`countCrossingsBetweenLevels` was asserted only through its return value**, and the count is provably
+  symmetric in which level is fixed. Five mutants that change which branch runs — including one that makes
+  the two branches literally identical — all survived. The observable difference is the in-place sort of
+  the caller's edge array, which nothing was reading.
+- **`hasParent` was structurally unobservable**: no fixture passed `reconnect` true, so the map that both
+  the edge loop and the dummy inserter write into was never read by anything under test. Seven mutants
+  lived there.
+
+One near-miss worth recording, in the shape the accumulated lessons warn about: the natural way to test
+"a level-0 node is skipped" is to assert that no edge was added for it. That assertion passes against the
+mutant that removes the skip, because a level-0 node that *is* processed finds no candidate shallower than
+level 0 and adds no edge either. Distinguishing "never looked" from "looked and found nothing" needed a
+spy on the model's call list, which is what the suite now asserts.
+
+# Mutation evidence — `shortestPath.js`, `analysisCache.js`, `clusters.js`
+
+Suite: `tests/suite-graph-analysis.mjs`
+Banner: `suite-graph-analysis: all assertions passed`
+Driver: `node tests/mutate.mjs <target> tests/suite-graph-analysis.mjs "$(cat /tmp/f.json)" 'suite-graph-analysis: all assertions passed'`
+
+Every mutant array was kept under `/tmp` and every `find` string was counted with a scripted
+split-count pass (`/tmp/count.mjs`, the same `split(find).length - 1` the driver uses) **before** any
+run. All three arrays reported `0 problems`, and the driver printed no `SKIP` line in any wave, so
+none of the numbers below include a mutant that tested nothing. Each label names the function it
+belongs to.
+
+| module | authored | applied | skipped | killed | equivalent | unresolved |
+|---|---|---|---|---|---|---|
+| `src/shortestPath.js` | 69 | 69 | 0 | 66 | 3 | 0 |
+| `src/analysisCache.js` | 85 | 85 | 0 | 80 | 5 | 0 |
+| `src/clusters.js` | 102 | 102 | 0 | 93 | 9 | 0 |
+| **total** | **256** | **256** | **0** | **239** | **17** | **0** |
+
+First round: 79 survivors (15 / 24 / 40). 62 of them were killed by assertions added here; 17 are
+recorded EQUIVALENT with the argument and the sweep that backs it. Nothing is left unresolved.
+
+---
+
+## `src/shortestPath.js` — 69 run, 66 killed, 3 equivalent
+
+Round one killed 54. The 15 survivors were, without exception, fixture symmetry:
+
+* every closeness fixture put its reachable nodes exactly **one hop** away, where `1/d` and `d` are
+  the same number — so the `disconnected` scorer's reciprocal was inert;
+* `chart` normalisation was only ever asserted on a graph where `(r-1)**2/(n-1)` happens to equal
+  `r-1`, so the squaring was inert;
+* the only directed-query fixture was a two-node graph where `connected` and `disconnected` agree,
+  so all four of `detectMode`'s decisions were unobservable;
+* no fixture had a hidden node, so `traversal.all` and the choice between the hop BFS and dijkstra
+  were both invisible;
+* the diamond's tied predecessors were `.sort()`ed before comparison, erasing the queue's
+  tie-break direction — the only trace it leaves anywhere.
+
+### Killed by new assertions (12)
+
+| survivor | assertion that kills it |
+|---|---|
+| `closestQueuedIndex: <= -> <` | `previous.t` compared **unsorted** on the diamond: `['y','x']`. `<=` favours the last tied minimum, `<` the first. |
+| `dijkstra loop: unreachable break dropped` | raw `dijkstra` on the split graph, whole `previous` map compared. Without the break, `Infinity + w === Infinity` satisfies the tie branch and unreachable nodes acquire routes. |
+| `closeness/isUndirectedLink: && -> \|\|` | directed chain `a->b->c` under `direction: 'from'` → `{a: 1.5, b: 1, c: 0}` (reciprocals). |
+| `closeness/isUndirectedLink: negations dropped` | double-headed chain (`a1` **and** `a2` on every link) under `direction: 'from'` → `{a: 1.5, b: 2, c: 1.5}`. Only a link with both arrowheads separates "no arrowheads" from "not both". |
+| `closeness/detectMode: direction guard inverted` | the directed chain above. |
+| `closeness/detectMode: undirected-link skip inverted` | the directed chain above. |
+| `closeness/assertMode: default fallback dropped` | `closeness(path, { mode: '' })`. `applyDefaults` only substitutes `null`/`undefined`, so `''` is the one input the `mode \|\| 'auto'` fallback exists for. |
+| `closeness: usesWeights && -> \|\|` | a link whose far endpoint is hidden: the hop BFS reaches it through raw adjacency (`{a: 1}`), dijkstra never assigns it a distance (`{a: 0}`). |
+| `closeness: traversal.all not propagated` | hidden third node, `{ all: true, value: 'cost' }` → `{a: 1/3, b: 0.5, c: 1/3}`. |
+| `closeness/disconnected scorer: reciprocal dropped` | three-node component plus an isolate → `{a: 1.5, b: 2, c: 1.5, d: 0}`; a distance sum would give `a: 3`. |
+| `closeness/processNode: normalisation guard > 1 -> > 0` | `closeness(solo, { normalization: 'chart' })` → `{solo: 0}`. At `nodeCount === 1` the chart factor is `0/0`, so relaxing the guard yields `NaN`, not a plausible zero. |
+| `closeness/processNode: chart square dropped` | the same two-component graph: `component` gives `a: 3`, `chart` gives `a: 2`. On one full component the two coincide. |
+
+### EQUIVALENT (3)
+
+Backed by a differential sweep over the whole observable surface of the module — `dijkstra`
+(`distance` **and** `previous`), `distances`, and `closeness` — on **79 graphs** (every suite fixture,
+the degenerate cases, tie-heavy and equal-weight graphs, and 60 seeded pseudo-random graphs with
+integer weights and random arrowheads) × `all` × `direction` ∈ {any,from,to} × `value` ∈ {none,cost}
+× `mode` ∈ {auto,connected,disconnected} × `normalization` ∈ {unnormalized,component,chart}, every
+node as source: **17,148 observations**. Models built with the suite's own `createAnalysisModel`
+construction, not a fresh double.
+
+Two control mutants were included and both diverged, so the harness demonstrably exercises the
+module: `closestQueuedIndex: <= -> <` (544 lines) and `relax: tie branch dropped` (3,072 lines).
+
+1. **`closestQueuedIndex: bestAt seed 0 -> -1`** — reachability. The only caller is inside
+   `while (queue.length > 0)`, so the loop body runs at least once; at `at = 0` the test is
+   `distance[queue[0]] <= Infinity`, which holds for every value the map can contain (`eachNode`
+   seeds every queued id to `Infinity` or a finite number, never `undefined`). `bestAt` is therefore
+   unconditionally overwritten before the `return`, and its seed is dead. Sweep: identical.
+2. **`dijkstra loop: while (queue.length > 0) -> > 1`** — leaves one node unsettled. That node is a
+   maximum-distance node, and `validateWeights` rejects non-positive weights, so
+   `distance[last] + w > distance[n]` for every already-settled `n`: relaxing from it can satisfy
+   neither the `<` branch nor the `===` branch, and `previous` is written nowhere else. When the
+   remainder is unreachable the `Infinity` break has already fired. Sweep: identical.
+3. **`closeness: search fallback regular -> dijkstra`** — reachability. `searchKind` is one of the two
+   string literals `'dijkstra'` and `'regular'`, both of which are keys of `searches`, so
+   `searches[searchKind]` is never falsy and the `||` arm is unreachable. Sweep: identical.
+
+---
+
+## `src/analysisCache.js` — 85 run, 80 killed, 5 equivalent
+
+Round one killed 61. The 24 survivors clustered into four blind spots: no fixture carried a combo, an
+aggregate link or an aggregate's underlying link (leaving four of `eachVisible`'s five clauses inert
+and `getCache`'s `combos`/`aggregateLinks` defaults untested); no graph had two loops on one node or
+an isolated node; no graph was large enough for `asyncEachNode` to yield, so the slice size, the
+counter reset, the mid-run fraction and the choice of continuation were all unobservable; and nothing
+subscribed to the event bus, so `events.fire` could be deleted without the handler list noticing.
+
+### Killed by new assertions (19)
+
+| survivor | assertion that kills it |
+|---|---|
+| `buildCache: node adjacency bucket not seeded` | whole `adjacency` map on a graph with an isolate: `{a:{b:['ab']}, b:{a:['ab']}, d:{}}`. The empty bucket is the seeding pass's only contribution. |
+| `buildCache: skipAggregate mode test inverted` | `createAnalysisCache` driven directly with an **unfiltered** `eachLink`. Through the adapter this branch is dead — `eachVisible` drops aggregates first — so it is pinned at the exported factory. |
+| `buildCache: selfLinks bucket guard dropped` | two loops on one node → `selfAdjacency.a === ['aa1','aa2']`. One loop cannot see the guard. |
+| `buildCache: addAdjacency endpoints swapped` | see the disproved claim below. |
+| `getCache: key ignores combos` | `getCache({combos:'toplevel'}) !== getCache({combos:'all'})` on a graph with a combo child, plus the two vertex sets. |
+| `getCache: default combos all` | `Object.keys(getCache({}).vertices) === ['a','b','box']`. |
+| `getCache: default aggregateLinks toplevel` | `getCache({}).connections === [['ab','und']]` vs `[['ab','agg']]` for `toplevel`. |
+| `eachVisible: includeCombos test inverted` | `combos: 'toplevel'` → `['a','b','box']`; `'underlying'` → `['a','b','kid']`. |
+| `eachVisible: combo clause dropped` | the `'underlying'` case above. |
+| `eachVisible: wantsAggregates test inverted` | `aggregateLinks: 'underlying'` → `['ab','und']`. |
+| `eachVisible: aggregate clause dropped` | same. |
+| `eachVisible: underlying clause dropped` | `aggregateLinks: 'toplevel'` → `['ab','agg']`. |
+| `asyncEachNode: bus event dropped` | a subscriber on `bus.on('progress')` alongside the handler registry. |
+| `asyncEachNode: shouldYield \|\| -> &&` | 1200-node walk: `finished === false` and `visited === 501` immediately after the call. |
+| `asyncEachNode: node slice boundary > -> >=` | `visited === 501`, and the exact fraction list `[0, 500/1200, 1002/1200, 1]`. |
+| `asyncEachNode: sinceYield not reset` | the exact fraction list — an unreset counter yields on every subsequent node. |
+| `asyncEachNode: mid progress fraction inverted` | the exact fraction list. |
+| `asyncEachNode: continuation bypasses the yield check` | `finished === false` at the first slice boundary. |
+| `findAdjacency: presence guard dropped` | `findAdjacency({}, 'nope', 'a') === undefined` — the mutant raises a TypeError. |
+
+The 1200-node check is drained through `asyncChecks`, yielding to the macrotask queue until the walk
+reports completion rather than guessing at a delay.
+
+### A claim the sweep disproved
+
+`buildCache: addAdjacency endpoints swapped` was argued EQUIVALENT: the pair shares one array,
+`edgeOrder` records a link id rather than a direction, and both buckets already exist from the node
+pass — so `(id1, id2)` versus `(id2, id1)` cannot move a value. The sweep diverged on 168 lines. When
+**both** endpoints are outside `eachNode` (a link referencing ids no visible node has), neither
+bucket exists yet and the argument order becomes the key insertion order of `adjacency` itself:
+`['z','a','b']` against `['z','b','a']`. The claim was right about every value and wrong about an
+ordering a caller reads — `hopDistances` in `shortestPath.js` walks `adjacency` and its frontier
+follows these keys. Now asserted, and the mutant is killed.
+
+### EQUIVALENT (5)
+
+Sweep over the whole observable surface: for **54 graphs** (the suite fixtures, dangling-endpoint and
+hidden-flag graphs, multi-loop and parallel-link graphs, combo/aggregate item sets, the empty graph,
+and 40 seeded random graphs with shuffled key order) × 14 option sets, this dumps `vertices`,
+`adjacency`, `selfAdjacency`, `edges`, `connections`, `selfConnections`, **key insertion order for
+every one of them**, the aliasing relations (`adjacency[x][y] === adjacency[y][x]` for every ordered
+pair, `selfConnections === connections`, `edges[i].ids === connections[i]`), `findAdjacency` for every
+ordered pair including absent ids, `connections` with and without `self`, `eachNode`/`eachLink`
+orders, `getNodes`/`getLinks` identity, the full memoisation identity matrix across all option-set
+pairs, `clearCache`, `privateSetProperties`, and a direct `createAnalysisCache` build:
+**52,027 observations**. This is deliberately wider than the return values — the lesson that bit
+twice on a cache was a claim right about the value and wrong about a field the caller reads.
+
+Three controls, all diverged: `addAdjacency: directions get separate arrays` (7,894 lines),
+`pushEdge: endpoints swapped` (1,278), `getCache: key ignores combos` (1,728).
+
+1. **`addAdjacency: link pushed through the reverse alias`** — the first-sighting branch assigns
+   `adjacency[from][to] = adjacency[to][from]`, so by the time either is pushed to they are the same
+   object. Pinned independently by `assert.strictEqual(cache.adjacency.a.b, cache.adjacency.b.a)`.
+   Sweep: identical, including every alias line.
+2. **`buildCache: pushEdge reads the reverse adjacency alias`** — same identity: `adjacency[id1][id2]`
+   and `adjacency[id2][id1]` are one array. Sweep: identical.
+3. **`getCache: key all/visible labels swapped`** — the key is only ever used as a property name on
+   `cachesByKey`; nothing reads its text. Swapping two distinct labels is a bijection on the key
+   space, so the partition of option sets into cache entries is unchanged. Sweep: identical,
+   including the full memoisation identity matrix.
+4. **`findAdjacency: self lookup keyed on `to``** — inside `if (from === to)`, so the two reads are
+   the same expression. Sweep: identical.
+5. **`findAdjacency: reverse direction read`** — adjacency is symmetric, so `adjacency[from][to]` and
+   `adjacency[to][from]` are the same array when the pair exists; when it does not, both the guarded
+   original and the guarded mutant yield `undefined`. Sweep: identical (the sweep covers absent ids
+   in both positions).
+
+---
+
+## `src/clusters.js` — 102 run, 93 killed, 9 equivalent
+
+`clusters` is seeded — `consistent: true` is the default and `CONSISTENT_SEED` is a literal in the
+module — so **the entire trial sequence is deterministic and the output is exactly reproducible**.
+This is exploited throughout below: the raw, unsorted result (`activeCommunities` order, and each
+community's member order) is pinned as output rather than treated as noise. `eigenCentrality` is out
+of scope here because it seeds from unseeded `Math.random`; `clusters` does not.
+
+Round one killed 62. The 40 survivors were dominated by fixture symmetry of exactly the kinds
+warned about:
+
+* **every clusters fixture was unweighted**, so `linkValue`, `totalWeight`, `nodeStrength` and every
+  weight term in `moveGain` and `tryMergeCommunities` were inert — the same two triangles come back
+  whatever the arithmetic does with a weight of 1;
+* **the normalised comparison threw away the trial sequence**: `normalisedClusters` sorts, so a
+  different seed, budget, threshold, scatter half, unsnapshotted scatter or one-directional link scan
+  all still "cut the bridge";
+* **only the two endpoints of the resolution ladder were tested** (`factor: 0` and `factor: 10`),
+  where the answer is one community or all singletons regardless of the cube;
+* **no parallel links**, so pair-weight accumulation was inert; **no combos or aggregates**; **no
+  directed graph** for `weightedDegrees`; and **no graph that keeps perturbing**, so
+  `scatterCommunity`'s guards never fired.
+
+### Killed by new assertions (31)
+
+Seven fixtures do the work:
+
+* **the raw seeded trajectory** on the bridged triangles, `[['b2','b3','b1'],['a1','a3','a2']]` —
+  kills `consistent flipped off`, `node init: communityStrength seeded 1`, `link scan: reverse weight
+  not recorded`, `link scan: reverse neighbour not recorded`, `trial budget min instead of max`,
+  `min trials 1e4 -> 1e2`, `seed constant changed`, `scatterCommunity: snapshot not taken`,
+  `merge threshold 0.95 -> 0.5`, `scatter early-only guard dropped`, `scatter threshold 0.98 -> 0.5`;
+* **the resolution ladder at `factor` 1, 3, 7, 10** plus both clamps (`40` behaves as `10`, `-3` as
+  `0`) — kills `totalWeight double counted`, `moveGain: penalty not scaled by strength`,
+  `tryMergeCommunities: cross-edge test reads the origin`, `tryMergeCommunities: acceptance <= -> <`,
+  `moveNode: origin strength sign flipped`, `resolveResolution: upper clamp raised`,
+  `resolveResolution: lower clamp dropped`, `seed branches swapped`;
+* **a weighted bridged graph** (bridge 50, triangle edges 1) whose answer *inverts* to
+  `[['a1','b1'],['a2','a3'],['b2','b3']]`, asserted against the same topology unweighted — kills
+  `linkValue: value guard negated`; and `value: 'nosuchfield'` falling back to 1 per link kills
+  `linkValue: && -> ||` (which throws);
+* **parallel links** surviving `factor: 10` as pairs — kills `weightBetween overwritten not
+  accumulated` and `trial loop: acceptance >= -> >`;
+* **a sparse weighted 7-node graph** with a singleton community, raw and normalised — kills
+  `scatterCommunity: guard || -> &&` and `scatterCommunity: singleton guard boundary`; a weighted
+  chain with a weak middle link kills `moveGain: strength read from the community not the node`;
+* **an aggregate link** carrying 60 against its underlying link's 1 — kills
+  `clusters defaults: aggregateLinks toplevel`;
+* **a combo child** and **a directed graph** — kill `clusters: combos override to all`,
+  `link scan: endpoints swapped`, `weightedDegrees: combos override to all`, and
+  `weightedDegrees: linkWeight endpoints swapped`.
+
+Two of these are **recorded as found** rather than defended. `clusters` forces `combos: 'toplevel'`,
+which drops a combo's children from the node pass while `eachLink` still yields a link ending on one,
+so the link scan indexes an undefined endpoint and throws — asserted with `assert.throws`, and the
+message distinguishes a *read* of the missing index (original) from a *write* to it (swapped scan).
+And `weightedDegrees(model, { combos: 'all' })` cannot widen past the forced override.
+
+### EQUIVALENT (9)
+
+Sweep over the whole observable surface of both exports — `clusters` (raw **and** normalised) and
+`weightedDegrees` — on **43 graphs** (the suite fixtures, weighted/parallel/directed/aggregate/combo
+graphs, degenerate graphs, and 25 seeded random weighted graphs) × `value` ∈ {none,w} × `factor` ∈
+{0,1,2,3,5,7,10,'nonsense',-3,40} × `all` × `combos` × `aggregateLinks`, and for `weightedDegrees`
+additionally × `multi` × `direction`: **5,376 observations**. Control mutants
+`moveGain: destination edges debited not credited` (711 lines diverged),
+`moveGain: origin edges credited not debited` (1,010), `collectCommunities: reports indices not ids`
+(3,574) and `weightedDegrees: weight subtracted` (828) all diverged.
+
+1. **`clusters: normaliseAllFlag dropped`** — `normaliseAllFlag` does exactly `opts.all = !!opts.all`.
+   The flag's only consumers are truthiness tests: `eachVisible`'s `includeHidden = opts.all`, and
+   `getCache`'s `settings.all ? 'all' : 'visible'`. A boolean coercion cannot change either branch.
+   Sweep: identical.
+2. **`linkValue: sign flipped`** — negating every weight leaves the *sign* of every gain unchanged,
+   and the gains are only ever compared against zero. `moveGain`'s penalty term is degree 2 in the
+   weights over `2 * totalWeight * totalWeight` (degree 2); its edge term is degree 1 over
+   `totalWeight` (degree 1). Both ratios are invariant under `w -> -w`, and `tryMergeCommunities` has
+   the same two shapes. So the accept/reject decision of every trial is identical. Sweep: identical
+   across every weighted graph in the corpus.
+3. **`clusters: trials per node 50 -> 5`** — containment on graph size.
+   `trials = Math.max(1e4, TRIALS_PER_NODE * n)`, so the constant is dead for every graph with
+   `n <= 200` (`50n <= 1e4`) and for `n <= 2000` under the mutant. Every fixture in the suite, and
+   every graph in the corpus, has `n <= 9`. A graph above 200 nodes would distinguish them; none is
+   reachable from this suite's fixtures. Sweep: identical.
+4. **`moveGain: final normalisation dropped`** — the return value is consumed only by
+   `moveGain(...) >= 0`, and `totalWeight > 0` whenever the trial loop runs at all (`trials` is zeroed
+   when `totalWeight === 0`). Dividing by a positive number preserves the sign. Sweep: identical.
+5. **`tryMergeCommunities: normalisation inverted`** (`gain *= totalWeight` for `/=`) — same argument:
+   the result is consumed only by `if (gain <= 0) return;`, and multiplying or dividing by a positive
+   `totalWeight` preserves the sign and the zero. Sweep: identical.
+6. **`tryMergeCommunities: guard || -> &&`** — the two length clauses are unreachable:
+   `randomActive()` indexes `activeCommunities`, and `moveNode` retires a community the moment it
+   empties, so both arguments are always non-empty. That leaves `to === from`, and a self-merge is a
+   no-op: every `moveNode(members[from][0], to)` with `to === from` removes the node from its own
+   member list and pushes it back, while `communityStrength` gains and loses the same amount. Sweep:
+   identical, including raw member order.
+7. **`trial loop: distinct-community guard dropped`** — with `to === from`, `moveGain` reduces to
+   `-strength**2 * resolution / (2 * totalWeight)` plus a loop that can only *subtract*: the
+   destination test `communityOf[neighbour] === to` and the origin test `=== from` are the same test,
+   so every neighbour takes the subtracting branch. The node was reached *via* a neighbour in `from`,
+   so at least one positive weight is subtracted and the gain is strictly negative — the `>= 0` test
+   rejects it without needing the guard. Sweep: identical.
+8. **`scatterCommunity: scatters into the last empty slot`** — community indices are labels, not
+   output: `collectCommunities` maps members through `nodeIds`. Taking `emptyCommunities[0]` or its
+   last element distributes the same members into the same number of distinct empty communities.
+   Sweep: identical, including `activeCommunities` order.
+9. **`collectCommunities: empty communities filtered out`** — reachability. `moveNode` moves a
+   community onto `emptyCommunities` and splices it out of `activeCommunities` the moment its member
+   list empties, and every community starts with its own node, so no member of `activeCommunities`
+   is ever empty and `ids.length` is always at least 1. Sweep: identical.
+
+---
+
+## What the run showed the suite asserting wrongly or vacuously
+
+* **`result.previous.t.map(...).sort()`** on the diamond destroyed the only observable trace of the
+  priority queue's tie-break direction. The sorted line is kept for what it says about *which* two
+  routes are recorded; an unsorted one was added beside it.
+* **`chart` normalisation was only ever asserted where it equals `component`.** On the path graph
+  both factors are 3, so `(reachable - 1) ** 2 / (nodeCount - 1)` was pinned by a fixture that cannot
+  see the square. This is the "boundary fixture not on the boundary" failure, and it needed a graph
+  that is not one full component.
+* **`distances` filters non-finite entries, so no assertion could see `dijkstra`'s `Infinity`
+  break.** Every existing disconnected-graph assertion went through `distances`; the raw `previous`
+  map was never inspected on an unreachable node.
+* **`normalisedClusters` sorts away the seeded trajectory.** Eleven separate mutants — a different
+  seed, a tenth of the trial budget, both perturbation thresholds, the scatter's half, the scatter's
+  snapshot, and a link scan recording only one direction of every edge — all still "cut the bridge"
+  and all changed the raw result. The suite was asserting the *conclusion* of a stochastic search
+  while leaving the search itself unpinned, on a module that is seeded precisely so it can be pinned.
+* **`clusters` was only tested at the ends of its resolution ladder.** `factor: 0` and `factor: 10`
+  are decided by the sign of the resolution, not its magnitude, so the cube and the divisor 125 were
+  both inert; so was the two-sided clamp.
+* **Nothing in the file was weighted where `clusters` is concerned**, so an entire arithmetic core —
+  `linkValue`, `totalWeight`, `nodeStrength`, `communityStrength`, and the weight terms of both gain
+  functions — was being exercised only at weight 1.
+* **`asyncEachNode` was only ever run on graphs of two nodes**, i.e. entirely inside the
+  never-yield path. Its slice constants, its counter reset, its mid-run fraction and its continuation
+  choice were all unreachable from the suite.
+* **`events.fire` had no subscriber.** The progress assertions read only the handler registry, so
+  half of the reporter was deletable.
+* Four of `eachVisible`'s five clauses, `getCache`'s `combos` and `aggregateLinks` defaults, and
+  `buildCache`'s own aggregate skip had **no fixture with a combo or an aggregate link at all**.
+
+# Mutation evidence: webgl-2
+
+Target modules: `src/webglQuadPacking.js`, `src/webglLineWriters.js`, `src/shaderProgram.js`.
+Suite: `tests/suite-webgl.mjs`. Banner: `suite-webgl: all assertions passed`.
+
+Driver: `node tests/mutate.mjs <target> tests/suite-webgl.mjs "$(cat /tmp/f.json)" 'suite-webgl: all
+assertions passed'`. Mutant arrays were generated and kept under `/tmp` and are not in the repo.
+
+## Uniqueness pass
+
+Every `find` string was counted against the target with a scripted split-count pass **before any
+mutant was run** (`src.split(find).length - 1`, the driver's own test), and the batch was not run
+until the count was 1 for all of them. A `SKIP` line from the driver tests nothing while looking like
+progress, so no batch was allowed to contain one.
+
+Re-authored for non-uniqueness:
+
+| Mutant | Occurrences as first written | Disambiguated by |
+|---|---|---|
+| `qp44` cursor never committed | 2 | `buffers.positionIndex = at;` is shared by `writeQuadPositions` and `writeArcPositions`; anchored to the following JSDoc opener |
+| `qp106` offset guard includes zero | 2 | `if (offset < 0) {` also appears in `packArc`'s JSDoc transcription of the artifact; anchored to the following `first =` line |
+| `qp107` offset guard inverted | 2 | same |
+| `lw58` bezier gradient chain | 2 | `link.webglColour2 \|\| link.webglColour, shadowColour,` is a prefix of `packLinePrimitive`'s call too; anchored to the following `link.width,` |
+
+Three further mutants (`sp34`, `sp40`, and the `linkProgram`/`linkShaderPair` returns) were written
+with JSDoc-opener anchors from the outset, because `return program;` occurs twice in
+`shaderProgram.js`.
+
+Because both bezier writers repeat near-identical per-vertex blocks, **every** shared-block mutant in
+`webglLineWriters.js` carries a disambiguating tail rather than relying on the block alone:
+`writeBezierPositions`' per-vertex group is followed by the flow-velocity **skip comment**,
+`writeBezierVertices`' by an actual `= flowVelocity` write. Labels carry `P:` or `V:` for the
+function and name the vertex slot or byte offset where that is what the mutant moves.
+
+## Totals
+
+| Module | Run | Killed | Survivors | Disposition of survivors |
+|---|---|---|---|---|
+| `src/shaderProgram.js` | 51 | 51 | 0 | — |
+| `src/webglQuadPacking.js` | 124 | 123 | 1 | 1 equivalent |
+| `src/webglLineWriters.js` | 152 | 147 | 5 | 5 equivalent |
+| **total** | **327** | **321** | **6** | **6 equivalent, 0 unresolved** |
+
+First-round survivors before the suite was strengthened: 9 + 3 + 32 = **44**. Of those, 38 were
+killed by new assertions and 6 were dispositioned equivalent. No mutant is recorded `unresolved`.
+
+---
+
+## `src/shaderProgram.js` — 51 run, 51 killed
+
+First round: 42 killed, 9 survived. All nine were killed by assertions; none was equivalent.
+
+The nine survivors had one root cause between them: **the shared `makeGl` double was answering
+questions it was not being asked.** `getShaderParameter`/`getProgramParameter` returned a flag and
+ignored both arguments, and `getShaderInfoLog`/`getProgramInfoLog` returned a constant forever. That
+made four whole classes of defect structurally unobservable.
+
+| Survivor | Why it survived | Assertion added |
+|---|---|---|
+| `sp08` COMPILE_STATUS → LINK_STATUS | double ignores the enum | `strictGl` answers only for the right enum on the right object kind; `doesNotThrow` on a healthy compile |
+| `sp09` `getShaderParameter` args swapped | double ignores argument order | same |
+| `sp27` LINK_STATUS → COMPILE_STATUS | same, for programs | `doesNotThrow` on a healthy link |
+| `sp28` `getProgramParameter` args swapped | same | same |
+| `sp10` delete before reading the shader log | double's log never goes dark | `strictGl`'s log returns `''` once deleted; `throws(/Error in shader: SHADER_LOG$/)` |
+| `sp29` delete before reading the program log | same | `throws(/linking:PROGRAM_LOG$/)` |
+| `sp12` `deleteShader(null)` | existing assertion only **counted** deletes | `deepStrictEqual(opsOf('deleteShader'), [[compiledShader]])`, where the shader is recovered from `shaderSource`'s recorded first argument |
+| `sp35` pair passed fragment-first | the two properties are assigned from the parameters, so they stay right | assert the `attachShader` log order is `[vertex, fragment]` |
+| `sp41` only one shader passed | same | the same log assertion, which also pins the arity |
+
+`sp12` is worth stating plainly: `assert.strictEqual(gl.countOf('deleteShader'), 1)` **passes against
+the mutant it was written for**. A delete of the wrong object is still one delete. The replacement
+asserts the identity of the deleted object, and `assert.ok(compiledShader && kind === 'shader')`
+guards against the handle itself being `undefined`, which would make the comparison vacuous.
+
+---
+
+## `src/webglQuadPacking.js` — 124 run, 123 killed, 1 equivalent
+
+First round: 121 killed, 3 survived.
+
+### Killed on the second pass
+
+| Survivor | Why it survived | Assertion added |
+|---|---|---|
+| `qp100` `colour != null` → truthiness in `writeArcColours` | every fixture passes an array (truthy) or `null`/`undefined` (both null-ish); those agree under either operator | `writeArcColours(data, buffers, 0, 0, 1)` must write eight zero bytes, and `notStrictEqual(colourData[0], DEFAULT_ARC_COLOUR[0])` |
+| `qp122` `webglColour2 \|\| webglColour` chain dropped in `packArcPrimitive` | see below | a link arc with `webglColour2: 0` must repeat the first colour |
+
+`qp122` is a correction to my own first reading. I initially wrote an assertion claiming that
+dropping the `||` chain would make the writer fall back to the palette grey. **That assertion passed
+against the mutant.** `undefined != null` is `false`, so for an absent second colour the packer's
+`||` and the writer's `!= null` produce the same array and the two are genuinely
+indistinguishable. The real divergence is a *falsy non-nullish* second colour, where the packer's
+`||` is the only thing standing between it and a zeroed gradient half — which is what the replacement
+asserts, and what the comment in the suite now says.
+
+### `qp34` — EQUIVALENT
+
+`writeQuadPositions`' `if (useAbsolutePosition && anchorSlot > -1)` relaxed to `>= -1`.
+
+**Containment argument.** The guard's two branches diverge only at `anchorSlot === -1` exactly (for
+`anchorSlot < -1` the mutant's test is still false; for `> -1` both are true). At that value:
+
+- The *then*-branch calls `transformRectByAnchor(cornerScratch, x1, y1, x2, y2, shapeList, -1)`.
+  In `src/anchorTransforms.js` that function writes **all eight axis-aligned corners into `out`
+  before** its own `if (slot <= NO_ANCHOR) return;` — so it produces exactly the eight scratch values
+  the *else*-branch would have written, and returns before touching `shapeList`.
+- The *else*-branch's own `if (anchorSlot > -1)` is false at `-1`, so it leaves `anchorOffset` at the
+  `-1` sentinel — which is also what the *then*-branch leaves it at, since that branch never assigns
+  it.
+
+The guard is a shortcut past a function that already handles the sentinel, not a correctness barrier.
+
+**Differential sweep** (`/tmp/sweep-qp34.mjs`, kept out of the repo): **576 input combinations** —
+`anchorSlot ∈ {-3,-2,-1,0,1,2} × useAbsolutePosition ∈ {false,true} × anchor angle ∈ {0, π/2, 0.3,
+-1.1} × four rectangles including degenerate and negative ones × width ∈ {0, 3, -2}`. Each
+combination compares the **whole observable surface**: all 48 position floats (two quads' worth), the
+committed `positionIndex`, and — via a second `writeQuadPositions` call on the same buffers with no
+anchor — anything left behind in the module-level `cornerScratch`, which is not exported and is the
+only hidden state the function has. Buffers are pre-filled with a sentinel so an unwritten float is
+distinguishable from a zero. The harness self-checks that it actually wrote into the buffer.
+
+Result: **identical on all 576 inputs.**
+
+**Control mutant:** `qp36`, the same `> -1` → `>= -1` relaxation applied to the anchor-offset lookup
+one line below. It **DIVERGES** on the sweep, and the suite kills it. So the harness is exercising
+the code the claim is about.
+
+The suite already carried a comment asserting this equivalence in prose; the sweep is the first thing
+to back it, and the block that covers the absolute-but-unanchored path is asserted for its values
+regardless.
+
+---
+
+## `src/webglLineWriters.js` — 152 run, 147 killed, 5 equivalent
+
+First round: 120 killed, **32 survived**. 27 were killed by new assertions; 5 are equivalent.
+
+Of the 32 first-round survivors, **26 were fixture symmetry** — about 81%, in line with the ten prior
+waves. The specific symmetries:
+
+- **One curve shape hides half a function.** Nine survivors (`lw10`–`lw12`, `lw19`, `lw23`–`lw26`,
+  and the input for `lw08`) all lived in `writeBezierPositions`, whose every fixture passed a
+  **single** cubic. A single cubic never reaches the halfway switch, so the second-half
+  re-destructure, the origin reset, the negated segment count and the complemented join fraction were
+  dead to the suite in that function — even though the byte-identical block in `writeBezierVertices`
+  was covered. They are separate transcriptions.
+- **A round join fraction hides a truncation.** `lw10` (dropping the `| 0` in the high-byte split)
+  survived even a joined-cubic fixture, because `round(0.25 × 65535) = 16384` is an exact multiple of
+  256 and the truncation has nothing to truncate. The new fixture uses `0.3 → 19661`, and the high
+  byte is pinned literally at 204 (`76 - 128`, not `76.8 - 128`).
+- **A buffer starting at cursor 0 hides the cursor.** `lw32` (index prologue starting at `0` instead
+  of `elementIndexIndex`) survived because every fixture packed the first curve into a fresh buffer.
+  A second curve separates them, which is the normal case.
+- **A square-ish quad and equal spans hide the coordinates.** `lw65`/`lw66` (`top` from `y2`,
+  `right` from `x1`) survived because the `packTexturedQuad` fixtures read the width float and the
+  colours but never the six position corners. `lw72` (`u2`/`v2` → `u1`/`v1`) survived because only
+  vertex 0's `u1, v1` was ever read. New fixture: a 60×20 rectangle with unequal uv extents, all six
+  corners and all six uv pairs asserted.
+- **`anchorIndex: -1` everywhere hides the argument.** `lw77` survived because every textured-quad
+  fixture passed the sentinel, making the parameter indistinguishable from a hardcoded `-1`. An
+  anchored glyph is the common case, not the exception.
+- **Symmetric endpoints and unit scale hide the slots.** `lw117` (endpoints regrouped `x1,x2,y1,y2`)
+  and `lw119` (width/flow transposed) survived on `0,0 → 1,1` with width 1 and flow 0. `lw59` (the
+  cheap bezier path handed the flow velocity as its width) survived because the level-1 fixture left
+  `flowVelocity` undefined. All now use distinct non-zero values.
+- **Both colours absent collapses the default chain.** `lw108` (`secondColour` defaulting to the
+  palette grey rather than to the first colour) survived because the fixture passed **both** colours
+  as `null` — and the first colour then *is* the grey, so the two readings give identical bytes. Only
+  a present first colour with an absent second separates them.
+- **Defaults never read back.** `lw121` (`borderWidth || 0` → `|| 1`), `lw135` (cornerRadii default),
+  `lw136` (textHeight default) and `lw152` (selectionMargin default) all survived because the
+  fixtures that let the default apply never read the slot it lands in.
+- **A partial collapse hides in the corner that was read.** `lw125` (the degenerate collapse leaving
+  `bottom` unzeroed) survived because the fixture read the top-left corner and the recorded width,
+  both of which come out zero anyway; `bottom` survives into the **height** and into three of the six
+  vertices. All six corners plus width *and* height are now asserted.
+- **Two colours never read back at all.** `lw148`/`lw149` (fill and border colours transposed)
+  survived because the `packRectanglePrimitive` fixtures asserted the margin slots and the quad
+  *count* but never touched `colourData`. `lw146` (the fill quad passed the border width instead of a
+  hardcoded 0) survived for the same reason on `positionData[2]`.
+
+The remaining survivors killed by assertion — `lw107` (`!= null` → truthiness in
+`writeLineVertices`) and `lw118` (the `packLinePrimitive` gradient chain) — are the same two
+operator distinctions as `qp100`/`qp122` and were killed the same way, with the `lw118` comment
+written from the corrected reading rather than my first one.
+
+### Byte-set cross-check against the shaders' attribute pointers
+
+A previous webgl run cross-checked the ten strides against the offsets each shader issues. That
+catches a stride moving but not a byte that is never written at all: a buffer of zeros is
+indistinguishable from a buffer whose bytes were left alone, which is how the byte-27 gap stayed
+invisible. The new block extends the idea to the **written set**:
+
+- pre-fill `elementIntegerData` with `0xAB`, pack one vertex, and collect which byte offsets changed;
+- run the corresponding shader and collect the union of its `vertexAttribPointer` ranges, asserting
+  each declares the interleaved stride;
+- assert the two sets relate exactly.
+
+For the bezier vertex the two sets are **equal** across all 56 bytes — no gap, no overlap. For the
+line vertex the shader's set minus the writer's set is asserted to be **exactly `{27}`**, which pins
+the gap as one known hole inside `a_vertexInfo` rather than "some bytes are missing", and the reverse
+difference is asserted empty so the writer cannot write a byte no attribute reads.
+
+### The five equivalents
+
+All five were confirmed by a single sweep script (`/tmp/sweep-lw.mjs`, kept out of the repo) with
+three diverging controls. Every probe dumps the **entire** state of the buffer doubles — every byte
+of every attribute array, every cursor, and the skip counter — with float arrays pre-filled with `-7`
+and byte arrays with `0xAB`, so unwritten slots are observable.
+
+| Probe | Input combinations | Observable state compared |
+|---|---|---|
+| `join` | 64 | 17.0 M chars: both bezier writers, all bytes + index buffer + all three cursors |
+| `textured` | 1152 | 4.7 M chars: all four triangle attribute groups + four cursors + skips |
+| `rectangle` | 48384 | 199.8 M chars: same, through `packRectanglePrimitive` |
+
+**`lw08` — join high byte bias `-128` → `+128`. EQUIVALENT (value argument).**
+`joinScaled` is always a non-negative integer (`JOIN_FRACTION_MAX`, or `Math.round`ed by the caller),
+so `(joinScaled / 256 | 0)` is an integer and the two expressions differ by exactly 256.
+`elementIntegerData` is a **`Uint8Array`** in production — confirmed at
+`src/webglAtlasLayers.js:805` and `:873`, and documented at `:788` — and a typed-array store applies
+`ToUint8`, i.e. reduction mod 256. The stored byte is therefore identical, and the stored byte is the
+whole observable: the attribute is uploaded as `BYTE` and the shader adds the bias back.
+Sweep: 64 combinations over 16 join fractions (both endpoints, exact multiples of 256 after scaling,
+values either side of one, and a spread of arbitrary fractions) × both curve shapes × two starting
+cursors, through *both* bezier writers. **Identical on all inputs.**
+Control: `lw09`, the low byte split on 255 instead of 256 — **DIVERGES**.
+
+**`lw75` — `packTexturedQuad` calls `writeQuadShadow`/`writeQuadColours` in the other order.
+EQUIVALENT (disjoint state).**
+`writeQuadShadow` reads and writes only `buffers.shadowData`/`shadowIndex`; `writeQuadColours` only
+`colourData`/`colourIndex`. The two field sets are disjoint, neither reads the other's cursor, and
+`shadowColourFor(primitive)` is evaluated before both. Sweep: 1152 combinations over three
+specifiers × missing/loaded × absolute/anchored × three rebuild levels × forced/not × two anchor
+slots × present/absent colour × present/absent shadow × two inflate values. **Identical.**
+Control: `lw74`, bank and colour-component texture transposed — **DIVERGES**.
+
+**`lw137` — the same reordering in `packRectangleQuad`. EQUIVALENT (disjoint state).**
+Same argument, same fields. Confirmed on the 48384-combination rectangle sweep. **Identical.**
+Control: `lw134`, the two margins transposed at the write — **DIVERGES**.
+
+**`lw140` — `borderWidth >= 0` → `> 0`. EQUIVALENT (containment).**
+`hasBorderWidth` has exactly one use: `if (isFilled && hasBorderWidth) fillMargins.push(borderWidth
+/ 2)`. The two tests diverge only at `borderWidth === 0`, where the sole effect is that
+`fillMargins` becomes `[selectionMargin, 0]` instead of `[selectionMargin]` — and `packRectangleQuad`
+reads that slot as `margins[1] || 0`, which is `0` either way. Nothing else reads the array's length.
+Sweep: 48384 combinations including `borderWidth ∈ {-2, -1, -0.5, 0, 0.5, 1, 6}`, i.e. the exact
+boundary and both sides of it. **Identical.**
+Control: `lw141`, the same guard's `&&` weakened to `||` — **DIVERGES**.
+
+**`lw145` — dashed threshold `> 1` → `> 0`. EQUIVALENT (containment).**
+The guarded expression is `(LINE_TYPE[rectangle.borderStyle] || 0) > 1`. `LINE_TYPE` is
+`{ dashed: 2, dotted: 3, flow: 4 }` — asserted literally in block 1 of the suite — so the reachable
+value set is `{0, 2, 3, 4}`. `> 0` and `> 1` differ only at exactly `1`, which the set does not
+contain: the values start at 2 precisely because the shaders reserve 0 and 1. Sweep: all four
+`LINE_TYPE` keys plus `'solid'`, `'nonsense'` and `undefined`, across the full 48384-combination
+grid. **Identical.**
+Control: `lw134` and `lw141` as above — both **DIVERGE**.
+
+---
+
+## What the run showed the suite asserting wrongly or vacuously
+
+1. **`assert.strictEqual(gl.countOf('deleteShader'), 1)` passed against `sp12`,** the mutant that
+   deletes `null` instead of the failed shader. Counting a call cannot see which object it was
+   handed. Replaced with an identity assertion on the recorded argument.
+2. **The shared `makeGl` double made four defect classes structurally unobservable.** Its
+   `get*Parameter` ignored both arguments and its `get*InfoLog` never went dark after a delete, so
+   the wrong-enum, swapped-argument and delete-before-read defects could not be expressed as a
+   failing assertion at all — not a weak assertion, an unobservable subject. Fixed by wrapping the
+   same double locally rather than replacing it.
+3. **My own first assertion for `qp122` passed against the mutant it was written for.** It claimed a
+   dropped `||` chain would surface the palette grey; `undefined != null` is `false`, so it does not.
+   Caught by re-running, corrected to the falsy-non-nullish probe, and the same error was avoided in
+   the parallel `lw118` case by then.
+4. **`writeBezierPositions` had no joined-cubic fixture at all,** so a quarter of the module's
+   arithmetic was covered only by its twin in `writeBezierVertices`. Nine mutants lived there.
+5. **`writeArcColours`' and `writeLineVertices`' single-colour default assertions were
+   self-cancelling.** Passing both colours as `null` makes "second defaults to the first" and "second
+   defaults to `DEFAULT_ARC_COLOUR`" produce identical bytes, because the first colour *is* the
+   default. The suite already flagged and fixed this pattern for `writeArcColours`; the same trap was
+   still live in `writeLineVertices`.
+6. **Four parameter defaults and two whole colour buffers were never read back** in the rectangle
+   path, so the assertions there were counting quads rather than checking what was in them.

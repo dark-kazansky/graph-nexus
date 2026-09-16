@@ -269,6 +269,209 @@ const byId = (...items) => {
   const graph = buildIncidence(directed, true);
   assert.deepStrictEqual(enumerateCycles(graph, new Set()), []);
 }
+/**
+ * Two cycles of DIFFERENT lengths sharing one edge, plus a vertex reachable from the cycle but in
+ * neither of them. Nothing here is interchangeable: a triangle on its own makes every vertex, every
+ * edge and every rotation equivalent, so it cannot tell a correct enumeration from one that reports the
+ * wrong edge list, drops the closing edge, keeps a stale path prefix, or blocks the wrong vertex.
+ *
+ * a->b->c->a is the 3-cycle; b->c->d->b is the second, sharing `bc`; c->e leaves the component.
+ */
+const sharedEdgeCycles = () => inferEdgeDirections([
+  edge('ab', 'a', 'b'), edge('bc', 'b', 'c'), edge('ca', 'c', 'a'),
+  edge('cd', 'c', 'd'), edge('db', 'd', 'b'), edge('ce', 'c', 'e'),
+]);
+
+{
+  const graph = buildIncidence(sharedEdgeCycles(), true);
+  const excluded = new Set();
+  const cycles = enumerateCycles(graph, excluded);
+
+  // EXACT edge lists, in order. This is the load-bearing assertion for the whole of Johnson: the second
+  // cycle begins with `bc`, which is only on the path because `path.push(edge)` ran on the recursive
+  // branch and `path.pop()` unwound it again afterwards; the closing edge (`ca`, `db`) is only present
+  // because the cycle is reported as `[...path, edge]` rather than `[...path]`; and the two cycles are
+  // reported once each rather than once per rotation only because each start vertex is retired.
+  assert.deepStrictEqual(cycles.map(cycle => cycle.map(one => one.id)),
+    [['ab', 'bc', 'ca'], ['bc', 'cd', 'db']]);
+  // `e` is reachable from the component but in no cycle, so it never appears.
+  assert.ok(!cycles.flat().some(one => one.id === 'ce'));
+  // Start points are retired in vMap order and only as far as the floor allows: `a` and `b` are used,
+  // then V drops to 3 and the cheap acyclic check ends the sweep. Asserted as an ordered list, so a
+  // start-index shift or a missing retirement is visible.
+  assert.deepStrictEqual([...excluded], ['a', 'b']);
+  assert.strictEqual(graph.V, 3, 'V is decremented once per start actually used');
+}
+{
+  // The same graph through Tarjan. The component is {a, b, c, d}; `e` is outside it, so the edge c->e
+  // must NOT be pulled into the rebuilt subgraph -- that is the `component.has(edge.head)` half of the
+  // filter, and every earlier fixture has a component that swallows every edge, which cannot tell it
+  // apart from `component.has(edge.tail)` or from no containment test at all.
+  const sub = findCyclicSubgraph(buildIncidence(sharedEdgeCycles(), true), new Set(), true);
+  assert.strictEqual(sub.V, 4);
+  assert.deepStrictEqual(Object.keys(sub.vMap), ['d', 'c', 'b', 'a'], 'stack pop order, deepest first');
+  assert.deepStrictEqual(sub.edges.map(one => one.id), ['db', 'ca', 'cd', 'bc', 'ab']);
+  assert.ok(!sub.edges.some(one => one.id === 'ce'),
+    'the edge leaving the component is filtered out');
+  // vMap indices address the rebuilt `edges` array, not the original one.
+  assert.deepStrictEqual(sub.vMap, {
+    d: [0], c: [1, 2], b: [3], a: [4],
+  });
+}
+{
+  // The DFS root sits OUTSIDE the cycle: z->a, a<->b. So the component is completed inside the
+  // recursion, and the only thing that carries it back out to the caller is the `if (found) return
+  // found` on the recursive branch. Every earlier fixture starts the walk on a cycle member, where the
+  // component is completed at the top-level frame and the inner propagation is never exercised.
+  const directed = inferEdgeDirections([edge('za', 'z', 'a'), edge('ab', 'a', 'b'), edge('ba', 'b', 'a')]);
+  assert.deepStrictEqual(Object.keys(buildIncidence(directed, true).vMap), ['z', 'a', 'b'],
+    'z is the first vertex the outer loop tries, and it is not in the cycle');
+  assert.strictEqual(findCyclicSubgraph(buildIncidence(directed, true), new Set(), false), true);
+  const sub = findCyclicSubgraph(buildIncidence(directed, true), new Set(), true);
+  assert.strictEqual(sub.V, 2);
+  assert.deepStrictEqual(Object.keys(sub.vMap).sort(), ['a', 'b'], 'z is not in the component');
+}
+{
+  // Blocking is what makes Johnson output-sensitive, and it only does any work when a vertex is reached
+  // by more than one path. In this diamond `d` is reached through both `b` and `c`, so it is blocked on
+  // the first descent and must be unblocked when the cycle through it closes -- otherwise the second
+  // cycle is never found. Two cycles, differing only in their middle vertex.
+  const directed = inferEdgeDirections([
+    edge('ab', 'a', 'b'), edge('ac', 'a', 'c'), edge('bd', 'b', 'd'), edge('cd', 'c', 'd'),
+    edge('da', 'd', 'a'),
+  ]);
+  const graph = buildIncidence(directed, true);
+  const cycles = enumerateCycles(graph, new Set());
+  assert.deepStrictEqual(cycles.map(cycle => cycle.map(one => one.id)),
+    [['ab', 'bd', 'da'], ['ac', 'cd', 'da']],
+    'both routes through the diamond are reported, so `d` was unblocked between them');
+}
+{
+  // Disjoint components: the outer loop keeps going after the first component is exhausted, and each
+  // component contributes its own cycle. A single-component fixture cannot show that the sweep continues.
+  const directed = inferEdgeDirections([
+    edge('ab', 'a', 'b'), edge('ba', 'b', 'a'),
+    edge('xy', 'x', 'y'), edge('yz', 'y', 'z'), edge('zx', 'z', 'x'),
+  ]);
+  const graph = buildIncidence(directed, true);
+  const excluded = new Set();
+  assert.deepStrictEqual(enumerateCycles(graph, excluded).map(cycle => cycle.map(one => one.id)),
+    [['ab', 'ba'], ['xy', 'yz', 'zx']]);
+  assert.deepStrictEqual([...excluded], ['a', 'b', 'x']);
+}
+/** A complete digraph on the first `n` letters: every ordered pair is an edge. */
+const completeDigraph = (n) => {
+  const ids = 'abcdef'.slice(0, n).split('');
+  const list = [];
+  ids.forEach((tail) => {
+    ids.forEach((head) => { if (tail !== head) list.push(edge(`${tail}${head}`, tail, head)); });
+  });
+  return inferEdgeDirections(list);
+};
+
+{
+  // The MAX_CYCLES cap. K5 holds 83 cycles, which is under the cap of 100, so the search runs to
+  // completion; K6 holds far more, and the cap stops it at 102 -- the search is abandoned mid-vertex, so
+  // the count overshoots the cap by however many the current frame had already closed. Both numbers are
+  // needed: the uncapped one proves the enumeration is not being truncated by something else, and the
+  // capped one is the only fixture in the suite that reaches the `capped` flag at all.
+  assert.strictEqual(enumerateCycles(buildIncidence(completeDigraph(5), true), new Set()).length, 83,
+    'under the cap, every cycle is reported');
+  assert.strictEqual(enumerateCycles(buildIncidence(completeDigraph(6), true), new Set()).length, 102,
+    'over the cap, the search unwinds instead of running away');
+}
+{
+  // The UNDIRECTED incidence, which is the other half of what `buildIncidence` is for and what
+  // `layerComponent` hands the tight-tree builder. Every edge is listed at both ends, so the enumeration
+  // walks each one from either side and a single edge is itself a two-step cycle. That is not a
+  // curiosity: it is the only mode in which the blocked set does any real work, because a vertex is now
+  // reached repeatedly, and the whole `blockedBy` bookkeeping -- who is waiting on whom, the cascade in
+  // `unblock`, clearing the waiting set afterwards, resetting the map between start points -- is dead
+  // code against a directed acyclic-ish fixture.
+  //
+  // a-b, a-c, b-a, b-c, b-d. `d` is a leaf, `c` has two edges, `a` and `b` are doubly joined, so no two
+  // vertices have the same degree profile.
+  const directed = inferEdgeDirections([
+    edge('ab', 'a', 'b'), edge('ac', 'a', 'c'), edge('ba', 'b', 'a'),
+    edge('bc', 'b', 'c'), edge('bd', 'b', 'd'),
+  ]);
+  const graph = buildIncidence(directed, false);
+  assert.deepStrictEqual(graph.vMap, {
+    a: [0, 1, 2], b: [0, 2, 3, 4], c: [1, 3], d: [4],
+  });
+  const excluded = new Set();
+  // EXACT and in order. Nine cycles: the four self-pairs of an edge walked from both ends, the two
+  // orientations of the a/b double edge, two three-edge loops a-b-c-a, and the leaf edge b-d. A vertex
+  // that is blocked and never woken loses the `ba`-rooted entries; one that is woken too eagerly, or
+  // whose waiting set is never cleared, gains entries that revisit an edge over and over.
+  assert.deepStrictEqual(enumerateCycles(graph, excluded).map(cycle => cycle.map(one => one.id)), [
+    ['ab', 'ab'], ['ab', 'ba'], ['ab', 'bc', 'ac'], ['ac', 'ac'],
+    ['ba', 'ab'], ['ba', 'ba'], ['ba', 'bc', 'ac'], ['bc', 'bc'], ['bd', 'bd'],
+  ]);
+  assert.deepStrictEqual([...excluded], ['a', 'b']);
+  assert.strictEqual(graph.V, 2);
+}
+{
+  // A second undirected fixture whose two start points share a neighbourhood, so the dependency map left
+  // over from the FIRST start point is still relevant to the second. Resetting `blockedBy` between
+  // starts is what stops those stale entries being followed; without the reset, `cb` gets re-walked and
+  // longer spurious loops appear. No single-start fixture can show that.
+  const directed = inferEdgeDirections([
+    edge('ad', 'a', 'd'), edge('bc', 'b', 'c'), edge('bd', 'b', 'd'),
+    edge('cb', 'c', 'b'), edge('cd', 'c', 'd'),
+  ]);
+  const graph = buildIncidence(directed, false);
+  const excluded = new Set();
+  assert.deepStrictEqual(enumerateCycles(graph, excluded).map(cycle => cycle.map(one => one.id)), [
+    ['ad', 'ad'], ['bd', 'bc', 'cd'], ['bd', 'bd'], ['bd', 'cb', 'cd'],
+    ['cd', 'bc', 'bd'], ['cd', 'cb', 'bd'], ['cd', 'cd'],
+  ]);
+  assert.deepStrictEqual([...excluded], ['a', 'd']);
+}
+{
+  // The cap sits exactly ON its boundary here. Undirected K4 with one arc missing yields precisely 100
+  // cycles, which is MAX_CYCLES -- so the last of them is reported and the check `cycles.length <
+  // MAX_CYCLES` then trips, ending the search with nothing further to find. A cap tested with `<=`
+  // instead would keep unblocking for one more round and return 102. The K6 case above overshoots the
+  // cap by two and cannot tell the two tests apart; only a fixture whose true count lands on the
+  // boundary can.
+  const arcs = [];
+  'abcd'.split('').forEach((tail) => {
+    'abcd'.split('').forEach((head) => {
+      if (tail !== head && `${tail}${head}` !== 'ac') arcs.push(edge(`${tail}${head}`, tail, head));
+    });
+  });
+  const graph = buildIncidence(inferEdgeDirections(arcs), false);
+  const excluded = new Set();
+  assert.strictEqual(enumerateCycles(graph, excluded).length, 100, 'exactly at the cap');
+  assert.deepStrictEqual([...excluded], ['a', 'b']);
+}
+{
+  // Every vertex already excluded. The sweep must still terminate and report nothing: the outer loop's
+  // bound has to stop at the last real vertex, because with every start skipped none of the early exits
+  // inside the body ever runs. A fixture with any usable start point exits through the level floor long
+  // before the bound matters.
+  const graph = buildIncidence(inferEdgeDirections([edge('ab', 'a', 'b')]), true);
+  const excluded = new Set(['a', 'b']);
+  assert.deepStrictEqual(enumerateCycles(graph, excluded), []);
+  assert.strictEqual(graph.V, 2, 'nothing was retired, so nothing was decremented');
+}
+{
+  // The rebuilt subgraph's vMap KEY ORDER is the stack pop order, deepest member first -- and it is the
+  // order `enumerateCycles` then uses to pick start points, so it decides which cycle is reported first.
+  // Here `a` is excluded, leaving the b-c edge as the component; reached from `c`, the pop order is
+  // c then b. A root chosen differently (an excluded vertex visited anyway, or a visited one revisited)
+  // produces the same member set in the opposite order.
+  const graph = buildIncidence(inferEdgeDirections([
+    edge('ad', 'a', 'd'), edge('bc', 'b', 'c'), edge('ca', 'c', 'a'),
+  ]), false);
+  const sub = findCyclicSubgraph(graph, new Set(['a']), true);
+  assert.strictEqual(sub.V, 2);
+  assert.deepStrictEqual(Object.keys(sub.vMap), ['c', 'b'], 'popped deepest-first from `c`');
+  assert.deepStrictEqual(sub.vMap, { c: [0], b: [1] });
+  assert.deepStrictEqual(sub.edges.map(one => one.id), ['bc', 'bc'],
+    'the undirected duplicate, as pinned above');
+}
 
 // --- cycleRemoval: choosing what to flip ----------------------------------------------------------
 {
@@ -1232,6 +1435,10 @@ function twoLevels(pairs, weights = {}) {
   ];
   sortEdgesByEndpointOrder(parallel, items, 'id1', 'id2');
   assert.strictEqual(parallel.length, 2, 'nothing is lost, whichever way they land');
+  // The order it actually lands in, pinned. `1` for an equal pair means "keep them as they are", so the
+  // input order survives; a comparator that answered -1 on equality (`leftFree <= rightFree`) would
+  // reverse them, and the caller goes on to use this array. Asserting only the length cannot see that.
+  assert.deepStrictEqual(parallel.map(one => one.id), ['a', 'b'], 'equal edges keep their input order');
   assert.strictEqual(countCrossingsWeighted(parallel, items, 'id1', 'id2'), 0,
     'and the count is zero either way, which is why the inconsistency is tolerable');
 }
@@ -1256,6 +1463,25 @@ function twoLevels(pairs, weights = {}) {
   assert.strictEqual(doubled.common, true);
   // Degenerate: nothing pooled means nothing distinct, and `common` is vacuously true (0 === 0).
   assert.deepStrictEqual(compareNeighbourSets([], [], 'id1'), { verts: [], edges: [], common: true });
+}
+{
+  // The pooled list is LEFT then RIGHT, and `verts` is in first-seen order over that pooling. Every
+  // fixture above pools symmetric lists, where swapping the two sides is invisible; this one uses three
+  // distinguishable edges reaching three distinct neighbours, so both orders are observable. The caller
+  // hands `edges` straight to the crossing count, whose sort is only a partial order, so the incoming
+  // order is load-bearing.
+  const asymmetric = compareNeighbourSets(
+    [{ id: 'L1', id1: 'p2' }, { id: 'L2', id1: 'p0' }], [{ id: 'R1', id1: 'p1' }], 'id1',
+  );
+  assert.deepStrictEqual(asymmetric.verts, ['p2', 'p0', 'p1'], 'first-seen order, left side first');
+  assert.deepStrictEqual(asymmetric.edges.map(one => one.id), ['L1', 'L2', 'R1']);
+  assert.strictEqual(asymmetric.common, false);
+  // `common` needs EXACT equality, not "at least as many": two edges from the left to the same single
+  // neighbour is one distinct vertex and two edges, which is a multi-edge, not interchangeability. A
+  // `>=` test would call these two nodes swappable and skip a count that is genuinely needed.
+  const doubledToOne = compareNeighbourSets([{ id1: 'p0' }, { id1: 'p0' }], [{ id1: 'p0' }], 'id1');
+  assert.deepStrictEqual(doubledToOne.verts, ['p0']);
+  assert.strictEqual(doubledToOne.common, false, 'two edges to one neighbour is not "once each"');
 }
 {
   // The defining case: p0->c1 and p1->c0 must cross exactly once. Reordering the same two edges so they
@@ -1300,6 +1526,27 @@ function twoLevels(pairs, weights = {}) {
     'a fan from one parent has no crossings');
 }
 {
+  // TWO edges arriving at the SAME child, so two insertions land on the same leaf slot. That is the only
+  // configuration where the leaf accumulator has to ADD rather than overwrite -- every fixture above
+  // gives each edge its own slot, where `tree[node] = multiplier` and `tree[node] += multiplier` agree.
+  // p0->c1 crosses p1->c0 and p2->c0; the two edges into c0 share an endpoint and so cross nothing.
+  const shared = twoLevels([[0, 1], [1, 0], [2, 0]]);
+  assert.strictEqual(countCrossingsWeighted(shared.edges, shared.items, 'id1', 'id2'), 2);
+  // Weighted, with three DIFFERENT weights, so no pair of multipliers is interchangeable: 2*3 + 2*4 = 14.
+  const weighted = twoLevels([[0, 1], [1, 0], [2, 0]], { 0: 2, 1: 3, 2: 4 });
+  assert.strictEqual(countCrossingsWeighted(weighted.edges, weighted.items, 'id1', 'id2'), 14);
+}
+{
+  // Five edges, five distinct weights, a duplicated free position and a crossing pattern that is not a
+  // reversal -- so the leaf count rounds up from 5 to 8 and the tree is genuinely incomplete at the
+  // bottom. 1*(3+5) + 2*(3+5) + 4*(3+5)... worked out: 50. A power-of-two-sized fixture cannot see the
+  // rounding at all.
+  const uneven = twoLevels([[0, 2], [1, 1], [2, 0], [3, 1], [4, 0]], {
+    0: 1, 1: 2, 2: 3, 3: 4, 4: 5,
+  });
+  assert.strictEqual(countCrossingsWeighted(uneven.edges, uneven.items, 'id1', 'id2'), 50);
+}
+{
   // `countCrossingsBetweenLevels` reads the edges off the DEEPER level and counts against the one above.
   const { items, edges } = twoLevels([[0, 1], [1, 0]]);
   const levels = [
@@ -1336,6 +1583,44 @@ function twoLevels(pairs, weights = {}) {
   ];
   assert.strictEqual(countCrossingsBetweenLevels(wideBelow, 1, items), 1,
     'the same crossing, counted from the other side');
+}
+{
+  // WHICH level took the fixed role is observable, even though the count is the same either way: the
+  // edge array is sorted IN PLACE by the chosen fixed end, and the caller keeps using it. Asserting only
+  // the returned count cannot distinguish the two branches -- nor a size test reversed, made `>=`, or
+  // collapsed so that both arms sort the same way.
+  const items = byId(
+    item('p0', { level: 0, orderPos: 0 }), item('p1', { level: 0, orderPos: 1 }),
+    item('p2', { level: 0, orderPos: 2 }),
+    item('c0', { level: 1, orderPos: 0 }), item('c1', { level: 1, orderPos: 1 }),
+  );
+  const edges = [
+    { id: 'e0', id1: 'p0', id2: 'c1', numLinks: 1 },
+    { id: 'e1', id1: 'p2', id2: 'c0', numLinks: 1 },
+  ];
+  // Three above, two here: the larger level above is fixed, so the sort is by the p-end -- e0 (p0) first.
+  const wideAbove = [
+    { vertices: ['p0', 'p1', 'p2'], edges: [] },
+    { vertices: ['c0', 'c1'], edges },
+  ];
+  assert.strictEqual(countCrossingsBetweenLevels(wideAbove, 1, items), 1);
+  assert.deepStrictEqual(edges.map(one => one.id), ['e0', 'e1'], 'sorted by the level above');
+  // Two above, three here: the deeper level is now the larger one, so the sort is by the c-end instead
+  // -- e1 (c0) first. Same count, opposite order.
+  const wideBelow = [
+    { vertices: ['c0', 'c1'], edges: [] },
+    { vertices: ['p0', 'p1', 'p2'], edges },
+  ];
+  assert.strictEqual(countCrossingsBetweenLevels(wideBelow, 1, items), 1);
+  assert.deepStrictEqual(edges.map(one => one.id), ['e1', 'e0'], 'sorted by the deeper level instead');
+  // Equal-sized levels take the second branch (`above.length > here.length` is false), which is the
+  // boundary the size test sits on.
+  const equalSized = [
+    { vertices: ['p0', 'p1'], edges: [] },
+    { vertices: ['c0', 'c1'], edges },
+  ];
+  assert.strictEqual(countCrossingsBetweenLevels(equalSized, 1, items), 1);
+  assert.deepStrictEqual(edges.map(one => one.id), ['e1', 'e0'], 'a tie is not "above is larger"');
 }
 
 // --- crossingReduction ----------------------------------------------------------------------------
@@ -2172,6 +2457,208 @@ function inserterFor(items, maxLevelNum = 4) {
   // The loop's bound is captured before any insertion, so the synthetic edges are not themselves
   // reprocessed -- otherwise chains would be built on chains without end.
   assert.ok(edges.slice(4).every(one => one.level !== undefined));
+  // And the reason re-examining them would be harmless anyway: EVERY edge the inserter appends spans
+  // exactly one level, so it takes neither the `span > 1` arm nor the `span === 0` arm. This is the
+  // invariant the captured bound is protecting, stated rather than assumed.
+  edges.slice(4).forEach((one) => {
+    assert.strictEqual(Math.abs(items[one.id1].level - items[one.id2].level), 1,
+      `${one.id} spans exactly one level`);
+  });
+}
+{
+  // An UPWARD edge with a span of more than one: id1 is the DEEPER end. Every other fixture here points
+  // downwards, which leaves the `toLevel < fromLevel` arm -- and therefore the deeper/shallower
+  // assignment it makes, and the signed-vs-absolute span -- completely untested. Without this the chain
+  // is built from `undefined`.
+  const items = byId(item('deep', { level: 3 }), item('shallow', { level: 1 }));
+  const edges = [{ id: 'up', id1: 'deep', id2: 'shallow', c: 0, numLinks: 1 }];
+  insertDummiesForEdges(items, edges, { 0: { vertices: {}, edges: [] } }, 'sequential', [], {},
+    false, null, { maxLevelNum: 4, topByComponent: {} });
+
+  assert.strictEqual(edges[0].level, 3, 'the deeper end, whichever way the edge was declared');
+  // Span 2, so exactly one intervening dummy, and it sits on the one level between them.
+  const dummies = Object.values(items).filter(one => one.duType !== undefined);
+  assert.deepStrictEqual(dummies.map(one => one.level), [2]);
+  // The chain runs deep -> dummy -> shallow. The ids record which end each link was built from, so an
+  // inserter called with the two ends swapped is visible here and not in the level list alone.
+  assert.deepStrictEqual(edges.map(one => [one.id1, one.id2]), [
+    ['deep', 'shallow'], ['deep', '_dummydeep-0'], ['_dummydeep-0', 'shallow'],
+  ]);
+}
+{
+  // Span EXACTLY 2 is the boundary of `span > 1`: one dummy, not none. Above, span 1 and span 3 are
+  // covered, which cannot tell `> 1` from `> 2`.
+  const items = byId(item('a', { level: 0 }), item('c', { level: 2 }));
+  const edges = [{ id: 'ac', id1: 'a', id2: 'c', c: 0, numLinks: 1 }];
+  insertDummiesForEdges(items, edges, { 0: { vertices: {}, edges: [] } }, 'sequential', [], {},
+    false, null, { maxLevelNum: 4, topByComponent: {} });
+  assert.strictEqual(Object.values(items).filter(one => one.duType).length, 1,
+    'a two-level span still needs its one intervening dummy');
+  assert.strictEqual(edges.length, 3);
+}
+{
+  // The same-level detour is not symmetric: the two dummies go one level ABOVE and one BELOW, and both
+  // are named after `from`. Counting them cannot tell that from a pair built around `to` instead, so the
+  // ids and levels are asserted.
+  const items = byId(item('s1', { level: 2 }), item('s2', { level: 2 }));
+  const edges = [{ id: 'ss', id1: 's1', id2: 's2', c: 0, numLinks: 1 }];
+  insertDummiesForEdges(items, edges, { 0: { vertices: {}, edges: [] } }, 'sequential', [], {},
+    false, null, { maxLevelNum: 4, topByComponent: {} });
+  const intra = Object.values(items).filter(one => one.duType === 'intra');
+  assert.deepStrictEqual(intra.map(one => one.id), ['_dummys1-0', '_dummys1-1'],
+    'both detour nodes are named after the first end');
+  assert.deepStrictEqual(intra.map(one => one.level), [1, 3], 'one above, one below');
+  assert.deepStrictEqual(edges.map(one => [one.id1, one.id2]), [
+    ['s1', 's2'],
+    ['s1', '_dummys1-0'], ['_dummys1-0', 's2'],
+    ['s1', '_dummys1-1'], ['_dummys1-1', 's2'],
+  ]);
+}
+{
+  // The reconnect pass driven through `insertDummiesForEdges`, which is the only way `hasParent` is
+  // observable at all: the map is filled in by the edge loop AND by the dummy inserter, and then read
+  // here to decide who is an orphan. No fixture above runs with `reconnect` true, so both writers were
+  // untested -- a detached map would make every chain dummy look parentless.
+  //
+  // r(0) -> deep(3) is a three-level span, so two chain dummies are created at levels 1 and 2 and both
+  // are anchored by the chain itself. `mid`(1) and `orph`(2) have no edges at all, so both are orphans.
+  const items = byId(
+    item('r', { level: 0 }), item('mid', { level: 1 }), item('deep', { level: 3 }),
+    item('orph', { level: 2 }),
+  );
+  const edges = [{ id: 'rd', id1: 'r', id2: 'deep', c: 0, numLinks: 1 }];
+  const asked = [];
+  const model = {
+    shortestPaths: (from, to) => {
+      asked.push(`${from}->${to}`);
+      return { distance: 2, one: [from, 'mid', 'r'] };
+    },
+  };
+  insertDummiesForEdges(items, edges, { 0: { vertices: {}, edges: [] } }, 'sequential', [], {},
+    true, model, { maxLevelNum: 4, topByComponent: { 0: ['r'] } });
+
+  // Exactly two nodes were treated as orphans. `deep` was anchored by the edge loop; the two chain
+  // dummies were anchored by the inserter; `r` is at level 0 and is never even looked up.
+  assert.deepStrictEqual(asked, ['mid->r', 'orph->r']);
+  assert.deepStrictEqual(edges.map(one => [one.id1, one.id2]), [
+    ['r', 'deep'],
+    ['_dummydeep-0', 'deep'], ['_dummydeep-1', '_dummydeep-0'], ['r', '_dummydeep-1'],
+    ['mid', 'r'], ['orph', 'mid'],
+  ]);
+  // `mid` reaches all the way to the root because nothing shallower lies between; `orph` stops at `mid`.
+  assert.strictEqual(edges[5].level, 2);
+}
+{
+  // WHICH end of an edge gets marked as anchored, for the two cases the downward test does not cover.
+  // Only the reconnect pass can see `hasParent` at all, and it is the difference between a node being
+  // left to float and being given a synthetic parent.
+  //
+  //   r(0) -> p(1)      a plain downward edge: `p` is anchored.
+  //   p(1)  - q(1)      SAME LEVEL: neither end is anchored, because neither is above the other. If the
+  //                     downward test were `<=`, `q` would be marked and would never be rescued.
+  //   deep(2) -> p(1)   UPWARD as declared: the DEEPER end (`deep`) is the one with a parent above it,
+  //                     not the shallower end it points at.
+  //
+  // So `q` is the only orphan: `r` is at level 0, `p` is anchored by the first edge, `deep` by the third.
+  const items = byId(
+    item('r', { level: 0 }), item('p', { level: 1 }), item('q', { level: 1 }), item('deep', { level: 2 }),
+  );
+  const edges = [
+    { id: 'rp', id1: 'r', id2: 'p', c: 0, numLinks: 1 },
+    { id: 'pq', id1: 'p', id2: 'q', c: 0, numLinks: 1 },
+    { id: 'dp', id1: 'deep', id2: 'p', c: 0, numLinks: 1 },
+  ];
+  const asked = [];
+  const model = {
+    shortestPaths: (from, to) => { asked.push(`${from}->${to}`); return { distance: 2, one: [from, 'p', 'r'] }; },
+  };
+  insertDummiesForEdges(items, edges, { 0: { vertices: {}, edges: [] } }, 'sequential', [], {},
+    true, model, { maxLevelNum: 4, topByComponent: { 0: ['r'] } });
+
+  assert.deepStrictEqual(asked, ['q->r'], 'exactly one orphan, and it is the same-level end');
+  assert.deepStrictEqual(edges[edges.length - 1].id, '_dummyq-r');
+  assert.strictEqual(edges.length, 8, 'three originals, four detour links, one rescue');
+}
+{
+  // A rescue spanning exactly TWO levels: the synthetic edge alone would skip a level, so one dummy is
+  // still needed. Span 1 and span 3 are covered above, which cannot tell `> 1` from `> 2`.
+  const items = byId(item('r', { level: 0 }), item('o', { level: 2 }));
+  const { edges, inserter } = inserterFor(items);
+  reconnectOrphans(items, { shortestPaths: () => ({ distance: 2, one: ['o', 'r'] }) },
+    inserter, {}, { 0: ['r'] });
+  assert.deepStrictEqual(Object.values(items).filter(one => one.duType).map(one => one.level), [1],
+    'the one intervening level gets its dummy');
+  assert.strictEqual(edges.length, 3, 'the direct edge plus the two chain links');
+}
+{
+  // NEAREST root, and the search is a running minimum over every root -- so the second root has to be
+  // able to win. A single-root fixture cannot see a comparison at all, and one where the first root is
+  // already nearest cannot see whether the minimum is tracked or the index is.
+  const items = byId(
+    item('r1', { level: 0 }), item('r2', { level: 0 }),
+    item('n1', { level: 1 }), item('n2', { level: 1 }), item('o', { level: 2 }),
+  );
+  const { edges, inserter } = inserterFor(items);
+  const asked = [];
+  const model = {
+    shortestPaths: (from, to) => {
+      asked.push(`${from}->${to}`);
+      return to === 'r1'
+        ? { distance: 5, one: [from, 'n1', 'r1'] }
+        : { distance: 3, one: [from, 'n2', 'r2'] };
+    },
+  };
+  reconnectOrphans(items, model, inserter, {}, { 0: ['r1', 'r2'] });
+
+  // Called as (orphan, root), in that order and for every root. The argument order is load-bearing: a
+  // swapped call would ask for the path from the root instead.
+  assert.deepStrictEqual(asked, ['n1->r1', 'n1->r2', 'n2->r1', 'n2->r2', 'o->r1', 'o->r2']);
+  // Every orphan attached along the r2 path, because r2 is nearer -- so the minimum really was tracked.
+  assert.deepStrictEqual(edges.map(one => [one.id1, one.id2]),
+    [['n1', 'r2'], ['n2', 'r2'], ['o', 'n2']]);
+}
+{
+  // A TIE between two roots keeps the FIRST, because the test is strictly `<`. Equal distances are the
+  // boundary that decides it, and no fixture with distinct distances sits on it.
+  const items = byId(
+    item('r1', { level: 0 }), item('r2', { level: 0 }),
+    item('n1', { level: 1 }), item('n2', { level: 1 }), item('o', { level: 2 }),
+  );
+  const { edges, inserter } = inserterFor(items);
+  const model = {
+    shortestPaths: (from, to) => (to === 'r1'
+      ? { distance: 4, one: [from, 'n1', 'r1'] }
+      : { distance: 4, one: [from, 'n2', 'r2'] }),
+  };
+  reconnectOrphans(items, model, inserter, {}, { 0: ['r1', 'r2'] });
+  assert.deepStrictEqual(edges.map(one => [one.id1, one.id2]),
+    [['n1', 'r1'], ['n2', 'r1'], ['o', 'n1']], 'the first root of an equal pair wins');
+}
+{
+  // A level-0 node is skipped before the model is consulted, and a level-1 orphan is not. Asserting the
+  // CALL LIST rather than the edge list is what makes the first half observable: a root that is
+  // processed anyway finds no shallower candidate and so adds no edge, which an edge-count assertion
+  // could not tell from never having looked.
+  const items = byId(item('r', { level: 0 }), item('lone', { level: 0 }), item('m', { level: 1 }));
+  const { edges, inserter } = inserterFor(items);
+  const asked = [];
+  const model = {
+    shortestPaths: (from, to) => { asked.push(`${from}->${to}`); return { distance: 1, one: [from, 'r'] }; },
+  };
+  reconnectOrphans(items, model, inserter, {}, { 0: ['r'] });
+  assert.deepStrictEqual(asked, ['m->r'], 'neither level-0 node was looked up');
+  assert.deepStrictEqual(edges.map(one => [one.id1, one.id2, one.level]), [['m', 'r', 1]]);
+}
+{
+  // The path may run through an id the layout is not placing -- the model and the item map are separate
+  // structures. `ghost` is on the shortest path but absent from `itemsById`, and the existence half of
+  // the candidate guard is what keeps that from throwing. The walk then continues to `m`.
+  const items = byId(item('r', { level: 0 }), item('m', { level: 1 }), item('o', { level: 2 }));
+  const { edges, inserter } = inserterFor(items);
+  const model = { shortestPaths: () => ({ distance: 3, one: ['o', 'ghost', 'm', 'r'] }) };
+  reconnectOrphans(items, model, inserter, {}, { 0: ['r'] });
+  assert.deepStrictEqual(edges.map(one => [one.id1, one.id2]), [['m', 'r'], ['o', 'm']],
+    'the unknown id is stepped over, not dereferenced');
 }
 {
   // Without `sequential` mode a same-level edge is left alone: no detour, nothing recorded.

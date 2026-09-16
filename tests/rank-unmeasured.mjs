@@ -9,11 +9,20 @@
  * "Owned by" means the first `suite-*.mjs` whose text references `../src/<module>.js`. A module is
  * listed once even where two suites touch it, since the mutation run has to name one suite.
  *
- * Usage: node tests/rank-unmeasured.mjs [howMany]
+ * Modules that already have a row in `PROGRESS.md`'s mutation table are dropped: the queue is what is
+ * LEFT, not what exists. That parse is deliberately the same one `status.mjs` uses, so the queue and
+ * the generated `Mutation testing` row cannot disagree about what has been measured.
+ *
+ * Usage:
+ *   node tests/rank-unmeasured.mjs [howMany]
+ *   node tests/rank-unmeasured.mjs --by-suite     group the remainder by the suite that owns it,
+ *                                                which is how a batch has to be organised: two runs
+ *                                                must never edit the same suite file at once.
  */
 import { readdirSync, readFileSync } from 'node:fs';
 
-const limit = Number(process.argv[2] || 0);
+const bySuite = process.argv.includes('--by-suite');
+const limit = Number(process.argv.find(argument => /^\d+$/.test(argument)) || 0);
 
 const moduleFiles = readdirSync('src').filter(name => name.endsWith('.js') && name !== 'index.js');
 
@@ -47,6 +56,15 @@ for (const test of readdirSync('tests')) {
   }
 }
 
+/** Modules with a mutation row in PROGRESS.md — parsed exactly as `status.mjs` parses them. */
+const measured = new Set();
+for (const line of readFileSync('PROGRESS.md', 'utf8').split('\n')) {
+  const cells = line.split('|').map(cell => cell.trim());
+  if (cells.length < 6) continue;
+  const target = /^`([A-Za-z0-9_]+\.js)`$/.exec(cells[1]);
+  if (target && /^\d+,/.test(cells[4])) measured.add(target[1]);
+}
+
 /** module -> the second-wave suite that covers it, for modules no first-wave suite covers */
 const owner = new Map();
 for (const suite of readdirSync('tests').filter(name => name.startsWith('suite-'))) {
@@ -59,6 +77,7 @@ for (const suite of readdirSync('tests').filter(name => name.startsWith('suite-'
 }
 
 const rows = [...owner.keys()]
+  .filter(module => !measured.has(module))
   .map(module => ({
     module,
     fanIn: importers.has(module) ? importers.get(module).size : 0,
@@ -67,10 +86,27 @@ const rows = [...owner.keys()]
   }))
   .sort((a, b) => b.fanIn - a.fanIn || b.lines - a.lines);
 
-console.log(`Modules owned by the second-wave suites: ${rows.length}`);
-console.log('fan-in  module                       lines  suite');
-for (const row of limit ? rows.slice(0, limit) : rows) {
-  console.log(
-    `${String(row.fanIn).padStart(5)}   ${row.module.padEnd(28)}${String(row.lines).padStart(5)}  ${row.suite}`,
-  );
+const owned = [...owner.keys()].length;
+console.log(`Second-wave modules: ${owned} owned, ${measured.size} measured, ${rows.length} left`);
+
+if (!bySuite) {
+  console.log('fan-in  module                       lines  suite');
+  for (const row of limit ? rows.slice(0, limit) : rows) {
+    console.log(
+      `${String(row.fanIn).padStart(5)}   ${row.module.padEnd(28)}${String(row.lines).padStart(5)}  ${row.suite}`,
+    );
+  }
+} else {
+  // Grouped, because a batch is organised per suite: two mutation runs must never edit one suite file.
+  const groups = new Map();
+  for (const row of rows) {
+    if (!groups.has(row.suite)) groups.set(row.suite, []);
+    groups.get(row.suite).push(row);
+  }
+  for (const [suite, group] of [...groups].sort((a, b) => b[1].length - a[1].length)) {
+    console.log(`\n${suite}  (${group.length} left)`);
+    for (const row of group) {
+      console.log(`  ${String(row.lines).padStart(5)} lines  fan-in ${row.fanIn}  ${row.module}`);
+    }
+  }
 }

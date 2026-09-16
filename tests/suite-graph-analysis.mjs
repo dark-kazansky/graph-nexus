@@ -127,6 +127,116 @@ const bridgedTriangles = () => modelOf(['a1', 'a2', 'a3', 'b1', 'b2', 'b3'], [
   assert.deepStrictEqual(cache.selfAdjacency, {});
 }
 {
+  // AN ISOLATED NODE STILL GETS AN ADJACENCY BUCKET. `addAdjacency` creates buckets lazily, so every
+  // connected node's bucket would exist without the seeding pass in `buildCache`; the empty `{}` for
+  // a node with no links is the only thing that pass contributes, and it is what lets a caller
+  // iterate `adjacency[id]` for any node without a presence check. Compared as a whole map, because
+  // a missing key is exactly the difference.
+  const withIsolate = createAnalysisModel(
+    { a: { id: 'a' }, b: { id: 'b' }, d: { id: 'd' } },
+    { ab: { id: 'ab', id1: 'a', id2: 'b' } },
+    createEventBus(), null,
+  );
+  assert.deepStrictEqual(withIsolate.getCache({}).adjacency,
+    { a: { b: ['ab'] }, b: { a: ['ab'] }, d: {} });
+  // `findAdjacency` guards the first hop, so an id that is not in the graph answers rather than
+  // throwing. Drop the guard and this line raises a TypeError instead of returning.
+  assert.strictEqual(withIsolate.findAdjacency({}, 'nope', 'a'), undefined);
+}
+{
+  // A LINK WHOSE BOTH ENDPOINTS ARE OUTSIDE `eachNode`. `addAdjacency` creates the missing buckets in
+  // the order it is given them, and `buildCache` gives it `(id1, id2)`. Everywhere else that order is
+  // invisible, because the pair shares one array and both buckets already exist from the node pass —
+  // so `id1`/`id2` could be swapped at the call site with no effect on any value. Here neither bucket
+  // exists yet, and the argument order becomes the KEY INSERTION ORDER of `adjacency` itself.
+  //
+  // Kept because callers do iterate `adjacency`: `hopDistances` in shortestPath.js walks it, and its
+  // frontier order follows these keys.
+  const danglingBoth = createAnalysisModel(
+    { z: { id: 'z' } }, { ab: { id: 'ab', id1: 'a', id2: 'b' } }, createEventBus(), null,
+  );
+  assert.deepStrictEqual(Object.keys(danglingBoth.getCache({}).adjacency), ['z', 'a', 'b'],
+    'buckets are created id1 first');
+  assert.deepStrictEqual(danglingBoth.getCache({}).adjacency.a.b, ['ab']);
+  assert.strictEqual(danglingBoth.getCache({}).adjacency.a.b, danglingBoth.getCache({}).adjacency.b.a);
+}
+{
+  // TWO LOOPS ON ONE NODE. A single self-link cannot see the `if (!selfLinks[id])` guard, because
+  // creating the bucket unconditionally gives the same answer when there is only ever one link to
+  // put in it. With two, an unconditional reset keeps only the last.
+  const twoLoops = createAnalysisModel(
+    { a: { id: 'a' } },
+    { aa1: { id: 'aa1', id1: 'a', id2: 'a' }, aa2: { id: 'aa2', id1: 'a', id2: 'a' } },
+    createEventBus(), null,
+  );
+  assert.deepStrictEqual(twoLoops.getCache({}).selfAdjacency, { a: ['aa1', 'aa2'] });
+  assert.deepStrictEqual(twoLoops.getCache({}).selfConnections, [['aa1', 'aa2']]);
+  assert.deepStrictEqual(twoLoops.getCache({}).connections, [], 'a loop is not an edge');
+}
+{
+  // COMBOS AND AGGREGATE LINKS. Every other fixture in this file is a plain graph, which leaves four
+  // of `eachVisible`'s five clauses inert: nothing is a combo, nothing is an aggregate, nothing is an
+  // aggregate's underlying link. This one item set exercises all of them, and each option value is
+  // asserted rather than only the default, since the clauses are pairs of complementary tests.
+  const mixed = () => createAnalysisModel({
+    a: { id: 'a' }, b: { id: 'b' }, box: { id: 'box', _combo: true }, kid: { id: 'kid', parentId: 'box' },
+  }, {
+    ab: { id: 'ab', id1: 'a', id2: 'b' },
+    agg: { id: 'agg', id1: 'a', id2: 'b', _isAggregate: true },
+    und: { id: 'und', id1: 'a', id2: 'b', _parentAggregate: 'agg' },
+  }, createEventBus(), null);
+  const nodesUnder = opts => { const seen = []; mixed().eachNode(opts, n => seen.push(n.id)); return seen; };
+  const linksUnder = opts => { const seen = []; mixed().eachLink(opts, l => seen.push(l.id)); return seen; };
+
+  // `combos: 'toplevel'` keeps the combo itself and drops its child; `'underlying'` is the mirror
+  // image — the child, not the combo. `'all'` keeps both. So the two flags are independent, and
+  // inverting either test moves a different id.
+  assert.deepStrictEqual(nodesUnder({ all: false, combos: 'toplevel' }), ['a', 'b', 'box']);
+  assert.deepStrictEqual(nodesUnder({ all: false, combos: 'underlying' }), ['a', 'b', 'kid']);
+  assert.deepStrictEqual(nodesUnder({ all: false, combos: 'all' }), ['a', 'b', 'box', 'kid']);
+
+  // Link aggregation is an either/or: `underlying` (the default) takes the constituent link and drops
+  // the aggregate, `toplevel` the reverse. Neither ever yields both.
+  assert.deepStrictEqual(linksUnder({ combos: 'all', aggregateLinks: 'underlying' }), ['ab', 'und']);
+  assert.deepStrictEqual(linksUnder({ combos: 'all', aggregateLinks: 'toplevel' }), ['ab', 'agg']);
+
+  // And the same two decisions reach the cache, where `getCache`'s OWN defaults apply — `eachNode`
+  // above was handed explicit options, so this is the only place the default `combos: 'toplevel'` and
+  // `aggregateLinks: 'underlying'` are observable.
+  const model = mixed();
+  assert.deepStrictEqual(Object.keys(model.getCache({}).vertices), ['a', 'b', 'box']);
+  assert.deepStrictEqual(model.getCache({}).connections, [['ab', 'und']]);
+  assert.deepStrictEqual(model.getCache({ aggregateLinks: 'toplevel' }).connections, [['ab', 'agg']]);
+
+  // `combos` is part of the memoisation key, and this is the fixture that can prove it: two option
+  // sets differing only in `combos` describe genuinely different graphs, so sharing one cache entry
+  // between them would hand back the wrong vertex set.
+  assert.notStrictEqual(model.getCache({ combos: 'toplevel' }), model.getCache({ combos: 'all' }));
+  assert.deepStrictEqual(Object.keys(model.getCache({ combos: 'all' }).vertices),
+    ['a', 'b', 'box', 'kid']);
+}
+{
+  // `buildCache` HAS ITS OWN AGGREGATE SKIP, and through `createAnalysisModel` it is unreachable:
+  // `eachVisible` has already dropped aggregate links before `buildCache` sees them. It is only live
+  // for a caller that builds a cache over its own unfiltered iterator — which `createAnalysisCache`
+  // is exported to allow, and which the memoisation block below does. So the skip is pinned here,
+  // directly, rather than through the adapter.
+  const rawNodes = { a: { id: 'a' }, b: { id: 'b' } };
+  const rawLinks = {
+    ab: { id: 'ab', id1: 'a', id2: 'b' },
+    agg: { id: 'agg', id1: 'a', id2: 'b', _isAggregate: true },
+  };
+  const direct = createAnalysisCache(
+    (opts, visit) => Object.values(rawLinks).forEach(visit),
+    (opts, visit) => Object.values(rawNodes).forEach(visit),
+    () => rawLinks,
+  );
+  assert.deepStrictEqual(direct.getCache({ aggregateLinks: 'underlying' }).connections, [['ab']],
+    'the aggregate is skipped in favour of its underlying link');
+  assert.deepStrictEqual(direct.getCache({ aggregateLinks: 'toplevel' }).connections, [['ab', 'agg']],
+    'and kept when the caller asked for aggregates');
+}
+{
   // Memoisation is per option *combination*, and `clearCache` is the only invalidation.
   let builds = 0;
   const links = { ab: { id: 'ab', id1: 'a', id2: 'b' } };
@@ -199,6 +309,8 @@ const bridgedTriangles = () => modelOf(['a1', 'a2', 'a3', 'b1', 'b2', 'b3'], [
   const bus = createEventBus();
   const fired = [];
   const handlers = { trigger: (...args) => fired.push(args) };
+  const onBus = [];
+  bus.on('progress', event => onBus.push(event));
   const model = createAnalysisModel({ a: { id: 'a' }, b: { id: 'b' } }, {}, bus, handlers);
 
   const seen = [];
@@ -209,6 +321,51 @@ const bridgedTriangles = () => modelOf(['a1', 'a2', 'a3', 'b1', 'b2', 'b3'], [
   assert.strictEqual(finished, true, 'small graphs never yield, so this is synchronous');
   assert.deepStrictEqual(seen, ['a', 'b']);
   assert.deepStrictEqual(fired, [['progress', 'label', 0], ['progress', 'label', 1]]);
+  // The reporter writes to BOTH sinks, and with no subscriber on the bus the `events.fire` call could
+  // be deleted without the handler list above noticing. Subscribed, so it cannot.
+  assert.deepStrictEqual(onBus, [
+    { task: 'label', progress: 0 }, { task: 'label', progress: 1 },
+  ]);
+}
+{
+  // THE YIELD. Every other fixture in this file has a handful of nodes, so `shouldYield` is false
+  // throughout and `asyncEachNode` runs to completion inside the call — which means the slice size,
+  // the counter reset, the mid-run progress fraction and the choice of `advance` over `step` as the
+  // continuation are all unobservable above. 1200 nodes makes them observable.
+  //
+  // The count-based clause fires when `sinceYield++` exceeds 500, i.e. after 501 nodes, then again
+  // 501 later; the time clause cannot fire, since 1200 trivial callbacks take nothing like 700ms. So
+  // the fractions are exactly 0, 500/1200, 1002/1200 and 1 — four reports, and the run is genuinely
+  // suspended twice rather than merely reporting that it was.
+  const nodes = {};
+  for (let at = 0; at < 1200; at++) nodes[`n${at}`] = { id: `n${at}` };
+  const bus = createEventBus();
+  const busProgress = [];
+  bus.on('progress', event => busProgress.push(event.progress));
+  const model = createAnalysisModel(nodes, {}, bus, { trigger: () => {} });
+
+  let visited = 0;
+  let finished = false;
+  model.asyncEachNode({}, 'big', (node, done) => { visited++; done(); }, () => { finished = true; });
+  // Suspended at the first slice boundary: 501 nodes done, and NOT complete. A continuation that
+  // skipped the yield check would have finished all 1200 before this line.
+  assert.strictEqual(finished, false, 'a large graph yields rather than blocking');
+  assert.strictEqual(visited, 501, 'the first slice is 501 nodes, not 500');
+
+  // Drained through `asyncChecks` like the rest: the resumption happens on the macrotask queue, so
+  // this yields to it until the walk reports completion rather than guessing at a delay.
+  const settle = async () => {
+    for (let tick = 0; tick < 500 && !finished; tick++) {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    }
+  };
+  asyncChecks.push(settle().then(() => {
+    assert.strictEqual(finished, true, 'and resumes to completion');
+    assert.strictEqual(visited, 1200);
+    // Exact list: an unreset counter would yield on every node after the first slice and produce
+    // hundreds of entries; an inverted fraction would report 1200/500 rather than 500/1200.
+    assert.deepStrictEqual(busProgress, [0, 500 / 1200, 1002 / 1200, 1]);
+  }));
 }
 
 // --- shortestPath: dijkstra, distances, closeness --------------------------------------------------
@@ -235,6 +392,13 @@ const bridgedTriangles = () => modelOf(['a1', 'a2', 'a3', 'b1', 'b2', 'b3'], [
   const result = dijkstra(diamond, 's', { all: false, combos: 'toplevel', direction: 'any' });
   assert.strictEqual(result.previous.t.length, 2, 'both two-hop routes into t are kept');
   assert.deepStrictEqual(result.previous.t.map(entry => entry.id).sort(), ['x', 'y']);
+  // UNSORTED, deliberately. `closestQueuedIndex` breaks a distance tie with `<=`, i.e. in favour of
+  // the LAST minimum in the queue, so `y` is settled before `x` and reaches `t` first. Weakening
+  // that to `<` still yields a correct minimum and correct distances — the only trace it leaves
+  // anywhere in the observable output is this order. Sorting it away, as the line above does, makes
+  // the tie-break direction untestable.
+  assert.deepStrictEqual(result.previous.t.map(entry => entry.id), ['y', 'x'],
+    'the later of two tied nodes settles first');
 }
 {
   // Unreachable nodes are omitted from `distances` rather than reported as Infinity, and asking
@@ -243,6 +407,17 @@ const bridgedTriangles = () => modelOf(['a1', 'a2', 'a3', 'b1', 'b2', 'b3'], [
     { id: 'ab', id1: 'a', id2: 'b' }, { id: 'cd', id1: 'c', id2: 'd' },
   ]);
   assert.deepStrictEqual(distances(disconnected, 'a', {}), { a: 0, b: 1 });
+  // THE `Infinity` BREAK, from the raw `dijkstra` rather than through `distances`, which filters
+  // non-finite entries out and so cannot see it. Without the break an unreachable node is still
+  // popped and relaxed: `Infinity + weight === Infinity` satisfies the tie branch, so `addRoute`
+  // invents a predecessor list for nodes that were never reached. The distances stay right; only
+  // `previous` records it. Compared as a whole map, since an entry holding `undefined` and an entry
+  // holding a route array are what has to be distinguished here.
+  const raw = dijkstra(disconnected, 'a', { all: false, combos: 'toplevel', direction: 'any' });
+  assert.deepStrictEqual(raw.distance, { a: 0, b: 1, c: Infinity, d: Infinity });
+  assert.deepStrictEqual(raw.previous, {
+    a: undefined, b: [{ id: 'a', links: ['ab'] }], c: undefined, d: undefined,
+  }, 'unreachable nodes acquire no routes');
   assert.throws(() => distances(disconnected, 'nope', {}),
     /distances error: id\(s\) must be present in the graph/);
   // A lone node reaches only itself, at zero.
@@ -325,6 +500,109 @@ const bridgedTriangles = () => modelOf(['a1', 'a2', 'a3', 'b1', 'b2', 'b3'], [
   // Degenerate inputs. Both return an empty or single-entry map rather than throwing.
   assert.deepStrictEqual(collect(done => closeness(modelOf([], []), {}, done)), {});
   assert.deepStrictEqual(collect(done => closeness(modelOf(['solo'], []), {}, done)), { solo: 0 });
+  // A LONE NODE UNDER `chart`. The normalisation is gated on `nodeCount > 1`, and the guard is not
+  // cosmetic: `chart`'s factor is `(reachable - 1) ** 2 / (nodeCount - 1)`, which for a single node
+  // is 0/0 = NaN. Relax the guard to `> 0` and this becomes `{ solo: NaN }`, so 0 here is the only
+  // assertion in the file that can see the boundary rather than a plausible-looking zero.
+  assert.deepStrictEqual(collect(done => closeness(modelOf(['solo'], []), { normalization: 'chart' }, done)),
+    { solo: 0 });
+}
+{
+  // MODE DETECTION UNDER A DIRECTED QUERY, which `detectMode`'s link scan exists for and which the
+  // `a2`-only two-node fixture above cannot see: there both scorers agree, because the only finite
+  // distance either node has is to itself.
+  //
+  // One component, every link directed, `direction: 'from'`. The scan finds a directed link and
+  // reports `disconnected`, so the score sums RECIPROCALS: `a` reaches b at 1 and c at 2, giving
+  // 1 + 1/2. Were the scan to report `connected` the sum would be inverted once instead, 1/3.
+  const chain = modelOf(['a', 'b', 'c'], [
+    { id: 'ab', id1: 'a', id2: 'b', a2: true },
+    { id: 'bc', id1: 'b', id2: 'c', a2: true },
+  ]);
+  assert.deepStrictEqual(
+    collect(done => closeness(chain, { direction: 'from', normalization: 'unnormalized' }, done)),
+    { a: 1.5, b: 1, c: 0 }, 'reciprocals, not one inversion of the total');
+
+  // DOUBLE-HEADED links. `isUndirectedLink` asks for the absence of BOTH arrowheads, and only a link
+  // with both present separates that from the absence of either: here every link is traversable in
+  // both directions, yet none of them is undirected, so the mode is still `disconnected`. Drop the
+  // two negations and every link reads as undirected, the scan falls through to `connected`, and
+  // `a` becomes 1/3 instead. Reachability is identical in both, so only the scorer choice moves.
+  const bidirectional = modelOf(['a', 'b', 'c'], [
+    { id: 'ab', id1: 'a', id2: 'b', a1: true, a2: true },
+    { id: 'bc', id1: 'b', id2: 'c', a1: true, a2: true },
+  ]);
+  assert.deepStrictEqual(
+    collect(done => closeness(bidirectional, { direction: 'from', normalization: 'unnormalized' }, done)),
+    { a: 1.5, b: 2, c: 1.5 }, 'two arrowheads is not the same as none');
+
+  // An empty `mode` survives `applyDefaults` (which only substitutes null and undefined), so the
+  // `mode || 'auto'` fallback in `assertMode` is the only thing between it and a TypeError from the
+  // pattern test. Same answer as the default call, which is what "falls back to auto" means.
+  assert.deepStrictEqual(
+    collect(done => closeness(pathGraph(), { mode: '', normalization: 'unnormalized' }, done)),
+    { a: 1 / 6, b: 0.25, c: 0.25, d: 1 / 6 });
+}
+{
+  // THE TWO SEARCHES ARE NOT INTERCHANGEABLE. `searchKind` picks `regular` (a hop-count BFS over the
+  // raw adjacency) only when there is no weight AND no direction; otherwise dijkstra. The suite's
+  // other unweighted graphs cannot tell them apart, because unit weights make dijkstra a hop count.
+  //
+  // This fixture can: the link's far endpoint is hidden, so `eachNode` never yields it, but
+  // `buildCache` still creates an adjacency entry for it while walking the visible link. The BFS
+  // walks adjacency and therefore reaches it at depth 1; dijkstra seeds `distance` from `eachNode`
+  // and therefore never assigns it one. So the unweighted call scores `a` at 1 and the weighted call
+  // at 0 over the same topology. Recorded as found — it is a genuine divergence between the two
+  // formulations, and it is what makes the `&&` in `usesWeights` load-bearing.
+  const hiddenEndpoint = createAnalysisModel(
+    { a: { id: 'a' }, b: { id: 'b', hi: true } },
+    { ab: { id: 'ab', id1: 'a', id2: 'b' } },
+    createEventBus(), null,
+  );
+  assert.deepStrictEqual(
+    collect(done => closeness(hiddenEndpoint, { normalization: 'unnormalized' }, done)),
+    { a: 1 }, 'the hop BFS reaches the hidden endpoint through adjacency');
+  assert.deepStrictEqual(
+    collect(done => closeness(hiddenEndpoint, { value: 'cost', normalization: 'unnormalized' }, done)),
+    { a: 0 }, 'dijkstra only knows the nodes `eachNode` yielded');
+}
+{
+  // `traversal.all` is copied out of `settings` AFTER `normaliseAllFlag`, and the dijkstra search is
+  // handed `traversal`, not `settings`. So the copy is what lets `all: true` widen the search rather
+  // than only the node list: pin it to false and `c` drops out of every distance map while still
+  // counting towards `nodeCount`, moving all three scores.
+  const withHidden = createAnalysisModel(
+    { a: { id: 'a' }, b: { id: 'b' }, c: { id: 'c', hi: true } },
+    {
+      ab: { id: 'ab', id1: 'a', id2: 'b', d: { cost: 1 } },
+      bc: { id: 'bc', id1: 'b', id2: 'c', d: { cost: 1 } },
+    },
+    createEventBus(), null,
+  );
+  assert.deepStrictEqual(distances(withHidden, 'a', { all: true, value: 'cost' }), { a: 0, b: 1, c: 2 });
+  assert.deepStrictEqual(
+    collect(done => closeness(withHidden, { all: true, value: 'cost', normalization: 'unnormalized' }, done)),
+    { a: 1 / 3, b: 0.5, c: 1 / 3 });
+}
+{
+  // THE `disconnected` SCORER SUMS RECIPROCALS, and every disconnected fixture above puts every
+  // reachable node exactly one hop away — where 1/d and d are the same number, so the reciprocal is
+  // inert. A three-node component alongside an isolate fixes that: `a` reaches b at 1 and c at 2, so
+  // the score is 1 + 1/2 = 1.5 rather than the 3 a distance sum would give.
+  const twoComponents = modelOf(['a', 'b', 'c', 'd'], [
+    { id: 'ab', id1: 'a', id2: 'b' }, { id: 'bc', id1: 'b', id2: 'c' },
+  ]);
+  assert.deepStrictEqual(
+    collect(done => closeness(twoComponents, { normalization: 'unnormalized' }, done)),
+    { a: 1.5, b: 2, c: 1.5, d: 0 });
+
+  // And it separates the two normalisations, which every other fixture here collapses: `component`
+  // scales by reachable-1 (=2 for `a`), `chart` by (reachable-1)**2/(nodeCount-1) (=4/3). On a single
+  // full component those coincide, which is why the squaring needs a graph that is not one.
+  assert.deepStrictEqual(collect(done => closeness(twoComponents, {}, done)),
+    { a: 3, b: 4, c: 3, d: 0 });
+  assert.deepStrictEqual(collect(done => closeness(twoComponents, { normalization: 'chart' }, done)),
+    { a: 2, b: 8 / 3, c: 2, d: 0 });
 }
 
 // --- shortestPaths: one route plus the union of all of them ---------------------------------------
@@ -732,6 +1010,174 @@ const bridgedTriangles = () => modelOf(['a1', 'a2', 'a3', 'b1', 'b2', 'b3'], [
   assert.deepStrictEqual(found, [['a1', 'a2', 'a3'], ['b1', 'b2', 'b3']],
     'modularity cuts the bridge, not a triangle');
   assert.deepStrictEqual(normalisedClusters(clusters(graph, {})), found, 'the seed is fixed');
+
+  // THE RAW RESULT, UNSORTED AND UNNORMALISED. `consistent: true` is the default and the seed is a
+  // literal in the module, so the whole trial sequence is fixed — which makes the bookkeeping order
+  // of `activeCommunities` and of each community's members reproducible output, not noise.
+  //
+  // Pinning it is what makes the trial machinery testable at all. The normalised comparison above is
+  // invariant under a different seed, a different trial budget, a different perturbation threshold,
+  // a scatter that runs in the wrong half, an unsnapshotted scatter, and a link scan that records
+  // only one direction — every one of those still cuts the bridge, and all of them change this line.
+  assert.deepStrictEqual(clusters(graph, {}), [['b2', 'b3', 'b1'], ['a1', 'a3', 'a2']],
+    'the seeded trajectory, not just the partition it lands on');
+}
+{
+  // THE RESOLUTION LADDER, at four points rather than the two endpoints. `factor` is cubed and
+  // divided by 125, so the curve is sharply non-linear and the interior values are where a wrong
+  // divisor or a squared-instead-of-cubed term shows. Each step is a strictly finer partition.
+  const graph = bridgedTriangles();
+  assert.deepStrictEqual(normalisedClusters(clusters(graph, { factor: 1 })),
+    [['a1', 'a2', 'a3', 'b1', 'b2', 'b3']], 'barely any penalty: everything merges');
+  assert.deepStrictEqual(normalisedClusters(clusters(graph, { factor: 3 })),
+    [['a1', 'a2', 'a3'], ['b1', 'b2', 'b3']]);
+  assert.deepStrictEqual(normalisedClusters(clusters(graph, { factor: 7 })),
+    [['a1'], ['a2', 'a3'], ['b1'], ['b2', 'b3']], 'the bridge endpoints split off first');
+  assert.deepStrictEqual(normalisedClusters(clusters(graph, { factor: 10 })),
+    [['a1'], ['a2'], ['a3'], ['b1'], ['b2'], ['b3']]);
+
+  // The clamp is two-sided, and both sides are asserted against a value INSIDE the range rather than
+  // against each other: 40 must behave as 10, and -3 as 0.
+  assert.deepStrictEqual(normalisedClusters(clusters(graph, { factor: 40 })),
+    [['a1'], ['a2'], ['a3'], ['b1'], ['b2'], ['b3']], 'clamped down to 10');
+  const split = modelOf(['a', 'b', 'c', 'd'], [
+    { id: 'ab', id1: 'a', id2: 'b' }, { id: 'cd', id1: 'c', id2: 'd' },
+  ]);
+  assert.deepStrictEqual(normalisedClusters(clusters(split, { factor: -3 })), [['a', 'b'], ['c', 'd']],
+    'clamped up to 0, and disconnected parts still cannot merge');
+}
+{
+  // WEIGHTS. Every other clusters fixture is unweighted, which makes `linkValue`, `totalWeight`,
+  // `nodeStrength` and every weight term in `moveGain` inert — the same two triangles come back
+  // whatever the arithmetic does with a weight of 1. Here the bridge carries 50 against the
+  // triangles' 1 apiece, and the answer INVERTS: the two bridge endpoints become a community of
+  // their own and each triangle loses its hub.
+  const weighted = () => modelOf(['a1', 'a2', 'a3', 'b1', 'b2', 'b3'], [
+    { id: 'a12', id1: 'a1', id2: 'a2', d: { w: 1 } }, { id: 'a13', id1: 'a1', id2: 'a3', d: { w: 1 } },
+    { id: 'a23', id1: 'a2', id2: 'a3', d: { w: 1 } },
+    { id: 'b12', id1: 'b1', id2: 'b2', d: { w: 1 } }, { id: 'b13', id1: 'b1', id2: 'b3', d: { w: 1 } },
+    { id: 'b23', id1: 'b2', id2: 'b3', d: { w: 1 } },
+    { id: 'bridge', id1: 'a1', id2: 'b1', d: { w: 50 } },
+  ]);
+  assert.deepStrictEqual(normalisedClusters(clusters(weighted(), { value: 'w' })),
+    [['a1', 'b1'], ['a2', 'a3'], ['b2', 'b3']], 'the heavy bridge is the strongest tie in the graph');
+  // Same topology, weights ignored: back to the triangles. So the two answers cannot both come from
+  // a `linkValue` that returns a constant.
+  assert.deepStrictEqual(normalisedClusters(clusters(weighted(), {})),
+    [['a1', 'a2', 'a3'], ['b1', 'b2', 'b3']]);
+  assert.deepStrictEqual(normalisedClusters(clusters(weighted(), { value: 'w', factor: 3 })),
+    [['a1', 'a2', 'a3', 'b1', 'b2', 'b3']]);
+  assert.deepStrictEqual(normalisedClusters(clusters(weighted(), { value: 'w', factor: 40 })),
+    [['a1'], ['a2', 'a3'], ['b1'], ['b2', 'b3']], 'weighted, the hubs are the last to give way');
+
+  // `value` naming a field NO link carries falls back to 1 per link rather than to NaN, so it agrees
+  // with the unweighted call. Loosen `opts.value && link.d` to an `||` and this throws instead.
+  assert.deepStrictEqual(normalisedClusters(clusters(bridgedTriangles(), { value: 'nosuchfield' })),
+    [['a1', 'a2', 'a3'], ['b1', 'b2', 'b3']]);
+}
+{
+  // PARALLEL LINKS accumulate into one pair weight — three links between `a` and `b` make that pair
+  // three times as strong as the single `b-c` link. At `factor: 10`, where every OTHER graph in this
+  // file collapses to singletons, the doubled pairs survive as pairs.
+  const parallel = () => modelOf(['a', 'b', 'c', 'd'], [
+    { id: 'ab1', id1: 'a', id2: 'b' }, { id: 'ab2', id1: 'a', id2: 'b' }, { id: 'ab3', id1: 'b', id2: 'a' },
+    { id: 'bc', id1: 'b', id2: 'c' },
+    { id: 'cd1', id1: 'c', id2: 'd' }, { id: 'cd2', id1: 'd', id2: 'c' },
+  ]);
+  assert.deepStrictEqual(normalisedClusters(clusters(parallel(), { factor: 10 })),
+    [['a', 'b'], ['c', 'd']], 'accumulated pair weights beat the maximum resolution');
+  // Note `ab3` is written b->a while `ab1`/`ab2` are a->b: the pair weight is direction-agnostic, so
+  // all three land in the same bucket.
+  assert.deepStrictEqual(weightedDegrees(parallel(), {}), { a: 3, b: 4, c: 3, d: 2 });
+}
+{
+  // A SPARSE WEIGHTED GRAPH with unequal communities, including a singleton. The perturbation moves
+  // only fire on a few per cent of trials and only matter when there is somewhere to move to, so a
+  // graph that settles immediately (two triangles) never exercises `scatterCommunity`'s guards. This
+  // one does: relax the `count === 1 ||` short circuit either way and `n4` stops being on its own.
+  const sparse = modelOf(['n0', 'n1', 'n2', 'n3', 'n4', 'n5', 'n6'], [
+    { id: 'l0', id1: 'n0', id2: 'n1', d: { w: 2 } }, { id: 'l1', id1: 'n0', id2: 'n5', d: { w: 2 } },
+    { id: 'l2', id1: 'n1', id2: 'n6', d: { w: 3 } }, { id: 'l3', id1: 'n2', id2: 'n6', d: { w: 3 } },
+    { id: 'l4', id1: 'n3', id2: 'n5', d: { w: 3 } }, { id: 'l5', id1: 'n3', id2: 'n6', d: { w: 3 } },
+    { id: 'l6', id1: 'n5', id2: 'n6', d: { w: 1 } },
+  ]);
+  assert.deepStrictEqual(normalisedClusters(clusters(sparse, { value: 'w' })),
+    [['n0', 'n1'], ['n2', 'n6'], ['n3', 'n5'], ['n4']]);
+  assert.deepStrictEqual(clusters(sparse, { value: 'w' }),
+    [['n4'], ['n1', 'n0'], ['n6', 'n2'], ['n5', 'n3']], 'bookkeeping order, seeded');
+  // `n4` is isolated, so `weightedDegrees` scores it zero while its neighbours carry real weight.
+  assert.deepStrictEqual(weightedDegrees(sparse, { value: 'w' }),
+    { n0: 4, n1: 5, n2: 3, n3: 6, n4: 0, n5: 6, n6: 10 });
+}
+{
+  // A WEIGHT-BEARING CHAIN where the middle link is the weak one, so the cut is in the middle and the
+  // ordering of the two pairs in the raw result is decided by the trial sequence.
+  const chain = modelOf(['a', 'b', 'c', 'd'], [
+    { id: 'ab', id1: 'a', id2: 'b', d: { w: 10 } },
+    { id: 'bc', id1: 'b', id2: 'c', d: { w: 1 } },
+    { id: 'cd', id1: 'c', id2: 'd', d: { w: 10 } },
+  ]);
+  assert.deepStrictEqual(normalisedClusters(clusters(chain, { value: 'w' })), [['a', 'b'], ['c', 'd']]);
+  assert.deepStrictEqual(clusters(chain, { value: 'w' }), [['d', 'c'], ['b', 'a']]);
+}
+{
+  // AGGREGATE LINKS reach `clusters` through its own `aggregateLinks` default, which no other
+  // assertion here can see. The aggregate `b-c` carries 60 and its underlying link carries 1: under
+  // the default `underlying` the b-c tie is the weakest in the graph and everything merges, while
+  // asking for `toplevel` makes it the strongest and splits the graph in two.
+  const aggregated = () => createAnalysisModel({
+    a: { id: 'a' }, b: { id: 'b' }, c: { id: 'c' }, d: { id: 'd' },
+  }, {
+    ab: { id: 'ab', id1: 'a', id2: 'b', d: { w: 1 } },
+    agg: { id: 'agg', id1: 'b', id2: 'c', _isAggregate: true, d: { w: 60 } },
+    und: { id: 'und', id1: 'b', id2: 'c', _parentAggregate: 'agg', d: { w: 1 } },
+    cd: { id: 'cd', id1: 'c', id2: 'd', d: { w: 1 } },
+    ad: { id: 'ad', id1: 'a', id2: 'd', d: { w: 30 } },
+  }, createEventBus(), null);
+  assert.deepStrictEqual(normalisedClusters(clusters(aggregated(), { value: 'w', factor: 2 })),
+    [['a', 'b', 'c', 'd']], 'default: the underlying link, weight 1');
+  assert.deepStrictEqual(
+    normalisedClusters(clusters(aggregated(), { value: 'w', factor: 2, aggregateLinks: 'toplevel' })),
+    [['a', 'd'], ['b', 'c']], 'the aggregate, weight 60');
+  assert.deepStrictEqual(weightedDegrees(aggregated(), { value: 'w' }), { a: 31, b: 2, c: 2, d: 31 });
+  assert.deepStrictEqual(weightedDegrees(aggregated(), { value: 'w', aggregateLinks: 'toplevel' }),
+    { a: 31, b: 61, c: 61, d: 31 });
+}
+{
+  // A LINK TO A NODE THE OPTIONS EXCLUDE. `clusters` forces `combos: 'toplevel'`, which drops a
+  // combo's children from the node pass while `eachLink` still yields a link that ends on one — so
+  // the link scan indexes an undefined endpoint and throws. Recorded as found rather than defended:
+  // it is the observable consequence of the forced override, and relaxing that override to `all`
+  // makes this call succeed instead. The message distinguishes a read of the missing index from a
+  // write to it, which is what separates this from a swapped-endpoint scan.
+  const withChild = () => createAnalysisModel({
+    a: { id: 'a' }, b: { id: 'b' }, box: { id: 'box', _combo: true }, kid: { id: 'kid', parentId: 'box' },
+  }, {
+    ab: { id: 'ab', id1: 'a', id2: 'b' }, kb: { id: 'kb', id1: 'kid', id2: 'b' },
+  }, createEventBus(), null);
+  assert.throws(() => clusters(withChild(), {}), /Cannot read properties of undefined/);
+  // `weightedDegrees` forces the same override but reads adjacency rather than indexing it, so it
+  // answers for the top level only — and passing `combos: 'all'` cannot widen it.
+  assert.deepStrictEqual(weightedDegrees(withChild(), {}), { a: 1, b: 2, box: 0 });
+  assert.deepStrictEqual(weightedDegrees(withChild(), { combos: 'all' }), { a: 1, b: 2, box: 0 },
+    'the override wins over the caller');
+}
+{
+  // DIRECTED weighted degree. Direction is the one option whose effect is invisible on every
+  // undirected fixture in this file: `linkWeight` only follows a link when an arrowhead points the
+  // right way, and it takes the endpoints in a fixed order. Swap them and `from` becomes `to`.
+  const directed = () => modelOf(['a', 'b', 'c'], [
+    { id: 'ab', id1: 'a', id2: 'b', a2: true, d: { w: 3 } },
+    { id: 'bc', id1: 'b', id2: 'c', a2: true, d: { w: 4 } },
+  ]);
+  assert.deepStrictEqual(weightedDegrees(directed(), { direction: 'from' }), { a: 1, b: 1, c: 0 });
+  assert.deepStrictEqual(weightedDegrees(directed(), { direction: 'to' }), { a: 0, b: 1, c: 1 });
+  assert.deepStrictEqual(weightedDegrees(directed(), { direction: 'from', value: 'w' }),
+    { a: 3, b: 4, c: 0 }, 'out-weight');
+  assert.deepStrictEqual(weightedDegrees(directed(), { direction: 'to', value: 'w' }),
+    { a: 0, b: 3, c: 4 }, 'in-weight');
+  assert.deepStrictEqual(weightedDegrees(directed(), {}), { a: 1, b: 2, c: 1 },
+    'and `any` counts both ends');
 }
 {
   // `factor` maps 0-10 onto a cubed resolution. At 0 there is no penalty for large communities so

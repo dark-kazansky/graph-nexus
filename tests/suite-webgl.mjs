@@ -808,6 +808,19 @@ console.log('suite-webgl: harnesses ready');
   assert.deepStrictEqual([...oneColour.colourData.slice(0, 8)],
     [10, 11, 12, 200, 10, 11, 12, 200],
     'an absent second colour repeats the FIRST, not the default');
+
+  // `!= null`, NOT a truthiness test — the distinction the module comment claims, and nothing above
+  // could see it: every fixture passes either an array (truthy) or `null`/`undefined` (both null-ish),
+  // and those agree under either operator. A falsy non-null value is the only separator. Under
+  // `!= null` a `0` is accepted as the colour and its channel reads come back undefined, which the
+  // Uint8 view stores as 0; under a truthiness test the palette grey would appear instead. Asserting
+  // that the grey does NOT appear is what pins the operator as transcribed.
+  const falsyColour = makeArcBuffers(1);
+  writeArcColours(falsyColour.colourData, falsyColour, 0, 0, 1);
+  assert.deepStrictEqual([...falsyColour.colourData.slice(0, 8)], [0, 0, 0, 0, 0, 0, 0, 0],
+    'a falsy non-null colour is honoured as given, not replaced by DEFAULT_ARC_COLOUR');
+  assert.notStrictEqual(falsyColour.colourData[0], DEFAULT_ARC_COLOUR[0],
+    'so the mid grey must be absent — this is the whole content of `!= null` here');
 }
 
 {
@@ -914,6 +927,33 @@ console.log('suite-webgl: harnesses ready');
   assert.strictEqual(link.arcBuffers.positionIndex, 144, 'a link arc fills the arc buffers');
   assert.strictEqual(link.arcBuffers.shadowData[3], 1,
     'an unrecognised style falls back to 1 (solid) here, not 0 as the line packer does');
+  assert.deepStrictEqual([...link.arcBuffers.colourData.slice(0, 8)],
+    [1, 1, 1, 255, 1, 1, 1, 255],
+    'an arc link with no second colour repeats its OWN colour, collapsing the gradient to flat');
+  // THE TWO FALLBACKS ARE NOT REDUNDANT, and this is the input that shows it. `packArcPrimitive`
+  // guards with `webglColour2 || webglColour` while `writeArcColours` guards with `!= null`, so they
+  // cover different sets: for `undefined` or `null` they agree (the writer's default is `first`, which
+  // is the same array), and the packer's `||` is the ONLY thing standing between a falsy non-nullish
+  // second colour and a zeroed gradient half. Drop the `||` chain and the writer waves a `0` straight
+  // through, whose channel reads are undefined and land in the Uint8 view as four zero bytes.
+  const falsySecond = makeLayer();
+  packArcPrimitive(true, falsySecond, {
+    isDonut: false, x: 1, y: 2, r: 3, offset: 1, startAngle: 0, endAngle: 1,
+    webglColour: [1, 1, 1, 255], webglColour2: 0, width: 2, flowVelocity: 0,
+    itemPrimitives: makeShapeList(),
+  }, 1, false, 2);
+  assert.deepStrictEqual([...falsySecond.arcBuffers.colourData.slice(0, 8)],
+    [1, 1, 1, 255, 1, 1, 1, 255],
+    'a falsy second colour is replaced by the first HERE, because the writer would not catch it');
+  // With a real second colour the chain must not collapse the other way.
+  const gradient = makeLayer();
+  packArcPrimitive(true, gradient, {
+    isDonut: false, x: 1, y: 2, r: 3, offset: 1, startAngle: 0, endAngle: 1,
+    webglColour: [1, 1, 1, 255], webglColour2: [2, 3, 4, 255], width: 2, flowVelocity: 0,
+    itemPrimitives: makeShapeList(),
+  }, 1, false, 2);
+  assert.deepStrictEqual([...gradient.arcBuffers.colourData.slice(0, 8)],
+    [1, 1, 1, 255, 2, 3, 4, 255], 'a present second colour is passed through untouched');
 
   const skippedDonut = makeLayer();
   packArcPrimitive(false, skippedDonut, { isDonut: true }, 1, false, 2);
@@ -1040,6 +1080,90 @@ console.log('suite-webgl: quad packing ok');
     ['bindRenderbuffer', 'RENDERBUFFER', null],
     ['bindFramebuffer', 'FRAMEBUFFER', null],
   ], 'select, then clear all four bindings');
+}
+
+{
+  // WHICH ENUM, IN WHICH ARGUMENT SLOT, AND WHETHER THE LOG IS STILL READABLE.
+  //
+  // The shared `makeGl` double answers `getShaderParameter`/`getProgramParameter` from a flag and
+  // ignores both arguments, and returns a constant info log forever. That makes four real defects
+  // invisible to every block above: querying COMPILE_STATUS where LINK_STATUS belongs (and the
+  // reverse), passing the enum and the object the wrong way round, and deleting the object *before*
+  // reading its log — which on a real driver yields an empty diagnostic, the single thing a GLSL
+  // failure gives you. So this block wraps the same double with a driver-faithful status query and a
+  // log that goes dark once the object is deleted, and asserts against that.
+  const strictGl = (options = {}) => {
+    const gl = makeGl(options);
+    let shaderDeleted = false;
+    let programDeleted = false;
+    // A real driver returns the compile status only for COMPILE_STATUS on a shader object, in that
+    // order. Anything else is a query about something the caller did not mean to ask about.
+    gl.getShaderParameter = (object, parameter) => (
+      object && object.kind === 'shader' && parameter === 'COMPILE_STATUS' ? gl.compileOk : false
+    );
+    gl.getProgramParameter = (object, parameter) => (
+      object && object.kind === 'program' && parameter === 'LINK_STATUS' ? gl.linkOk : false
+    );
+    gl.getShaderInfoLog = () => (shaderDeleted ? '' : 'SHADER_LOG');
+    gl.getProgramInfoLog = () => (programDeleted ? '' : 'PROGRAM_LOG');
+    const { deleteShader, deleteProgram } = gl;
+    gl.deleteShader = (shader) => { shaderDeleted = true; deleteShader.call(gl, shader); };
+    gl.deleteProgram = (program) => { programDeleted = true; deleteProgram.call(gl, program); };
+    return gl;
+  };
+
+  // A healthy compile must not throw. It only does so if the status query names the wrong parameter
+  // or hands the driver its arguments reversed — both of which read as "compile failed" above.
+  const okShaderGl = strictGl();
+  assert.doesNotThrow(
+    () => shaderProgramModule.compileShader(okShaderGl, 'line-vertex', okShaderGl.VERTEX_SHADER),
+    'COMPILE_STATUS is asked of the shader, shader first',
+  );
+  const okProgramGl = strictGl();
+  assert.doesNotThrow(
+    () => shaderProgramModule.linkProgram(okProgramGl, [{ kind: 'shader' }]),
+    'LINK_STATUS is asked of the program, program first',
+  );
+
+  // And the failure messages must still carry the driver's log, which means the log is read while the
+  // object still exists. Delete-then-read produces `Error in shader: ` with nothing after the colon.
+  const badShaderGl = strictGl({ compileOk: false });
+  assert.throws(
+    () => shaderProgramModule.compileShader(badShaderGl, 'line-vertex', badShaderGl.VERTEX_SHADER),
+    /^Error: Error in shader: SHADER_LOG$/,
+    'the shader log is read BEFORE the delete, or it would come back empty',
+  );
+  // The deleted object is the shader that was just compiled, not null and not something else: a
+  // `deleteShader(null)` still shows up as one deleteShader call, so counting calls cannot see it.
+  // `shaderSource`'s recorded first argument is the only handle on the shader the module created.
+  const [[compiledShader]] = badShaderGl.opsOf('shaderSource');
+  assert.ok(compiledShader && compiledShader.kind === 'shader', 'the double did hand out a shader');
+  assert.deepStrictEqual(badShaderGl.opsOf('deleteShader'), [[compiledShader]],
+    'exactly one delete, of exactly the failed shader');
+
+  const badProgramGl = strictGl({ linkOk: false });
+  const attached = { kind: 'shader', id: 'only' };
+  assert.throws(
+    () => shaderProgramModule.linkProgram(badProgramGl, [attached]),
+    /^Error: Error in program linking:PROGRAM_LOG$/,
+    'and the program log likewise, read before the delete',
+  );
+  const [[deletedProgram]] = badProgramGl.opsOf('deleteProgram');
+  assert.strictEqual(deletedProgram, badProgramGl.opsOf('linkProgram')[0][0],
+    'the program deleted is the one that failed to link');
+}
+
+{
+  // linkShaderPair's ARGUMENT ORDER AND ARITY. The block above only reads the two properties back off
+  // the returned program, and those are assigned from the parameters directly — so passing the pair to
+  // `linkProgram` fragment-first, or dropping the fragment shader from the array altogether, leaves
+  // both properties correct and every existing assertion passing. The attach log is where it shows.
+  const gl = makeGl();
+  const vertex = { kind: 'shader', id: 'v' };
+  const fragment = { kind: 'shader', id: 'f' };
+  shaderProgramModule.linkShaderPair(gl, vertex, fragment);
+  assert.deepStrictEqual(gl.opsOf('attachShader').map(args => args[1]), [vertex, fragment],
+    'both stages are attached, vertex first — a linker sees the list, not the properties');
 }
 console.log('suite-webgl: shader program ok');
 
@@ -1969,6 +2093,346 @@ const atlasEntry = (overrides = {}) => ({
   const neither = makeLayer();
   packRectanglePrimitive(false, neither, { isFilled: false }, 1, false, 2);
   assert.strictEqual(neither.triangleBuffers.skips, 0);
+}
+
+/* ------------------------------ the positions-only bezier path, on a JOINED curve */
+
+{
+  // THE CHEAP PATH HAS ITS OWN COPY OF THE TWO-CUBIC MACHINERY, and until now nothing exercised it.
+  // Every `writeBezierPositions` fixture above passes a SINGLE cubic, which never reaches the
+  // halfway switch — so the second-half re-destructure, the origin reset, the negated segment count
+  // and the complemented join fraction were all dead to the suite in this function, even though the
+  // identical block in `writeBezierVertices` is covered. The two are separate transcriptions and a
+  // slip in one is invisible from the other.
+  //
+  // The join fraction here is 0.3, deliberately NOT 0.25. `round(0.25 * 65535)` is 16384, an exact
+  // multiple of 256, so the truncating `| 0` in the high-byte split has nothing to truncate and
+  // dropping it changes no byte. 0.3 scales to 19661, which is not, and that is the only kind of
+  // input that can tell the split apart from an untruncated one.
+  const buffers = makeElementBuffers();
+  // A sentinel across the whole reservation plus one vertex beyond it: a buffer of zeros cannot show
+  // which floats were left unwritten, and the closing sample pair is exactly what a short vertex
+  // count drops.
+  buffers.elementIntegerData.fill(0xAB);
+  const joined = {
+    xs: [0, 10, 20, 30, 40, 50, 60], ys: [1, 11, 21, 31, 41, 51, 61], joinFraction: 0.3,
+  };
+  writeBezierPositions(buffers, joined, 7);
+
+  const joinScaled = Math.round(0.3 * 65535);
+  assert.strictEqual(joinScaled, 19661, 'not a multiple of 256, so the truncation is observable');
+  const complement = JOIN_FRACTION_MAX - joinScaled;
+  const asByte = value => value & 255;
+  const bytesOf = vertex => [...buffers.elementIntegerData.slice(vertex * 56 + 40, vertex * 56 + 44)];
+  const geometryOf = vertex => [...buffers.elementData.slice(vertex * 14, vertex * 14 + 8)];
+
+  // Vertex 0 and vertex 51 are the first and LAST of the first half. The switch point is
+  // `2 * (halfSegmentCount + 1)` = 52, so vertex 51 is the input that separates it from `2 * 25`.
+  assert.deepStrictEqual(geometryOf(0), [0, 1, 10, 11, 20, 21, 30, 31], 'first half, first vertex');
+  assert.deepStrictEqual(bytesOf(0),
+    [0, 25, asByte((joinScaled / 256 | 0) - 128), asByte(joinScaled % 256 - 128)],
+    'index 0, half the segment count, and the truncated two-byte join split');
+  assert.strictEqual(bytesOf(0)[2], 204, 'the high byte, pinned literally: 76 - 128, not 76.8 - 128');
+  assert.deepStrictEqual(geometryOf(51), [0, 1, 10, 11, 20, 21, 30, 31],
+    'vertex 51 is still the FIRST cubic — the switch is at 52, not 50');
+  assert.strictEqual(bytesOf(51)[0], 51, 'and its index has not been reset yet');
+
+  // Vertex 52 is the first of the second half: second cubic, origin reset to 2 * 25, count negated,
+  // join complemented.
+  assert.deepStrictEqual(geometryOf(52), [30, 31, 40, 41, 50, 51, 60, 61],
+    'the second half re-destructures from index 3, so it starts at the shared midpoint');
+  assert.deepStrictEqual(bytesOf(52), [
+    2,                                              // 52 - (2 * 25): subtracted, not added
+    asByte(25 - BEZIER_SEGMENTS),                   // 25 - 50 = -25, flipped negative
+    asByte((complement / 256 | 0) - 128),
+    asByte(complement % 256 - 128),
+  ], 'the whole second-half byte group');
+  assert.strictEqual(bytesOf(52)[1], 231, 'a negative half-segment count, as the shader reads it');
+  assert.notStrictEqual(bytesOf(52)[2], bytesOf(0)[2],
+    'and the complemented join really is a different byte from the first half\'s');
+
+  // The closing sample pair, and nothing past it. `2 * (BEZIER_SEGMENTS + 1)` vertices means 101 is
+  // the last one written and 102 must still hold the sentinel.
+  assert.deepStrictEqual(geometryOf(101), [30, 31, 40, 41, 50, 51, 60, 61],
+    'vertex 101 is written — the vertex count includes the closing sample point');
+  assert.strictEqual(bytesOf(101)[0], 51, 'its index, counted from the second-half origin');
+  assert.deepStrictEqual(bytesOf(102), [0xAB, 0xAB, 0xAB, 0xAB],
+    'and vertex 102 is untouched, so the loop stops exactly at its reservation');
+  assert.strictEqual(buffers.elementDataIndex, 28 * (BEZIER_SEGMENTS + 1));
+}
+
+{
+  // THE BEZIER INDEX PROLOGUE STARTS FROM THE BUFFER'S OWN CURSOR. Every fixture above begins with
+  // `elementIndexIndex` and `elementMappingIndex` at 0, which makes "read the cursor" and "start at
+  // 0" the same code. A second curve in the same buffer is what separates them — and that is the
+  // normal case, since a layer packs every link into one buffer.
+  const buffers = makeElementBuffers();
+  buffers.elementIndexIndex = 6 * BEZIER_SEGMENTS;
+  buffers.elementMappingIndex = 2 * (BEZIER_SEGMENTS + 1);
+  buffers.elementIndex.fill(0xFFFF, 0, 6 * BEZIER_SEGMENTS);
+  writeBezierVertices(buffers, singleCubic(), [1, 1, 1, 255], [1, 1, 1, 255], [1, 1, 1], 1, 0, 1, 1);
+  assert.strictEqual(buffers.elementIndex[0], 0xFFFF,
+    'the first curve\'s indices are not overwritten by the second');
+  const base = 2 * (BEZIER_SEGMENTS + 1);
+  assert.deepStrictEqual([...buffers.elementIndex.slice(6 * BEZIER_SEGMENTS, 6 * BEZIER_SEGMENTS + 6)],
+    [base, base + 2, base + 1, base + 1, base + 2, base + 3],
+    'and the second curve\'s indices are offset by the mapping index it was handed');
+}
+
+{
+  // `packBezierPrimitive`'s LEVEL-1 CALL passes `link.width`, and the level-1 fixture above leaves
+  // `flowVelocity` undefined — so the two arguments were interchangeable there. Float 8 is the width
+  // the vertex shader expands the ribbon by; handing it the dash-phase velocity gives a hairline.
+  const moved = makeLayer();
+  packBezierPrimitive(true, moved, {
+    bezier: singleCubic(), webglColour: [1, 1, 1, 255], width: 5, flowVelocity: 0.125,
+    itemPrimitives: { isHitTested: false },
+  }, 1, false, 1);
+  assert.strictEqual(moved.bezierBuffers.elementData[8], 5,
+    'the cheap path writes the WIDTH into float 8, not the flow velocity');
+  assert.notStrictEqual(moved.bezierBuffers.elementData[8], 0.125, 'the two are not interchangeable');
+}
+
+{
+  // A TEXTURED QUAD'S ACTUAL CORNERS AND PER-VERTEX UVS. The fixtures above read the width float, the
+  // colours, and only vertex 0's `u1, v1` — so nothing checked that `top` comes from `y1` and `right`
+  // from `x2`, and nothing read `u2`/`v2` at all, which are the floats every other vertex depends on.
+  // The rectangle is deliberately NOT square and the uv extents deliberately unequal: a square quad
+  // makes width and height interchangeable, and equal uv extents hide a transposed coordinate.
+  const layer = makeLayer();
+  packTexturedQuad(
+    { x1: 10, y1: 20, x2: 70, y2: 40, anchorIndex: -1, specifier: 'im', itemPrimitives: {} },
+    atlasEntry(), [1, 1, 1, 255], layer, makeShapeList(), 1, false, 2,
+  );
+  const position = layer.triangleBuffers.positionData;
+  const corners = [];
+  for (let vertex = 0; vertex < 6; vertex++) corners.push([position[vertex * 4], position[vertex * 4 + 1]]);
+  assert.deepStrictEqual(corners,
+    [[10, 20], [70, 20], [10, 40], [10, 40], [70, 20], [70, 40]],
+    'left/top from x1/y1 and right/bottom from x2/y2, in the shared winding');
+  const texture = layer.triangleBuffers.textureData;
+  const round = value => Math.round(value * 100) / 100;
+  const uvs = [];
+  for (let vertex = 0; vertex < 6; vertex++) {
+    uvs.push([round(texture[vertex * 14]), round(texture[vertex * 14 + 1])]);
+  }
+  assert.deepStrictEqual(uvs, [
+    [0.1, 0.2], [0.3, 0.2], [0.1, 0.4], [0.1, 0.4], [0.3, 0.2], [0.3, 0.4],
+  ], 'all four corners of the atlas rectangle reach the vertices that need them');
+}
+
+{
+  // AN ANCHORED textured quad. Every fixture above passes `anchorIndex: -1`, which makes the argument
+  // indistinguishable from a hardcoded sentinel — and an anchored glyph or icon is the common case,
+  // not the exception. With the anchor slot dropped, a label would draw at the chart origin.
+  const layer = makeLayer();
+  const shapeList = makeShapeList([0, 0, 0], 4);
+  shapeList.positionIndex = [4];
+  packTexturedQuad(
+    { x1: 0, y1: 0, x2: 2, y2: 2, anchorIndex: 0, specifier: 'im', itemPrimitives: {} },
+    atlasEntry(), [1, 1, 1, 255], layer, shapeList, 1, false, 2,
+  );
+  for (let vertex = 0; vertex < 6; vertex++) {
+    assert.strictEqual(layer.triangleBuffers.positionData[vertex * 4 + 3], 4,
+      'the primitive\'s own anchor slot resolves to its buffer offset');
+  }
+}
+
+{
+  // writeLineVertices' COLOUR DEFAULT CHAIN, separated. The fixture above passes BOTH colours as null,
+  // where "second falls back to the first" and "second falls back to the palette grey" give the same
+  // bytes — the first colour IS the grey. A present first colour with an absent second is the only
+  // input that tells them apart, and it is the common case: a single-colour link whose gradient must
+  // collapse to flat rather than fade into grey.
+  const buffers = makeElementBuffers();
+  writeLineVertices(0, 0, 1, 1, [10, 20, 30, 200], null, null, 1, 1, 0, buffers, 1, false, 2);
+  assert.deepStrictEqual([...buffers.elementIntegerData.slice(28, 36)],
+    [10, 20, 30, 200, 10, 20, 30, 200],
+    'an absent second colour repeats the FIRST, not DEFAULT_ARC_COLOUR');
+  assert.notStrictEqual(buffers.elementIntegerData[32], DEFAULT_ARC_COLOUR[0],
+    'so the mid grey must not appear in the second half of the gradient');
+
+  // `!= null`, not a truthiness test — same distinction as `writeArcColours`, and equally invisible to
+  // any fixture that only ever passes an array or a nullish value.
+  const falsy = makeElementBuffers();
+  writeLineVertices(0, 0, 1, 1, 0, 0, null, 1, 1, 0, falsy, 1, false, 2);
+  assert.deepStrictEqual([...falsy.elementIntegerData.slice(28, 36)], [0, 0, 0, 0, 0, 0, 0, 0],
+    'a falsy non-null colour is honoured as given, not replaced by the palette grey');
+  assert.notStrictEqual(falsy.elementIntegerData[28], DEFAULT_ARC_COLOUR[0]);
+}
+
+{
+  // packLinePrimitive's ARGUMENT ORDER. The fixtures above use `0,0 -> 1,1` with width 1 and flow 0,
+  // which makes the four endpoint arguments and the width/flow pair mutually interchangeable — a
+  // regrouped call passes them all. Distinct values pin each slot: floats 0-3 are the endpoints in
+  // x1,y1,x2,y2 order, float 4 the width, float 5 the dash-phase velocity.
+  const layer = makeLayer();
+  packLinePrimitive(true, layer, {
+    x1: 11, y1: 22, x2: 33, y2: 44, webglColour: [1, 1, 1, 255], width: 5, flowVelocity: 0.375,
+    lineStyle: 'dashed', itemPrimitives: { isHitTested: false },
+  }, 1, false, 2);
+  assert.deepStrictEqual([...layer.lineBuffers.elementData.slice(0, 6)],
+    [11, 22, 33, 44, 5, 0.375], 'x1, y1, x2, y2, width, flow velocity — each in its own slot');
+
+  // The gradient fallback is the PACKER's `||`, and it is not redundant with the writer's `!= null`:
+  // for a nullish second colour the two agree, so only a falsy non-nullish one shows that the packer's
+  // chain is what stands between it and a zeroed gradient half.
+  const falsySecond = makeLayer();
+  packLinePrimitive(true, falsySecond, {
+    x1: 0, y1: 0, x2: 1, y2: 1, webglColour: [10, 20, 30, 255], webglColour2: 0,
+    width: 1, flowVelocity: 0, itemPrimitives: { isHitTested: false },
+  }, 1, false, 2);
+  assert.deepStrictEqual([...falsySecond.lineBuffers.elementIntegerData.slice(28, 36)],
+    [10, 20, 30, 255, 10, 20, 30, 255],
+    'a falsy second colour is replaced by the first HERE, because the writer would not catch it');
+}
+
+{
+  // packRectangleQuad's DEFAULTS AND ITS DEGENERATE COLLAPSE, both read back in full.
+  //
+  // A stroke width of 0 is a real input (an unbordered fill), and `borderWidth || 0` is
+  // indistinguishable from `|| 1` unless something reads the width back on a falsy value. The
+  // `cornerRadii` and `textHeight` parameter defaults have the same problem: the fixture above lets
+  // both default and then reads neither slot.
+  const plain = makeLayer();
+  packRectangleQuad({ anchorIndex: -1, itemPrimitives: {} }, 0, 0, 8, 4, [1, 2, 3, 255],
+    plain, makeShapeList(), 1, 0, -1, false, 2, [0, 0]);
+  assert.strictEqual(plain.triangleBuffers.positionData[2], 0,
+    'a zero stroke width stays zero — the shader reads it as the border to draw');
+  assert.deepStrictEqual([...plain.triangleBuffers.textureData.slice(9, 13)], [0, 0, 0, 0],
+    'the cornerRadii default is four zeros, or every rectangle would be rounded');
+  assert.strictEqual(plain.triangleBuffers.textureData[13], 0,
+    'and the textHeight default is zero');
+
+  // THE COLLAPSE MUST ZERO ALL FOUR EDGES. The fixture above reads the top-left corner and the
+  // recorded width, both of which come out zero if only `left`, `right` and `top` are zeroed —
+  // `bottom` survives into the HEIGHT and into three of the six vertices, so a partial collapse
+  // leaves a sliver drawn down the left edge of the chart rather than nothing.
+  const collapsed = makeLayer();
+  packRectangleQuad({ anchorIndex: -1, itemPrimitives: {} }, 10, 20, 50, 60, null,
+    collapsed, makeShapeList(), 1, 0, -1, false, 2, [0, 0]);
+  const position = collapsed.triangleBuffers.positionData;
+  for (let vertex = 0; vertex < 6; vertex++) {
+    assert.deepStrictEqual([position[vertex * 4], position[vertex * 4 + 1]], [0, 0],
+      `vertex ${vertex} of a colourless rectangle sits on the origin`);
+  }
+  assert.deepStrictEqual([...collapsed.triangleBuffers.textureData.slice(0, 4)], [0, 0, 0, 0],
+    'and its recorded width AND height are both zero');
+
+  // The absolute-position tail writes the COLLAPSED box too, not the raw arguments. The fixture above
+  // passes a colour, so the two are the same values there; a colourless primitive on an absolute layer
+  // separates them, and that combination is what a hidden shape on a panning layer looks like.
+  const absolute = makeLayer({ useAbsolutePosition: true });
+  packRectangleQuad({ anchorIndex: -1, itemPrimitives: {} }, 10, 20, 50, 60, null,
+    absolute, makeShapeList(), 1, 0, -1, false, 1, null);
+  assert.strictEqual(absolute.triangleBuffers.positionIndex, 24, 'the tail still writes its quad');
+  assert.deepStrictEqual([...absolute.triangleBuffers.positionData.slice(0, 2)], [0, 0],
+    'from the collapsed box, not from x1/y1');
+  assert.deepStrictEqual([absolute.triangleBuffers.positionData[20],
+    absolute.triangleBuffers.positionData[21]], [0, 0], 'including its far corner');
+}
+
+{
+  // WHICH COLOUR GOES ON WHICH QUAD, and the fill's stroke width. `packRectanglePrimitive` emits fill
+  // then border; the fixtures above assert the margin slots and the quad COUNT but never read the
+  // colour buffer, so the two colours were interchangeable — and a swap paints a node's fill in its
+  // border colour, which is a visible defect on every bordered shape in a chart. The fill quad also
+  // passes a hardcoded 0 as its stroke width, never the shape's border width: the fill is inset via
+  // its margins instead, and passing the width would double the inset.
+  const layer = makeLayer();
+  packRectanglePrimitive(true, layer, {
+    isFilled: true, borderColour: 'red', borderWidth: 6, selectionMargin: 2,
+    x1: 0, y1: 0, x2: 8, y2: 4, webglFillColour: [10, 20, 30, 255],
+    webglBorderColour: [40, 50, 60, 255], itemPrimitives: {}, anchorIndex: -1,
+  }, 1, false, 2);
+  const colour = layer.triangleBuffers.colourData;
+  assert.deepStrictEqual([...colour.slice(0, 4)], [10, 20, 30, 255], 'quad 1 is the FILL');
+  assert.deepStrictEqual([...colour.slice(24, 28)], [40, 50, 60, 255], 'quad 2 is the BORDER');
+  assert.strictEqual(layer.triangleBuffers.positionData[2], 0,
+    'the fill quad carries a zero stroke width — it is inset by its margins, not stroked');
+  assert.strictEqual(layer.triangleBuffers.positionData[24 + 2], 6,
+    'while the border quad carries the shape\'s actual border width');
+
+  // An absent selectionMargin is 0, not 1. Every fixture above sets one, so the `|| 0` was never read.
+  const noMargin = makeLayer();
+  packRectanglePrimitive(true, noMargin, {
+    isFilled: true, borderWidth: -1, x1: 0, y1: 0, x2: 4, y2: 4,
+    webglFillColour: [1, 1, 1, 255], itemPrimitives: {}, anchorIndex: -1,
+  }, 1, false, 2);
+  assert.strictEqual(noMargin.triangleBuffers.textureData[7], 0,
+    'no selection margin means no inset at all');
+}
+
+/* ---------------- the written byte set, against the shaders' own attribute pointers */
+
+{
+  // WHICH BYTES THE WRITERS ACTUALLY TOUCH, cross-checked against the offsets each shader issues.
+  //
+  // Block 3 checks the STRIDES agree and block 4 checks individual values land where expected. Neither
+  // can see a byte the writer never wrote: a buffer of zeros looks identical to a buffer whose bytes
+  // were left alone, which is how the byte-27 gap stayed invisible for so long. Pre-filling with a
+  // sentinel turns "unwritten" into an observable, and comparing the written SET against the union of
+  // the shader's attribute ranges is what ties the two halves of the layout together — either side
+  // moving on its own fails here.
+  const sentinel = 0xAB;
+  const writtenBytesOf = (buffers, stride) => {
+    const written = [];
+    for (let at = 0; at < stride; at++) {
+      if (buffers.elementIntegerData[at] !== sentinel) written.push(at);
+    }
+    return written;
+  };
+
+  const bezierStride = shaders.BEZIER_VERTEX_FLOATS * 4;
+  const bezier = makeElementBuffers();
+  bezier.elementIntegerData.fill(sentinel);
+  // Every value distinct from the sentinel, so "written" and "written with 0xAB" cannot be confused.
+  writeBezierVertices(bezier, singleCubic(), [10, 20, 30, 200], [40, 50, 60, 100],
+    [70, 80, 90], 4, 0.5, LINE_TYPE.dashed, 0.5);
+  // The full writer owns every byte of the vertex: nothing in a bezier vertex is reserved.
+  assert.strictEqual(writtenBytesOf(bezier, bezierStride).length, bezierStride,
+    'writeBezierVertices leaves no gap in its 56-byte vertex');
+
+  const bezierGl = makeGl();
+  shaders.createBezierShader(bezierGl).drawItems(
+    { shadowType: 0, rebuildBuffers: 2, alwaysUpdate: false, useView: true },
+    elementShaderBuffers(), camera(),
+  );
+  const covered = (gl, stride) => {
+    const bytes = new Set();
+    const width = { FLOAT: 4, BYTE: 1, UNSIGNED_BYTE: 1, SHORT: 2, UNSIGNED_SHORT: 2 };
+    for (const [, size, type, , declaredStride, offset] of gl.opsOf('vertexAttribPointer')) {
+      assert.strictEqual(declaredStride, stride, 'every attribute shares the interleaved stride');
+      for (let at = 0; at < size * width[type]; at++) bytes.add(offset + at);
+    }
+    return [...bytes].sort((a, b) => a - b);
+  };
+  assert.deepStrictEqual(covered(bezierGl, bezierStride),
+    writtenBytesOf(bezier, bezierStride),
+    'the bezier shader reads exactly the bytes the bezier writer writes — no gap, no overlap');
+
+  // The LINE vertex is the interesting one: byte 27 sits INSIDE `a_vertexInfo` (4 unsigned bytes at
+  // offset 24) and is deliberately never written. So the writer's set is the shader's set minus 27,
+  // and asserting the difference is exactly {27} is what pins the gap as a single known hole rather
+  // than "some bytes are missing".
+  const lineStride = shaders.LINE_VERTEX_FLOATS * 4;
+  const line = makeElementBuffers();
+  line.elementIntegerData.fill(sentinel);
+  writeLineVertices(1, 2, 3, 4, [10, 20, 30, 200], [40, 50, 60, 100], [70, 80, 90],
+    LINE_TYPE.flow, 5, 0.25, line, 0.5, false, 2);
+  const lineWritten = writtenBytesOf(line, lineStride);
+  const lineGl = makeGl();
+  shaders.createLineShader(lineGl).drawItems(
+    { shadowType: 0, rebuildBuffers: 2, alwaysUpdate: false, useView: true },
+    elementShaderBuffers(), camera(),
+  );
+  const lineCovered = covered(lineGl, lineStride);
+  assert.deepStrictEqual(lineCovered.filter(at => !lineWritten.includes(at)), [27],
+    'byte 27 is the ONLY byte the line shader reads and the line writer never writes');
+  assert.deepStrictEqual(lineWritten.filter(at => !lineCovered.includes(at)), [],
+    'and the writer never writes a byte no attribute reads');
+  assert.strictEqual(line.elementIntegerData[27], sentinel,
+    'stated the other way round: the gap still holds whatever the buffer held');
 }
 console.log('suite-webgl: line writers ok');
 
