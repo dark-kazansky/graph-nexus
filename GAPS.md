@@ -22563,3 +22563,391 @@ modules; in map mode `leafletInput` delegates the context-menu/click pair to `wi
     zoom-gate block asserted `pointermove` is gated with the bare message `'gated'`. It is gated in
     the reconstruction and not in the bundle; the assertion was right about the code in front of it
     and silent about the divergence. It now quotes the artifact lines it disagrees with.
+
+## Mutation batch 13 — packing wave 2, link aggregation, time bar component
+
+307 mutants over six modules (180 packing, 60 `linkAggregation`, 67 `timebarComponent`), 289 killed, 14 proved
+equivalent, 4 left `unresolved`. No port error in any of the six; artifact 21463-21688 and 26085-26164 were
+re-read against `linkAggregation` and `timebarComponent` respectively, including the two places the port
+legitimately collapses artifact structure. **This batch was run under a rule banning differential sweeps** —
+survivors had to die, or be argued from reachability alone, or be recorded `unresolved`. Two earlier attempts at
+the packing wave had been killed by their own sweeps' cost, finishing one module of four; under the ban all four
+landed, and the `unresolved` count went up by exactly one. That trade is worth remembering: **a sweep is the
+expensive way to learn something a call-chain reading often tells you for free.**
+
+- **A whole-graph `Number.isFinite` loop stood in for a geometry check across the entire `tidyArrange`
+  section**, and a mutant that built the layout from the wrong vertex set and therefore moved **nothing at
+  all** passed it — unmoved coordinates are perfectly finite. This is the same failure as batch 9's bezier
+  corruption guard, now found in a second place: **finiteness is a liveness property and cannot stand in for a
+  value assertion.** Worth grepping for the pattern generally.
+- **Rigidity was asserted for the selection but never for the untouched components**, so inverting the group
+  filter tore an untouched pair `(p, q)` apart unnoticed. And no tidy fixture ever put arranged and untouched
+  nodes in the *same* component, so the filter under test had nothing real to split.
+- **Four `tidyArrange` options are dead, and knowing that was worth more than seven assertions.**
+  `tidyArrange` hardcodes `chartOptions` with no `packing` and no `mode`, so `layoutFactory.pack` passes
+  `packing: undefined`, `createPack` falls back to `'circle'`, and the strategy is **always** the disk packer.
+  `RectPacking` is therefore unreachable from `tidyArrange`, which makes `groupOrder` (its only reader,
+  `rectPacking.js:125`) and `aspectRatio` dead; `tightness` is read only by `organic`; and the `absoluteFixed`
+  branch gates on an always-empty `fixed.nodeIds`. Seven of the eight equivalences in this wave are that one
+  fact. A comment block now sits above the tidy section naming the four dead options, so the next reader does
+  not spend a day writing assertions for them.
+- **A single-character fixture id hid a missing `toArray`.** A JS string is indexable, so `knownIds(working,
+  'a')` still finds `'a'` when the conversion is dropped; only a multi-character id like `'sel'` exposes it.
+  Same family as the axis-agreement failures, in the degenerate direction: **a fixture value short enough to be
+  its own container tests nothing about the container.**
+- **`timebarComponent` had no test at all beyond `typeof throwDestroyed`**, under a comment asserting the
+  factory was untestable under node. It was not: a DOM stub plus the module's own `hooks.create*` context seam,
+  which exposes `getController()`, makes the whole wiring reachable with the real collaborators. Sixty-seven
+  mutants where there had been none. **"Untestable under node" is a claim worth re-testing whenever a module
+  turns out to have a seam its own hooks already expose.**
+- **The three `timebarComponent` unresolved survivors are blocked by a ground rule, not by the code.**
+  `drawing-imagestore-drop`, `drawscheduler-arg-swap` and `redraw-event-name` all need a live canvas target,
+  which requires `controller.privateInit`, which calls `new Date()` — and the suite forbids the wall clock by
+  its own stated rules. Recorded as unresolved rather than equivalent, because "our own test policy stops us
+  looking" is not a proof about the code.
+- **`arrange`'s one unresolved is a synchronous-completion artefact.** `tidy-async` flips
+  `factory.pack(…, true)` to `false`; `SetTimeoutRunner.start` runs its first batch synchronously and completes
+  if `progress() === 1`, so the two drivers are indistinguishable whenever a pack finishes in one batch — which
+  every reachable fixture does. The batch count could not be bounded in general, and under the sweep ban no
+  counterexample search was attempted.
+- **`SHELL_CORRECTIONS[5]` had its `radiusFactor` asserted and its `startAngle` not.** A table entry is only as
+  pinned as its least-asserted field; partial destructuring of a constant table is a reliable survivor nest.
+# Mutation testing: the packing/arrange placement modules
+
+**Suite** `tests/suite-packing.mjs`
+**Banner** `suite-packing: all assertions passed`
+**Driver**
+
+```
+node tests/mutate.mjs <target-src-file> tests/suite-packing.mjs "$(cat /tmp/pk9/<module>.json)" 'suite-packing: all assertions passed'
+```
+
+Every `find` was checked for exactly one occurrence in the target before the run, so no mutant was
+silently skipped. Counts below come from one final pass against the finished suite. `src/` is
+unmodified — no port error was found in any of the four modules.
+
+## Results
+
+| module | run | killed | survivors |
+| --- | --- | --- | --- |
+| src/radialPlacement.js | 48 | 48 | 0 |
+| src/pack.js | 24 | 24 | 0 |
+| src/arrange.js | 60 | 52 | 8 |
+| src/gridPlacement.js | 48 | 47 | 1 |
+| **total** | **180** | **171** | **9** |
+
+All nine survivors are classified: eight equivalent by reachability or containment, one unresolved.
+None is a live gap in the assertions.
+
+## Survivors
+
+### src/arrange.js — all eight are on the `tidy` path
+
+The load-bearing fact behind five of them, established by reading the call chain rather than by
+sampling:
+
+> `tidyArrange` builds its own `chartOptions = { tightness: 5, ratio: aspectRatio, absoluteFixed: false }`
+> with **no `packing` and no `mode`**. `layoutFactory`'s `pack` (src/layoutFactory.js:155-168) therefore
+> passes `packing: options.packing ?? (isAdaptive ? 'adaptive' : undefined)` = `undefined`.
+> `createLayout(LayoutName.pack, …)` (src/layoutRunner.js:234) calls `createPack(opts)`, whose fallback
+> parameter defaults to `'circle'`. So the strategy on this path is **always `createGroupPacking`** —
+> the disk packer — and `RectPacking` is unreachable from `tidyArrange`.
+
+**1. `tidy-group-order-last`** — `groupAssignment.get(vertexMap.getUniqueInverse(ids[0]))` →
+`…(ids[ids.length - 1])`.
+*Equivalent, containment.* Two independent reasons. First, `componentsFromGroups`
+(src/analysisGraph.js:125-131) unions every member of a group with `related[0]`, so
+`connectedComponentsFrom` gives **every member of a group the same component id** — naming the group
+by its first or its last member yields the identical value. Second, `groupOrder` is consumed at
+exactly one site in the tree (`RectPacking.initInternal`, src/rectPacking.js:125-129), which the
+argument above shows is unreachable here.
+
+**2. `tidy-drop-empty-filter`** — `.filter(ids => ids.length > 0)` removed.
+**3. `tidy-empty-boundary`** — the same filter's `> 0` → `>= 0`.
+*Equivalent, containment.* Both admit only empty arrays into `groups`. An empty group contributes
+nothing to the grouping: `componentsFromGroups` returns `empty()` for it (`if (related.length < 1)`),
+so `groupAssignment` is bit-identical. Its only other effect is one extra `groupOrder` entry
+(`groupAssignment.get(getUniqueInverse(undefined))`), and `groupOrder` is dead on this path.
+
+**4. `tidy-arranged-group-first`** — `groups.push(Object.keys(arrangedNodes))` → `groups.unshift(…)`.
+*Equivalent, containment.* Three effects, all inert. The `at` index handed to `relatedTo` changes, but
+`relatedTo` is `ids => ids` and ignores it. The order of union operations changes, which cannot change
+the resulting partition of a union-find. And `groupOrder`'s order changes, which is dead. Residual
+noted: the component *label numbering* `connectedComponentsFrom` hands out could in principle differ,
+though the partition it expresses cannot.
+
+**5. `tidy-chart-tightness`** — `tightness: 5` → `tightness: 0`.
+*Equivalent, reachability.* `layoutFactory`'s `pack` reads only `klOpts.packing`, `klOpts.mode` and
+`klOpts.ratio`, plus `resolveFixed(request)`. `tightness` is read at one place only —
+`attenuationOf(options.tightness)` inside `organic` (src/layoutFactory.js:150). The `pack` path never
+looks at it.
+
+**6. `tidy-absoluteFixed`** — `absoluteFixed: false` → `true`.
+*Equivalent, reachability.* It becomes `fixed.absolute` (src/layoutFactory.js:73), whose sole consumer
+is the ternary at src/layoutProperties.js:104, which calls `buildFixedGroupProperties(…, fixed.nodeIds)`.
+`nodeIds` is `fixedIds`, derived from `request.klOpts.fixed` — a key `tidyArrange`'s `chartOptions`
+never sets, so `fixedIds` is `[]`. The mutation flips a guard onto a branch over an empty id list.
+
+**7. `context-drops-ratio`** — `{ centre, absolute, ratio: settings.ratio }` → `{ centre, absolute }`.
+*Equivalent, reachability.* `context.ratio` reaches `tidyArrange`'s `aspectRatio`, then
+`packingOptions.aspectRatio`. That key is read only by `RectPacking.initInternal` via
+`estimateDimensions(groupBoxes, aspectRatio)`; `src/diskPacking.js` contains no reference to it. Dead
+on the only path that carries it.
+
+**8. `tidy-async`** — `factory.pack(…, groupAssignment, true)` → `…, false)`.
+**UNRESOLVED.** `SetTimeoutRunner.start` calls `nextStep()` synchronously, and `nextStep` runs a batch
+and fires `onComplete` immediately if `progress() === 1` (src/layoutRunner.js:144-170) — so the async
+driver is indistinguishable from the sync one whenever the pack finishes inside its first 100 ms batch,
+which every fixture reachable here does. I could not bound the batch count for an arbitrary pack, so I
+cannot turn "finishes in one batch for these inputs" into a general containment argument, and I did not
+want to reach for a generated-input sweep to find a counterexample.
+
+### src/gridPlacement.js
+
+**9. `advance-inside-guard`** — `x += pitch` moved inside the `if (ids[at])` fill guard.
+*Equivalent, containment,* and the suite already carries the argument in its "A FALSY ID THROWS" block.
+The advance only changes a coordinate when an unfilled cell **precedes a filled one in the same row**;
+`x` is reset to `0` between rows, so there is no cross-row leak. Within a row `at = columns * row + column`
+increases with `column`, so if a cell is unfilled because `at >= ids.length`, every later cell in that
+row is unfilled too and no filled cell is affected. The only remaining way to get a mid-row hole is a
+falsy `ids[at]` with `at < ids.length` — and any such input reaches the **unguarded** centring loop,
+where `positions[undefined].x` throws a `TypeError` in both builds before either can return.
+
+## What the tests were doing wrong
+
+Ordered by how much they cost. Items 1–3 accounted for eleven of the thirteen survivors in the first
+`arrange.js` pass; 4 and 5 are one survivor each but the same class of mistake.
+
+1. **A whole-graph `Number.isFinite` sweep standing in for a geometry check.** The entire
+   `tidyArrange` section asserted only
+
+   ```js
+   Object.entries(nodes).forEach(([id, node]) => {
+     assert.ok(Number.isFinite(node.x) && Number.isFinite(node.y), `${id} is finite after the pack`);
+   });
+   ```
+
+   Every coordinate stays perfectly finite when the layout is built from the wrong vertex set and
+   **nothing moves at all** — `tidy-vertices-are-arranged` left all six nodes on their input
+   coordinates and passed. A finiteness guard cannot distinguish "packed correctly" from "not packed".
+   Replaced with two positive claims: every untouched component was dragged in more than 100 units from
+   where it started, and every node ended within 400 units of the selection.
+
+2. **Rigidity asserted for the selection only, never for the untouched components.** The old block
+   checked pairwise distances *within* the arranged set and stopped there. But the whole point of the
+   filter `arrangedNodes[id] === undefined` is to reconstitute the untouched components as groups of
+   their own, and inverting it tore `(p, q)` from 40 units apart to 53.18 while leaving the selection
+   perfectly rigid. Now every group's internal geometry is checked, including `nodes.p.y - nodes.q.y`
+   and the signed `nodes.q.x - nodes.p.x` so a re-pack as singletons cannot land back at the right
+   distance by luck.
+
+3. **Tidy fixtures whose components did not exercise the filter.** The existing direct-call fixture used
+   `components = [{ vertices: { a, b, c } }]` with `arranged = { a, b }` — one component, one node left
+   over. The filter has almost nothing to remove, and a group of one is rigid no matter what happens to
+   it. The added fixture puts arranged and untouched nodes *in the same component* and gives the
+   untouched side two members, so the filter has to split a real component and the result is falsifiable.
+
+4. **A single-character id hiding a missing `toArray`.** Killing `knownIds-arg-swap` (dropping
+   `toArray(idsToArrange)`) needs a bare, non-array id — but a JavaScript string is indexable and
+   carries a `length`, so `knownIds(working, 'a')` walks `'a'` as a one-element list and finds `'a'`.
+   The first attempt used exactly that and still survived. Only a **multi-character** id (`'sel'`) makes
+   the wrapper observable: without it the string is walked character by character, nothing matches, and
+   the arrange silently diverts to the empty-selection early return while still completing normally.
+
+5. **A correction table checked one field at a time.** `SHELL_CORRECTIONS[5]` carries both a
+   `startAngle` and a `radiusFactor`, and the suite asserted only the factor:
+
+   ```js
+   close(norm(five.positions.a) / (solvedFor(5) * 2 / 2), 0.9, 'five is the last corrected count');
+   ```
+
+   so `startAngle: 0` → `Math.PI / 8` survived. The counts 2, 3 and 4 each had their angle asserted;
+   5 was the one that did not. When a fixture pins a table entry, it has to pin every field of it.
+
+6. **`assert.ok` on a value from an indexed collection.** Still present in the `placeShell` block —
+   `assert.ok(shell.radius > 0)` accepts any geometry whatsoever. It did not produce a survivor here
+   only because the neighbouring blocks assert the solved radius exactly. Left as found, but it is not
+   carrying any weight.
+# Mutation batch: `linkAggregation` + `timebarComponent`
+
+Suites and banners:
+
+| suite | banner |
+| --- | --- |
+| `tests/suite-links.mjs` | `suite-links: all assertions passed` |
+| `tests/suite-timebar.mjs` | `suite-timebar: all assertions passed` |
+
+Driver lines (mutant sets in `/tmp/lt9/`):
+
+```
+node tests/mutate.mjs src/linkAggregation.js  tests/suite-links.mjs   "$(cat /tmp/lt9/linkAggregation.json)"  'suite-links: all assertions passed'
+node tests/mutate.mjs src/timebarComponent.js tests/suite-timebar.mjs "$(cat /tmp/lt9/timebarComponent.json)" 'suite-timebar: all assertions passed'
+```
+
+Both counts below come from one final pass against the finished suites. `npm test --silent` passes the
+whole chain, and `git status --porcelain src/` is empty: no port error was found in either module.
+Artifact regions re-read line by line against the port — `QM` at test.js 21463-21688 and
+`Tk`/`Rk` at 26085-26164 — including the two places the port collapses artifact structure
+(`Rk`'s dead `p` flag, `QM`'s `p.sort()` on an already-sorted pair). Both collapses are sound.
+
+## Results
+
+| module | suite | run | killed | survivors |
+| --- | --- | --- | --- | --- |
+| `src/linkAggregation.js` | `suite-links.mjs` | 60 | 56 | 4 |
+| `src/timebarComponent.js` | `suite-timebar.mjs` | 67 | 62 | 5 |
+| **total** | | **127** | **118** | **9** |
+
+Survivor classification: 6 EQUIVALENT (reachability/containment), 3 unresolved. No survivor is a
+missing assertion that could have been written.
+
+## Survivors — `linkAggregation` (4, all EQUIVALENT)
+
+**`aggid-propsuffix-or`** — in `aggregateId`,
+`value !== undefined && property !== undefined` → `||`.
+EQUIVALENT by containment on the two operands. `property` is `aggregateBy`, which is `undefined`
+exactly when `values` was built as the literal `[undefined]`; and when `aggregateBy` *is* defined, a
+bucket is only non-empty for a `value` that some link's `link.d[aggregateBy]` equalled while also
+being `!== undefined` (the bucket filter demands both). So every id this module ever builds has
+`property` and `value` either both defined or both undefined, and the two operators agree on every
+reachable pair. The same holds for the `currentAggregates` keys, since those are read off aggregate
+links this module created.
+
+**`desired-children-nodedupe`** — `_aggregateChildren: Array.from(new Set(directionLinks.map(...)))`
+→ the bare `map`.
+EQUIVALENT by containment. `directionLinks` is a subset of `unaggregatedLinks`, which is itself
+`Array.from(new Set(...))`, so its elements are distinct *objects*; and every element was obtained
+from `model.getLinkByID(id)`, a map lookup keyed by id, so distinct objects necessarily carry
+distinct ids. The `Set` over ids therefore never removes anything.
+
+**`prevenabled-guard-drop`** — `} else if (previouslyEnabled) {` → `} else {`.
+EQUIVALENT by reachability. `reconcileGroup` is only ever reached from
+`processAllLinkAggregations`, which calls `processGroups` under `if (wasEnabled || enabled)` and
+passes `wasEnabled` as `previouslyEnabled`. Reaching this `else` means `enabled` is false, so
+`wasEnabled` must have been true for the call to have happened at all. `previouslyEnabled` is
+therefore true whenever the guard is evaluated.
+
+**`recreate-guard-drop`** — `if (reportedChange === 'created' && model.getLinkByID(link.id))` → the
+lookup dropped.
+EQUIVALENT: the assignment it guards is a dead store. `const reportedChange = entry.change` is taken
+on the line before, and every subsequent read in the iteration — the `!== 'deleted'` branch test, the
+`=== 'updated'` test, the `change:` field of the event props — reads `reportedChange`. `entry.change`
+is never read again, and `desired` is not inspected after the loop. (The artifact's own `p` flag at
+26129 is dead in the same way, and for the same reason.) The suite now pins the *consequence* — an
+aggregate whose id already exists in the chart but was not in the group is still reported `created` —
+which is what makes the store's deadness observable rather than assumed.
+
+## Survivors — `timebarComponent` (2 EQUIVALENT, 3 unresolved)
+
+**`inrange-no-stringify`** — ``const id = `${isPlainObject ? idOrItem.id : idOrItem}` `` → the
+template dropped.
+EQUIVALENT. `id`'s only use is `model.getIdcounts()[id]`, and a member access applies
+`ToPropertyKey` to its argument, which is exactly the conversion the template performed. A `Date`, an
+array and a number all stringify identically either way, and the module never produces a `Symbol`
+here. The template is a no-op in front of the only consumer.
+
+**`exposed-alias`** — `const exposedApi = { ...publicApi };` → `const exposedApi = publicApi;`.
+EQUIVALENT by reachability. `publicApi` is read exactly twice: by `internalApi`'s spread, which is
+evaluated in the `const internalApi = {...}` declaration *above* this line, and by this copy. After
+this line nothing reads `publicApi` again, so aliasing only means `destroy` poisons an object no
+remaining reference reaches. Both builds return the same two observable objects with the same
+contents, and `internalApi`'s members stay live after destruction in both.
+
+**`drawing-imagestore-drop`** *(unresolved)* — `createTimeBarDrawing(imageStore)` →
+`createTimeBarDrawing(undefined)`. The image cache is only dereferenced inside the drawing's
+`generate`, which is reached only from `controller.draw` with an initialised canvas target. Getting
+there needs `controller.privateInit`, which calls `new Date()` — a wall-clock dependency this suite
+forbids by its own stated ground rules. Not attempted rather than proved.
+
+**`drawscheduler-arg-swap`** *(unresolved)* — `createDrawScheduler(controller.draw,
+controller.animate, controller.getCanvas)` → first two swapped. Same wall: the three callees are
+captured by reference at construction, so they cannot be replaced by recorders afterwards, and
+`internal.api.update(...)` returns without observable effect while `controller.getCanvas()` is null.
+Distinguishing the swap needs a live canvas target, i.e. `privateInit`.
+
+**`redraw-event-name`** *(unresolved)* — `events.privateOn('redraw', drawScheduler.redraw)` →
+`'draw'`. `drawScheduler.redraw` only sets two private flags; their effect is visible only on a
+subsequent `update` that reaches a real render, which is the same blocked path as above.
+
+## What the tests were doing wrong
+
+1. **`timebarComponent` had no test at all, and the suite said so instead of fixing it.** The whole
+   module was covered by
+   `assert.strictEqual(typeof throwDestroyed, 'function')` plus two `assert.throws` on it, under a
+   comment beginning `// LIMITATION: createTimebarComponent needs a DOM element, a canvas API and a
+   PointerInput, none of which exist under plain node`. A ~60-line DOM stub and the module's own
+   `hooks.create*` context seam — which hands out `getController()` — were enough to build the real
+   thing and record every delegation. 62 of 67 mutants in the module were killed by tests that the
+   "limitation" said could not exist.
+
+2. **Bucketed reading of a call log, again.** The delegation tests I wrote first read
+   `calls.filter(call => call[0] === 'controller.hittest')`-style slices. That form cannot see a call
+   that moved, so the ordered-script form is used everywhere it can be: `setContainer` asserts
+   `[['canvasApi.privateSetContainer', c], ['controller.setContainer', c]]` as one array, which is
+   what kills the order swap; `destroy` asserts the whole four-step teardown script. The one
+   remaining filtered read (`hittest`) is filtered only because unrelated pointer plumbing writes to
+   the same log, and its two entries are still compared as a whole list.
+
+3. **`linkAggregation` had no call-order or call-argument assertions at all.** `ensureShownItemsCached(true)`
+   was invisible because the model double was `ensureShownItemsCached() {}` — an empty function that
+   discarded its argument, so `(true)` → `(false)` survived. So did the de-duplication of
+   `aggregateBy` values, whose only trace is a repeated `isItemShown` pass over the endpoint pair.
+   Both die now against a model that records every call with every argument and an assertion on the
+   full script:
+   ```js
+   assert.deepStrictEqual(calls, [
+     ['ensureShownItemsCached', true],
+     ['isItemShown', 'l1'], ..., ['isItemShown', 'n1'], ['isItemShown', 'n2'],
+   ]);
+   ```
+
+4. **Fixtures in which the incidence map agreed with the link.** Every `linkAggregation` fixture built
+   `incidence[link.id] = { id1: link.id1, id2: link.id2 }`, so "the endpoints come from the grouper"
+   and "the endpoints come from the link" were indistinguishable — `getIncidence` could be made to
+   return the raw link, or to inverted its `!== undefined` test, and nothing noticed. A fixture whose
+   grouper reports `{id1: 'g1', id2: 'g2'}` for links running `n1->n2` and `n3->n4` kills both.
+
+5. **`assert.ok` on a truthy value where the specific value was the point.**
+   `assert.ok(link._parentAggregate, `${link.id} was claimed`)` says only that *some* aggregate
+   claimed the link; assigning the wrong parent id would pass. Only one of the four links was then
+   checked for the right parent. Same shape in
+   `assert.ok(links.every(link => link._parentAggregate === undefined))` — true whether the deleted
+   branch released the children or the disable pass did, which is how `deleted-release-drop` and
+   `release-filter-invert` both survived. They die against a *deletion while aggregation is still
+   enabled* (one endpoint hidden), where the disable pass cannot mask the release.
+
+6. **A length check standing in for a content check.**
+   `assert.strictEqual(result.changedLinkGroups.length, 2)` passes with the aggregate id missing from
+   every group. `assert.deepStrictEqual(result.changedLinkGroups, [['_aggregate_n1-n2']])` does not.
+   Same for `assert.strictEqual(result.linksToMerge.length, 1)` where the *identity* of the merged
+   aggregate was what the mutation changed.
+
+7. **A fixture whose values all agreed, in the `inRange` counts map.** My own first version wrote
+   `{ 7: 3, present: 1, [String(date)]: 5, undefined: 9 }`. The `undefined: 9` entry made dropping
+   the `instanceof Date` and `Array.isArray` guards invisible: a `Date` wrongly read for a `.id` it
+   does not have looks up `"undefined"`, which that map happened to contain. Split into two fixtures —
+   one with no `undefined` key for the Date/array cases, one with only that key for the
+   object-without-an-id case — and both guards become load-bearing.
+
+8. **Doubles that resolved synchronously hid an ordering bug.** A recorder that invokes the resolve
+   callback before returning made `load`'s `return` statement redundant: the fall-through to
+   `throw Error('Unknown data format passed')` lands on an already-settled promise. The real
+   controller calls back asynchronously, where the same fall-through rejects a load that is merely
+   in flight. A second recorder that *defers* the callback pins it.
+
+9. **Odd behaviour left unpinned because it looks like a bug.** Two artifact defects are now asserted
+   rather than described: the time bar's hit test guards on `pointerEvent.type === 'pointer-move'`,
+   which is the *chart's* event name — `PointerInput` delivers raw DOM `pointermove`, so the guard is
+   dead and every move is hit-tested (asserted directly, so nobody "fixes" it into a real skip); and
+   `getBackgroundStateFromChildren`'s `=== true` means a child with `bg: false` and a child with no
+   `bg` are the same thing, which no fixture had a `bg: false` child to show.
+
+10. **A fixture where both sides of a comparison are false.** `getAggregateLinkArrows` is stubbed
+    `() => ({a1: false, a2: false})` in every `linkAggregation` fixture, and no fixture gives an
+    existing aggregate an `a1`/`a2`, so the `none`-to-`updated` promotion
+    (`arrows.a1 !== !!currentAggregates[link.id].link.a1`) is only ever evaluated with `false` against
+    `false`. The `!==`→`===` mutant still dies, but only via the *second* clause and only because
+    "nothing changed" is asserted as a whole empty result; a genuinely differing arrowhead is never
+    exercised on this path. Recorded rather than fixed: the arrow values reaching it come from an
+    injected model method whose id-order semantics this module does not own (the suite already
+    records that limitation), so a fixture driving it would be asserting the double, not the module.

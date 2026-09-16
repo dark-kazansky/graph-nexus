@@ -4649,4 +4649,221 @@ const groupVisibleLinks = links => {
   assert.ok(!result.linksToMerge.some(link => link._aggregateDirection === 'all'));
 }
 
+{
+  // AN AGGREGATE THE GROUPER DID NOT PLACE IS FILED UNDER THE ENDPOINT-PAIR KEY, and only when that
+  // key is still free. `collectLinkGroups` builds the key with the SAME `id1 > id2 ? id1+id2 : id2+id1`
+  // convention the grouper uses, so an aggregate that is missing from the incidence map lands in the
+  // group its own children are already in rather than in a second group of its own. Here `l1` is
+  // grouped normally and the aggregate carries a stale child, so a second group would reconcile the
+  // aggregate separately and emit a second merge.
+  const links = [
+    { type: 'link', id: 'l1', id1: 'n1', id2: 'n2' },
+    { type: 'link', id: '_aggregate_n1-n2', id1: 'n1', id2: 'n2', _isAggregate: true,
+      _aggregateChildren: ['l1', 'stale'] },
+  ];
+  // The aggregate is hidden, so the grouper never sees it and `incidence['_aggregate_n1-n2']` is unset
+  // -- which is the only way into the orphan-filing branch.
+  const model = aggregationModel(links, { isItemShown: id => id !== '_aggregate_n1-n2' });
+  const manager = createAggregateLinkManager(model, groupVisibleLinks);
+  const result = manager.processAllLinkAggregations(true, false, true);
+  assert.deepStrictEqual(result.linksToMerge.map(link => link.id), ['_aggregate_n1-n2'],
+    'one group, so one merge -- the orphan did not get a group of its own');
+  assert.deepStrictEqual(result.linksToDelete, [], 'and the existing group was not overwritten');
+  assert.deepStrictEqual(result.eventProps.map(event => event.change), ['created']);
+}
+{
+  // THE ENDPOINTS COME FROM THE INCIDENCE MAP, NOT FROM THE LINK. The grouper reports the VISIBLE
+  // endpoint pair, which differs from `link.id1`/`link.id2` whenever the real ends are inside combos.
+  // Every other fixture here has the two agreeing, which hides the difference; this one keeps them
+  // apart deliberately, so the aggregate must be named after the visible pair.
+  const links = [
+    { type: 'link', id: 'l1', id1: 'n1', id2: 'n2' },
+    { type: 'link', id: 'l2', id1: 'n3', id2: 'n4' },
+  ];
+  const groupByVisiblePair = ids => ({
+    adjacencyGroups: { g: ids.map(link => link.id) },
+    incidence: Object.fromEntries(ids.map(link => [link.id, { id1: 'g1', id2: 'g2' }])),
+  });
+  const manager = createAggregateLinkManager(aggregationModel(links), groupByVisiblePair);
+  const result = manager.processAllLinkAggregations(true, false, true);
+  assert.strictEqual(result.linksToMerge.length, 1);
+  const aggregate = result.linksToMerge[0];
+  assert.strictEqual(aggregate.id, '_aggregate_g1-g2', 'named after the visible pair');
+  assert.strictEqual(aggregate.id1, 'g1');
+  assert.strictEqual(aggregate.id2, 'g2');
+  assert.deepStrictEqual(aggregate._aggregateChildren, ['l1', 'l2'],
+    'and both children are kept, because their visible pair is the group pair');
+}
+{
+  // A CHILD LISTED BY AN EXISTING AGGREGATE IS ONLY ADOPTED IF IT STILL POINTS BACK. The child list can
+  // name a link that has already been released (`_parentAggregate` cleared) or one that no longer
+  // exists at all; neither may be pulled back into the aggregate.
+  const claimed = { type: 'link', id: 'l1', id1: 'n1', id2: 'n2',
+    _parentAggregate: '_aggregate_n1-n2' };
+  const released = { type: 'link', id: 'l2', id1: 'n1', id2: 'n2' };
+  const links = [
+    claimed, released,
+    { type: 'link', id: '_aggregate_n1-n2', id1: 'n1', id2: 'n2', _isAggregate: true,
+      _aggregateChildren: ['l1', 'gone', 'l2'] },
+  ];
+  const model = aggregationModel(links);
+  const manager = createAggregateLinkManager(model, groupVisibleLinks);
+  // The group is supplied as the aggregate alone, which is what `processGroups` would hand over once
+  // `l1` has been filtered out for having a parent.
+  const result = manager.processAllLinkAggregations(true, false, false, [['_aggregate_n1-n2']]);
+  assert.strictEqual(result.linksToMerge.length, 1);
+  assert.deepStrictEqual(result.linksToMerge[0]._aggregateChildren, ['l1'],
+    'only the child that still points back; the stale id and the released link are both left out');
+  assert.strictEqual(released._parentAggregate, undefined, 'the released link stays released');
+  assert.deepStrictEqual(result.eventProps.map(event => event.change), ['updated']);
+}
+{
+  // BACKGROUND IS AN `=== true` TEST, NOT A TRUTHINESS TEST. A child with `bg: false` is a foreground
+  // child exactly like one with no `bg` at all, so the distinction cannot be made by presence.
+  const model = aggregationModel([
+    { id: 'p', id1: 'n1', id2: 'n2', bg: true },
+    { id: 'f', id1: 'n1', id2: 'n2', bg: false },
+  ]);
+  const manager = createAggregateLinkManager(model, groupVisibleLinks);
+  assert.strictEqual(manager.getBackgroundStateFromChildren(['p', 'f']), false,
+    'an explicit bg:false child is foreground');
+  assert.strictEqual(manager.getBackgroundStateFromChildren(['f']), false);
+}
+{
+  // AN ALL-BACKGROUND BUNDLE PUTS `bg: true` ON THE AGGREGATE, and a bundle with any foreground child
+  // OMITS THE PROPERTY ENTIRELY rather than setting it to false -- the aggregate is merged onto the
+  // chart, so a `bg: false` would overwrite whatever the chart already had.
+  const shaded = createAggregateLinkManager(aggregationModel([
+    { type: 'link', id: 'b1', id1: 'n1', id2: 'n2', bg: true },
+    { type: 'link', id: 'b2', id1: 'n1', id2: 'n2', bg: true },
+  ]), groupVisibleLinks).processAllLinkAggregations(true, false, true);
+  assert.strictEqual(shaded.linksToMerge[0].bg, true, 'every child is background');
+  const mixed = createAggregateLinkManager(aggregationModel([
+    { type: 'link', id: 'b1', id1: 'n1', id2: 'n2', bg: true },
+    { type: 'link', id: 'f1', id1: 'n1', id2: 'n2' },
+  ]), groupVisibleLinks).processAllLinkAggregations(true, false, true);
+  assert.ok(!('bg' in mixed.linksToMerge[0]), 'no bg key at all, rather than bg:false');
+}
+{
+  // BOTH ENDPOINTS HAVE TO BE SHOWN. With one end hidden the aggregate is not wanted, so an existing
+  // one is DELETED and its children RELEASED while aggregation is still enabled -- the release cannot
+  // ride on the disable pass here, so this is the only place the deleted-branch release is visible.
+  const child = { type: 'link', id: 'l1', id1: 'n1', id2: 'n2',
+    _parentAggregate: '_aggregate_n1-n2' };
+  const links = [
+    child,
+    { type: 'link', id: '_aggregate_n1-n2', id1: 'n1', id2: 'n2', _isAggregate: true,
+      _aggregateChildren: ['l1'] },
+  ];
+  const model = aggregationModel(links, { isItemShown: id => id !== 'n2' });
+  const manager = createAggregateLinkManager(model, groupVisibleLinks);
+  const result = manager.processAllLinkAggregations(true, false, true);
+  assert.deepStrictEqual(result.linksToDelete, ['_aggregate_n1-n2'],
+    'one end hidden means no aggregate, so the existing one goes');
+  assert.deepStrictEqual(result.linksToMerge, [], 'and nothing replaces it');
+  assert.strictEqual(child._parentAggregate, undefined,
+    'the child is released by the deletion itself');
+  assert.deepStrictEqual(result.eventProps.map(event => event.change), ['deleted']);
+}
+{
+  // THE REPORTED CHANGE IS THE ONE DECIDED BEFORE THE RE-CREATE CHECK. When an aggregate link with the
+  // wanted id already sits in the chart but was NOT part of this group, the module still reports
+  // `created` to its listeners even though it internally re-labels the entry `updated`. That
+  // re-labelling is a dead store in the artifact and is preserved as such -- pinned here so the event
+  // stream does not quietly change.
+  const links = [
+    { type: 'link', id: 'l1', id1: 'n1', id2: 'n2' },
+    { type: 'link', id: 'l2', id1: 'n1', id2: 'n2' },
+    { type: 'link', id: '_aggregate_n1-n2', id1: 'n1', id2: 'n2', _isAggregate: true,
+      _aggregateChildren: [] },
+  ];
+  const manager = createAggregateLinkManager(aggregationModel(links), groupVisibleLinks);
+  const result = manager.processAllLinkAggregations(true, false, false, [['l1', 'l2']]);
+  assert.deepStrictEqual(result.eventProps.map(event => event.change), ['created'],
+    'reported as created, not as updated');
+  assert.deepStrictEqual(result.linksToMerge.map(link => link._aggregateChildren), [['l1', 'l2']]);
+}
+{
+  // THE AGGREGATE INHERITS THE PARENT OF ITS FIRST CHILD THAT HAS ONE, not the last. Two children in
+  // different combos is the only fixture that can tell those apart.
+  const links = [
+    { type: 'link', id: 'l1', id1: 'n1', id2: 'n2', parentId: 'comboA' },
+    { type: 'link', id: 'l2', id1: 'n1', id2: 'n2', parentId: 'comboB' },
+  ];
+  const manager = createAggregateLinkManager(aggregationModel(links), groupVisibleLinks);
+  const result = manager.processAllLinkAggregations(true, false, true);
+  assert.strictEqual(result.linksToMerge[0].parentId, 'comboA', 'first child with a parent wins');
+}
+{
+  // THE NEW GROUP IS THE AGGREGATE ALONE. Every claimed child is removed from the group ids, so the
+  // reported group is exactly the aggregate that replaced them -- asserted as a whole array, because a
+  // length check cannot see the aggregate id going missing from it.
+  const links = [
+    { type: 'link', id: 'l1', id1: 'n1', id2: 'n2' },
+    { type: 'link', id: 'l2', id1: 'n1', id2: 'n2' },
+  ];
+  const manager = createAggregateLinkManager(aggregationModel(links), groupVisibleLinks);
+  const result = manager.processAllLinkAggregations(true, false, true);
+  assert.deepStrictEqual(result.changedLinkGroups, [['_aggregate_n1-n2']],
+    'the two children are gone from the group and the aggregate is in it');
+}
+{
+  // A CHILD WHOSE AGGREGATED VALUE DISAPPEARS IS RELEASED. `l2` loses `d.k`, so it belongs to no value
+  // bucket at all -- no other aggregate claims it -- and the update of the `a` aggregate has to clear
+  // its `_parentAggregate` or it would stay hidden forever.
+  const stays = { type: 'link', id: 'l1', id1: 'n1', id2: 'n2', d: { k: 'a' } };
+  const loses = { type: 'link', id: 'l2', id1: 'n1', id2: 'n2', d: { k: 'a' } };
+  const model = aggregationModel([stays, loses]);
+  const manager = createAggregateLinkManager(model, groupVisibleLinks);
+  const first = manager.processAllLinkAggregations({ aggregateBy: 'k' }, false, true);
+  first.linksToMerge.forEach(link => { model.byId[link.id] = link; });
+  assert.deepStrictEqual(first.linksToMerge[0]._aggregateChildren, ['l1', 'l2']);
+  assert.strictEqual(loses._parentAggregate, '_aggregate_n1-n2-k-a');
+  delete loses.d.k;
+  const second = manager.processAllLinkAggregations({ aggregateBy: 'k' }, false, true);
+  assert.deepStrictEqual(second.linksToMerge.map(link => link._aggregateChildren), [['l1']],
+    'the aggregate keeps only the link that still has a value');
+  assert.strictEqual(loses._parentAggregate, undefined, 'and the other one is released');
+  assert.strictEqual(stays._parentAggregate, '_aggregate_n1-n2-k-a');
+  assert.deepStrictEqual(second.eventProps.map(event => event.change), ['updated']);
+}
+{
+  // A GROUP IN WHICH EVERY LINK IS BACKED OFF IS DROPPED BY `processGroups` BEFORE THE RECONCILER RUNS.
+  // The reconciler would also reject the link, but one step later and with a spurious empty group in
+  // `changedLinkGroups` to show for it, so the early filter is what keeps the result clean.
+  const manager = createAggregateLinkManager(
+    aggregationModel([{ type: 'link', id: 'b', id1: 'n1', id2: 'n2' }], { isFullyBackedOff: () => true }),
+    groupVisibleLinks,
+  );
+  assert.deepStrictEqual(manager.processAllLinkAggregations(true, false, true), {
+    linksToMerge: [], linksToDelete: [], changedLinkGroups: [], eventProps: [],
+  }, 'no empty group is reported');
+}
+{
+  // THE MODEL CALL SCRIPT, IN ORDER AND IN FULL. Two things this pins that no per-result assertion can:
+  // the shown-items cache is refreshed with `force` TRUE before anything is read, and the distinct
+  // aggregation VALUES ARE DEDUPLICATED -- `l2` and `l3` share value `b`, so the endpoint pair is
+  // tested twice, not three times. Recording every call with its arguments is the only way to see a
+  // repeated or missing pass.
+  const calls = [];
+  const links = [
+    { type: 'link', id: 'l1', id1: 'n1', id2: 'n2', d: { k: 'a' } },
+    { type: 'link', id: 'l2', id1: 'n1', id2: 'n2', d: { k: 'b' } },
+    { type: 'link', id: 'l3', id1: 'n1', id2: 'n2', d: { k: 'b' } },
+  ];
+  const model = aggregationModel(links, {
+    ensureShownItemsCached(force) { calls.push(['ensureShownItemsCached', force]); },
+    isItemShown(id) { calls.push(['isItemShown', id]); return true; },
+  });
+  const manager = createAggregateLinkManager(model, groupVisibleLinks);
+  manager.processAllLinkAggregations({ aggregateBy: 'k' }, false, true);
+  assert.deepStrictEqual(calls, [
+    ['ensureShownItemsCached', true],
+    ['isItemShown', 'l1'], ['isItemShown', 'l2'], ['isItemShown', 'l3'],
+    ['isItemShown', 'l1'], ['isItemShown', 'l2'], ['isItemShown', 'l3'],
+    ['isItemShown', 'n1'], ['isItemShown', 'n2'],
+    ['isItemShown', 'n1'], ['isItemShown', 'n2'],
+  ], 'cache forced once, then one visibility pass per link and one endpoint pair per distinct value');
+}
+
 console.log('suite-links: all assertions passed');

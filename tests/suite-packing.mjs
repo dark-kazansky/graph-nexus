@@ -1189,6 +1189,9 @@ const assertEvenRing = (points, why, expectedRadius) => {
   close(norm(four.positions.a) / (solvedFor(4) * 2 / 2), 0.85);
   const five = radialPlacement(['a', 'b', 'c', 'd', 'e'], 5, 2);
   close(norm(five.positions.a) / (solvedFor(5) * 2 / 2), 0.9, 'five is the last corrected count');
+  // ...and it starts on the x axis, like the quad. Asserted separately from the radius factor: a
+  // correction entry carries BOTH numbers, and checking only the factor left the start angle free.
+  close(bearing(five.positions.e), 0, 'a five-shell starts on the x axis too');
   // Six is uncorrected: the capacity of a six-item set is 8, and 8 has no correction entry -- the
   // corrections are keyed by CAPACITY, not by the number of items placed.
   const six = radialPlacement(['a', 'b', 'c', 'd', 'e', 'f'], 5, 2);
@@ -1323,6 +1326,13 @@ const assertEvenRing = (points, why, expectedRadius) => {
   // The test is TRUTHINESS of the entry, so a falsy value is treated as absent. Pinned as found; real
   // callers store node objects.
   assert.deepStrictEqual(knownIds({ a: 0, b: {} }, ['a', 'b']), ['b'], 'a falsy entry counts as absent');
+  // THE ID ITSELF IS PUSHED, not a copy of it coerced to a string. `idsToArrange` comes from user
+  // options via `toArray`, so a numeric id reaches here unconverted, and the placers then use the
+  // result to index `items` -- which was keyed by the same untyped value. `deepStrictEqual` on the
+  // array is what catches a coercion; `['5']` and `[5]` both look right printed.
+  const numeric = knownIds({ 5: { id: 5 } }, [5]);
+  assert.deepStrictEqual(numeric, [5], 'a numeric id survives as a number');
+  assert.strictEqual(typeof numeric[0], 'number', 'not stringified on the way through');
   // `ids` IS NOT READ PAST ITS END. Ordinarily an over-run is invisible, because `items[undefined]` is
   // itself undefined -- but a map carrying a literal `undefined` key makes the extra probe observable,
   // and it would push `undefined` into the id list for the placers to index by.
@@ -3232,6 +3242,30 @@ const runArrange = (shape, ids, spec, options = {}, radius = 10, edges = []) => 
 }
 
 // --- arrange: the tidy position, and tidyArrange --------------------------------------------------
+/*
+ * WHAT IS *NOT* OBSERVABLE ON THE TIDY PATH, and why -- recorded so a later reader does not spend a
+ * day writing assertions for options that cannot reach anything.
+ *
+ * `tidyArrange` builds its own `chartOptions` with no `packing` and no `mode`. `layoutFactory.pack`
+ * therefore passes `packing: undefined`, and `createLayout(LayoutName.pack, ...)` calls
+ * `createPack(opts)` whose fallback is `'circle'` -- so the strategy is always `createGroupPacking`,
+ * the DISK packer, never `RectPacking`. Three of the options `tidyArrange` assembles are read only by
+ * `RectPacking`, so on this path they are dead:
+ *
+ *   `packingOptions.groupOrder`     read only at rectPacking.js:125. Its contents AND its order are
+ *                                   unobservable here, which is why the group-naming expression and
+ *                                   the position of the arranged group in `groups` cannot be pinned.
+ *   `packingOptions.aspectRatio`    same reader, via `estimateDimensions`. So `options.ratio`, and
+ *                                   with it `context.ratio`, reaches nothing measurable.
+ *   `chartOptions.tightness`        read only by `layoutFactory`'s `organic`, via `attenuationOf`;
+ *                                   `pack` never looks at it.
+ *
+ * `chartOptions.absoluteFixed` is a fourth: it becomes `fixed.absolute`, whose only use
+ * (layoutProperties.js:104) needs a non-empty `fixed.nodeIds`, and `nodeIds` comes from
+ * `klOpts.fixed`, which `tidyArrange` never sets. So it gates a branch over an empty id list.
+ *
+ * `padding` IS live -- the disk packer reads it -- which is what the distance assertions below rest on.
+ */
 {
   // `position: 'tidy'` PACKS THE ARRANGED SET AGAINST THE REST OF THE CHART. It is the one handler that
   // goes through a real layout: `tidyArrange` builds an analysis graph, groups the untouched components
@@ -3307,6 +3341,78 @@ const runArrange = (shape, ids, spec, options = {}, radius = 10, edges = []) => 
     (result) => completions.push(result));
   assert.strictEqual(completions.length, 1, 'still completes');
   close(Math.hypot(nodes.a.x - nodes.b.x, nodes.a.y - nodes.b.y), 20, 'and nothing was torn apart');
+}
+{
+  // EVERY GROUP IS RIGID, AND EVERY GROUP ACTUALLY MOVES. The two claims the `Number.isFinite` sweep
+  // above cannot make, and between them they pin the whole grouping.
+  //
+  // The fixture: two untouched components -- (p, q) which shares a component with the selection, and
+  // (r) alone -- plus an arranged trio. So the filter has real work to do: it has to strip a, b, c out
+  // of the first component and leave p and q behind as a group of their own.
+  //
+  //   RIGID    p and q are one group, so the pack translates them together. Inverting the filter
+  //            puts a, b, c into a group and leaves p and q ungrouped, so they are packed as separate
+  //            singletons and their 40-unit separation changes. Only a per-component distance check
+  //            sees that; a whole-graph "is finite" check does not.
+  //   MOVED    the untouched components start 500 to 600 units away and are packed in tight against
+  //            the selection. Building the layout from `arrangedNodes` instead of `nodes` leaves them
+  //            out of the graph entirely, so NOTHING moves at all -- and every coordinate is still
+  //            perfectly finite.
+  //
+  // Deliberately asymmetric: p/q are separated in x only, the arranged trio in both axes, and r sits
+  // at a negative x with a positive y, so an axis mix-up cannot hide.
+  const nodes = {
+    a: { id: 'a', x: 0, y: 0, r: 10 },
+    b: { id: 'b', x: 30, y: 0, r: 10 },
+    c: { id: 'c', x: 0, y: -40, r: 10 },
+    p: { id: 'p', x: 500, y: 500, r: 10 },
+    q: { id: 'q', x: 540, y: 500, r: 10 },
+    r: { id: 'r', x: -600, y: 300, r: 10 },
+  };
+  const started = Object.fromEntries(
+    Object.entries(nodes).map(([id, node]) => [id, { x: node.x, y: node.y }]),
+  );
+  const arranged = { a: nodes.a, b: nodes.b, c: nodes.c };
+  const components = [
+    { vertices: { a: nodes.a, b: nodes.b, c: nodes.c, p: nodes.p, q: nodes.q } },
+    { vertices: { r: nodes.r } },
+  ];
+  let completions = 0;
+  tidyArrange(nodes, components, arranged, sizesOf(), 1.6, () => { completions += 1; });
+  assert.strictEqual(completions, 1);
+  const gap = (left, right) => Math.hypot(nodes[left].x - nodes[right].x, nodes[left].y - nodes[right].y);
+  // The untouched pair is ONE group and kept its exact separation, on the axis it started on.
+  close(gap('p', 'q'), 40, 'p and q were packed as one group, so they kept their 40', 1e-9);
+  close(nodes.p.y - nodes.q.y, 0, 'and they are still level, not re-packed as singletons', 1e-9);
+  close(nodes.q.x - nodes.p.x, 40, 'with q still to the right of p', 1e-9);
+  // The arranged trio is rigid too, in both axes.
+  close(gap('a', 'b'), 30, 'the selection kept its internal x spacing', 1e-9);
+  close(gap('a', 'c'), 40, 'and its y spacing', 1e-9);
+  // THE PACK ACTUALLY RAN: both untouched components were dragged in from hundreds of units away to
+  // sit next to the selection, and neither is anywhere near where it began.
+  ['p', 'q', 'r'].forEach(id => {
+    assert.ok(Math.hypot(nodes[id].x - started[id].x, nodes[id].y - started[id].y) > 100,
+      `${id} was packed in, not left where it started`);
+    assert.ok(Math.hypot(nodes[id].x - nodes.a.x, nodes[id].y - nodes.a.y) < 400,
+      `${id} ended up close to the selection`);
+  });
+}
+{
+  // A BARE ID, NOT AN ARRAY. `idsToArrange` comes from user options and goes through `toArray`, so a
+  // caller may hand over a single id. Without that wrapper `knownIds` would iterate the STRING and
+  // look up its characters, finding none of them, and the arrange would silently take the
+  // empty-selection path instead -- completing normally with nothing moved.
+  // The id has to be MORE THAN ONE CHARACTER for this to bite. A string is indexable and carries a
+  // `length`, so `knownIds` handed the bare `'a'` walks it as a one-element list and finds `'a'` --
+  // dropping `toArray` is invisible against a single-character id, which is exactly the fixture a
+  // first attempt reaches for.
+  const bare = runArrange('grid', 'sel', { sel: [17, -4], other: [0, 0] },
+    { position: 'absolute', x: 60, y: -25 });
+  const { vertices } = bare.completions[0][0];
+  assert.strictEqual(vertices.sel.arranged, true, 'a bare string id is still arranged');
+  close(vertices.sel.x, 60, 'and moved to the absolute target in x');
+  close(vertices.sel.y, -25, 'and in y');
+  assert.strictEqual(vertices.other.arranged, undefined, 'while the unselected node is untouched');
 }
 
 console.log('suite-packing: all assertions passed');

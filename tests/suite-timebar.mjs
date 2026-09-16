@@ -3197,4 +3197,465 @@ const POINTER_EVENT = {
   assert.strictEqual(throwDestroyed.length, 0);
 }
 
+/* --------------------------------------------------- the component wiring harness
+
+ * `createTimebarComponent` is the composition root: it needs a DOM element, a canvas API and a
+ * document to attach pointer listeners to. Those are stubbed here rather than in the module list at
+ * the top of the file, because everything above this point is deliberately DOM-free and the stubs
+ * must not be visible to it. The collaborators (settings, model, drawing, controller) are the REAL
+ * ones -- this factory imports them directly, so there is nothing to inject -- and the live
+ * controller is reached through the `hooks.create*` context seam, which hands out `getController()`.
+ * Its methods are then replaced by recorders, so every delegation is asserted as one ordered script
+ * with all of its arguments, rather than as a bag of per-method checks.
+ */
+let elementSerial = 0;
+
+function makeTimebarElement(tag) {
+  elementSerial += 1;
+  const element = {
+    tag,
+    serial: elementSerial,
+    style: {},
+    listeners: [],
+    children: [],
+    parentNode: null,
+    clientWidth: 300,
+    clientHeight: 100,
+    addEventListener(type, handler, options) { element.listeners.push([type, handler, options]); },
+    removeEventListener(type, handler) {
+      element.listeners = element.listeners.filter(entry => entry[1] !== handler);
+    },
+    setAttribute() {},
+    getAttribute() {},
+    appendChild(child) { element.children.push(child); child.parentNode = element; return child; },
+    removeChild(child) {
+      element.children = element.children.filter(entry => entry !== child);
+      child.parentNode = null;
+      return child;
+    },
+    // A non-zero origin, so a client coordinate cannot be mistaken for an element-relative one.
+    getBoundingClientRect: () => ({ left: 10, top: 20, width: 300, height: 100 }),
+    focus() {},
+  };
+  return element;
+}
+
+const timebarDocumentListeners = [];
+globalThis.document = {
+  location: { protocol: 'http:' },
+  body: makeTimebarElement('body'),
+  createElement: makeTimebarElement,
+  getElementById: id => (id === 'known' ? knownContainer : null),
+  addEventListener: (type, handler, options) =>
+    timebarDocumentListeners.push([type, handler, options]),
+  removeEventListener: (type, handler) => {
+    const at = timebarDocumentListeners.findIndex(entry => entry[1] === handler);
+    if (at >= 0) timebarDocumentListeners.splice(at, 1);
+  },
+};
+const knownContainer = makeTimebarElement('div');
+globalThis.window = { document: globalThis.document, devicePixelRatio: 1, getComputedStyle: () => ({}) };
+globalThis.devicePixelRatio = 1;
+globalThis.requestAnimationFrame = () => 1;
+globalThis.cancelAnimationFrame = () => {};
+globalThis.Image = class TimebarImageStub {
+  addEventListener() {}
+
+  removeEventListener() {}
+};
+
+const { createTimebarComponent } = await import('../src/timebarComponent.js');
+
+/** The methods the component delegates to the controller, all replaced by recorders. */
+const DELEGATED = ['load', 'options', 'pan', 'range', 'merge', 'removeItem', 'zoom',
+  'setContainer', 'destroy', 'hittest'];
+
+/**
+ * Builds a component with a recording controller and a recording canvas API.
+ *
+ * Every call the component makes on either lands in one shared `calls` array, in order, with its
+ * real arguments; a callback argument is recorded as the string `<resolve>` and then invoked with
+ * `<name>-resolved`, so the promise-wrapping is observable through the resolved value.
+ */
+function buildTimebar(hooks = {}) {
+  const calls = [];
+  const element = makeTimebarElement('canvas');
+  const canvasApi = {
+    privateGetElement: () => element,
+    privateSetContainer(container) { calls.push(['canvasApi.privateSetContainer', container]); },
+  };
+  const imageStore = {
+    get: () => undefined,
+    hasPendingImages: () => false,
+    destroy() { calls.push(['imageStore.destroy']); },
+    createImageLookup: () => ({}),
+  };
+  let context;
+  // The context is captured through whichever seam the test itself is not using, by wrapping the
+  // caller's own factories rather than replacing them -- a test that supplies all six still works.
+  const capturing = { ...hooks };
+  ['createClear', 'createGetIds', 'createMark', 'createPause', 'createPlay', 'createSelection']
+    .forEach(hookName => {
+      const supplied = hooks[hookName];
+      capturing[hookName] = given => {
+        context = given;
+        return typeof supplied === 'function' ? supplied(given) : () => `${hookName}-stub`;
+      };
+    });
+  const component = createTimebarComponent('tb1', imageStore, canvasApi, {
+    // The controller reaches the model's erased hit-region hook on a real pointer press.
+    inMainBarOrHistogram: () => false,
+    ...capturing,
+  });
+  const controller = context.getController();
+  DELEGATED.forEach(name => {
+    controller[name] = (...args) => {
+      calls.push([`controller.${name}`, ...args.map(arg => (typeof arg === 'function' ? '<resolve>' : arg))]);
+      const callback = args.find(arg => typeof arg === 'function');
+      if (callback) callback(`${name}-resolved`);
+      return `${name}-returned`;
+    };
+  });
+  return { component, calls, element, context, controller, canvasApi };
+}
+
+/** A DOM pointer event good enough for `PointerInput`. */
+const pointerEventAt = (type, clientX, clientY, over = {}) => ({
+  type, clientX, clientY, pointerId: 1, pointerType: 'mouse', isPrimary: true, timeStamp: 1,
+  buttons: 1, button: type === 'pointermove' ? -1 : 0,
+  altKey: false, metaKey: false, shiftKey: false, ctrlKey: false,
+  preventDefault() {}, ...over,
+});
+
+{
+  // THE PUBLIC SURFACE IS EXACT, AND IN THE ARTIFACT'S KEY ORDER. Asserted as a whole list rather
+  // than by probing individual members, because a renamed or dropped key is exactly what a
+  // by-member check cannot see.
+  const { component } = buildTimebar();
+  assert.deepStrictEqual(Object.keys(component.public), [
+    'bind', 'clear', 'destroy', 'getIds', 'inRange', 'load', 'mark', 'merge', 'on', 'off',
+    'options', 'pan', 'pause', 'play', 'range', 'removeItem', 'selection', 'setContainer',
+    'unbind', 'zoom',
+  ]);
+  // The INTERNAL surface, likewise whole: its own twelve members, then the draw scheduler, then
+  // the legacy registry, then every public member spread over the top.
+  assert.deepStrictEqual(Object.keys(component.internal.api), [
+    '_getItems', 'privateCanvasApi', 'privateInit', 'privateSetRemoveComponentReference',
+    'privateSetSize', 'privateOn', 'privateOff', 'privateFire', 'privateUseAutoSizing',
+    'privateXToT', 'privateTToX', '__getW',
+    'update', 'redraw', 'allowDraw',
+    'bind', 'unbind', 'trigger', 'getErrors', 'suppress',
+    'clear', 'destroy', 'getIds', 'inRange', 'load', 'mark', 'merge', 'on', 'off', 'options',
+    'pan', 'pause', 'play', 'range', 'removeItem', 'selection', 'setContainer', 'zoom',
+  ]);
+  assert.strictEqual(component.internal.api.privateCanvasApi.privateGetElement().tag, 'canvas');
+  assert.strictEqual(component.internal.api.privateUseAutoSizing(), true,
+    'the time bar always auto-sizes');
+  // The returned public object is a COPY of the internal one's source, not the same object -- which
+  // is what lets `destroy` poison the copy while the internal spread keeps working.
+  assert.notStrictEqual(component.public.load, undefined);
+  assert.strictEqual(component.internal.api.load, component.public.load,
+    'the same function, before destruction');
+}
+{
+  // THE SIX ERASED MEMBERS THROW, AND EACH NAMES ITS OWN ARTIFACT BINDING. The message is the whole
+  // point of the seam: an erased member has to report which minified name it came from and which
+  // hook supplies it, or the gap is invisible at the call site.
+  // Built raw: no `create*` hook at all, which is the state the artifact itself leaves them in.
+  const bare = makeTimebarElement('canvas');
+  const component = createTimebarComponent('bare', {
+    get: () => undefined, hasPendingImages: () => false, destroy() {}, createImageLookup: () => ({}),
+  }, { privateGetElement: () => bare, privateSetContainer() {} });
+  const expected = {
+    clear: ['h', 'createClear'], getIds: ['p', 'createGetIds'], mark: ['E', 'createMark'],
+    pause: ['x', 'createPause'], play: ['v', 'createPlay'], selection: ['I', 'createSelection'],
+  };
+  Object.entries(expected).forEach(([member, [binding, hook]]) => {
+    assert.throws(() => component.public[member](), error => {
+      assert.match(error.message, new RegExp(`\`${member}\` is erased from the source artifact`));
+      assert.match(error.message, new RegExp(`reads \\\`${member}: ${binding}\\\``));
+      assert.match(error.message, new RegExp(`declaration for \\\`${binding}\\\` survives`));
+      assert.match(error.message, new RegExp(`hooks\\.${hook}\\(context\\)`));
+      return true;
+    }, `${member} reports its own erasure`);
+  });
+}
+{
+  // A SUPPLIED FACTORY IS CALLED ONCE WITH THE COMPONENT CONTEXT, and every seam gets the SAME
+  // context object. `getController` is a live getter, not a captured reference, which is why
+  // `destroy` can null the controller without stranding the seams.
+  const contexts = [];
+  const factory = name => context => { contexts.push([name, context]); return () => `${name}-ran`; };
+  const { component, controller } = buildTimebar({
+    createClear: factory('clear'), createGetIds: factory('getIds'), createMark: factory('mark'),
+    createPause: factory('pause'), createPlay: factory('play'), createSelection: factory('selection'),
+  });
+  assert.deepStrictEqual(contexts.map(entry => entry[0]),
+    ['clear', 'getIds', 'mark', 'pause', 'play', 'selection'],
+    'one call each, in the facade literal\'s key order');
+  const context = contexts[0][1];
+  assert.ok(contexts.every(entry => entry[1] === context), 'and all six share one context');
+  assert.deepStrictEqual(Object.keys(context),
+    ['model', 'getController', 'events', 'legacyEvents', 'settings']);
+  assert.strictEqual(typeof context.model.getIdcounts, 'function', 'the real model');
+  assert.strictEqual(typeof context.settings.getOptions, 'function', 'the real settings');
+  assert.strictEqual(typeof context.events.privateFire, 'function', 'the modern bus');
+  assert.strictEqual(typeof context.legacyEvents.bind, 'function', 'the legacy registry');
+  assert.strictEqual(context.getController(), controller, 'and a live controller');
+  assert.strictEqual(component.public.clear(), 'clear-ran', 'the factory\'s method is installed');
+  assert.strictEqual(component.public.selection(), 'selection-ran');
+}
+{
+  // EVERY DELEGATION, AS ONE ORDERED SCRIPT WITH EVERY ARGUMENT. The resolve callback is always
+  // LAST, after the caller's own arguments and in the caller's order -- `pan(amount, options)`,
+  // `range(start, end, options)` -- and the promise resolves with whatever the controller passed
+  // back, so a swapped pair or a dropped argument shows up here and nowhere else.
+  const { component, calls } = buildTimebar();
+  const api = component.public;
+  assert.strictEqual(await api.load({ items: [{ id: 'i1' }] }), 'load-resolved');
+  assert.strictEqual(api.options(), 'options-returned', 'the getter is synchronous');
+  assert.strictEqual(await api.options({ locale: 'fr' }), 'options-resolved');
+  assert.strictEqual(api.range(), 'range-returned', 'and so is the range getter');
+  assert.strictEqual(await api.range(11, 22, { animate: false }), 'range-resolved');
+  assert.strictEqual(await api.pan(-7, { animate: true }), 'pan-resolved');
+  assert.strictEqual(await api.merge({ items: [{ id: 'm1' }, { id: 'm2' }] }), 'merge-resolved');
+  assert.strictEqual(api.removeItem('gone'), undefined, 'removeItem is synchronous and returns nothing');
+  assert.deepStrictEqual(calls, [
+    ['controller.load', { items: [{ id: 'i1' }] }, '<resolve>'],
+    ['controller.options'],
+    ['controller.options', { locale: 'fr' }, '<resolve>'],
+    ['controller.range'],
+    ['controller.range', 11, 22, { animate: false }, '<resolve>'],
+    ['controller.pan', -7, { animate: true }, '<resolve>'],
+    ['controller.merge', [{ id: 'm1' }, { id: 'm2' }], '<resolve>'],
+    ['controller.removeItem', 'gone'],
+  ]);
+}
+{
+  // `range` USES `arguments.length`, NOT THE VALUE OF ITS FIRST ARGUMENT. An explicit `undefined`
+  // is still a set, which is the artifact's own test and is the difference between "show me the
+  // range" and "clear the range".
+  const { component, calls } = buildTimebar();
+  await component.public.range(undefined);
+  assert.deepStrictEqual(calls, [['controller.range', undefined, undefined, undefined, '<resolve>']],
+    'one explicit undefined takes the setter path');
+}
+{
+  // `merge` NORMALISES ITS ARGUMENT: a `{items}` wrapper is unwrapped, a bare item is wrapped in an
+  // array, and an array is passed through. All three arrive at the controller as an array.
+  const { component, calls } = buildTimebar();
+  const one = { id: 'single' };
+  await component.public.merge(one);
+  await component.public.merge([{ id: 'a' }, { id: 'b' }]);
+  await component.public.merge({ items: [{ id: 'w' }] });
+  assert.deepStrictEqual(calls, [
+    ['controller.merge', [one], '<resolve>'],
+    ['controller.merge', [{ id: 'a' }, { id: 'b' }], '<resolve>'],
+    ['controller.merge', [{ id: 'w' }], '<resolve>'],
+  ]);
+}
+{
+  // `load` DEMANDS A `{items}` OBJECT and rejects everything else -- and it rejects rather than
+  // throwing synchronously, because the throw happens inside the promise executor.
+  const { component, calls } = buildTimebar();
+  for (const bad of [{}, { items: null }, { items: 0 }, 'x', 7, null, undefined, [1]]) {
+    await assert.rejects(() => component.public.load(bad), /Unknown data format passed/,
+      `${JSON.stringify(bad) ?? 'undefined'} is not loadable data`);
+  }
+  assert.deepStrictEqual(calls, [], 'the controller was never asked');
+  // A non-empty `items` of any shape IS accepted -- the guard is presence and truthiness, nothing more.
+  await component.public.load({ items: 'not-an-array' });
+  assert.deepStrictEqual(calls, [['controller.load', { items: 'not-an-array' }, '<resolve>']]);
+}
+{
+  // ZOOM DEFAULTS TO `in`, ANIMATED, OVER 200ms, and the caller's options are merged OVER those
+  // defaults key by key rather than replacing them.
+  const { component, calls } = buildTimebar();
+  assert.strictEqual(await component.public.zoom(), 'zoom-resolved');
+  await component.public.zoom('out');
+  await component.public.zoom('out', { time: 50 });
+  await component.public.zoom('in', { animate: false });
+  await component.public.zoom(undefined, { time: 0 });
+  assert.deepStrictEqual(calls, [
+    ['controller.zoom', 'in', { animate: true, time: 200 }, '<resolve>'],
+    ['controller.zoom', 'out', { animate: true, time: 200 }, '<resolve>'],
+    ['controller.zoom', 'out', { time: 50, animate: true }, '<resolve>'],
+    ['controller.zoom', 'in', { animate: false, time: 200 }, '<resolve>'],
+    ['controller.zoom', 'in', { time: 0, animate: true }, '<resolve>'],
+  ], 'a falsy direction becomes `in`; a supplied time or animate flag wins over the default');
+}
+{
+  // `inRange` STRINGIFIES ITS ARGUMENT AND LOOKS THE RESULT UP IN THE MODEL'S ID COUNTS. A plain
+  // object is read for its `id`; a `Date` or an array is NOT -- both are stringified whole, which is
+  // the artifact's guard and would otherwise read `undefined` off them.
+  const { component, context } = buildTimebar();
+  const date = new Date(Date.UTC(2020, 0, 2));
+  const array = [1, 2];
+  // NO `undefined` KEY in this map, deliberately: an argument that is wrongly read for a `.id` it
+  // does not have would look up `"undefined"`, and a map containing that key would hide the mistake.
+  context.model.getIdcounts = () => ({
+    7: 3, present: 1, zero: 0, [String(date)]: 5, [String(array)]: 5,
+  });
+  assert.strictEqual(component.public.inRange('present'), true);
+  assert.strictEqual(component.public.inRange(7), true, 'a number is stringified');
+  assert.strictEqual(component.public.inRange({ id: 7 }), true, 'an object is read for its id');
+  assert.strictEqual(component.public.inRange(date), true, 'a Date is stringified, not read for .id');
+  assert.strictEqual(component.public.inRange(array), true, 'and so is an array');
+  assert.strictEqual(component.public.inRange('missing'), false);
+  assert.strictEqual(component.public.inRange('zero'), false, 'a zero count is not in range');
+  assert.strictEqual(component.public.inRange(null), false);
+  assert.strictEqual(component.public.inRange(undefined), false);
+  assert.strictEqual(component.public.inRange({ id: 'missing' }), false);
+  // An object with NO id reads `undefined` off it and stringifies that, so it can match a chart that
+  // really does count an item called "undefined". Pinned in a fixture of its own, because the key
+  // has to be absent above.
+  const { component: other, context: otherContext } = buildTimebar();
+  otherContext.model.getIdcounts = () => ({ undefined: 9 });
+  assert.strictEqual(other.public.inRange({}), true);
+  assert.strictEqual(other.public.inRange(null), false,
+    'but null and undefined are refused before the lookup, so they never reach that key');
+  assert.strictEqual(other.public.inRange(undefined), false);
+}
+{
+  // `setContainer` RESOLVES FIRST, THEN TELLS THE CANVAS API, THEN THE CONTROLLER -- both get the
+  // SAME resolved element, and the canvas API goes first because the controller reads the element's
+  // parent once it is attached.
+  const { component, calls } = buildTimebar();
+  const container = makeTimebarElement('div');
+  component.public.setContainer(container);
+  component.public.setContainer('known');
+  component.public.setContainer(null);
+  assert.deepStrictEqual(calls, [
+    ['canvasApi.privateSetContainer', container], ['controller.setContainer', container],
+    ['canvasApi.privateSetContainer', knownContainer], ['controller.setContainer', knownContainer],
+    ['canvasApi.privateSetContainer', null], ['controller.setContainer', null],
+  ], 'a string id is resolved to its element; null detaches');
+  assert.throws(() => component.public.setContainer('nope'),
+    /container element not found with id: nope/);
+  assert.throws(() => component.public.setContainer({ not: 'an element' }),
+    /container must be valid DOM element or element id/);
+}
+{
+  // THE HIT TEST RUNS ON EVERY POINTER EVENT, INCLUDING MOVES. The guard reads
+  // `pointerEvent.type === 'pointer-move'`, which is the CHART's own event name; `PointerInput`
+  // hands over raw DOM types (`pointermove`), so the guard never fires. That is the artifact's own
+  // wiring, reproduced rather than repaired -- pinned here so nobody "fixes" it into a real skip.
+  // The coordinates are element-relative and in `(x, y)` order: the stub's rect is offset by
+  // (10, 20), so a client point of (40, 55) must arrive as (30, 35).
+  const { component, calls, element } = buildTimebar();
+  const handlerFor = type => element.listeners.find(entry => entry[0] === type)[1];
+  handlerFor('pointerdown')(pointerEventAt('pointerdown', 40, 55));
+  handlerFor('pointermove')(pointerEventAt('pointermove', 41, 57));
+  assert.deepStrictEqual(calls.filter(call => call[0] === 'controller.hittest'), [
+    ['controller.hittest', 30, 35],
+    ['controller.hittest', 31, 37],
+  ], 'both events hit-tested, x then y, relative to the element');
+  assert.ok(component.public.inRange !== undefined);
+}
+{
+  // DESTRUCTION, AS ONE ORDERED SCRIPT. Detach first (so nothing repaints into a live canvas), then
+  // the pointer listeners, then the controller, then the component registry -- and only then is the
+  // returned object poisoned. Every member becomes the SAME `throwDestroyed`, including the ones
+  // that were erased seams.
+  const { component, calls, element } = buildTimebar();
+  const unregisters = [];
+  component.internal.api.privateSetRemoveComponentReference(() => {
+    calls.push(['removeComponentReference']);
+    unregisters.push(true);
+  });
+  const documentListenerCount = timebarDocumentListeners.length;
+  assert.ok(element.listeners.length > 0 && documentListenerCount > 0, 'listeners were attached');
+  calls.length = 0;
+  component.public.destroy();
+  assert.deepStrictEqual(calls, [
+    ['canvasApi.privateSetContainer', null],
+    ['controller.setContainer', null],
+    ['controller.destroy'],
+    ['removeComponentReference'],
+  ]);
+  assert.strictEqual(unregisters.length, 1);
+  assert.strictEqual(element.listeners.length, 0, 'the element listeners are gone');
+  assert.strictEqual(timebarDocumentListeners.length, documentListenerCount - 2,
+    'and this component\'s two document ones too');
+  const members = Object.keys(component.public);
+  assert.strictEqual(members.length, 20);
+  members.forEach(member => {
+    assert.strictEqual(component.public[member], throwDestroyed, `${member} is poisoned`);
+  });
+  assert.throws(() => component.public.load({ items: [] }), /Time bar has been destroyed/);
+  assert.throws(() => component.public.clear(), /Time bar has been destroyed/);
+  // The internal surface is a SEPARATE copy and is deliberately not poisoned: the component builder
+  // still holds it while it tears itself down.
+  assert.strictEqual(typeof component.internal.api.load, 'function');
+  assert.notStrictEqual(component.internal.api.load, throwDestroyed);
+  // A component with no registry callback destroys just as happily -- the callback is optional.
+  const second = buildTimebar();
+  second.component.public.destroy();
+  assert.deepStrictEqual(second.calls.slice(-2),
+    [['controller.setContainer', null], ['controller.destroy']]);
+}
+
+{
+  // THE PROMISE RESOLVES ON THE CONTROLLER'S CALLBACK, AND `load` STOPS THERE. The controller calls
+  // back asynchronously in reality, so the executor must RETURN after handing over; falling through
+  // to the "unknown data format" throw would reject a load that is merely still in flight. A
+  // recorder that calls back synchronously cannot see that, so this one defers.
+  const { component, calls } = buildTimebar();
+  const context = component.internal.api;
+  assert.strictEqual(typeof context.load, 'function');
+  let deferred;
+  const controller = buildTimebar();
+  controller.controller.load = (data, resolve) => {
+    calls.push(['controller.load', data]);
+    deferred = resolve;
+  };
+  const pending = controller.component.public.load({ items: [{ id: 'slow' }] });
+  assert.deepStrictEqual(calls, [['controller.load', { items: [{ id: 'slow' }] }]]);
+  assert.strictEqual(typeof deferred, 'function', 'the resolve callback was handed over');
+  deferred('later');
+  assert.strictEqual(await pending, 'later', 'and the promise settles on it, not before');
+}
+{
+  // THE REAL MODEL IS WIRED TO BOTH BUSES, THE RIGHT WAY ROUND. The legacy registry takes
+  // positional arguments and the modern bus takes a payload object; they are not interchangeable, so
+  // a swapped pair would call `trigger` on the bus that has no `trigger`. Driven through the model
+  // the factory actually built, reached by the context seam.
+  const { component, context } = buildTimebar();
+  const modern = [];
+  const legacy = [];
+  context.events.on('change', payload => modern.push(['change', payload]));
+  context.legacyEvents.bind('change', (...args) => legacy.push(['change', ...args]));
+  context.model.setSize(400, 80);
+  context.model.setOuter(Date.UTC(2019, 11, 25), Date.UTC(2020, 0, 10));
+  context.model.setInner(Date.UTC(2020, 0, 1), Date.UTC(2020, 0, 6));
+  context.model.triggerTimeBarChanged('api');
+  assert.deepStrictEqual(modern, [['change', { type: 'api' }]], 'the modern bus gets a payload');
+  assert.deepStrictEqual(legacy, [['change']], 'the legacy one gets a bare name');
+  // THE HISTOGRAM AND SMOOTH-AREA BUILDERS ARE WIRED THE RIGHT WAY ROUND TOO. Both are hooks on the
+  // model and both fill a cache in place, so only their output tells them apart: the smooth area
+  // samples each histogram bar many times over, which is why its bar count is the larger one.
+  const histogram = context.model.getHistogram();
+  const smooth = context.model.getSmoothArea();
+  assert.deepStrictEqual([histogram.count, histogram.bars.length], [21, 22],
+    'one bar past the range end, so count is one less than bars');
+  assert.deepStrictEqual([smooth.count, smooth.bars.length], [401, 402],
+    'and the smooth area is sampled 20 times per bar');
+  // `_getItems` IS THE MODEL'S ITEM LIST, not its id counts: an array of parsed items.
+  const loaded = context.model.load({ items: [
+    { id: 'a', type: 'node', dt: [Date.UTC(2020, 0, 1)] },
+    { id: 'b', type: 'node', dt: [Date.UTC(2020, 0, 5)] },
+  ] });
+  assert.deepStrictEqual(loaded, { t1: Date.UTC(2020, 0, 1), t2: Date.UTC(2020, 0, 6) },
+    'load reports the inner range it settled on');
+  assert.deepStrictEqual(component.internal.api._getItems().map(item => [item.id, item.t]), [
+    ['a', Date.UTC(2020, 0, 1)], ['b', Date.UTC(2020, 0, 5)],
+  ]);
+  // `privateXToT` AND `privateTToX` ARE NOT INTERCHANGEABLE: one takes a pixel and returns a time,
+  // the other the reverse, and a fixture where either could pass for the other proves nothing.
+  assert.strictEqual(component.internal.api.privateXToT(5), 1577631600000,
+    'a pixel maps into the outer range');
+  assert.strictEqual(component.internal.api.privateTToX(Date.UTC(2020, 0, 3)), 180,
+    'and a time maps back to a pixel');
+}
+
 console.log('suite-timebar: all assertions passed');
