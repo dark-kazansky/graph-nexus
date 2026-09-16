@@ -1399,6 +1399,10 @@ function drawFixture() {
   model.setSize(600, 100);
   assert.strictEqual(model.fontSizeFactor(), 2);
   assert.strictEqual(model.getBounds().bars.major.y1, 100 - 30 - 19 * 2, 'bar heights double');
+  // The MINOR bar scales by the same factor. Only the major one was checked, which left the minor
+  // height's `* scale` unobserved even though both are written the same way.
+  assert.strictEqual(model.getBounds().bars.minor.y1, 100 - 30 - 19 * 2 - 17 * 2,
+    'the minor bar scales too');
   // Hiding a scale bar collapses it to zero height rather than leaving a gap.
   settings.setOptions({ scale: { showMinor: false } });
   model.setSize(600, 100);
@@ -1476,6 +1480,11 @@ function drawFixture() {
   assert.deepStrictEqual(model.nextPage('back'), { t1: Date.UTC(2020, 0, 3), t2: JAN_05 });
   // Anything other than 'back' is forward; the direction is a sign, not an enum.
   assert.deepStrictEqual(model.nextPage(undefined), model.nextPage('forward'));
+  // BOTH ends must sit on a month boundary for the month-aware path. With only t1 aligned it is a
+  // plain span shift: Jan 1 - Jan 20 becomes Jan 20 - Feb 8. Taking the month path here would
+  // compute a zero-month step (both ends fall in January) and page nowhere at all.
+  model.setInner(JAN_01, JAN_20);
+  assert.deepStrictEqual(model.nextPage('forward'), { t1: JAN_20, t2: Date.UTC(2020, 1, 8) });
 }
 {
   const { model, settings } = createHarness({ load: false });
@@ -1523,6 +1532,245 @@ function drawFixture() {
   // The maximum span limit binds both sides symmetrically.
   assert.ok(t1Limits.min >= model.getInnerRange().t2 - 315576e7);
   assert.strictEqual(settings.options.sliders, 'fixed');
+}
+
+// --- the tick-rate ladder and the range limits ------------------------------------------------
+
+/**
+ * The width of the FIRST tick interval on a bar, in milliseconds. This is the only channel through
+ * which the rate row the model picked is observable: `getTimeRate()` reports pixels-to-time and is
+ * the same for every row.
+ */
+function firstTickWidth(model, barName) {
+  let width;
+  model.eachTick(barName, (t1, t2) => {
+    width = t2 - t1;
+    return true;
+  });
+  return width;
+}
+
+/** The narrowest span the size limits allow, read back through the clamp. */
+function clampedMinSpan(model) {
+  const limited = model.limitInnerRange(JAN_05, JAN_05 + 1, true);
+  return limited.t2 - limited.t1;
+}
+
+/** The widest span the size limits allow. The candidate is two centuries, so the max always binds. */
+function clampedMaxSpan(model) {
+  const limited = model.limitInnerRange(Date.UTC(1900, 0, 1), Date.UTC(2100, 0, 1), true);
+  return limited.t2 - limited.t1;
+}
+
+const SECOND = 1e3;
+const MINUTE = 6e4;
+const HOUR = 36e5;
+const DAY = 864e5;
+const WEEK = 6048e5;
+const JANUARY = 31 * DAY;
+
+{
+  const { model } = createHarness({ load: false });
+  // 30 days of selection padded to 60 days of view across 600px is 2.4 hours per pixel. At that
+  // scale the ladder puts WEEKS on the minor bar and MONTHS on the major one. Without this the
+  // whole rate search is unobserved: every row produces the same `timeRate`, and the suite's other
+  // tick assertions only check that the intervals tile the range.
+  assert.strictEqual(model.getTimeRate(), 2.4 * HOUR);
+  assert.strictEqual(firstTickWidth(model, 'minor'), WEEK, 'weekly minor ticks at 2.4h/px');
+  assert.strictEqual(firstTickWidth(model, 'major'), JANUARY, 'monthly major ticks (December: 31 days)');
+  assert.strictEqual(firstTickWidth(model, 'histogram'), WEEK);
+}
+{
+  const { model, settings } = createHarness({ load: false });
+  // The rate search compares each row's `max` against `timeRate * fontSizeFactor()`: a bigger font
+  // needs more pixels per label, so the SAME time range coarsens by a row. Doubling the font takes
+  // the minor bar from weeks to months. Dropping the factor leaves it at weeks; dividing by it
+  // refines to days, so this one fixture separates all three.
+  settings.setOptions({ fontSize: 24 });
+  model.setSize(600, 100);
+  model.setInner(JAN_01, JAN_31);
+  assert.strictEqual(model.fontSizeFactor(), 2);
+  assert.strictEqual(firstTickWidth(model, 'minor'), JANUARY, 'a double-size font coarsens a row');
+}
+{
+  const { model } = createHarness({ load: false });
+  // LOAD-BEARING BOUNDARY: the search advances while `rates[i].max < timeRate * scale`, so a
+  // timeRate landing EXACTLY on a row's `max` stops at that row. Row 3 has max 60 and 5-second
+  // minor ticks; row 4 has 10-second ones. 18 seconds of selection padded to 36 seconds of view
+  // across 600px is exactly 60 ms/px, so `<=` would hand back row 4 and every tick label on the
+  // boundary would be one rung too coarse.
+  model.setInner(JAN_05, JAN_05 + 18 * SECOND);
+  assert.strictEqual(model.getTimeRate(), 60, 'exactly on row 3\'s max');
+  assert.strictEqual(model.getInnerRange().t2 - model.getInnerRange().t1, 18 * SECOND,
+    'the span survived the clamp, so the rate really is the boundary one');
+  assert.strictEqual(firstTickWidth(model, 'minor'), 5 * SECOND);
+  assert.strictEqual(firstTickWidth(model, 'major'), 15 * SECOND);
+  assert.strictEqual(firstTickWidth(model, 'histogram'), SECOND);
+}
+{
+  const { model } = createHarness({ load: false });
+  // The histogram bucket is chosen SEPARATELY from the tick rows: after picking a row for the
+  // labels, the search keeps walking back while the finer row's bucket would still be at least
+  // `histogram.minwidth` (11) pixels wide. At 100px the labels sit on months while the buckets
+  // stay weekly. `major`/`minor` are captured BEFORE that walk, which is why they do not follow.
+  model.setSize(100, 100);
+  model.setInner(JAN_01, JAN_31);
+  assert.strictEqual(firstTickWidth(model, 'minor'), JANUARY, 'monthly labels at 100px');
+  assert.strictEqual(firstTickWidth(model, 'histogram'), WEEK, 'weekly buckets under them');
+}
+{
+  const { model } = createHarness();
+  // Free sliders derive the view from the DATA rather than from the selection, which lands on a
+  // different rung: daily labels over half-day buckets. A fixture where the histogram bucket
+  // differs from the minor row is the only thing that distinguishes the coarsened row from the
+  // captured one.
+  model.setInner(JAN_01, JAN_31);
+  const free = createHarness({ options: { sliders: 'free' } });
+  free.model.setInner(JAN_01, JAN_31);
+  assert.strictEqual(firstTickWidth(free.model, 'minor'), DAY);
+  assert.strictEqual(firstTickWidth(free.model, 'histogram'), DAY / 2, 'buckets are finer than labels');
+}
+{
+  // `minScale` sets a FLOOR on the rate ladder, and the floor is lifted by one rung: the chosen row
+  // is always strictly finer than the floor. Snapping reports it, because the snap is done in whole
+  // histogram buckets. A one-day floor snaps to day boundaries, a one-week floor to week
+  // boundaries (Monday Dec 30 through Monday Jan 6).
+  const day = createHarness({ options: { minScale: { units: 'day', value: 1 } } });
+  assert.deepStrictEqual(day.model.fitHistogramBarsExactly({ t1: JAN_05 + 1234, t2: JAN_05 + 99999 }),
+    { t1: JAN_05, t2: JAN_06 }, 'whole days');
+  const week = createHarness({ options: { minScale: { units: 'week', value: 1 } } });
+  assert.deepStrictEqual(week.model.fitHistogramBarsExactly({ t1: JAN_05 + 1234, t2: JAN_05 + 99999 }),
+    { t1: Date.UTC(2019, 11, 30), t2: JAN_06 }, 'whole weeks');
+  // The lift is applied when the chosen row is at OR BELOW the floor, not only below it. With free
+  // sliders the view is derived from the data, and the row the scale search lands on for this
+  // fixture IS the floor row — the one case where `<=` and `<` part company. Under `<` the bucket
+  // stays a day and the snap loses its week alignment.
+  const freeWeek = createHarness({ options: { sliders: 'free', minScale: { units: 'week', value: 1 } } });
+  assert.deepStrictEqual(freeWeek.model.fitHistogramBarsExactly({ t1: JAN_05 + 1234, t2: JAN_05 + 99999 }),
+    { t1: Date.UTC(2019, 11, 30), t2: JAN_06 }, 'whole weeks with free sliders too');
+}
+{
+  const { model, settings } = createHarness();
+  // THE SIZE LIMITS, read back through the clamp. `min` defaults to `baseRangeLimits.min` (3000ms)
+  // and `max` to twice the data span; the extra 1 / 2 ms is the floor/ceil the clamp applies when
+  // it re-centres. The loaded data spans Jan 5 to Jan 20 inclusive of the exclusive end.
+  const dataSpan = model.dataRange().t2 - model.dataRange().t1;
+  assert.strictEqual(dataSpan, 15 * DAY + 1);
+  assert.strictEqual(clampedMinSpan(model), 3 * SECOND + 1);
+  assert.strictEqual(clampedMaxSpan(model), 2 * (15 * DAY) + 2, 'auto max is twice the data span');
+  // A `minScale` replaces the default minimum with a rate-derived one. In FIXED mode that is the
+  // floor row's ms-per-pixel times the view width less the free-slider inset (600 / 1.2 = 500px),
+  // so a one-day floor forbids zooming in past 100 hours.
+  settings.setOptions({ minScale: { units: 'day', value: 1 } });
+  assert.strictEqual(clampedMinSpan(model), 100 * HOUR + 1);
+  // Three days floors it far higher, and the value is taken as an ABSOLUTE: -3 reads as 3.
+  settings.setOptions({ minScale: { units: 'day', value: 3 } });
+  const threeDays = clampedMinSpan(model);
+  assert.strictEqual(threeDays, 2500000001);
+  settings.options.minScale = { units: 'day', value: -3 };
+  assert.strictEqual(clampedMinSpan(model), threeDays, 'the sign is discarded');
+  // A non-finite value falls back to 1 of the given unit — the same answer as an explicit 1.
+  settings.options.minScale = { units: 'day', value: NaN };
+  assert.strictEqual(clampedMinSpan(model), 100 * HOUR + 1, 'NaN reads as one day');
+  // A step coarser than every rung on the ladder falls off the end of the rate search, which
+  // returns the second-from-last row rather than the last. The last row's `max` is Infinity, so
+  // returning it instead makes the minimum unbounded.
+  settings.options.minScale = { units: 'year', value: 1000 };
+  assert.strictEqual(clampedMinSpan(model), 200000000000001);
+  assert.ok(Number.isFinite(clampedMinSpan(model)), 'the fallback row must have a finite max');
+}
+{
+  const { model, settings } = createHarness();
+  // FREE sliders take a completely different minimum: the floor row's own tick interval, one rung
+  // finer, in milliseconds — no pixels involved at all. So the floor unit reads straight out.
+  const cases = [
+    [{ units: 'day', value: 1 }, DAY],
+    [{ units: 'hour', value: 2 }, 2 * HOUR],
+    [{ units: 'week', value: 1 }, WEEK],
+  ];
+  settings.setOptions({ sliders: 'free' });
+  cases.forEach(([minScale, expected]) => {
+    settings.setOptions({ minScale });
+    assert.strictEqual(clampedMinSpan(model), expected + 1, `free minimum for ${minScale.units}`);
+  });
+  // The default one-second floor gives a one-second minimum, NOT the 3000ms base limit: the free
+  // branch replaces the rate multiplier with 1, so the minimum is the interval alone.
+  settings.setOptions({ minScale: { units: 'sec', value: 1 } });
+  assert.strictEqual(clampedMinSpan(model), SECOND + 1);
+}
+{
+  const { model, settings } = createHarness();
+  // With no `minScale` at all, `minRange` raises the base minimum — it is a MAXIMUM against the
+  // base limit, so a `minRange` below 3000ms would be ignored rather than lowering the floor.
+  // `setOptions` will not store a null `minScale`, so the live bag is written directly.
+  settings.options.minScale = null;
+  settings.options.minRange = 10 * DAY;
+  assert.strictEqual(clampedMinSpan(model), 10 * DAY + 1);
+  // ...and the auto maximum is then lifted to four times the minimum, because two data spans
+  // (30 days) is less than 4 x 10 days.
+  assert.strictEqual(clampedMaxSpan(model), 40 * DAY);
+}
+{
+  // A single item has a one-millisecond data span, so twice it is nothing: the auto maximum falls
+  // back to FOUR times the minimum. That factor is invisible whenever the data is wide.
+  const buses = createRecordingBuses();
+  const settings = createTimebarOptions();
+  settings.setOptions({ minScale: { units: 'day', value: 1 } });
+  const model = createTimebarModel(buses.events, buses.legacyEvents, settings, {
+    buildHistogram,
+    buildSmoothArea,
+    inMainBarOrHistogram: () => true,
+  });
+  model.setSize(600, 100);
+  model.setInner(JAN_01, JAN_31);
+  model.load({ items: [{ id: 'solo', dt: JAN_05 }] });
+  assert.strictEqual(clampedMinSpan(model), 100 * HOUR + 1);
+  assert.strictEqual(clampedMaxSpan(model), 400 * HOUR, 'four times the minimum');
+}
+{
+  const { model, settings } = createHarness();
+  // An explicit `maxRange` overrides the auto maximum, and the minimum is then clamped to a
+  // QUARTER of it — a one-hour maximum drags a one-day minimum down to fifteen minutes.
+  settings.setOptions({ minScale: { units: 'day', value: 1 }, maxRange: { units: 'hour', value: 1 } });
+  assert.strictEqual(clampedMaxSpan(model), HOUR);
+  assert.strictEqual(clampedMinSpan(model), 15 * MINUTE + 1, 'a quarter of the maximum');
+  // The maxRange value is an ABSOLUTE too, and its units multiply it.
+  settings.options.minScale = null;
+  settings.options.maxRange = { units: 'day', value: -4 };
+  assert.strictEqual(clampedMaxSpan(model), 4 * DAY, 'the sign is discarded');
+  // A non-finite value falls back to `baseRangeLimits.max`, which in milliseconds is the whole
+  // supported span. Falling back to the MIN limit instead would cap every chart at 3 seconds.
+  settings.options.maxRange = { units: 'milli', value: NaN };
+  assert.strictEqual(clampedMaxSpan(model), settings.baseRangeLimits.max);
+  assert.strictEqual(settings.baseRangeLimits.max, 315576e7);
+}
+{
+  const { model } = createHarness({ load: false });
+  // The item search is a lower bound over the WHOLE array, so a time past the last event must
+  // resolve to `length`, not `length - 1`. Only an item that is itself the last event in the
+  // sorted list can show this: `z` sits after every other event.
+  model.load({ items: [...ITEMS, { id: 'z', dt: JAN_31 }] });
+  assert.deepStrictEqual(model.getIds(JAN_31, FEB_01), ['z'], 'the final event is reachable');
+  assert.deepStrictEqual(model.getIds(JAN_01, FEB_01).sort(), ['a', 'b', 'c', 'z']);
+  // The incremental id counts walk the same search, so they lose the same event.
+  model.setInner(JAN_01, FEB_01);
+  assert.deepStrictEqual(model.getIdcounts(), { a: 1, b: 2, c: 1, z: 1 });
+}
+{
+  const { model } = createHarness({ load: false });
+  // Open-ended intervals put -Infinity and Infinity into the sorted event list, at the two ends.
+  // `dataRange` has to skip past both, or the reported span is not a number at all.
+  model.load({
+    items: [
+      { id: 'a', dt: JAN_05 },
+      { id: 'fromOnly', dt: { dt1: JAN_06 } },
+      { id: 'toOnly', dt: { dt2: JAN_09 } },
+    ],
+  });
+  assert.deepStrictEqual(model.privateGetItems().map(item => item.t),
+    [-Infinity, JAN_05, JAN_06, JAN_09, Infinity], 'the infinities are really there');
+  assert.deepStrictEqual(model.dataRange(), { t1: JAN_05, t2: JAN_09 + 1 },
+    'the span ignores the open ends');
 }
 
 // --- loading, merging, removing --------------------------------------------------------------
@@ -1596,6 +1844,38 @@ function drawFixture() {
   // Removing an unknown id is a no-op.
   assert.doesNotThrow(() => model.removeItem('nope'));
 }
+{
+  const { model } = createHarness({ load: false });
+  // Events at the SAME time are ordered by id, and by value within one id. Every other fixture has
+  // distinct times, so the whole tie-break is unobserved there.
+  model.load({
+    items: [{ id: 'a', dt: [JAN_05, JAN_05], v: [5, 2] }, { id: 'B', dt: JAN_05 }, { id: 'a2', dt: JAN_05 }],
+  });
+  assert.deepStrictEqual(model.privateGetItems().map(item => [item.id, item.v]),
+    [['B', 1], ['a', 2], ['a', 5], ['a2', 1]], 'id ascending, then value ascending');
+}
+{
+  const { model } = createHarness({ load: false });
+  // An interleaving merge of an IDENTICAL event collapses: the comparator returns 0 and both cursors
+  // advance, so the duplicate is not doubled. Advancing only one cursor would emit it twice.
+  model.load({ items: [{ id: 'a', dt: JAN_05 }] });
+  model.merge([{ id: 'a', dt: JAN_05 }]);
+  assert.strictEqual(model.privateGetItems().length, 1, 'an identical event is absorbed');
+  // A same-id, same-time event with a DIFFERENT value is not identical, and is kept.
+  model.merge([{ id: 'a', dt: JAN_05, v: 2 }]);
+  assert.strictEqual(model.privateGetItems().length, 2);
+}
+{
+  const { model } = createHarness();
+  // `load` resets the derived state as well as the items: a selection and the marks are dropped,
+  // and the id counts are rebuilt from scratch rather than added to.
+  model.selection([{ index: 0, id: 'a' }]);
+  model.mark([{ dt1: JAN_05, dt2: JAN_07 }]);
+  model.load({ items: [{ id: 'x', dt: JAN_05 }] });
+  assert.deepStrictEqual(model.selection(null), [], 'the selection is cleared');
+  assert.deepStrictEqual(model.mark(null), [], 'the marks are cleared');
+  assert.deepStrictEqual(model.getIdcounts(), { x: 1 }, 'counts rebuilt, not accumulated');
+}
 
 // --- id counts and lookups -------------------------------------------------------------------
 {
@@ -1624,6 +1904,32 @@ function drawFixture() {
   assert.throws(() => model.getIds(null, JAN_06), /both dt1 and dt2/);
 }
 {
+  const { model } = createHarness({ load: false });
+  // The scan that finds intervals still open at the span start begins at item ZERO. Here the
+  // FIRST event in the sorted list is the interval's own start, so skipping index 0 loses it
+  // entirely. In the shared fixture the first event is an instant, which hides this.
+  model.load({ items: [{ id: 'c', dt: { dt1: JAN_05, dt2: JAN_20 } }, { id: 'a', dt: JAN_09 }] });
+  assert.deepStrictEqual(model.privateGetItems().map(item => item.id), ['c', 'a', 'c']);
+  assert.deepStrictEqual(model.getIds(JAN_07, Date.UTC(2020, 0, 8)), ['c'],
+    'an interval opened by the very first event is still open');
+}
+{
+  const { model } = createHarness();
+  // Narrowing the range from the LEFT past an interval's start. The incremental walk counts ENDS
+  // when it moves t1 and STARTS when it moves t2; with the two swapped, `c`'s start would be
+  // decremented here and the count would go to zero.
+  model.setInner(JAN_09, JAN_20);
+  assert.deepStrictEqual(model.getIdcounts(), { a: 0, b: 1, c: 1 },
+    'c is still open across Jan 9 - Jan 20');
+}
+{
+  const { model } = createHarness();
+  // ...and narrowing from the RIGHT past the same interval's END. `b`'s last instant leaves the
+  // range, `c` stays because its start is still inside.
+  model.setInner(JAN_01, JAN_09);
+  assert.deepStrictEqual(model.getIdcounts(), { a: 1, b: 1, c: 1 });
+}
+{
   const { model } = createHarness();
   // getRangeForIds spans the event times of the requested ids only.
   assert.deepStrictEqual(model.getRangeForIds('a'), { t1: JAN_05, t2: JAN_05 });
@@ -1648,6 +1954,10 @@ function drawFixture() {
     assert.strictEqual(tick.x1, model.ttox(tick.t1), 'x is derived from the same mapping');
     if (index > 0) assert.strictEqual(tick.t1, majorTicks[index - 1].t2, 'contiguous');
   });
+  // The first tick starts on a TRUNCATED unit boundary, not at the range start: the view begins on
+  // 17 December and the first monthly tick begins on 1 December. "covers the range start" alone is
+  // satisfied by not truncating at all.
+  assert.strictEqual(majorTicks[0].t1, Date.UTC(2019, 11, 1), 'truncated to the month');
   assert.ok(majorTicks[0].t1 <= model.getOuterRange().t1, 'the first tick covers the range start');
   assert.ok(majorTicks[majorTicks.length - 1].t2 > model.getOuterRange().t2, 'and the last covers the end');
   // The visitor can stop the walk by returning true — `findRange` relies on this.
@@ -1657,6 +1967,21 @@ function drawFixture() {
     return true;
   });
   assert.strictEqual(visited, 1);
+}
+{
+  // LOAD-BEARING BOUNDARY: the walk continues while the next tick STARTS AT OR BEFORE the range
+  // end, so a tick beginning exactly on the end is still emitted. With no sliders the view is the
+  // selection, and a Monday-to-Monday span puts a weekly tick boundary precisely on it.
+  const { model } = createHarness({ load: false, options: { sliders: 'none' } });
+  model.setInner(Date.UTC(2019, 11, 30), Date.UTC(2020, 0, 27));
+  const starts = [];
+  model.eachTick('minor', t1 => {
+    starts.push(t1);
+    return false;
+  });
+  assert.strictEqual(model.getOuterRange().t2, Date.UTC(2020, 0, 27), 'the view ends on a Monday');
+  assert.strictEqual(starts[starts.length - 1], Date.UTC(2020, 0, 27),
+    'a tick starting exactly on the range end is still visited');
 }
 {
   const { model } = createHarness();
@@ -1704,6 +2029,67 @@ function drawFixture() {
   const finalTotals = grouped.map(totals => totals.startTotals[totals.startTotals.length - 1]);
   assert.deepStrictEqual(finalTotals, [1, 1, 1]);
   assert.strictEqual(finalTotals.reduce((sum, value) => sum + value), 3);
+  // DISTINCT totals per bucket, so the visit ORDER is observable. With one item in each bucket the
+  // three buckets are interchangeable and "the catch-all comes last" asserts nothing.
+  model.load({
+    items: [
+      { id: 'p', dt: JAN_05, d: { kind: 'x' } },
+      { id: 'p2', dt: JAN_06, d: { kind: 'x' } },
+      { id: 'q', dt: JAN_07, d: { kind: 'y' } },
+      { id: 'r', dt: JAN_09, d: { kind: 'z' } },
+      { id: 'r2', dt: JAN_20, d: { kind: 'z' } },
+      { id: 'r3', dt: Date.UTC(2020, 0, 21), d: { kind: 'z' } },
+    ],
+  });
+  const uneven = [];
+  model.forEachGroup(totals => uneven.push(totals.startTotals[totals.startTotals.length - 1]));
+  assert.deepStrictEqual(uneven, [2, 1, 3], 'x, y, then the catch-all with the three z items');
+}
+{
+  const { model, settings } = createHarness({ load: false });
+  // Group buckets carry TWO prefix-sum arrays, and they only differ once an INTERVAL is involved:
+  // its start counts in `startTotals` and its end in `endTotals`, at different item indices. Every
+  // other grouped fixture here is made of instants, for which the two arrays are identical and the
+  // end accumulator is indistinguishable from the start one.
+  settings.setOptions({ groups: { groupBy: 'kind', categories: ['x', 'y'] } });
+  model.load({
+    items: [
+      { id: 'p', dt: { dt1: JAN_05, dt2: JAN_20 }, d: { kind: 'x' } },
+      { id: 'q', dt: JAN_06, d: { kind: 'y' } },
+      // No `d` at all: the category test has to tolerate that rather than index into it.
+      { id: 'r', dt: JAN_07 },
+    ],
+  });
+  const buckets = [];
+  model.forEachGroup(totals => buckets.push([totals.startTotals, totals.endTotals]));
+  assert.strictEqual(buckets.length, 3);
+  // Items sorted: p-start (Jan 5), q (Jan 6), r (Jan 7), p-end (Jan 20).
+  assert.deepStrictEqual(buckets[0], [[0, 1, 1, 1, 1], [0, 0, 0, 0, 1]], 'x: start at index 0, end at 3');
+  assert.deepStrictEqual(buckets[1], [[0, 0, 1, 1, 1], [0, 0, 1, 1, 1]], 'y is an instant: identical');
+  assert.deepStrictEqual(buckets[2], [[0, 0, 0, 1, 1], [0, 0, 0, 1, 1]], 'the undatad item falls through');
+}
+{
+  const { model } = createHarness({ load: false });
+  // Items lying BEFORE the inner range start contribute +1 as a start and -1 as an end, which for
+  // an instant cancels out to nothing. The load below happens with the range already advanced past
+  // three events, which is the only way to reach that subtraction.
+  model.setInner(JAN_09, JAN_31);
+  model.load({ items: ITEMS });
+  assert.deepStrictEqual(model.getIdcounts(), { c: 1, b: 1 },
+    'a and b\'s first instant cancel; c is open across the range');
+}
+{
+  const { model, settings } = createHarness({ load: false });
+  // Grouping needs BOTH a `groupBy` key and a category list. With only one of them set there is no
+  // grouping at all and every item falls into the catch-all — the `||` in the guard is what makes
+  // that so. Treating a half-configured `groups` as grouped walks a null category list.
+  settings.setOptions({ groups: { groupBy: 'kind' } });
+  assert.strictEqual(settings.options.groups.categories, null, 'only half configured');
+  assert.doesNotThrow(() => model.load({ items: [{ id: 'p', dt: JAN_05, d: { kind: 'x' } }] }));
+  const buckets = [];
+  model.forEachGroup(totals => buckets.push(totals));
+  assert.strictEqual(buckets.length, 1, 'the catch-all only');
+  assert.strictEqual(buckets[0].startTotals[buckets[0].startTotals.length - 1], 1);
 }
 {
   const { model, settings } = createHarness();
@@ -1731,6 +2117,28 @@ function drawFixture() {
 }
 {
   const { model } = createHarness();
+  // A selection carries PREFIX SUMS the histogram reads by item index: one entry per item plus a
+  // final total. `a` is an instant, so it counts at BOTH ends (`t <= other` and `t >= other` are
+  // both true of it); `c` is an interval, so its start counts once and its end counts once. Both
+  // totals therefore come to 2. Strict comparisons at either end would drop the instant.
+  model.selection([{ index: 0, id: ['a', 'c'] }]);
+  const totals = [];
+  model.forEachSelection(selection => totals.push(selection));
+  assert.strictEqual(totals[0].startTotals.length, 6, 'one per item plus the final total');
+  assert.strictEqual(totals[0].startTotals[5], 2, 'the instant and the interval START');
+  assert.strictEqual(totals[0].endTotals[5], 2, 'the instant and the interval END');
+  assert.strictEqual(totals[0].startTotals[0], 0, 'prefix sums start at zero');
+  // The slot index is bounded STRICTLY by `maxNumber`, so slot 3 does not exist. It is dropped
+  // silently rather than growing the slot array.
+  assert.deepStrictEqual(model.selection([{ index: 3, id: 'a' }]), [['a', 'c']],
+    'slot 3 is out of range and changes nothing');
+  // A descriptor with a slot but NO id is skipped entirely — it is not a clear. Only an explicitly
+  // EMPTY id list clears a slot, which is what the `&&` in the guard buys.
+  assert.deepStrictEqual(model.selection([{ index: 0 }]), [['a', 'c']], 'no id, no change');
+  assert.deepStrictEqual(model.selection([{ index: 0, id: [] }]), [null], 'an empty id list clears');
+}
+{
+  const { model } = createHarness();
   // Marks are cloned in, so the caller cannot mutate the model's copy afterwards.
   const source = [{ dt1: JAN_05, dt2: JAN_07 }];
   const stored = model.mark(source);
@@ -1742,6 +2150,9 @@ function drawFixture() {
   assert.deepStrictEqual(model.mark([]), []);
   // Half-open marks are accepted; a reversed one is rejected with a `mark:`-prefixed error.
   assert.deepStrictEqual(model.mark([{ dt1: JAN_05 }]), [{ dt1: JAN_05 }]);
+  // A mark open at the START is accepted too. The missing dt1 stands in as -Infinity, so the
+  // ordering check still passes; standing in as +Infinity would reject every such mark.
+  assert.deepStrictEqual(model.mark([{ dt2: JAN_07 }]), [{ dt2: JAN_07 }]);
   assert.throws(() => model.mark([{ dt1: JAN_20, dt2: JAN_05 }]), /mark: TimePeriod dt2 time/);
   assert.throws(() => model.mark([{}]), /must have a dt1 or dt2/);
   // A bare instant is stored as-is, not wrapped.
@@ -1770,14 +2181,32 @@ function drawFixture() {
   const { model, modern, legacy } = createHarness();
   // `change` is throttled and de-duplicated on the range, so a repeat with an unmoved range is
   // silent. Both buses see it, the legacy one with no arguments beyond the name.
+  // The notification is THROTTLED at 250ms as well as de-duplicated, and the throttle defers the
+  // second call rather than dropping it. A back-to-back pair therefore proves nothing about the
+  // de-duplication: the throttle alone accounts for the single event. Every repeat below waits the
+  // throttle out first, so what is being observed really is the range comparison.
+  const changeCount = () => modern.filter(entry => entry[0] === 'change').length;
+  const settle = () => new Promise(resolve => { setTimeout(resolve, 300); });
   model.setInner(JAN_06, JAN_09);
   model.triggerTimeBarChanged('range');
   const changes = modern.filter(entry => entry[0] === 'change');
   assert.strictEqual(changes.length, 1);
   assert.deepStrictEqual(changes[0][1], { type: 'range' });
   assert.deepStrictEqual(legacy.filter(args => args[0] === 'change'), [['change']]);
+  await settle();
   model.triggerTimeBarChanged('range');
-  assert.strictEqual(modern.filter(entry => entry[0] === 'change').length, 1, 'same range, no repeat');
+  await settle();
+  assert.strictEqual(changeCount(), 1, 'same range, no repeat — and the throttle is not the reason');
+  // ONE end moving is enough: the comparison is an OR over the two ends. `setInnerRangeSide` writes
+  // t2 straight through, leaving t1 exactly where the last notification recorded it.
+  const before = { ...model.getInnerRange() };
+  model.setInnerRangeSide('t2', JAN_20);
+  assert.strictEqual(model.getInnerRange().t1, before.t1, 'only t2 moved');
+  model.triggerTimeBarChanged('zoom');
+  await settle();
+  assert.strictEqual(changeCount(), 2, 'a single moved end is still a change');
+  // ...and the type the caller passed is the type the listener sees.
+  assert.deepStrictEqual(modern.filter(entry => entry[0] === 'change')[1][1], { type: 'zoom' });
 }
 {
   const { model } = createHarness();
@@ -1799,6 +2228,109 @@ function drawFixture() {
   assert.strictEqual(model.offsetRanges(0, false), false);
 }
 {
+  // With a generous maximum the clamp does not intervene, so `keepStart` pins t1 EXACTLY and only
+  // t2 moves. That is the case that shows the "did anything move" report is an OR over the two
+  // ends: an AND would call a one-ended growth no movement at all.
+  const { model } = createHarness({ options: { maxRange: { units: 'day', value: 100 } } });
+  const before = { ...model.getInnerRange() };
+  assert.strictEqual(model.offsetRanges(DAY, true), true);
+  assert.strictEqual(model.getInnerRange().t1, before.t1, 't1 exactly pinned');
+  assert.strictEqual(model.getInnerRange().t2, before.t2 + DAY, 'only t2 moved');
+}
+{
+  const { model } = createHarness({ options: { maxRange: { units: 'day', value: 10 } } });
+  // `setInner` applies the clamp before it stores anything: the stored range is the LIMITED one,
+  // not the candidate. Every other setInner fixture passes a range the clamp leaves alone.
+  model.setInner(JAN_01, FEB_01);
+  const inner = model.getInnerRange();
+  assert.strictEqual(inner.t2 - inner.t1, 10 * DAY, 'stored clamped, not as asked');
+  assert.notStrictEqual(inner.t1, JAN_01);
+}
+{
+  const { model, modern } = createHarness();
+  // Dragging the range off the END of the data reports BOTH an `end` of data and, because the clamp
+  // has nowhere further to go, an `end` of range. Pushing it off the START reports `start`/range.
+  // Nothing here fired a range-typed boundary event before, so the two comparisons that separate
+  // "moved outward" from "moved inward" were unobserved.
+  modern.length = 0;
+  model.setInner(Date.UTC(2018, 0, 1), Date.UTC(2018, 0, 11));
+  assert.deepStrictEqual(modern.filter(entry => entry[0] !== 'redraw'), [['start', { type: 'range' }]]);
+  modern.length = 0;
+  model.setInner(Date.UTC(2022, 0, 1), Date.UTC(2022, 0, 11));
+  assert.deepStrictEqual(modern.filter(entry => entry[0] !== 'redraw'),
+    [['end', { type: 'data' }], ['end', { type: 'range' }]]);
+}
+{
+  // With NO items loaded the boundary block is skipped entirely — there is no data to have reached
+  // the end of. The guard is an AND over the data range and both range ends; as an OR, a data-less
+  // bar would announce that it had hit both ends of nothing.
+  const buses = createRecordingBuses();
+  const bare = createTimebarModel(buses.events, buses.legacyEvents, createTimebarOptions(), {
+    buildHistogram,
+    buildSmoothArea,
+    inMainBarOrHistogram: () => true,
+  });
+  bare.setSize(600, 100);
+  bare.setInner(JAN_01, JAN_31);
+  buses.modern.length = 0;
+  bare.setInner(Date.UTC(1900, 0, 1), Date.UTC(2100, 0, 1));
+  assert.deepStrictEqual(buses.modern.filter(entry => entry[0] !== 'redraw'), [],
+    'no data, no boundary events');
+}
+{
+  // The visible range under FREE sliders is derived from the data, and derived twice over: a data
+  // span narrower than the minimum is widened first, then grown out to whole histogram buckets,
+  // then padded by a fifth either side. A single item is the case that exercises the widening.
+  const solo = createHarness({ load: false, options: { sliders: 'free' } });
+  solo.model.load({ items: [{ id: 'solo', dt: JAN_05 }] });
+  solo.model.setInner(JAN_01, JAN_31);
+  assert.deepStrictEqual(solo.model.dataRange(), { t1: JAN_05, t2: JAN_05 + 1 }, 'a 1ms data span');
+  assert.deepStrictEqual(solo.model.getOuterRange(), { t1: JAN_05 - 1400, t2: JAN_05 + 1400 },
+    'widened to the minimum, snapped to buckets, then padded');
+  // A data span wider than the minimum is snapped and padded but not widened.
+  const wide = createHarness({ options: { sliders: 'free' } });
+  wide.model.setInner(JAN_01, JAN_31);
+  assert.deepStrictEqual(wide.model.getOuterRange(),
+    { t1: 1577914560000, t2: 1579789440000 }, 'Jan 1 - Jan 24 padded by a fifth of the snapped span');
+}
+{
+  // The two lazy caches must actually LATCH. Identity alone cannot show that: the cache object is
+  // reused across rebuilds, so `getHistogram() === getHistogram()` holds whether or not the dirty
+  // flag was cleared. Counting builder calls is the only way to see it.
+  const buses = createRecordingBuses();
+  let histogramBuilds = 0;
+  let areaBuilds = 0;
+  const model = createTimebarModel(buses.events, buses.legacyEvents, createTimebarOptions(), {
+    buildHistogram: (...args) => {
+      histogramBuilds++;
+      return buildHistogram(...args);
+    },
+    buildSmoothArea: (...args) => {
+      areaBuilds++;
+      return buildSmoothArea(...args);
+    },
+    inMainBarOrHistogram: () => true,
+  });
+  model.setSize(600, 100);
+  model.setInner(JAN_01, JAN_31);
+  model.load({ items: ITEMS });
+  model.getHistogram();
+  model.getSmoothArea();
+  assert.strictEqual(histogramBuilds, 1);
+  assert.strictEqual(areaBuilds, 1);
+  model.getHistogram();
+  model.getHistogram();
+  model.getSmoothArea();
+  assert.strictEqual(histogramBuilds, 1, 'the histogram is built once until the range moves');
+  assert.strictEqual(areaBuilds, 1, 'and so is the smooth area');
+  // A range change invalidates both.
+  model.setInner(JAN_05, JAN_07);
+  model.getHistogram();
+  model.getSmoothArea();
+  assert.strictEqual(histogramBuilds, 2);
+  assert.strictEqual(areaBuilds, 2);
+}
+{
   const { model } = createHarness();
   // setInnerRangeSide moves one edge without going through the clamp, and fires the boundary
   // events. Dragging t2 out to the data end reports `end`.
@@ -1817,6 +2349,40 @@ function drawFixture() {
   assert.deepStrictEqual(buses.modern.filter(entry => entry[0] === 'end'), [['end', { type: 'data' }]]);
   assert.ok(buses.legacy.some(args => args[0] === 'end' && args[1] === 'data'));
   assert.strictEqual(model.getInnerRange().t2, JAN_31, 'the shared harness is untouched');
+  // ...and an edge that stops SHORT of the data end reports nothing. Without a negative case the
+  // whole guard could be `range && ...` and still look right.
+  buses.modern.length = 0;
+  solo.setInnerRangeSide('t2', JAN_09);
+  assert.deepStrictEqual(buses.modern.filter(entry => entry[0] === 'end'), [],
+    'an edge inside the data is not the end of it');
+}
+{
+  // The MIRROR case: dragging t1 out to the data start reports `start`. The suite only ever
+  // exercised `end`, which left every comparison in `fireStartIfReached` unobserved.
+  const buses = createRecordingBuses();
+  const solo = createTimebarModel(buses.events, buses.legacyEvents, createTimebarOptions(), {
+    buildHistogram,
+    buildSmoothArea,
+    inMainBarOrHistogram: () => true,
+  });
+  solo.setSize(600, 100);
+  solo.setInner(JAN_09, JAN_20);
+  solo.load({ items: ITEMS });
+  // The selection starts INSIDE the data (Jan 9 > Jan 5), which is what the `>=` on the current
+  // edge requires; dragging t1 out to Jan 1 crosses the data start.
+  assert.strictEqual(solo.dataRange().t1, JAN_05);
+  assert.ok(solo.getInnerRange().t1 > JAN_05, 'the current edge is inside the data');
+  buses.modern.length = 0;
+  buses.legacy.length = 0;
+  solo.setInnerRangeSide('t1', JAN_01);
+  assert.deepStrictEqual(buses.modern.filter(entry => entry[0] === 'start'), [['start', { type: 'data' }]]);
+  assert.ok(buses.legacy.some(args => args[0] === 'start' && args[1] === 'data'));
+  assert.strictEqual(solo.getInnerRange().t1, JAN_01, 'written straight through');
+  // An edge that stops short of the data start is silent.
+  buses.modern.length = 0;
+  solo.setInnerRangeSide('t1', JAN_07);
+  assert.deepStrictEqual(buses.modern.filter(entry => entry[0] === 'start'), [],
+    'an edge inside the data is not the start of it');
 }
 {
   // The two erased seams must stay loud rather than silently doing nothing.
@@ -1830,6 +2396,17 @@ function drawFixture() {
   assert.strictEqual(model.inMainBarOrHistogram(10, 10), true);
   assert.strictEqual(model.inMainBarOrHistogram(10, 60), false, 'the scale bars are not the histogram');
   assert.strictEqual(model.updateOptions({}, {}), 'applied');
+}
+{
+  const { model, settings } = createHarness({ load: false });
+  // `updateOptions` recomputes the layout ITSELF, before delegating the rest to the seam. That is
+  // what makes a font change take effect without a resize; elsewhere the suite always calls
+  // `setSize` afterwards, which would hide a missing recompute.
+  const before = model.getBounds().bars.major.y1;
+  settings.setOptions({ fontSize: 24 });
+  assert.strictEqual(model.getBounds().bars.major.y1, before, 'not yet applied');
+  model.updateOptions({}, {});
+  assert.strictEqual(model.getBounds().bars.major.y1, 100 - 30 - 19 * 2, 'recomputed in place');
 }
 
 /* ========================================================= timebarController */
@@ -2057,7 +2634,10 @@ function createPointerContext(overrides = {}) {
     model: {
       inMainBarOrHistogram: record('inMainBarOrHistogram', () => state.inBar),
       findRange: record('findRange', (x) => ({ t1: x * 10, t2: x * 10 + 100 })),
-      limitInnerRange: record('limitInnerRange', (t1, t2) => ({ t1, t2 })),
+      // LOAD-BEARING DOUBLE: the clamp must return a range DIFFERENT from its input. An identity
+      // double makes `range = limitInnerRange(...)` indistinguishable from dropping the
+      // assignment, so every "the clamp is applied before the animation" assertion goes vacuous.
+      limitInnerRange: record('limitInnerRange', (t1, t2) => ({ t1: t1 + 7, t2: t2 - 3 })),
       xtot: record('xtot', x => x * 10),
       ttox: record('ttox', t => t / 10),
       getInnerRange: record('getInnerRange', () => ({ t1: 1000, t2: 5000 })),
@@ -2065,13 +2645,33 @@ function createPointerContext(overrides = {}) {
       triggerTimeBarChanged: record('triggerTimeBarChanged'),
     },
     controller: {
-      getPointerEventInfo: record('getPointerEventInfo', () => ({ type: 'histogram', index: 3, value: 7 })),
+      // LOAD-BEARING DOUBLE: all NINE fields the legacy bus is fed positionally carry distinct
+      // values. With only `type`/`index`/`value` populated the other six were `undefined`, which
+      // made every positional pair in the `contextmenu` / `click` argument lists interchangeable.
+      getPointerEventInfo: record('getPointerEventInfo', () => ({
+        type: 'histogram',
+        index: 3,
+        value: 7,
+        tooltipX: 11,
+        tooltipY: 22,
+        rangeStart: 33,
+        rangeEnd: 44,
+        groupIndex: 55,
+        groupValues: [66],
+      })),
       getActiveDragger: () => state.activeDragger,
       createDragger: record('createDragger'),
       stopDrag: record('stopDrag'),
       doClickAction: record('doClickAction'),
       getConfig: () => ({
-        options: { sliders: state.sliders, showExtend: false, showPlay: true },
+        options: {
+          sliders: state.sliders,
+          // Both play-button options are overridable. Pinned at `showExtend: false` they made
+          // `showExtend && !showPlay` collapse to a constant `false`, so neither the `&&` nor the
+          // negation on `showPlay` was observable.
+          showExtend: state.showExtend === undefined ? false : state.showExtend,
+          showPlay: state.showPlay === undefined ? true : state.showPlay,
+        },
         playingExtend: state.playingExtend === undefined ? false : state.playingExtend,
         doubleClickZoomTime: 500,
         doubleClickZoomTimeFree: 250,
@@ -2112,6 +2712,19 @@ const POINTER_EVENT = {
   // veto the button press.
   assert.deepStrictEqual(context.names(), ['getPointerEventInfo', 'fire:click', 'doClickAction']);
   assert.strictEqual(context.calls[2][1], '_tbplay', 'the id drives the action');
+  // The payload is built POINTER-first, hit-info second: `createPointerEvent(pointer, extra)`
+  // reads `button`/`x`/`y`/`pointerType`/`pointerId` off the first argument and spreads the second
+  // over the top. Passing them the other way round still produces a working `defaultPrevented`
+  // and still reaches `doClickAction` (that guard reads the raw event), so the argument order is
+  // only observable on the payload itself.
+  const clickPayload = context.calls[1][2];
+  assert.strictEqual(clickPayload.x, 40, 'x comes from the pointer, not the hit info');
+  assert.strictEqual(clickPayload.y, 10);
+  assert.strictEqual(clickPayload.button, 0);
+  assert.strictEqual(clickPayload.pointerType, 'mouse');
+  assert.strictEqual(clickPayload.pointerId, 1);
+  assert.strictEqual(clickPayload.type, 'histogram', 'and the hit info is spread over it');
+  assert.strictEqual(clickPayload.index, 3);
 }
 {
   const prevented = createPointerContext({ prevented: true });
@@ -2139,8 +2752,13 @@ const POINTER_EVENT = {
   // The LEGACY bus is triggered before the modern one here, with the payload spread out
   // positionally in a fixed order.
   assert.deepStrictEqual(context.names(), ['getPointerEventInfo', 'legacy:contextmenu', 'fire:context-menu']);
-  assert.deepStrictEqual(context.calls[1].slice(1, 5), ['contextmenu', 'histogram', 3, 7]);
   assert.strictEqual(context.calls[1].length, 11, 'name plus nine positional fields');
+  // The WHOLE list, in order. Checking only the first three left the remaining six pairs
+  // interchangeable — the legacy bus has no field names, so a transposed tooltipX/tooltipY or
+  // rangeStart/rangeEnd is silently wrong at the far end and observable nowhere else.
+  assert.deepStrictEqual(context.calls[1].slice(1), [
+    'contextmenu', 'histogram', 3, 7, 11, 22, 33, 44, 55, [66],
+  ]);
   // The return value is the veto flag `bindTimeBarInput` uses to swallow the following click.
   assert.strictEqual(suppressed, false);
   const vetoed = createPointerContext({ prevented: true });
@@ -2155,8 +2773,16 @@ const POINTER_EVENT = {
     'getPointerEventInfo', 'fire:double-click', 'legacy:dblclick',
     'inMainBarOrHistogram', 'findRange', 'limitInnerRange', 'animateInnerTo',
   ]);
+  // The legacy veto is offered the hit type and the pointer position, x BEFORE y.
+  assert.deepStrictEqual(context.calls[2].slice(1), ['dblclick', 'histogram', 40, 10]);
+  // ...and so is the geometry test, in the same order. The context double answers from `state`
+  // rather than from the coordinates, so the order is only pinned by reading the recorded call.
+  assert.deepStrictEqual(context.calls[3].slice(1), [40, 10]);
+  assert.deepStrictEqual(context.calls[4].slice(1), [40, 10], 'findRange takes (x, y) too');
   assert.deepStrictEqual(context.calls[5].slice(1), [400, 500, true], 'centred on the candidate');
-  assert.deepStrictEqual(context.calls[6].slice(1), [400, 500, { time: 500 }]);
+  // The CLAMPED range is what gets animated, not the raw one findRange returned. The clamp double
+  // shifts both ends, so dropping the assignment shows up here.
+  assert.deepStrictEqual(context.calls[6].slice(1), [407, 497, { time: 500 }]);
   // Free sliders use the shorter duration.
   const free = createPointerContext({ sliders: 'free' });
   pointer.handleDoubleClick(POINTER_EVENT, free);
@@ -2171,6 +2797,15 @@ const POINTER_EVENT = {
   const outside = createPointerContext({ inBar: false });
   pointer.handleDoubleClick(POINTER_EVENT, outside);
   assert.ok(!outside.names().includes('findRange'));
+  // A double-click that ends a drag is swallowed whole, exactly like a single click — BOTH
+  // conjuncts are required. A dragger that never started must NOT swallow it, which is what makes
+  // the `&&` load-bearing rather than an `||`.
+  const dragEnded = createPointerContext({ activeDragger: {} });
+  pointer.handleDoubleClick({ ...POINTER_EVENT, dragging: { started: true } }, dragEnded);
+  assert.deepStrictEqual(dragEnded.calls, [], 'a started drag swallows the double-click');
+  const dragIdle = createPointerContext({ activeDragger: {} });
+  pointer.handleDoubleClick(POINTER_EVENT, dragIdle);
+  assert.ok(dragIdle.names().includes('animateInnerTo'), 'an unstarted dragger does not');
 }
 {
   // The three drag handlers are thin: start delegates, move forwards to the dragger and asks for a
@@ -2209,6 +2844,16 @@ const POINTER_EVENT = {
   assert.ok(setInner, 'a pinch reports a new range');
   assert.strictEqual(setInner[3], true, 'centred on the candidate');
   assert.ok(setInner[2] - setInner[1] > 0, 'the range stays ordered');
+  // THE EXACT ARITHMETIC, worked out by hand from the doubles rather than read off the code.
+  // Capture: pointers at x 100 and 200, xtot = x * 10, so startTimeMin 1000, startTimeMax 2000 and
+  // startTimeSpan 1000. Inner range 1000..5000 maps through ttox = t / 10 to innerX1 100,
+  // innerX2 500. Moving the pointers to 50 and 250 widens the span to 200, so
+  //   scale = 1000 / 200 = 5
+  //   t1 = floor(1000 - 5 * (50  - 100)) = 1250
+  //   t2 = floor(2000 + 5 * (500 - 250)) = 3250
+  // Only an exact check separates the correct expression from a reciprocal scale or a flipped
+  // sign; "stays ordered" is satisfied by several wrong answers.
+  assert.deepStrictEqual(setInner.slice(1), [1250, 3250, true]);
   // A pinch also reports the change, so the chart follows the gesture live.
   assert.ok(context.names().includes('triggerTimeBarChanged'));
   assert.strictEqual(context.calls.find(call => call[0] === 'triggerTimeBarChanged')[1], 'range');
@@ -2216,6 +2861,16 @@ const POINTER_EVENT = {
   context.calls.length = 0;
   zoom.change({ pointers: [{ x: 77 }, { x: 77 }] });
   assert.ok(!context.names().includes('setInner'));
+  // A span that does NOT divide the captured time span exactly, so both ends land off-integer and
+  // the FLOOR is observable. Every other pinch fixture divides evenly, which leaves `Math.floor`
+  // indistinguishable from `Math.ceil` at both ends.
+  //   extent 50..349, span 299, scale = 1000 / 299 = 3.344481...
+  //   t1 = floor(1000 + 50000 / 299)  = floor(1167.2240...) = 1167   (ceil would give 1168)
+  //   t2 = floor(2000 + 151000 / 299) = floor(2505.0167...) = 2505   (ceil would give 2506)
+  context.calls.length = 0;
+  zoom.change({ pointers: [{ x: 50 }, { x: 349 }] });
+  assert.deepStrictEqual(context.calls.find(call => call[0] === 'setInner').slice(1),
+    [1167, 2505, true], 'both ends floored, not rounded');
 }
 {
   const context = createPointerContext({ sliders: 'free' });
@@ -2230,6 +2885,8 @@ const POINTER_EVENT = {
   // Inner range was 1000..5000, i.e. x 100..500; the pointers moved -10 and +20.
   assert.strictEqual(setInner[1], (100 - 10) * 10);
   assert.strictEqual(setInner[2], (500 + 20) * 10);
+  // The free path centres on the candidate too, same as the pinch path.
+  assert.strictEqual(setInner[3], true, 'centred on the candidate');
 }
 {
   const context = createPointerContext();
@@ -2252,6 +2909,18 @@ const POINTER_EVENT = {
   // Space toggles playback, and only once the chart reports a playback state at all.
   assert.deepStrictEqual(context.names(), ['fire:key-down', 'play']);
   assert.deepStrictEqual(context.calls[1][1], { extend: false }, 'showExtend false, showPlay true');
+  // `extend` is `showExtend && !showPlay`: the extend mode is only entered when the chart offers
+  // an extend button and NO play button. All three remaining corners, so that neither the
+  // conjunction nor the negation can be dropped without a divergence.
+  const extendOnly = createPointerContext({ showExtend: true, showPlay: false });
+  pointer.handleKeyDown(keyEvent, extendOnly);
+  assert.deepStrictEqual(extendOnly.calls[1][1], { extend: true }, 'extend button, no play button');
+  const bothButtons = createPointerContext({ showExtend: true, showPlay: true });
+  pointer.handleKeyDown(keyEvent, bothButtons);
+  assert.deepStrictEqual(bothButtons.calls[1][1], { extend: false }, 'a play button wins');
+  const neitherButton = createPointerContext({ showExtend: false, showPlay: false });
+  pointer.handleKeyDown(keyEvent, neitherButton);
+  assert.deepStrictEqual(neitherButton.calls[1][1], { extend: false }, 'no extend button, no extend');
   const playing = createPointerContext({ playing: true });
   pointer.handleKeyDown(keyEvent, playing);
   assert.deepStrictEqual(playing.names(), ['fire:key-down', 'pause']);
@@ -2284,6 +2953,11 @@ const POINTER_EVENT = {
   pointer.handlePointerDown(POINTER_EVENT, context);
   // The legacy bus has no pointer-down: a MOUSE reports `click` there, ahead of any real click.
   assert.deepStrictEqual(context.names(), ['getPointerEventInfo', 'fire:pointer-down', 'legacy:click']);
+  // Same nine positional fields, same order, as `contextmenu`. The two lists are written out
+  // separately in the source, so they can drift apart independently.
+  assert.deepStrictEqual(context.calls[2].slice(1), [
+    'click', 'histogram', 3, 7, 11, 22, 33, 44, 55, [66],
+  ]);
   const touch = createPointerContext();
   pointer.handlePointerDown({ ...POINTER_EVENT, pointerType: 'touch' }, touch);
   assert.deepStrictEqual(touch.names()[2], 'legacy:touchdown');
@@ -2302,6 +2976,17 @@ const POINTER_EVENT = {
     'setCursorByType', 'drawButtonHighlight', 'triggerHover',
   ]);
   assert.strictEqual(context.calls[4][1], 'histogram', 'the cursor follows the hit type');
+  // (x, y) order, both for the geometry test and for the highlight it gates. The context double
+  // answers the geometry test from `state`, so the order is only visible in the recorded call.
+  assert.deepStrictEqual(context.calls[2].slice(1), [40, 10], 'inMainBarOrHistogram takes (x, y)');
+  assert.deepStrictEqual(context.calls[3].slice(1), [40, 10], 'and highlightAt takes (x, y)');
+  // Hover is handed the id FIRST and then the BUILT payload — not the raw pointer event, which
+  // carries no hit type and no preventDefault.
+  const hover = context.calls[6];
+  assert.strictEqual(hover[1], '_tbplay');
+  assert.strictEqual(hover[2].type, 'histogram', 'the payload, not the raw event');
+  assert.strictEqual(hover[2].index, 3);
+  assert.strictEqual(typeof hover[2].preventDefault, 'function');
   // Outside the bar the highlight is CLEARED. This is the branch the artifact had corrupted into
   // a discarded `getPointerEventInfo` call.
   const outside = createPointerContext({ inBar: false });
@@ -2343,6 +3028,9 @@ const POINTER_EVENT = {
   assert.ok(context.names().includes('xtot'));
   const zoom = context.calls.find(call => call[0] === 'zoomOnTimeSlot');
   assert.deepStrictEqual(zoom.slice(1), [3, 400, 0.65, { animate: true }]);
+  // The wheel's own geometry test takes (x, y) as well.
+  assert.deepStrictEqual(
+    context.calls.find(call => call[0] === 'inMainBarOrHistogram').slice(1), [40, 10]);
   // Free sliders zoom about the mid-slider time instead, so the sliders stay put.
   const free = createPointerContext({ sliders: 'free' });
   pointer.handleWheel({ ...wheelInput, wheelEvent: { preventDefault: () => {} } }, free);
@@ -2381,6 +3069,14 @@ const POINTER_EVENT = {
   // A cancelled pointer just stops the drag.
   bound.pointercancel();
   assert.deepStrictEqual(context.names(), ['stopDrag']);
+  // The gate starts ARMED: a click on a freshly bound bar, with no preceding pointerdown and no
+  // context menu, goes through. Every other case below arms it via one of those two paths, which
+  // leaves the initial value unobserved.
+  const fresh = createPointerContext();
+  const freshBound = {};
+  pointer.bindTimeBarInput({ on: (name, handler) => { freshBound[name] = handler; } }, fresh);
+  freshBound.click(POINTER_EVENT);
+  assert.ok(fresh.names().includes('fire:click'), 'armed before any pointerdown');
   // DEFECT (pinned, not fixed): the click gate is INVERTED relative to its own name. The binder
   // assigns `clickWanted = handleContextMenu(...)`, and that return value is `defaultPrevented`.
   // So a context menu somebody HANDLED lets the following click through, while an UNHANDLED one
@@ -2405,8 +3101,10 @@ const POINTER_EVENT = {
   unhandled.calls.length = 0;
   wired.click(POINTER_EVENT);
   assert.ok(unhandled.names().includes('fire:click'), 'pointerdown re-arms it');
-  // Drag and gesture handlers are limited to the primary pointer.
-  const secondary = createPointerContext();
+  // Drag and gesture handlers are limited to the primary pointer. The context needs a LIVE
+  // dragger: with none, `handleDragMove` is a no-op anyway, so dropping its primary guard would
+  // look identical.
+  const secondary = createPointerContext({ activeDragger: { dragMove: () => {} } });
   const secondaryBound = {};
   pointer.bindTimeBarInput({ on: (name, handler) => { secondaryBound[name] = handler; } }, secondary);
   ['dragstart', 'dragmove', 'dragend'].forEach(name => {

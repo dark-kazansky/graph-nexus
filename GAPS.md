@@ -19256,3 +19256,560 @@ only caught by the confirming re-run:
 - Nothing in the suite passed `emitArcLink` a `clippingWidth` differing from `width`, so
   the whole tight/open-combo inset chain was reachable only through the halo pass, which
   never has arrowheads and therefore never has an allowance to inset by.
+
+---
+
+# Mutation evidence, seventh batch — a documented "unreachable" verdict was wrong
+
+**619 mutants across seven more modules; 604 killed, 12 argued equivalent, 3 unresolved.** Second wave now
+**114 of 131** measured; 9,841 mutants overall.
+
+| module | run | killed | survivors |
+|---|---|---|---|
+| `canvasSmoothArea.js` | 28 | 28 | 0 |
+| `timebarPointer.js` | 123 | 122 | 1 equivalent |
+| `timebarModel.js` | 193 | 190 | 3 equivalent |
+| `distanceLevels.js` | 34 | 34 | 0 |
+| `organic.js` | 44 | 44 | 0 |
+| `organicOrchestrator.js` | 60 | 57 | 3 **unresolved** |
+| `linkRelaxation.js` | 137 | 135 | 2 equivalent |
+
+## `linkRelaxation.run` was declared unreachable, and it was not
+
+The most useful correction in this batch. An earlier session recorded `LinkRelaxation.run` and
+`initializeContraints` as unreachable from a suite, on the grounds that `run` needs the full property bag the
+layout dispatcher assembles — a grouping map with `iterateGroups`/`iterateGroup`/`groupSize`, position, radius,
+degree and average-neighbour-degree maps, plus a graph supporting `adjacency()` and BFS. That was recorded as
+deliberate partial coverage, and the two defects inside that code were "recorded, not asserted".
+
+It took **eleven lines of harness**. `buildLayoutProperties` is exported and builds the whole bag;
+`AnalysisGraph.staticGraph` is exactly the `AdjacencyGraph` the solver wants; no doubles were needed beyond the
+`sizes` interface the module already declares. The module went from **10 of 137** mutants killed to **135**.
+
+Two consequences beyond the number:
+
+- **Both recorded defects are now pinned as preserved artifact behaviour rather than described.**
+  `pickGroupSeeds`' squared *product* of centroid offsets is pinned with a fixture where the artifact and four
+  plausible repairs each pick a *different* seam, so any repair is a visible decision; `spreadCoincident`'s
+  signed epsilon test is pinned with a fixture where a pair **565 units apart** is dragged 600+ units.
+- **The "unreachable" note was itself the obstacle.** Nobody re-tested it for several sessions because it read
+  as settled. A coverage limitation recorded as a fact becomes load-bearing, and this one was wrong.
+
+The general lesson, and it echoes the `imageStore` finding: **re-examine declared coverage limitations when the
+surrounding harness changes.** `suite-layout-infra.mjs` now drives a real dispatcher; that is what made this
+cheap. Every remaining "needs a substantial harness" note in this file deserves the same five minutes.
+
+## Three unresolved survivors, and why they are honestly unresolved
+
+The first unresolved survivors since `crossingSweep`, all in `organicOrchestrator` and all the same shape:
+`YIELD_AFTER_MS 16 → 0`, `16 → 1e9`, and the yield-timer resets. **Their only observable is *when* the loop
+hands control back**, and the only fixture shape that reaches the decision is two-node components, which cannot
+accumulate 16 ms of work without also crossing the 1,000-component threshold that ends the loop for a different
+reason.
+
+Closing them needs an injectable clock or a turn counter — a change to `src/`. The run said so instead of
+manufacturing an assertion that would have passed against the mutants, which is the right call: `npm run status`
+now subtracts these three from the kill rate rather than counting them as kills, so the figure reflects what is
+actually known.
+
+## The `/tmp/f.json` convention is not concurrency-safe
+
+A protocol defect, caught by a count pass rather than by a wrong result. Two waves were running at once, both
+following the documented convention of writing their mutant array to `/tmp/f.json`. One wave's file was
+overwritten between its write and the driver invocation, and the count pass reported **60 non-unique mutants
+belonging to a module the wave was not testing** — `organicLayout`, from the other wave.
+
+Cost one invocation and nothing else, because the count pass is run before every batch. Had the pass been
+skipped, the driver would have reported those 60 as SKIP and the wave would have recorded a smaller run with no
+indication why. **Write the mutant array to a private path per wave** (`/tmp/tb2/…`), and keep running the count
+pass — it is the only thing that catches a corrupted array before it becomes a silently smaller measurement.
+
+## Three more defective doubles, and one that satisfied its interface while doing nothing
+
+Third consecutive batch in which a permissive double, not a fixture or an assertion, was the blind spot. The
+time bar's shared pointer context had three:
+
+- `getPointerEventInfo` returned **3 of the 9 fields it is read for**, leaving six `undefined` and every
+  positional pair in the nine-argument legacy list interchangeable — eight transposition mutants survived on
+  that alone;
+- `limitInnerRange` was an **identity function on a clamp**, which makes `range = limitInnerRange(...)`
+  indistinguishable from dropping the assignment;
+- `getConfig` pinned `showExtend`/`showPlay`, **collapsing `showExtend && !showPlay` to a constant**.
+
+And a fourth in the force suite, of a kind worth separating: `constantRandom(0.5)` satisfies the RNG interface
+while producing **no randomness at all**, so the pre-layout reset stacks every component on the origin, jitter
+never separates them, and `orientToFurthest`'s shape assertion held trivially — every node was at `(0, 0)`.
+A double can be wrong by being *too regular*, not only by ignoring an argument.
+
+All four were corrected as defects in their own right. The rule from the previous batch stands and is now
+three-for-three: **when a mutant survives and the assertion looks adequate, check the double before rewriting
+the assertion.**
+
+## A throttle that defers rather than drops made a de-duplication assertion vacuous
+
+```js
+assert.strictEqual(changes.filter(isChange).length, 1, 'same range, no repeat');
+```
+
+`triggerTimeBarChanged` is `throttle(…, 250)`, and this throttle **defers** a second call inside the window
+rather than dropping it: it sets a pending timer and returns. Two back-to-back synchronous calls therefore
+produce exactly one event *whether or not the de-duplication exists*, and the deferred second invocation lands
+after the last assertion has run. All three de-duplication mutants survived, including `lastNotifiedRange` never
+being recorded at all.
+
+Eighth assertion in the running list to pass against the mutant it was written for, and a new mechanism:
+**the assertion was measuring the throttle, not the de-duplication.** Fixed by waiting the window out, and by
+adding the case that makes the comparison an OR rather than an AND — a range where only one end moved.
+
+Two related cache findings in the same module: `assert.strictEqual(model.getHistogram(), first)` cannot detect a
+dirty flag that is never cleared, because **the cache object is reused across rebuilds** and the same object
+comes back either way. Now counted through the builder seams instead of compared by identity.
+
+## An entire arithmetic ladder that no assertion could see
+
+`timebarModel` had 72 first-round survivors — 37%, the worst of this batch — and **25 of them sat in the rate
+ladder and the size limits**: `rateIndexForTimeRate`, `rateIndexForUnit`, `minimumRateIndex`, `chooseTickRates`,
+`normaliseMinScale`, `normaliseMaxRange`, `minimumRangeFromScale`, `rangeLimits`.
+
+Every tick assertion in the suite checked that the intervals **tile** the range and that x derives from the same
+mapping. Both properties hold for *every rung of the ladder equally*, and `getTimeRate()` is identical for all
+32 rungs, so which row was chosen was observable nowhere. The limits were reached only through `getSideLimits`
+and asserted with inequalities (`min < max`).
+
+This is the scale-free-property failure in its purest form, and the fix names the only channel through which the
+choice is observable: assert the tick interval **widths**, the histogram bucket separately from the label rows,
+and the min/max spans read back through `limitInnerRange`.
+
+The per-batch records follow.
+
+
+# Mutation evidence — timebar wave 2
+
+Modules: `src/timebarModel.js`, `src/timebarPointer.js`, `src/canvasSmoothArea.js`
+Suite: `tests/suite-timebar.mjs` (banner `suite-timebar: all assertions passed`)
+Driver: `node tests/mutate.mjs <target> tests/suite-timebar.mjs "$(cat …)" 'suite-timebar: all assertions passed'`
+
+Mutant arrays were kept under `/tmp` throughout and are not in the repo. Every array was passed
+through a scripted split-count pass (`/tmp/count.mjs`, the same `original.split(find).length - 1`
+test the driver uses) **before** the driver ran, so no mutant was silently SKIPPED. Nothing under
+`src/` was edited; only `tests/suite-timebar.mjs`.
+
+## Totals
+
+| module | mutants run | killed first round | survivors | killed after new assertions | equivalent | unresolved |
+|---|---|---|---|---|---|---|
+| `canvasSmoothArea.js` | 28 | 28 | 0 | — | 0 | 0 |
+| `timebarPointer.js` | 123 | 99 | 24 | 23 | 1 | 0 |
+| `timebarModel.js` | 193 | 121 | 72 | 69 | 3 | 0 |
+| **total** | **344** | **248** | **96** | **92** | **4** | **0** |
+
+Counts re-authored for non-uniqueness: **27**.
+ - `handlePointerDown: index/value swapped` (1) — the `legacyEvents.trigger` argument list is
+   indented six spaces inside the `if`, not four, and the same nine identifiers appear in
+   `handleContextMenu`. Re-authored as three separate mutants anchored on adjacent pairs.
+ - model batch M3 (26) — every `find` taken from a function body at four-space indentation had been
+   written at six. Re-indented and re-counted; all 69 then unique.
+
+One driver invocation was lost to a collision on the shared `/tmp/f.json`: a concurrent wave
+rewrote the file between the write and the run, and the count pass reported 60 non-unique mutants
+belonging to `organicLayout`. All subsequent arrays were written to a private `/tmp/tb2/` path. This
+is worth propagating — the documented `/tmp/f.json` convention is not safe against concurrent waves.
+
+## src/canvasSmoothArea.js — 28 run, 28 killed, 0 survivors
+
+The whole function was covered on the first pass: segment dispatch (both cases, the fall-through, the
+unrecognised-type default), both coordinate pairs and their order, the `closed` guard, both `fade`
+calls and their argument order, `lineWidth`, the fill guard in both places, and the stroke-then-fill
+order in both directions. The recording context double records property *writes* in sequence
+alongside the method calls, which is what makes the paint-order mutants (`fill before stroke`,
+`fillStyle written after stroke`) die.
+
+No new assertions were needed for this module.
+
+## src/timebarPointer.js — 123 run, 1 equivalent
+
+Batches: 32 (click / context menu / double click), 40 (gesture extent, gesture zoom, gesture state,
+key down), 51 (pointer down / move / up, wheel, binder).
+
+### Survivors killed by new assertions (23)
+
+Fixture symmetry, 8 — the shared `getPointerEventInfo` double returned only `type`, `index` and
+`value`, leaving the other six fields of the nine-field legacy argument list `undefined` and every
+positional pair in it interchangeable:
+`handleContextMenu: tooltipX/tooltipY swapped`, `rangeStart/rangeEnd swapped`, and the three
+matching `handlePointerDown` transpositions. The double now returns nine distinct values and both
+argument lists are asserted whole.
+
+Permissive double, 4 — `model.inMainBarOrHistogram` answers from `state.inBar` and ignores its
+coordinates, so `(y, x)` was invisible in `handleDoubleClick`, `handlePointerMove` and `handleWheel`;
+`limitInnerRange` was an identity function, which made `range = limitInnerRange(...)` indistinguishable
+from dropping the assignment. The clamp double now shifts both ends (`t1 + 7`, `t2 - 3`) and the
+recorded call arguments are asserted for every geometry test.
+
+Missing negative or missing corner, 11 — `handleDoubleClick`'s drag guard (no fixture had an active
+dragger); `handleKeyDown`'s `showExtend && !showPlay` (the double pinned `showExtend: false`, which
+collapses the expression to a constant — all four corners are now covered); `bindTimeBarInput`'s
+initial `clickWanted` (every fixture armed it first via `pointerdown` or `contextmenu`);
+`bindTimeBarInput`'s `dragmove` primary guard (the secondary-pointer context had no dragger, so
+`handleDragMove` was a no-op either way).
+
+Imprecise assertion, 4 — the pinch path asserted only "the range stays ordered", which several wrong
+expressions satisfy. Replaced with the exact arithmetic worked out by hand from the doubles
+(`setInner(1250, 3250, true)`), plus a second fixture whose span does not divide the captured time
+span so both `Math.floor`s are observable (`setInner(1167, 2505, true)`). `triggerHover` is now
+asserted to receive the built payload rather than the raw pointer event.
+
+### EQUIVALENT (1)
+
+**`pointerPairXExtent: pointers[0].x > pointers[1].x` → `>=`.** The two branches differ only in
+which of the two x values becomes `xmin` and which `xmax`. They part company only on the equality
+case, where both values are the same number, so both branches build the identical object.
+
+This is a claim about values, so it is backed by a differential sweep over the whole observable
+surface (the returned object, compared by *entry list* — keys in order plus values, so a divergence
+in property order would also be caught): **100 ordered pairs**, every combination from
+`[-Infinity, -7, -1.5, -1, 0, 1, 1.5, 7, Infinity, NaN]`. The mutant diverged in **0**; the control
+mutant `>` → `<` diverged in **72**.
+
+## src/timebarModel.js — 193 run, 3 equivalent
+
+Batches: 60 (font scale, rate ladder, range limits, bar bounds, x↔time mapping, item search,
+data range), 64 (marks, selection, id counts, ticks, paging, boundary events, lookups, group and
+selection iteration), 69 (item parsing, prefix-sum aggregation, comparators, merge/remove, range
+offsetting, outer-range derivation, `setInner`, snapping, caches, reset paths).
+
+72 of 193 survived the first round — 37%, by far the worst of the three modules, and concentrated in
+two places.
+
+### What the run showed the suite asserting wrongly or vacuously
+
+**The rate ladder and the size limits were unobserved end to end.** 25 first-round survivors sat in
+`rateIndexForTimeRate`, `rateIndexForUnit`, `minimumRateIndex`, `chooseTickRates`, `normaliseMinScale`,
+`normaliseMaxRange`, `minimumRangeFromScale` and `rangeLimits`. Every tick assertion in the suite
+checked that the intervals *tile* the range and that x is derived from the same mapping — properties
+every rung of the ladder satisfies equally. `getTimeRate()` is identical for every rung, so the
+chosen row was visible nowhere. The limits were only ever reached through `getSideLimits`, which was
+asserted with inequalities (`t1Limits.min < t1Limits.max`). Fixed by asserting tick interval WIDTHS
+(the only channel through which the chosen row is observable), the histogram bucket separately from
+the label rows, and the min/max spans read back through `limitInnerRange`.
+
+**`assert.strictEqual(modern.filter(…'change').length, 1, 'same range, no repeat')` was vacuous.**
+`triggerTimeBarChanged` is `throttle(…, 250)`, and that throttle *defers* a second call inside the
+window rather than dropping it — it sets `pendingTimer` and returns. Two back-to-back synchronous
+calls therefore produce one event whether or not the de-duplication exists, and the deferred second
+invocation lands after the last assertion has run. All three de-duplication mutants survived,
+including `lastNotifiedRange` never being recorded at all. The block now waits the throttle window
+out (300ms) between calls, and additionally covers a range where only ONE end moved — which is what
+makes the comparison an OR rather than an AND.
+
+**`assert.deepStrictEqual(finalTotals, [1, 1, 1])` could not see group order.** One item per bucket
+makes the three buckets interchangeable, so "the catch-all comes LAST" asserted nothing and
+`forEachGroup: catch-all visited first` survived. Now asserted over buckets with 2, 1 and 3 items.
+
+**Group aggregation was asserted only over instants.** For an instant `t === other`, so `isStart`
+and `isEnd` are both true and `startTotals` and `endTotals` are element-for-element identical. Two
+`appendTotals` mutants (`endTotals` reading `startTotals`, and `endTotals` counting the start flag)
+survived on that symmetry. Now asserted over a bucket containing an interval, where the two arrays
+differ (`[0,1,1,1,1]` against `[0,0,0,0,1]`).
+
+**Two `getHistogram`/`getSmoothArea` cache mutants survived an identity assertion.**
+`assert.strictEqual(model.getHistogram(), first)` cannot detect a dirty flag that is never cleared,
+because the cache object is reused across rebuilds — the same object is handed back either way. Now
+asserted by counting builder invocations through a wrapping seam.
+
+**Every `fireStartIfReached` comparison was unobserved**: the suite exercised only the `end`
+boundary. Added the mirror fixture, plus negative cases for both edges (an edge that stops short of
+the data must be silent), which is what pins the guards as conjunctions.
+
+Other symmetries the run exposed, each now covered: `dataRange` was never given an open-ended
+interval, so neither `-Infinity`/`Infinity` skip mattered; the item search was never asked about a
+time past the LAST event, so its upper bound could be `length - 1`; `idsBetween`'s open-interval
+prescan was never given a fixture whose first event was an interval start; no fixture had two events
+at the same instant, so the whole `compareItems` tie-break was unobserved; `hasGroups` was never
+given a half-configured `groups`; `nextPage` was never given a range with only one end on a month
+boundary; `setInner` was never given a candidate the clamp actually altered.
+
+### EQUIVALENT (3)
+
+**`timeToX: barBounds.x1 + (…)` → `(…)`.** Reachability, not values: `recomputeBarBounds` is the only
+writer of `barBounds`, and its first statement is `const x1 = 0;` — unconditional, with no
+dependence on the viewport size or on any option. The added term is therefore always `0 +`. Observed
+`x1` across 25 `setSize` combinations (widths `0, 1, 37, 600, 1e4` × heights `0, 1, 50, 100, 1e3`):
+the only value seen is `0`.
+
+**`normaliseMinScale: value fallback 1` → `0`.** The fallback feeds `rateIndexForUnit(units, step)`,
+which uses `step` only in `minor.units === unit && minor.by >= step`. Every rung of the ladder has
+`minor.by >= 1` (the suite asserts `rate.minor.by > 0` for all 32 rows, and all are integers), so
+`by >= 1` and `by >= 0` select the same row for every unit. Backed by a differential sweep over the
+whole observable surface (clamped min span, both side limits, the minor and histogram tick widths):
+**144 configurations** — 8 units × 3 slider modes × 6 non-finite values
+(`NaN, Infinity, -Infinity, undefined, null, 'x'`). The mutant diverged in **0**; the control mutant
+`fallback 2` diverged in **126**.
+
+**`fitHistogramBarsExactly: changed = a || b` → `a && b`.** The loop assigns `current = snapped` on
+every iteration regardless of `changed`; the flag only decides whether one further iteration runs.
+Backed by a sweep of the whole observable surface — the function's return value AND the outer range
+its only in-module caller derives from it — over 3 slider modes × 3 data sets × 3 viewport widths,
+each contributing one outer range and 480 snapped ranges (prime offsets and spans, exact bucket
+boundaries, zero- and one-millisecond spans): **12,987 readings**. The mutant diverged in **0**.
+Two controls: `return range` (no snapping at all) diverged in **12,866**, and `changed = false`
+(stop after exactly one iteration) diverged in **624**. That second control matters — it shows the
+loop genuinely runs more than once for some inputs, so the claim is not resting on snapping being
+trivially idempotent; in every one of those cases both ends move together, which is why the
+conjunction behaves like the disjunction.
+
+## Assertions added
+
+All in `tests/suite-timebar.mjs`, all clock-independent (`Date.UTC` constants only; no `Date.now`,
+no `new Date()` without arguments). The only elapsed-time dependence is the 300ms settle in the
+`triggerTimeBarChanged` block, which waits out the module's own 250ms throttle.
+
+Two shared doubles were corrected as defects in their own right, independently of what the
+assertions currently ask:
+ - `createPointerContext().controller.getPointerEventInfo` returned 3 of the 9 fields it is read for.
+ - `createPointerContext().model.limitInnerRange` was an identity function on a clamp.
+ - `createPointerContext().controller.getConfig` pinned `showExtend`/`showPlay`, collapsing an
+   expression under test to a constant; both are now overridable through `state`.
+
+# Mutation evidence — force/organic wave 2
+
+Suite: `tests/suite-force-layout.mjs` (banner `suite-force-layout: all assertions passed`)
+Driver: `node tests/mutate.mjs <target> tests/suite-force-layout.mjs "$(cat /tmp/f.json)" '<banner>'`
+Mutant arrays lived in `/tmp` only. `src/` was never edited; every mutant was applied and reverted by
+the driver, and every `find` was counted with a scripted split-count pass before the batch ran (`/tmp/gen.mjs`,
+which refuses to emit an array containing a non-unique `find`). Zero `SKIP` lines across all four modules.
+
+## Totals
+
+| module | mutants | killed | survivors | unresolved |
+|---|---|---|---|---|
+| `src/distanceLevels.js` | 34 | 34 | 0 | 0 |
+| `src/organic.js` | 44 | 44 | 0 | 0 |
+| `src/organicOrchestrator.js` | 60 | 57 | 0 | 3 |
+| `src/linkRelaxation.js` | 137 | 135 | 2 (both equivalent) | 0 |
+| **total** | **275** | **270** | **2** | **3** |
+
+First-round figures, against the suite as found: distanceLevels 31/34, organic 32/44,
+organicOrchestrator 38/60, linkRelaxation **10/137**.
+
+## Non-uniqueness re-authoring
+
+Two `find` strings were rejected by the counting pass and re-authored before any mutant ran:
+
+- `pickGroupSeeds/bestScore seed -Infinity` — authored with six leading spaces, the source has four.
+- `pickGroupSeeds/best seed 0` — same.
+
+No other mutant needed re-authoring; the remaining 273 were unique on first authoring.
+
+---
+
+## `src/linkRelaxation.js` — 137 run, 135 killed, 2 survivors
+
+### The reachability question, settled
+
+A previous session recorded `LinkRelaxation.run` and `initializeContraints` — and with them
+`pickGroupSeeds`, `findAnchors`, `spreadCoincident` and `applyConstraints` — as unreachable, on the grounds
+that `run` needs the dispatcher's full property bag. **They are reachable, and cheaply.** The harness is:
+
+```js
+const state = buildAnalysisGraph(vertices, edges);            // src/analysisGraph.js, exported
+const properties = buildLayoutProperties(state, sizes, fixed); // src/layoutProperties.js, exported
+const layout = createLinkRelaxation(state.staticGraph, opts);
+layout.initialize(properties, previousState);
+layout.run(properties);
+```
+
+`buildLayoutProperties` builds every property the solver reads (position, radius, degree, average
+neighbour degree, group, speed) and `state.staticGraph` is exactly the `AdjacencyGraph` it wants. No doubles
+except the `sizes` interface, which is a declared collaborator interface and whose every method honours its
+`id` argument. The adaptive path is driven with the real `buildLabelMapping` output, which is what
+`AdaptiveProxy` injects as `@@vAdaptive` / `@@eAdaptive` at runtime.
+
+Consequence: the mutation score for this module went from 10/137 to 135/137, and both defects the old
+comment merely *recorded* are now pinned as preserved artifact behaviour:
+
+- **`pickGroupSeeds`' squared PRODUCT of centroid offsets.** Pinned with a five-node fixture chosen so that
+  the artifact and four plausible repairs each select a *different* seed (product rule → `q3`;
+  sum-of-squares → `q0`; unsquared product, unweighted centroid, and a centroid whose `y` reads `x` → three
+  others again). The nearest-centroid node is computed in the test from the fixture's own geometry, so the
+  expected value is not read out of the code under test.
+- **`spreadCoincident`'s SIGNED epsilon test.** Pinned with a fixture in which every constraint's `b` is
+  565 units down-and-left of its `a`: the group is dragged more than 600 units by a routine whose
+  constraints ask for lengths of at most 36.
+
+### Survivors
+
+**1. `pickGroupSeeds/best seed 0` — EQUIVALENT.**
+`let best = -1` is dead. `bestScore` is seeded `Infinity`, and every group `pickGroupSeeds` reaches has
+`groupSize >= minGroupSize >= 1`, so the scan body executes at least once; `score` is finite for any finite
+position, so `score < bestScore` holds on the first member and `best` is overwritten before it is read.
+The initial value is therefore only observable if the loop body never runs, which requires an empty group,
+which `iterateGroups` cannot yield.
+
+Backed by a differential sweep over the **whole observable surface** (group plans — seed, root, iteration
+budget, every constraint's endpoints/length/weight — plus progress, resolved speeds and final positions),
+**2,940 configurations**: 420 random graphs of 2–17 nodes crossed with 7 option sets, spanning fully
+coincident, collinear and axis-aligned position sets, 0–100% pinned nodes, and 1–25 passes. 1,103 produced
+at least one group plan. `best seed 0` differed in **0**.
+
+Controls, on the same sweep and the same harness:
+- `ANCHOR_CONSTRAINT_WEIGHT 0.17 -> 0.18` — 1,315/1,820 on the first sweep (must diverge: it does).
+- `if (score < bestScore)` -> `if (false)` — **2,500 differing**. This is the control that matters here: it
+  proves the assignment inside the loop is what determines the seed, so the initial value is dead exactly
+  when the loop body runs.
+
+**2. `applyConstraints/epsilon guard dropped` — EQUIVALENT in every reachable state.**
+`spreadCoincident` runs once, before the first `applyConstraints`, and its test is a strict *superset* of
+true coincidence (signed differences, so it fires on every coincident pair and on many that are not). Every
+constraint whose endpoints are coincident therefore has its `b` displaced by `len * w`, which is strictly
+positive for every constraint the module builds. On later passes `applyConstraints` moves `b` *along* the
+`a`→`b` direction by a fraction of the length error, which cannot carry it onto `a` unless the error
+exactly equals the distance and the weight is exactly 1 — and `w` is `0.17` for anchors and
+`0.5 * (d_a^-1/2 + d_b^-1/2)` for tree edges, which equals 1 only for two degree-1 nodes.
+
+Same 2,940-configuration sweep, deliberately including 1,316 fully-coincident/collinear configurations and
+runs of up to 25 passes: **0 differing**. Control `if (distance <= EPSILON) continue` ->
+`if (distance >= EPSILON) continue`: **2,378 differing**.
+
+### Assertions added
+
+A new `linkRelaxation: the constraint solver` section: an eleven-line harness plus 18 blocks. The reference
+plan and one-pass positions are pinned exactly, with the reason stated in the file: every law available at
+this level is scale-free (positive lengths, weights in (0,1], anchor constraints longest-first, bigger
+groups get more iterations) and the arithmetic is a chain of multiplicative terms a law cannot separate.
+Alongside them:
+
+- `iterationsFor` asserted **as its formula** over seven path sizes (8…40), where `maxReach` is the path's
+  diameter and `totalSpeed` the node count, so the `13`, the `0.25`, the `1 +`, `ceil` vs `floor`, the
+  argument order and the floor of 10 are each load-bearing. One size cannot do it — everything is inside a
+  ceiling, so each mutant only shifts the result on some sizes.
+- Iteration budget spent one per pass; group removed when exhausted; progress 0.1 / 0.2 / 1; running past
+  exhaustion is safe.
+- Pinned endpoints: `bothPinned && straight > touching` in *both* the anchor loop and the tree walk, with
+  the straight-line lengths checked against the fixture geometry (`hypot(74,42)`, `hypot(148,21)`,
+  `hypot(40,40)`) rather than transcribed.
+- Unequal radii, so `sizeOf(parent)` and `sizeOf(node)` are not interchangeable and `avgRadius` differs
+  from every individual radius; three *distinct* anchor lengths, which is the only fixture here that can see
+  the descending sort do anything.
+- `scaleRatio.base` as a ratio (×4 base doubles anchor lengths, leaves tree lengths untouched) and
+  `attenuation` against the exact ratio of the two scale factors, so the `0.33` offset, base 3 and −0.365
+  exponent are each pinned.
+- Coincident-group fan-out; the signed-epsilon artifact; the two seed fixtures; `minGroupSize` at and above
+  the group size; single-node and empty graphs.
+- The adaptive pass: four *distinct* resolved speeds (0.5 / 1 / 1 / 0.25 / 1), one per branch; a triangle
+  closed by a new edge so both ends of the lift rule are pre-existing and the damped node is listed *first*
+  (which is what separates `> SETTLED_SPEED` from `>=`); the `@@vAdaptive` map checked before anything is
+  asserted through it; the first-adaptive-pass `fastStress` skip in both directions; and a self-loop
+  fixture, the only shape that can see `iterateAdjacentPairs(false)`'s voided-edge filter.
+- The speed fallback (`?? fromSize(n, 1)`) via a bag with the speed property deleted, and the
+  three-way `adaptiveState && vAdaptive && eAdaptive` guard via maps-without-state.
+
+---
+
+## `src/organicOrchestrator.js` — 60 run, 57 killed, 3 unresolved
+
+### First-round survivors, all resolved except the clock
+
+Twenty-two survived the first round. Twenty were one gap: **no progress event had ever been fired**. Every
+existing block used components small enough that `runOrganicAsync` short-circuits before reporting, so the
+cost-proportional slice arithmetic — the module's own docstring calls it the non-trivial part — was entirely
+unobserved, along with `orientToFurthest`, `report`'s argument shape, and the `fixed || []` default.
+
+Killed by:
+
+- An `await`ed nine-node / two-component run: four progress reports, both buses agreeing, strictly
+  increasing, inside the 9/11 the layout phase owns; **every report scales by exactly 9/11 when `tidy` is
+  turned off**, which ties `layoutShare`'s numerator, denominator and the direction of the `tidy` ternary
+  together in one statement; and the four values pinned, because a monotone-and-bounded law cannot tell a
+  correct cursor from one that never advances or a ratio computed upside down.
+- A **three**-component run (4/5/6 nodes, seven reports). With two components only the *first* reports, and
+  a first component always starts at cursor 0 — so `params[at].start = cursor` and `cursor = stop` were
+  invisible in the two-component fixture. Both are killed here.
+- `onComplete(vertices, {})` asserted through the `finish`/`report` call site, which the existing
+  empty-graph block does not reach (that one goes through the zero-component branch).
+- Per-component orientation as a law: the node furthest from *its component's* centroid ends up on the
+  positive x axis through that centroid, for **both** components at once — which one rotation of the whole
+  graph cannot achieve. Guarded against vacuity by asserting the component has real extent, and driven by a
+  seeded *varying* RNG: with a constant source the pre-layout reset leaves every component stacked on the
+  origin and every shape assertion is vacuous.
+- `toArray(options.fixed || [])`: `toArray(undefined)` is `[undefined]`, which `toIdLookup` keys under
+  `"null"` (checked, not assumed). A graph containing a vertex with id `"null"` is the single input that
+  distinguishes the two, and under the mutant that node is pinned and the rest collapse onto it.
+- A synchronous-vs-asynchronous pair (2 vs 1100 two-node components) for `YIELD_AFTER_COMPONENTS`.
+
+### Unresolved (3)
+
+- `const/YIELD_AFTER_MS 16 -> 0`
+- `const/YIELD_AFTER_MS 16 -> 1e9`
+- `runOrganicComponents/yield resets dropped` (`lastYield = now; sinceYield = 0`)
+
+All three are wall-clock. The only observable consequence of the time half of
+`now - lastYield > YIELD_AFTER_MS || sinceYield > YIELD_AFTER_COMPONENTS` is *when* the loop hands control
+back, and the only shape that reaches that decision at all is a graph of two-node components (anything
+larger is asynchronous already through `runOrganicAsync`'s own timers). 1100 such components take ~5 ms
+here, so the count condition fires and the time condition never does; distinguishing them needs either a
+fixture whose between-component work reliably exceeds 16 ms without exceeding 1000 components — which
+two-node components cannot reach — or a count of scheduler turns.
+
+Both would make the suite depend on how fast the machine is. **What would be needed:** an injectable clock
+or timer (the module calls `Date.now()` and `setTimeout` directly), or a turn counter threaded through the
+continuation. No assertion was manufactured; a "1100 components complete asynchronously" claim is true
+under the mutants too, so it kills nothing and was not dressed up as if it did.
+
+---
+
+## `src/organic.js` — 44 run, 44 killed
+
+Twelve first-round survivors, all one gap: the suite inspected `fd().opts` only, leaving the options handed
+to phases 0, 1, 3 and 4 unobserved — and those are where this module's *own* policy lives, since the physics
+phase simply receives the whole settings object.
+
+One block, both adaptive and non-adaptive:
+
+- scatter and relaxation get `initializationOptions` **plus `adaptive` and nothing else** — `tightness` must
+  not leak in, which is the reason the module builds a separate options object at all;
+- the relaxation phase holds the real graph (`createLinkRelaxation(graph, opts)`, not the reverse);
+- overlap removal's attenuation arrives still **wrapped** in a `scale` object, which is what it reads;
+- the pack phase is itself a `PhasedLayout`, and `adaptive` selects the adaptive packing strategy —
+  `initialize: 2` and `iterations.min: 2`, against `1` and `10` otherwise. Asserting only the adaptive case
+  cannot tell the flag from a constant, so both are pinned.
+
+## `src/distanceLevels.js` — 34 run, 34 killed
+
+Three first-round survivors:
+
+- `maxLevelNum` seeded `0` rather than `-Infinity` — invisible unless the scan runs zero times, since
+  `Math.max(-Infinity, 0)` is 0. Killed with an empty `itemsById`, which is what a graph with no vertices
+  produces.
+- `align` forwarded unaltered to the property strategy — invisible with one component, where the pooled and
+  per-component maps coincide. Killed with two components using disjoint level values: aligned reports 4
+  levels and shares one scale, independent reports 2 and starts both at 0.
+- `rootIds.length > 0` vs `>= 0` — killed with an *empty* roots array and `align` truthy, the only input
+  that separates them: correct code reaches network simplex, the mutant runs the distance strategy with no
+  roots and levels nothing.
+
+---
+
+## What the run showed the suite asserting wrongly or vacuously
+
+1. **The 127-mutant blind spot.** `linkRelaxation`'s entire solver was untested behind a
+   "not reachable from here" comment that was wrong at the time it was written and is certainly wrong now.
+   The two defects it recorded in prose were both assertable. Recorded coverage claims are worth re-testing,
+   not inheriting.
+2. **`runOrganicComponents` fired no progress events at all.** Every fixture used components of one or two
+   nodes, which `runOrganicAsync` short-circuits. The suite had a `recordingEvents()` helper, built and
+   passed to the driver in five blocks, and *never asserted anything about `fired`* — so the module's stated
+   central concern was covered by a collaborator that was recording into a list nobody read.
+3. **`orientToFurthest` was vacuous, and would have stayed vacuous.** With `constantRandom(0.5)` the
+   pre-layout reset stacks every component on the origin and the layout's jitter never separates them, so
+   after the run every node is at `(0,0)` and *any* claim about component shape holds trivially. This is the
+   "check the double" failure mode: the random source satisfied the interface and produced no randomness.
+4. **Two-component fixtures hide the progress cursor.** A first component always starts at 0, so
+   `start = cursor` and `cursor = stop` cannot be distinguished from constants until a third component
+   reports. The same shape of blindness as the `THETA` bracketing noted in earlier waves.
+5. **Equal-radius / equal-degree fixtures make factors interchangeable**, exactly as the accumulated lessons
+   predict: with uniform radii the three anchor lengths in the reference plan are all *equal*, so the
+   descending sort is unobservable there, and `sizeOf(parent) + sizeOf(node)` cannot be told from
+   `2 * sizeOf(anything)`. Both needed a five-distinct-radii fixture.
+6. **`assignLevels`' single-component property fixture could not see `align` at all** — aligned and
+   independent agree on every level and on the count when there is one component.

@@ -55,13 +55,13 @@ list in fan-in order.
 
 | | |
 |---|---|
-| Mutation testing | **9,222** mutants across the 107 modules whose runs are tabulated below, **96.6%** killed; 310 were proved equivalent or dead code. The other 145 covered modules have **not** been mutation-tested under the current protocol: some were tested under the earlier one, which deleted the suite afterwards and left its evidence as prose in `GAPS.md`, and the rest carry a suite but no mutation evidence. Nothing here can tell those two groups apart — treat the distinction as unknown per module |
+| Mutation testing | **9,841** mutants across the 114 modules whose runs are tabulated below, **96.8%** killed; 316 were proved equivalent or dead code, and **3 survived unexplained** — neither killed nor argued away, listed as `unresolved` in the rows below. The other 138 covered modules have **not** been mutation-tested under the current protocol: some were tested under the earlier one, which deleted the suite afterwards and left its evidence as prose in `GAPS.md`, and the rest carry a suite but no mutation evidence. Nothing here can tell those two groups apart — treat the distinction as unknown per module |
 | Suites in the `npm test` chain | **97** |
 | Modules in `src/` | 252 (plus the `index.js` barrel) |
 | Exports from `src/index.js` | 1,300 |
 | Reconstructed source lines | 76,186 |
 | Artifact lines | 28,823 |
-| `GAPS.md` | 19,258 lines |
+| `GAPS.md` | 19,815 lines |
 | Audit scripts | 18, plus the `mutate.mjs` driver, the `build-mapping.mjs` generator, the `rank-unmeasured.mjs` queue and this script |
 
 <!-- END GENERATED STATUS -->
@@ -376,6 +376,13 @@ so that two runs never edited the same file. `npm run rank-unmeasured` derives t
 | `linkGeometry.js` | 1 | `suite-links.mjs` | 51, 0 survived |
 | `arcLinkGeometry.js` | 1 | `suite-links.mjs` | 107, 4 equivalent |
 | `arcLinkRendering.js` | 1 | `suite-links.mjs` | 137, 7 equivalent |
+| `canvasSmoothArea.js` | 1 | `suite-timebar.mjs` | 28, 0 survived |
+| `timebarPointer.js` | 1 | `suite-timebar.mjs` | 123, 1 equivalent |
+| `timebarModel.js` | 1 | `suite-timebar.mjs` | 193, 3 equivalent |
+| `distanceLevels.js` | 2 | `suite-force-layout.mjs` | 34, 0 survived |
+| `organic.js` | 1 | `suite-force-layout.mjs` | 44, 0 survived |
+| `organicOrchestrator.js` | 2 | `suite-force-layout.mjs` | 60, 3 unresolved |
+| `linkRelaxation.js` | 2 | `suite-force-layout.mjs` | 137, 2 equivalent |
 
 `crossingSweep.js` carried the project's only **unresolved** survivors for a while, and closing them is worth
 reading as a method note. Seven mutants in its round-scoring bookkeeping were neither killed nor provably

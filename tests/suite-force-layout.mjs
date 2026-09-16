@@ -49,6 +49,16 @@ import {
 import { AdjacencyGraph } from '../src/adjacencyGraph.js';
 import { LayoutProperty } from '../src/layoutCommon.js';
 import { fromArray } from '../src/lazyIterators.js';
+// The three collaborators that make `LinkRelaxation.run` drivable: the analysis graph the solver walks,
+// the property bag it reads every input through, and the label mapping that is what `@@vAdaptive` /
+// `@@eAdaptive` actually are at runtime. All real — see the note above the constraint-solver section.
+import { buildAnalysisGraph } from '../src/analysisGraph.js';
+import { buildLayoutProperties } from '../src/layoutProperties.js';
+import { buildLabelMapping } from '../src/propertyBags.js';
+// Only to check the KEY the orchestrator's phantom `fixed` entry lands under, which the assertion there turns
+// on. Covered by its own suite; used here so that reasoning is not left as an assumption.
+import { toIdLookup } from '../src/coreUtils.js';
+import { PhasedLayout } from '../src/phasedLayout.js';
 // Used to pin the ARGUMENTS `Schedule.theta` passes, which is the part a monotonicity law cannot see. The
 // helper itself is covered by its own suite.
 import { logisticBlend } from '../src/random.js';
@@ -1498,6 +1508,66 @@ const scheduleOf = (overrides = {}) => new Schedule(
   assert.strictEqual(empty.layouts.length, 5);
 }
 {
+  // WHAT THE OTHER FOUR PHASES ARE HANDED. Everything above inspects `fd().opts` only, which leaves the
+  // options of phases 0, 1, 3 and 4 completely unobserved -- and those are exactly where this module's own
+  // policy lives, since the physics phase simply receives the whole settings object.
+  const graph = graphOf([[0, 1]], 2);
+  const layout = createOrganic(graph, {
+    adaptive: true,
+    tightness: 9,
+    scale: { attenuation: 0.7 },
+    initializationOptions: { minGroupSize: 5 },
+  });
+  const scatter = layout.getPhase(OrganicPhase.scatter)[0];
+  const relaxation = layout.getPhase(OrganicPhase.linkRelaxation)[0];
+  const overlap = layout.getPhase(OrganicPhase.overlapRemoval)[0];
+  const packing = layout.getPhase(OrganicPhase.pack)[0];
+
+  // The seeding phases get `initializationOptions` plus `adaptive`, and NOTHING else. `tightness` is a
+  // physics setting and must not leak into them -- which is the whole reason the module builds a separate
+  // options object rather than passing `settings` through.
+  assert.strictEqual(scatter.opts.minGroupSize, 5, 'initializationOptions reach the scatter');
+  assert.strictEqual(relaxation.opts.minGroupSize, 5, 'and the relaxation');
+  assert.strictEqual(scatter.opts.tightness, undefined, 'while the physics settings do not');
+  assert.strictEqual(relaxation.opts.tightness, undefined);
+  assert.strictEqual(scatter.opts.adaptive, true, '`adaptive` is the one setting they DO inherit');
+  assert.strictEqual(relaxation.opts.adaptive, true);
+  // The relaxation phase is constructed with the GRAPH first: it is the only phase here that takes one, and
+  // swapping the two arguments would leave a layout holding an options object as its graph.
+  assert.strictEqual(relaxation.graph, graph, 'the relaxation holds the real graph');
+  assert.ok(relaxation instanceof LinkRelaxation);
+
+  // Overlap removal gets the scale attenuation, still WRAPPED -- it reads `opts.scale.attenuation`, so the
+  // wrapper is load-bearing rather than incidental.
+  assert.deepStrictEqual(overlap.opts.scale, { attenuation: 0.7 },
+    'the attenuation arrives inside a `scale` object');
+  assert.strictEqual(overlap.opts.tightness, undefined, 'and nothing else does');
+
+  // Packing is a two-phase layout of its own, and `adaptive` selects the ADAPTIVE packing strategy: the
+  // overrides it applies are `initialize: 2` and a minimum of 2 iterations, against 1 and 10 otherwise.
+  assert.ok(packing instanceof PhasedLayout, 'the pack phase is itself phased');
+  const [strategy, pin] = packing.layouts.map(([impl]) => impl);
+  assert.strictEqual(strategy.opts.adaptive, true, 'an adaptive organic run packs adaptively');
+  assert.strictEqual(strategy.opts.initialize, 2);
+  assert.deepStrictEqual(strategy.opts.iterations, { min: 2, max: 60 });
+  // And the pin phase receives the caller's settings, which is how `createPack` is given them.
+  assert.strictEqual(pin.opts.tightness, 9, 'the caller\'s settings reach the packing sub-layout');
+
+  // The NON-adaptive shape of the same three, so "adaptive" and "always adaptive" are distinguishable. A
+  // fixture with only the adaptive case cannot tell the flag from a constant.
+  const plain = createOrganic(graph, { tightness: 9 });
+  assert.strictEqual(plain.getPhase(OrganicPhase.scatter)[0].opts.adaptive, false);
+  assert.strictEqual(plain.getPhase(OrganicPhase.linkRelaxation)[0].opts.adaptive, false);
+  assert.strictEqual(plain.getPhase(OrganicPhase.linkRelaxation)[0].opts.minGroupSize, 2,
+    'and the default minGroupSize of 2 comes from ORGANIC_DEFAULTS.initializationOptions');
+  const plainStrategy = plain.getPhase(OrganicPhase.pack)[0].layouts[0][0];
+  assert.strictEqual(plainStrategy.opts.adaptive, false, 'a normal run packs with the circle strategy');
+  assert.strictEqual(plainStrategy.opts.initialize, 1);
+  assert.deepStrictEqual(plainStrategy.opts.iterations, { min: 10, max: 60 });
+  // With no `scale` at all the attenuation defaults, rather than the wrapper being dropped.
+  assert.deepStrictEqual(plain.getPhase(OrganicPhase.overlapRemoval)[0].opts.scale, { attenuation: 0 });
+}
+{
   // The exported namespace is the bundle's `tu`, wired by identity.
   assert.strictEqual(organic.Impl, OrganicLayout);
   assert.strictEqual(organic.create, createOrganic);
@@ -1680,6 +1750,220 @@ const constantRandom = value => ({ next: () => value });
   };
   assert.deepStrictEqual(repeat(), repeat(), 'seeded, the driver is deterministic');
 }
+/**
+ * A deterministic random source that actually VARIES. `constantRandom` above is enough for the blocks that
+ * only need reproducibility, but the layout separates coincident nodes through jitter alone -- repulsion
+ * cannot, as pinned in the `applyRepulsion` block -- so a constant source leaves every component stacked on
+ * the origin after the pre-layout reset, and any assertion about the SHAPE of a component is then vacuous.
+ */
+const seededRandom = () => {
+  let state = 1;
+  return { next: () => { state = (state * 1103515245 + 12345) % 2147483648; return state / 2147483648; } };
+};
+/** Two disconnected paths, of six and three nodes: nine nodes, two components. */
+const twoComponentGraph = () => {
+  const vertices = {};
+  const edges = [];
+  for (let at = 0; at < 6; at++) {
+    vertices[`a${at}`] = { id: `a${at}`, x: at * 12, y: 0, r: 5, lc: 2, dx: 0, dy: 0 };
+    if (at) edges.push({ id: `ea${at}`, id1: `a${at - 1}`, id2: `a${at}` });
+  }
+  for (let at = 0; at < 3; at++) {
+    vertices[`b${at}`] = { id: `b${at}`, x: 900 + at * 12, y: 900, r: 5, lc: 2, dx: 0, dy: 0 };
+    if (at) edges.push({ id: `eb${at}`, id1: `b${at - 1}`, id2: `b${at}` });
+  }
+  return { vertices, edges };
+};
+/** Runs the driver to completion, collecting both event buses. Components of 3+ nodes complete on a timer. */
+const driveToCompletion = (options) => {
+  const fired = [];
+  const legacy = [];
+  const graph = twoComponentGraph();
+  return new Promise((resolve) => {
+    runOrganicComponents(
+      { fire: (name, payload) => fired.push([name, payload]) },
+      { trigger: (...args) => legacy.push(args) },
+      graph, boxFor, options, seededRandom(),
+      (...args) => resolve({ fired, legacy, graph, completion: args }),
+    );
+  });
+};
+{
+  // THE PROGRESS ARITHMETIC, which is the one genuinely non-trivial thing this module does and which nothing
+  // above could see: the blocks before this one all use components small enough that `runOrganicAsync`
+  // short-circuits before reporting anything, so not one progress event was ever fired.
+  //
+  // Nine nodes in two components. `tidy` scales the whole phase down to `nodeCount / (nodeCount +
+  // componentCount)` = 9/11, reserving the rest for packing.
+  const tidy = await driveToCompletion({ tightness: 5, tidy: true });
+  const loose = await driveToCompletion({ tightness: 5, tidy: false });
+
+  assert.strictEqual(tidy.fired.length, 4, 'four progress reports across the two components');
+  assert.deepStrictEqual(tidy.fired.map(([name]) => name), ['progress', 'progress', 'progress', 'progress']);
+  assert.deepStrictEqual(tidy.fired.map(([, payload]) => payload.task), ['layout', 'layout', 'layout', 'layout'],
+    'each carries the task name the UI filters on');
+  // Both buses see the same numbers, in the same order, in the shapes each expects.
+  assert.deepStrictEqual(tidy.legacy, tidy.fired.map(([, payload]) => ['progress', 'layout', payload.progress]),
+    'the legacy bus gets positional arguments and the modern one a payload object');
+
+  const tidyValues = tidy.fired.map(([, payload]) => payload.progress);
+  const looseValues = loose.fired.map(([, payload]) => payload.progress);
+  for (let at = 1; at < tidyValues.length; at++) {
+    assert.ok(tidyValues[at] > tidyValues[at - 1], 'progress is strictly increasing');
+  }
+  assert.ok(tidyValues[0] > 0, 'starts above 0, i.e. progressStart really is 0');
+  assert.ok(tidyValues[tidyValues.length - 1] < 9 / 11,
+    'and stays inside the 9/11 the layout phase owns when packing will follow');
+  assert.ok(looseValues[looseValues.length - 1] < 1, 'without tidy the whole range is the layout\'s');
+
+  // THE DISCRIMINATING LAW: turning `tidy` off scales every single report by exactly 11/9, because the only
+  // thing it changes is the end of the range. That ties `layoutShare`'s numerator, denominator and the
+  // direction of the `tidy` ternary together in one statement -- and a monotone-and-bounded law cannot,
+  // since any shrinking factor satisfies it.
+  for (let at = 0; at < tidyValues.length; at++) {
+    close(tidyValues[at] / looseValues[at], 9 / 11,
+      'tidy scales the phase by nodeCount / (nodeCount + componentCount)', 1e-12);
+  }
+  // And the values themselves, pinned. The slices are cost-proportional -- `params[at].estTime /
+  // totalEstimate` accumulated into a running cursor -- and no law available here can see the difference
+  // between a correct cursor, a cursor that never advances, and a ratio computed upside down: all three
+  // still produce an increasing sequence inside the bound.
+  const pinned = [
+    0.17602757831455115, 0.3520551566291023, 0.5280827349436535, 0.7041103132582046,
+  ];
+  for (let at = 0; at < pinned.length; at++) {
+    close(tidyValues[at], pinned[at], `progress report ${at}`, 1e-12);
+  }
+}
+{
+  // Completion on a NON-empty graph reports `(vertices, {})`, by identity. The empty-graph block above checks
+  // the same thing, but through a DIFFERENT call site: the zero-component branch calls `onComplete` directly,
+  // while everything else goes through `finish`'s `report` closure. Only this one covers `report`.
+  const run = await driveToCompletion({ tightness: 5 });
+  assert.strictEqual(run.completion.length, 2, 'two arguments');
+  assert.strictEqual(run.completion[0], run.graph.vertices, 'the vertices dictionary, by identity');
+  assert.deepStrictEqual(run.completion[1], {}, 'and the empty options object second');
+}
+{
+  // ORIENTATION IS PER COMPONENT, which is what makes each one settle into a reproducible pose. The law: the
+  // node furthest from its component's centroid ends up on the POSITIVE X axis through that centroid. It holds
+  // for both components at once, which is exactly what orienting the whole graph instead could not achieve --
+  // one rotation cannot put the extreme node of two differently-shaped components on the axis together.
+  const run = await driveToCompletion({ tightness: 5 });
+  const furthestOffset = (ids) => {
+    const points = ids.map(id => run.graph.vertices[id]);
+    const centreX = points.reduce((total, p) => total + p.x, 0) / points.length;
+    const centreY = points.reduce((total, p) => total + p.y, 0) / points.length;
+    return points.reduce((best, p) => {
+      const offset = [p.x - centreX, p.y - centreY];
+      return Math.hypot(...offset) > Math.hypot(...best) ? offset : best;
+    }, [0, 0]);
+  };
+  for (const ids of [['a0', 'a1', 'a2', 'a3', 'a4', 'a5'], ['b0', 'b1', 'b2']]) {
+    const [dx, dy] = furthestOffset(ids);
+    assert.ok(dx > 1, `${ids[0]}'s component: the furthest node is out along +x`);
+    assert.ok(Math.abs(dy) < 1e-9, 'and exactly on the axis, not merely near it');
+  }
+  // Guard against the whole thing being vacuous: the components really were laid out, not left stacked.
+  assert.ok(Math.hypot(...furthestOffset(['a0', 'a1', 'a2', 'a3', 'a4', 'a5'])) > 10,
+    'the six-node component has real extent, so the orientation claim is about something');
+}
+{
+  // `options.fixed || []`. With no `fixed` at all, `toArray(undefined)` is `[undefined]` -- a one-element list
+  // whose single entry is the *string* "undefined" once it reaches the lookup. That is invisible for every
+  // ordinary graph, and visible for exactly one: a graph containing a vertex whose id IS "undefined", which
+  // would then be treated as pinned and left where it was.
+  // (`toIdLookup` runs each id through `idWithoutSuffix`, which maps `undefined` to `null`, so the phantom
+  // entry is keyed "null" -- checked below rather than assumed, since the whole assertion turns on the key.)
+  assert.strictEqual(Object.keys(toIdLookup(undefined))[0], 'null',
+    'the phantom pin `toArray(undefined)` would create is keyed "null"');
+  const vertices = {
+    null: { id: 'null', x: 400, y: 300, r: 5, lc: 1, dx: 0, dy: 0 },
+    other: { id: 'other', x: -100, y: -100, r: 5, lc: 1, dx: 0, dy: 0 },
+  };
+  collapseUnpinnedToCentre({}, { vertices });
+  assert.deepStrictEqual([vertices.null.x, vertices.null.y], [0, 0],
+    'with no `fixed` list, NOTHING is pinned -- not even a node whose id collides with the phantom entry');
+  assert.deepStrictEqual([vertices.other.x, vertices.other.y], [0, 0],
+    'and the centroid stays at the origin rather than being dragged onto that node');
+}
+{
+  // THREE COMPONENTS, and the reason for a third: with two, only the FIRST fires progress reports in the
+  // fixture above, and a first component always starts at cursor 0. So `params[at].start = cursor` and
+  // `cursor = stop` are both invisible there -- pinning the start to 0 or never advancing the cursor changes
+  // nothing. Here components of 4, 5 and 6 nodes all report, and the second and third slices begin part-way
+  // along the range.
+  const sizes = [4, 5, 6];
+  const vertices = {};
+  const edges = [];
+  sizes.forEach((size, component) => {
+    for (let at = 0; at < size; at++) {
+      vertices[`c${component}_${at}`] = {
+        id: `c${component}_${at}`, x: component * 3000 + at * 12, y: component * 40, r: 5, lc: 2, dx: 0, dy: 0,
+      };
+      if (at) {
+        edges.push({
+          id: `c${component}e${at}`, id1: `c${component}_${at - 1}`, id2: `c${component}_${at}`,
+        });
+      }
+    }
+  });
+  const drive = options => new Promise((resolve) => {
+    const fired = [];
+    runOrganicComponents(
+      { fire: (_name, payload) => fired.push(payload.progress) }, recordingLegacyEvents(),
+      { vertices: JSON.parse(JSON.stringify(vertices)), edges }, boxFor, options, seededRandom(),
+      () => resolve(fired),
+    );
+  });
+  const tidy = await drive({ tightness: 5, tidy: true });
+  const loose = await drive({ tightness: 5, tidy: false });
+
+  assert.strictEqual(tidy.length, 7, 'seven reports, spread across all three components');
+  for (let at = 1; at < tidy.length; at++) {
+    assert.ok(tidy[at] > tidy[at - 1], 'still strictly increasing ACROSS component boundaries');
+  }
+  // 15 nodes in 3 components, so the layout phase owns 15/18.
+  for (let at = 0; at < tidy.length; at++) {
+    close(tidy[at] / loose[at], 15 / 18, 'and every report scales with the tidy share', 1e-12);
+  }
+  assert.deepStrictEqual(tidy.map(value => value.toFixed(12)), [
+    '0.058667993194', '0.179008077652', '0.264147366193',
+    '0.445581256828', '0.559322178626', '0.673063100425', '0.786804022223',
+  ], 'the cost-proportional slices, pinned: the jumps at 0.179->0.264 and 0.264->0.446 are the component '
+     + 'boundaries, and a cursor that failed to advance would put every slice back at 0');
+}
+{
+  // THE COMPONENT-COUNT YIELD. Between components the driver yields only if it has been running for more than
+  // 16ms or has processed more than 1000 components back to back. Two-node components are the only ones that
+  // reach that decision at all -- anything larger goes through `runOrganicAsync`'s own timers -- so this is
+  // the only shape that can observe it, and the observable is whether completion is synchronous.
+  const manyComponents = (count) => {
+    const vertices = {};
+    const edges = [];
+    for (let at = 0; at < count; at++) {
+      vertices[`p${at}`] = { id: `p${at}`, x: at * 500, y: 0, r: 5, lc: 1, dx: 0, dy: 0 };
+      vertices[`q${at}`] = { id: `q${at}`, x: at * 500 + 7, y: 0, r: 5, lc: 1, dx: 0, dy: 0 };
+      edges.push({ id: `pe${at}`, id1: `p${at}`, id2: `q${at}` });
+    }
+    return { vertices, edges };
+  };
+  const completesSynchronously = (count) => {
+    let stillInCall = true;
+    let synchronous = false;
+    runOrganicComponents(
+      recordingEvents(), recordingLegacyEvents(), manyComponents(count), boxFor,
+      { tightness: 5 }, constantRandom(0.5), () => { synchronous = stillInCall; },
+    );
+    stillInCall = false;
+    return synchronous;
+  };
+  assert.strictEqual(completesSynchronously(2), true,
+    'two trivial components run inline: no timer round-trip is paid for cheap work');
+  assert.strictEqual(completesSynchronously(1100), false,
+    'past YIELD_AFTER_COMPONENTS the loop hands control back, so a huge graph of trivial components cannot '
+    + 'block the event loop for its whole run');
+}
 
 // ============================================================ linkRelaxation
 {
@@ -1736,22 +2020,811 @@ const constantRandom = value => ({ next: () => value });
   assert.strictEqual(linkRelaxation.defaultOpts, LINK_RELAXATION_DEFAULTS);
   assert.strictEqual(Object.getPrototypeOf(linkRelaxation), null);
 }
-// PARTIAL COVERAGE, deliberate. `LinkRelaxation.run` and `initializeContraints` -- and with them the internal
-// `pickGroupSeeds`, `findAnchors`, `spreadCoincident` and `applyConstraints` helpers -- are not reachable from
-// here. None of those four are exported, and `run` needs the full property bag the layout dispatcher builds:
-// a grouping property map with `iterateGroups`/`iterateGroup`/`groupSize`, position, radius, degree and
-// average-neighbour-degree maps, plus a graph supporting `adjacency()` and BFS. Standing that up would be
-// testing the harness rather than the solver, and the constraint arithmetic would still be observed only
-// through several modules' worth of indirection.
-//
-// Two defects in the unreachable code are recorded here rather than asserted, since no input from this level
-// distinguishes them:
-//   1. `pickGroupSeeds` minimises `((cx - x) * (cy - y)) ** 2` -- the PRODUCT of the centroid offsets, not the
-//      sum of their squares. As written it favours nodes lying on the horizontal or vertical line through the
-//      centroid over the node actually nearest it. Flagged as suspected corruption in the source. See GAPS.md §2.
-//   2. `spreadCoincident`'s coincidence test is `b.x - a.x <= EPSILON && b.y - a.y <= EPSILON` -- SIGNED
-//      differences, not absolute ones. Any `b` below and left of `a` satisfies it however far away it is, so
-//      distant pairs are nudged as though coincident. Not flagged in the source; recorded here.
+// ============================================================ linkRelaxation: the constraint solver
+/*
+ * An earlier session recorded `LinkRelaxation.run` and `initializeContraints` -- and with them the internal
+ * `pickGroupSeeds`, `findAnchors`, `spreadCoincident` and `applyConstraints` -- as UNREACHABLE from here, on
+ * the grounds that `run` needs the full property bag the dispatcher builds. That is no longer true, and it
+ * was never expensive: `buildLayoutProperties` is exported and builds the entire bag (position, radius,
+ * degree, average neighbour degree, group, speed) from an `AnalysisGraph`, and `AnalysisGraph.staticGraph`
+ * is exactly the `AdjacencyGraph` the solver wants. Eleven lines of harness, no doubles, and the whole
+ * solver becomes observable. A mutation run over the module with the old coverage killed 10 of 137 mutants;
+ * everything below exists because of the other 127.
+ *
+ * Two observation channels, both of real outputs rather than internals:
+ *
+ *   `layout.constraints`  after the first `run`: one plan per seeded group, carrying the group's SEED (as
+ *                         `gid`, since the seed doubles as the group key), its chosen ROOT, its remaining
+ *                         iteration budget, and every constraint as `{len, a, b, w}` in solve order.
+ *   the vertex objects    `position2d` maps each item to itself, so `run` writes coordinates straight back
+ *                         into the fixture -- which is how `spreadCoincident`, the leaf pull, the constraint
+ *                         pass and the easing are observed.
+ *
+ * Exact values are pinned alongside the laws, and deliberately. Every law available at this level is
+ * SCALE-FREE: "lengths are positive", "weights lie in (0,1]", "anchor constraints come longest-first",
+ * "a bigger graph gets more iterations" are all satisfied by any multiple of the real arithmetic, and the
+ * arithmetic here is a chain of multiplicative terms (`scaleFactor`, `avgRadius`, `separation`,
+ * `sqrt(depth * base)`) that a law cannot separate. Where a comment says a value is pinned, the reason is
+ * that the surrounding law could not tell the mutant from the original.
+ */
+
+/**
+ * The `sizes` interface `buildLayoutProperties` reads. Every method HONOURS its `id` argument -- a sizer
+ * that ignored it would make every per-node radius assertion below vacuous, since the whole point of the
+ * unequal-radii fixtures is that `sizeOf(parent) + sizeOf(node)` is not `2 * sizeOf(anything)`.
+ */
+const relaxationSizes = (radii = {}) => {
+  const radiusOf = id => (radii[id] === undefined ? 5 : radii[id]);
+  return {
+    box: id => ({ x1: -radiusOf(id), y1: -radiusOf(id), x2: radiusOf(id), y2: radiusOf(id) }),
+    circle: id => ({ x: 0, y: 0, r: radiusOf(id) }),
+    bodyRadius: radiusOf,
+    legacyRadius: radiusOf,
+  };
+};
+
+/**
+ * A property bag over real vertex objects, plus the index -> id table needed to read the solver's output
+ * back in fixture terms. `vertices` are mutated in place by `run`, which is the point.
+ */
+const relaxationBag = (vertices, edges, { radii, fixed } = {}) => {
+  const state = buildAnalysisGraph(vertices, edges);
+  const properties = buildLayoutProperties(state, relaxationSizes(radii), fixed);
+  const idOf = {};
+  vertices.forEach(v => { idOf[state.vertexMap.getUniqueInverse(v.id)] = v.id; });
+  return { state, properties, idOf, vertices };
+};
+
+const relax = (bag, opts = {}, { previousState, runs = 1 } = {}) => {
+  const layout = createLinkRelaxation(bag.state.staticGraph, opts);
+  layout.initialize(bag.properties, previousState);
+  for (let n = 0; n < runs; n++) layout.run(bag.properties);
+  return layout;
+};
+
+/** The group plans, in fixture terms. `gid` is the group's SEED node, which is also its key. */
+const planOf = (layout, idOf) => layout.constraints.map(group => ({
+  seed: idOf[group.gid],
+  root: idOf[group.root],
+  iterations: group.iterations,
+  constraints: group.constraints.map(
+    c => `${idOf[c.a]}->${idOf[c.b]} len=${c.len.toFixed(6)} w=${c.w.toFixed(6)}`),
+}));
+
+const positionsOf = bag => bag.vertices.map(v => `${v.id} ${v.x.toFixed(6)} ${v.y.toFixed(6)}`);
+
+/** Row 2 of `xysOrigin` is the per-node speed the run resolved, which is what an adaptive pass computes. */
+const resolvedSpeeds = (layout, bag) => bag.vertices.map(
+  v => [v.id, layout.xysOrigin.get(2, bag.state.vertexMap.getUniqueInverse(v.id))]);
+
+/**
+ * Injects the real `@@vAdaptive` / `@@eAdaptive` maps, built the way `AdaptiveProxy` builds them:
+ * `buildLabelMapping(newLabels, oldLabels)`, giving the previous index for a surviving node and the map's
+ * `emptyValue` (-1) for a new one.
+ */
+const withAdaptiveMaps = (previous, current) => {
+  current.properties[LayoutProperty.vAdaptive] =
+    buildLabelMapping(current.state.vertexMap, previous.state.vertexMap);
+  current.properties[LayoutProperty.eAdaptive] =
+    buildLabelMapping(current.state.edgeMap, previous.state.edgeMap);
+  return current;
+};
+
+/** A hub `c` with three leaves, one of which carries a tail: enough for anchors, a root and leaf pulls. */
+const starTailVertices = () => [
+  { id: 'c', x: 0, y: 0 }, { id: 'a', x: 30, y: 0 }, { id: 'b', x: 0, y: 30 },
+  { id: 'd', x: -30, y: 0 }, { id: 'e', x: -60, y: 0 },
+];
+const starTailEdges = [
+  { id: 'e0', id1: 'c', id2: 'a' }, { id: 'e1', id1: 'c', id2: 'b' },
+  { id: 'e2', id1: 'c', id2: 'd' }, { id: 'e3', id1: 'd', id2: 'e' },
+];
+
+{
+  // THE REFERENCE PLAN. Uniform radii, default options, one connected group, one pass.
+  const bag = relaxationBag(starTailVertices(), starTailEdges);
+  const layout = relax(bag);
+  const plans = planOf(layout, bag.idOf);
+
+  assert.strictEqual(plans.length, 1, 'one plan per seeded group');
+  assert.deepStrictEqual(plans, [{
+    seed: 'c',
+    root: 'c',
+    iterations: 9,
+    constraints: [
+      // Anchor constraints: weight ANCHOR_CONSTRAINT_WEIGHT, longest first.
+      'e->c len=37.869365 w=0.170000',
+      'b->d len=37.869365 w=0.170000',
+      'a->d len=37.869365 w=0.170000',
+      // Tree constraints, appended after the sort, walking out from the root.
+      'c->a len=12.882298 w=0.788675',
+      'c->b len=14.077616 w=0.788675',
+      'c->d len=16.174748 w=0.642229',
+      'd->e len=14.994816 w=0.853553',
+    ],
+  }], 'the whole constraint set, pinned: every law here is scale-free (see the section note)');
+
+  // And the positions the pass produced, which is where `spreadCoincident`, the leaf pull, `applyConstraints`
+  // and the easing all land. Pinned for the same reason -- and note `b`/`e`/`d` moved off the axis, which is
+  // `spreadCoincident` firing on the SIGNED test, pinned in its own block below.
+  assert.deepStrictEqual(positionsOf(bag), [
+    'c -3.711399 0.000000',
+    'a 16.214167 0.000000',
+    'b -1.961201 20.041879',
+    'd -21.827595 3.475027',
+    'e -40.119384 1.796692',
+  ], 'one relaxation pass, pinned');
+
+  // LAWS, stated separately so a future change shows up as a broken law and not only as a broken number.
+  const all = layout.constraints[0].constraints;
+  const anchors = all.filter(c => c.w === 0.17);
+  assert.strictEqual(anchors.length, 3, 'three anchor constraints carry the anchor weight verbatim');
+  for (let at = 1; at < anchors.length; at++) {
+    assert.ok(anchors[at].len <= anchors[at - 1].len,
+      'anchor constraints are sorted DESCENDING by length, so large-scale structure settles first');
+  }
+  for (const c of all) {
+    assert.ok(c.len > 0, 'every target length is positive');
+    assert.ok(c.w > 0 && c.w <= 1, 'and every weight is a usable fraction');
+    assert.notStrictEqual(c.a, c.b, 'no constraint is between a node and itself');
+  }
+  // Tree weights are the mean of the two endpoints' inverse-root degrees. `c` has degree 3 and its leaves
+  // degree 1, so 0.5 * (1/sqrt(3) + 1) = 0.788675 -- checked against the formula rather than transcribed,
+  // because that is the part the pinned string cannot explain.
+  close(0.5 * (1 / Math.sqrt(3) + 1), 0.7886751345948129, 'hub-to-leaf tree weight', 1e-12);
+  close(0.5 * (1 / Math.sqrt(3) + 1 / Math.sqrt(2)), 0.6422285251880866, 'hub-to-degree-2 tree weight', 1e-12);
+}
+{
+  // The ITERATION BUDGET, and it is a budget rather than a flag. `iterationsFor` floors at 10, so a small
+  // group gets exactly 10 and shows 9 after one pass; a 24-node path reaches 20 and shows 19. Both sides of
+  // the `Math.max(10, ...)` are therefore exercised, which a single fixture cannot do.
+  const small = relaxationBag(starTailVertices(), starTailEdges);
+  assert.strictEqual(relax(small).constraints[0].iterations, 9, 'the floor of 10, less the pass just run');
+
+  const bigVertices = [];
+  const bigEdges = [];
+  for (let at = 0; at < 24; at++) bigVertices.push({ id: `b${at}`, x: (at % 6) * 40, y: Math.floor(at / 6) * 40 });
+  for (let at = 1; at < 24; at++) bigEdges.push({ id: `be${at}`, id1: `b${at - 1}`, id2: `b${at}` });
+  const big = relaxationBag(bigVertices, bigEdges);
+  const bigLayout = relax(big);
+  const bigPlan = planOf(bigLayout, big.idOf)[0];
+  assert.strictEqual(bigPlan.iterations, 19, 'a 24-node path is above the floor: 20 iterations, 19 left');
+  assert.strictEqual(bigPlan.seed, 'b8', 'and its seed and root are pinned too, since both are computed');
+  assert.strictEqual(bigPlan.root, 'b12');
+  // The progress counter is sized by the LARGEST group's budget, so it is a fraction and not a flag.
+  close(bigLayout.progress(), 0.05, 'one pass of twenty', 1e-12);
+  close(relax(relaxationBag(starTailVertices(), starTailEdges)).progress(), 0.1, 'one pass of ten', 1e-12);
+}
+{
+  // The budget is SPENT, one iteration per pass, and a group whose budget runs out is REMOVED from the list.
+  // That is what `this.constraints.length -= removeInPlace(...)` does, and it is the only thing that ever
+  // terminates the layout.
+  const bag = relaxationBag(starTailVertices(), starTailEdges);
+  const layout = relax(bag, {}, { runs: 2 });
+  assert.strictEqual(layout.constraints[0].iterations, 8, 'two passes, two iterations spent');
+  close(layout.progress(), 0.2, 'and progress tracks them', 1e-12);
+  // The second pass moved things again rather than being a no-op, which is what makes it a solver.
+  assert.deepStrictEqual(positionsOf(bag), [
+    'c -5.593206 0.092865',
+    'a 11.816706 0.045739',
+    'b -2.995597 17.926867',
+    'd -20.858240 3.263736',
+    'e -38.301607 2.796176',
+  ], 'the second pass is a real second pass');
+
+  const exhausted = relaxationBag(starTailVertices(), starTailEdges);
+  const done = relax(exhausted, {}, { runs: 10 });
+  assert.strictEqual(done.constraints.length, 0, 'after ten passes the group has dropped out');
+  assert.strictEqual(done.progress(), 1, 'and progress reads exactly 1');
+  // Running past exhaustion must not throw or resurrect the group -- `run` is polled by the phased sequence
+  // until it advances, so it is called at least once more than strictly needed.
+  assert.doesNotThrow(() => done.run(exhausted.properties));
+  assert.strictEqual(done.constraints.length, 0);
+}
+{
+  // PINNED ENDPOINTS. Two fixed nodes 500 apart, already further apart than they need to be, KEEP their
+  // separation: the target length is the straight-line distance verbatim, not a derived one. That is the
+  // `bothPinned && straight > touching` branch, and 500.000000 is the whole point -- a derived length here
+  // would drag two user-placed nodes together.
+  const bag = relaxationBag([
+    { id: 'a', x: 0, y: 0 }, { id: 'b', x: 500, y: 0 },
+    { id: 'c', x: 250, y: 40 }, { id: 'd', x: 250, y: -40 },
+  ], [
+    { id: 'x0', id1: 'a', id2: 'b' }, { id: 'x1', id1: 'a', id2: 'c' },
+    { id: 'x2', id1: 'b', id2: 'c' }, { id: 'x3', id1: 'a', id2: 'd' },
+    { id: 'x4', id1: 'b', id2: 'd' },
+  ], { fixed: { nodeIds: ['a', 'b'] } });
+  const layout = relax(bag);
+
+  assert.deepStrictEqual(resolvedSpeeds(layout, bag), [['a', 0], ['b', 0], ['c', 1], ['d', 1]],
+    'pinning arrives as zero speed, which is what `bothPinned` tests');
+  assert.deepStrictEqual(planOf(layout, bag.idOf), [{
+    seed: 'a',
+    root: 'a',
+    iterations: 9,
+    constraints: [
+      'a->b len=500.000000 w=0.577350',
+      'a->c len=19.043861 w=0.642229',
+      'a->d len=21.077200 w=0.642229',
+      'b->c len=19.043861 w=0.642229',
+      'b->d len=21.077200 w=0.642229',
+    ],
+  }], 'the pinned pair keeps its 500 units exactly; the free nodes get derived lengths');
+  // And a zero speed means the easing pulls the node all the way back, so a pinned node never moves at all.
+  assert.deepStrictEqual(positionsOf(bag), [
+    'a 0.000000 0.000000',
+    'b 500.000000 0.000000',
+    'c 345.214779 6.309477',
+    'd 345.890971 -5.331753',
+  ], 'pinned nodes are exactly where the caller put them');
+}
+{
+  // UNEQUAL RADII. Two bodies of equal radius make `sizeOf(parent)` and `sizeOf(node)` interchangeable in
+  // `touching`, and make `avgRadius` equal to every individual radius, so the reference fixture above cannot
+  // see which of the two a length was derived from. Five distinct radii, and the geometric mean that
+  // `avgRadius` is, differ from every one of them.
+  const radii = { c: 20, a: 3, b: 8, d: 12, e: 5 };
+  const bag = relaxationBag(starTailVertices(), starTailEdges, { radii });
+  const layout = relax(bag);
+  assert.deepStrictEqual(planOf(layout, bag.idOf), [{
+    seed: 'c',
+    root: 'c',
+    iterations: 9,
+    constraints: [
+      'b->d len=94.646351 w=0.170000',
+      'a->d len=89.648079 w=0.170000',
+      'e->c len=83.650152 w=0.170000',
+      'c->a len=27.491588 w=0.788675',
+      'c->b len=34.353629 w=0.788675',
+      'c->d len=41.622145 w=0.642229',
+      'd->e len=24.787551 w=0.853553',
+    ],
+  }], 'lengths with five distinct radii, pinned');
+  // The three anchor lengths are now DISTINCT, where with uniform radii they were all equal -- so this
+  // fixture is also the one that can see the anchor sort doing anything at all.
+  const anchorLengths = layout.constraints[0].constraints.filter(c => c.w === 0.17).map(c => c.len);
+  assert.strictEqual(new Set(anchorLengths).size, 3, 'three different anchor lengths');
+  assert.deepStrictEqual(anchorLengths, [...anchorLengths].sort((l, r) => r - l),
+    'and they are in descending order, which the uniform fixture could not distinguish from any order');
+  // Weights depend only on degree, so they are unchanged by the radii -- the two inputs are separable.
+  assert.deepStrictEqual(
+    layout.constraints[0].constraints.map(c => c.w.toFixed(6)),
+    ['0.170000', '0.170000', '0.170000', '0.788675', '0.788675', '0.642229', '0.853553'],
+    'weights are a function of degree alone, not of size',
+  );
+}
+{
+  // `scaleRatio`, both halves, as a differential against the reference plan. `base` enters the anchor lengths
+  // as `sqrt(depth * base)` and NOT the tree lengths at depth-1 edges, and `attenuation` enters `scaleFactor`
+  // and so scales everything. Asserted as ratios AND as one pinned number, because a ratio law alone cannot
+  // see the `0.33 +` offset in `scaleFactor`.
+  const lengthsFor = scaleRatio => {
+    const bag = relaxationBag(starTailVertices(), starTailEdges);
+    return relax(bag, { scaleRatio }).constraints[0].constraints.map(c => c.len);
+  };
+  const reference = lengthsFor({ base: 1, attenuation: 0 });
+  const quadrupleBase = lengthsFor({ base: 4, attenuation: 0 });
+  close(quadrupleBase[0] / reference[0], 2, 'four times the base doubles an anchor length: sqrt(depth*base)', 1e-9);
+  assert.deepStrictEqual(quadrupleBase.slice(3), reference.slice(3),
+    'while the tree lengths are untouched, since their accumulator carries no `base` term');
+
+  const attenuated = lengthsFor({ base: 1, attenuation: 2 });
+  for (let at = 0; at < reference.length; at++) {
+    assert.ok(attenuated[at] < reference[at], 'attenuation shrinks every length, anchor and tree alike');
+  }
+  // `scaleFactor` is `0.33 + 3 ** (-attenuation - 0.365)`, so attenuation 2 gives 0.33 + 3**-2.365 = 0.4038...
+  // The RATIO of the two scale factors is what the lengths scale by; pinned so the `0.33` offset, the base 3
+  // and the -0.365 exponent are each load-bearing rather than merely "some shrinking factor".
+  close(attenuated[3] / reference[3], (0.33 + 3 ** -2.365) / (0.33 + 3 ** -0.365),
+    'and by exactly the ratio of the two scale factors', 1e-9);
+}
+{
+  // COINCIDENT ENDPOINTS. Four nodes stacked on one point: without `spreadCoincident` a constraint between
+  // them has no direction to act along and the group can never separate. Pinned as positions because the
+  // fan-out is the observable, and pinned exactly because "they are no longer coincident" is satisfied by any
+  // nudge at all -- including one with the wrong angle step, the wrong sign or the wrong reach.
+  const bag = relaxationBag([
+    { id: 'p', x: 10, y: 10 }, { id: 'q', x: 10, y: 10 },
+    { id: 'r', x: 10, y: 10 }, { id: 's', x: 10, y: 10 },
+  ], [
+    { id: 'f0', id1: 'p', id2: 'q' }, { id: 'f1', id1: 'q', id2: 'r' }, { id: 'f2', id1: 'r', id2: 's' },
+  ]);
+  const layout = relax(bag);
+  assert.deepStrictEqual(planOf(layout, bag.idOf), [{
+    // All four score 0, so the strict comparison keeps the first: the seed is `p`, while the root is
+    // re-derived as `q`.
+    seed: 'p',
+    root: 'q',
+    iterations: 9,
+    constraints: [
+      's->q len=36.200689 w=0.170000',
+      'p->r len=36.200689 w=0.170000',
+      'q->p len=13.530856 w=0.853553',
+      'q->r len=14.994816 w=0.707107',
+      'r->s len=14.994816 w=0.853553',
+    ],
+  }], 'a fully coincident group still produces a well-formed plan');
+  assert.deepStrictEqual(positionsOf(bag), [
+    'p 10.000000 15.580944',
+    'q 10.000000 0.862966',
+    'r -1.549190 6.056915',
+    's 7.498499 18.938504',
+  ], 'and the fan-out, pinned');
+  // The law the numbers are there to protect: no two nodes are still on top of each other.
+  const seen = new Set(bag.vertices.map(v => `${v.x},${v.y}`));
+  assert.strictEqual(seen.size, 4, 'every node ended up somewhere different');
+}
+{
+  // DEFECT PINNED, and it is the one this suite previously recorded in a comment because it could not reach
+  // the code. `spreadCoincident`'s test is `b.x - a.x <= EPSILON && b.y - a.y <= EPSILON` -- SIGNED
+  // differences, not absolute ones. So any `b` below AND left of `a` satisfies it however far away it is, and
+  // is nudged as though the two were stacked. Here every constraint's `b` is 565 units down-left of its `a`,
+  // and the whole group is dragged hundreds of units by a routine that is only supposed to break ties between
+  // stacked nodes.
+  const bag = relaxationBag([
+    { id: 'top', x: 0, y: 0 }, { id: 'lo1', x: -400, y: -400 },
+    { id: 'lo2', x: -800, y: -800 }, { id: 'lo3', x: -1200, y: -1200 },
+  ], [
+    { id: 'y0', id1: 'top', id2: 'lo1' }, { id: 'y1', id1: 'lo1', id2: 'lo2' },
+    { id: 'y2', id1: 'lo2', id2: 'lo3' },
+  ]);
+  relax(bag);
+  assert.deepStrictEqual(positionsOf(bag), [
+    'top -444.016563 -444.670159',
+    'lo1 -531.275124 -532.054658',
+    'lo2 -580.101354 -576.864503',
+    'lo3 -679.542693 -677.589683',
+  ], 'PRESERVED ARTIFACT: distant down-left pairs are nudged as though coincident');
+  // Stated as the property, so the intent is not lost in the numbers: `top` started at the origin and was
+  // moved 628 units by a pass whose constraints ask for lengths of at most 36.
+  assert.ok(Math.hypot(bag.vertices[0].x, bag.vertices[0].y) > 600,
+    'a node 565 units from its partner was displaced as far as a coincident one would be');
+}
+{
+  // DEFECT PINNED: `pickGroupSeeds` minimises `((cx - x) * (cy - y)) ** 2` -- the PRODUCT of the centroid
+  // offsets squared, not the sum of their squares. Suspected corruption, preserved (GAPS.md §2), and now
+  // assertable rather than merely recorded.
+  //
+  // The fixture is chosen so that the artifact and every plausible repair pick DIFFERENT nodes. Centroid is
+  // (-23, -6.2); the product rule picks `q3`, the sum-of-squares repair picks `q0`, dropping the square picks
+  // the most negative product, an unweighted centroid picks another node again, and reading `x` for `y` in the
+  // centroid picks another. A fixture where they agreed would leave all five interchangeable.
+  const seedVertices = [
+    { id: 'q0', x: -13, y: 22 }, { id: 'q1', x: -31, y: 26 }, { id: 'q2', x: -18, y: -49 },
+    { id: 'q3', x: -25, y: -93 }, { id: 'q4', x: -28, y: 63 },
+  ];
+  const seedEdges = [
+    { id: 's0', id1: 'q0', id2: 'q1' }, { id: 's1', id1: 'q1', id2: 'q2' },
+    { id: 's2', id1: 'q2', id2: 'q3' }, { id: 's3', id1: 'q3', id2: 'q4' },
+    { id: 's4', id1: 'q4', id2: 'q0' },
+  ];
+  const bag = relaxationBag(seedVertices.map(v => ({ ...v })), seedEdges);
+  const layout = relax(bag);
+  const plan = planOf(layout, bag.idOf)[0];
+  assert.strictEqual(plan.seed, 'q3',
+    'PRESERVED ARTIFACT: the seed is the product-minimiser, not the node nearest the centroid');
+  // Spelled out, so the assertion above cannot be "corrected" by reading the expected value off the code.
+  const centroidX = seedVertices.reduce((total, v) => total + v.x / seedVertices.length, 0);
+  const centroidY = seedVertices.reduce((total, v) => total + v.y / seedVertices.length, 0);
+  const nearest = seedVertices.reduce((best, v) =>
+    ((centroidX - v.x) ** 2 + (centroidY - v.y) ** 2) < ((centroidX - best.x) ** 2 + (centroidY - best.y) ** 2)
+      ? v : best);
+  assert.strictEqual(nearest.id, 'q0', 'the node actually nearest the centroid is q0, and it is NOT the seed');
+  // The seed is also the group key, so the whole plan hangs off it.
+  assert.strictEqual(plan.root, 'q4', 'the root is then re-derived from accumulated path length');
+  assert.deepStrictEqual(plan.constraints, [
+    'q0->q2 len=36.200689 w=0.170000',
+    'q0->q3 len=36.200689 w=0.170000',
+    'q3->q1 len=36.200689 w=0.170000',
+    'q3->q0 len=36.200689 w=0.170000',
+    'q4->q3 len=13.530856 w=0.707107',
+    'q4->q0 len=14.994816 w=0.707107',
+    'q3->q2 len=13.530856 w=0.707107',
+    'q0->q1 len=13.530856 w=0.707107',
+    'q2->q1 len=13.530856 w=0.707107',
+  ], 'and the constraint set that follows from that seed');
+}
+{
+  // The seed comparison is STRICT (`score < bestScore`), so the FIRST of several equally good candidates
+  // wins. A symmetric fixture is the only input that can tell `<` from `<=`: here `v1` and `v2` both sit
+  // exactly on the vertical line through the centroid and both score 0, and every asymmetric fixture in this
+  // file is satisfied by either form.
+  const bag = relaxationBag([
+    { id: 'v1', x: 0, y: 100 }, { id: 'v2', x: 0, y: -100 },
+    { id: 'h1', x: 50, y: 0 }, { id: 'h2', x: -50, y: 0 },
+  ], [
+    { id: 't0', id1: 'v1', id2: 'h1' }, { id: 't1', id1: 'h1', id2: 'v2' },
+    { id: 't2', id1: 'v2', id2: 'h2' }, { id: 't3', id1: 'h2', id2: 'v1' },
+  ]);
+  const plan = planOf(relax(bag), bag.idOf)[0];
+  assert.strictEqual(plan.seed, 'v1', 'the first zero-scoring candidate wins, not the last');
+  assert.strictEqual(plan.root, 'h1');
+}
+{
+  // `minGroupSize` is a floor, tested with `<`. A component of exactly 2 is seeded at the default of 2; the
+  // same component is dropped at 3; and an isolated node is never seeded at all, which is why the reference
+  // fixtures never contain one.
+  const vertices = [{ id: 'u', x: 0, y: 0 }, { id: 'v', x: 10, y: 0 }, { id: 'w', x: 400, y: 400 }];
+  const edges = [{ id: 'g0', id1: 'u', id2: 'v' }];
+
+  const atTwo = relaxationBag(vertices.map(v => ({ ...v })), edges);
+  const twoPlans = planOf(relax(atTwo), atTwo.idOf);
+  assert.deepStrictEqual(twoPlans, [{
+    seed: 'u', root: 'u', iterations: 9, constraints: ['u->v len=14.994816 w=1.000000'],
+  }], 'a component of exactly minGroupSize IS seeded, and the lone node is not');
+
+  const atThree = relaxationBag(vertices.map(v => ({ ...v })), edges);
+  const three = relax(atThree, { minGroupSize: 3 });
+  assert.strictEqual(three.constraints.length, 0, 'raised to 3, the same component is skipped');
+  assert.strictEqual(three.progress(), 1, 'and a run with nothing to do is immediately complete');
+  // Nothing moved, which is the difference between "skipped" and "solved trivially".
+  assert.deepStrictEqual(positionsOf(atThree),
+    ['u 0.000000 0.000000', 'v 10.000000 0.000000', 'w 400.000000 400.000000'],
+    'a skipped group is left exactly as it was');
+}
+{
+  // A single node and an empty graph: neither is seeded, neither throws, and neither moves.
+  const single = relaxationBag([{ id: 'only', x: 5, y: 5 }], []);
+  const layout = relax(single);
+  assert.strictEqual(layout.constraints.length, 0, 'one node is below any group size');
+  assert.strictEqual(layout.progress(), 1);
+  assert.deepStrictEqual(positionsOf(single), ['only 5.000000 5.000000'], 'and it is not moved');
+
+  const empty = relaxationBag([], []);
+  assert.doesNotThrow(() => relax(empty), 'an empty graph is a no-op rather than a throw');
+}
+{
+  // THE ADAPTIVE PASS. Run 1 lays out a path a-b-c-d. Run 2 adds a new node `x` joined to `a` and removes the
+  // b-c edge, splitting the path in two. The maps are the real `buildLabelMapping` output and the previous
+  // state is run 1's real degree property, so this is the shape `AdaptiveProxy` produces.
+  //
+  // The resolved speeds are where every branch of `adaptiveSpeedsAndSeeds` shows up at once, and they are all
+  // DIFFERENT values, which is the point -- a fixture where they collapsed to one number would leave the
+  // branches interchangeable:
+  //   a  0.5   unchanged degree, so settled at 0.25, then LIFTED to 0.5 as the endpoint of a new edge
+  //   b  1     lost the b-c edge: previous degree 2 > current 1, so its old position is no longer justified
+  //   c  1     the same, from the other end
+  //   d  0.25  untouched, so damped to SETTLED_SPEED
+  //   x  1     new, so free
+  const previous = relaxationBag([
+    { id: 'a', x: 0, y: 0 }, { id: 'b', x: 20, y: 0 }, { id: 'c', x: 40, y: 0 }, { id: 'd', x: 60, y: 0 },
+  ], [
+    { id: 'p1', id1: 'a', id2: 'b' }, { id: 'p2', id1: 'b', id2: 'c' }, { id: 'p3', id1: 'c', id2: 'd' },
+  ]);
+  const current = withAdaptiveMaps(previous, relaxationBag([
+    { id: 'a', x: 0, y: 0 }, { id: 'b', x: 20, y: 0 }, { id: 'c', x: 40, y: 0 },
+    { id: 'd', x: 60, y: 0 }, { id: 'x', x: 0, y: 25 },
+  ], [
+    { id: 'p1', id1: 'a', id2: 'b' }, { id: 'p3', id1: 'c', id2: 'd' }, { id: 'nx', id1: 'a', id2: 'x' },
+  ]));
+
+  // The map itself, checked before anything is asserted through it: a surviving node maps to its OLD index and
+  // a new one to `emptyValue`. A map that returned `emptyValue` for everything would make every node look new
+  // and quietly turn the assertions below into a test of nothing.
+  const vAdaptive = current.properties[LayoutProperty.vAdaptive];
+  const indexIn = (bag, id) => bag.state.vertexMap.getUniqueInverse(id);
+  for (const id of ['a', 'b', 'c', 'd']) {
+    assert.strictEqual(vAdaptive.get(indexIn(current, id)), indexIn(previous, id),
+      `${id} survives and maps to its previous index`);
+  }
+  assert.strictEqual(vAdaptive.get(indexIn(current, 'x')), vAdaptive.emptyValue, 'x is new');
+
+  const layout = relax(current, { adaptive: true },
+    { previousState: previous.properties[LayoutProperty.degree] });
+  assert.deepStrictEqual(resolvedSpeeds(layout, current),
+    [['a', 0.5], ['b', 1], ['c', 1], ['d', 0.25], ['x', 1]],
+    'four distinct speeds, one per branch of the adaptive rule');
+
+  // Seeds come from the speeds now, not from `pickGroupSeeds`: the FIRST node in each group whose speed
+  // exceeds SETTLED_SPEED. Both groups get one, and the split really did produce two.
+  assert.deepStrictEqual(planOf(layout, current.idOf), [
+    {
+      seed: 'a', root: 'a', iterations: 9,
+      constraints: ['a->b len=13.530856 w=0.853553', 'a->x len=14.994816 w=0.853553'],
+    },
+    {
+      seed: 'c', root: 'c', iterations: 9,
+      constraints: ['c->d len=14.994816 w=1.000000'],
+    },
+  ], 'one plan per surviving component, seeded from the adaptive speeds');
+
+  // The easing is by each node's OWN speed, so a settled node barely moves and a free one moves fully.
+  assert.deepStrictEqual(positionsOf(current), [
+    'a 0.000000 0.000000',
+    'b 16.308823 0.000000',
+    'c 40.000000 0.000000',
+    'd 58.748704 0.000000',
+    'x 0.000000 18.290624',
+  ], 'positions after one adaptive pass');
+}
+{
+  // `adaptive` WITHOUT previous state is the first pass of an incremental run, and it takes the other branch:
+  // seeds come from `pickGroupSeeds`, and a group whose `fastStress` is already below the threshold is skipped
+  // entirely. The star fixture is below the default 0.33, so nothing is laid out at all.
+  const settled = relaxationBag(starTailVertices(), starTailEdges);
+  const skipped = relax(settled, { adaptive: true });
+  assert.strictEqual(skipped.constraints.length, 0,
+    'a group already well laid out is left alone on the first adaptive pass');
+  assert.deepStrictEqual(positionsOf(settled), [
+    'c 0.000000 0.000000', 'a 30.000000 0.000000', 'b 0.000000 30.000000',
+    'd -30.000000 0.000000', 'e -60.000000 0.000000',
+  ], 'and not one node moved');
+
+  // The threshold is what decides that, not the adaptive flag: with the threshold at 0 no group can be below
+  // it, so the same graph is solved. Both directions asserted, since "adaptive skips everything" and
+  // "the threshold is compared the right way round" are different claims.
+  const forced = relaxationBag(starTailVertices(), starTailEdges);
+  const built = relax(forced, { adaptive: true, adaptiveStressThreshold: 0 });
+  assert.strictEqual(built.constraints.length, 1, 'threshold 0 skips nothing');
+  assert.deepStrictEqual(planOf(built, forced.idOf)[0].constraints, [
+    'e->c len=37.869365 w=0.170000',
+    'b->d len=37.869365 w=0.170000',
+    'a->d len=37.869365 w=0.170000',
+    'c->a len=12.882298 w=0.788675',
+    'c->b len=14.077616 w=0.788675',
+    'c->d len=16.174748 w=0.642229',
+    'd->e len=14.994816 w=0.853553',
+  ], 'and the plan is the same one the non-adaptive run builds');
+
+  // A NON-adaptive run never consults the stress at all, which is why the reference fixture at the top of
+  // this section produces a plan for the very same graph.
+  const plain = relaxationBag(starTailVertices(), starTailEdges);
+  assert.strictEqual(relax(plain).constraints.length, 1, 'the skip is gated on `opts.adaptive`');
+}
+{
+  // `iterationsFor` AS ITS FORMULA, over seven group sizes, rather than as a transcribed number. On a path
+  // graph `maxReach` is the diameter -- the anchors land at the two ends -- and `totalSpeed` is the node
+  // count when nothing is pinned, so the whole expression is independently computable:
+  //
+  //     max(10, ceil(sqrt(13 * maxReach) + log(1 + 0.25 * totalSpeed)))
+  //
+  // A single size cannot pin this: the `13`, the `0.25`, the `1 +`, the argument order and `ceil` versus
+  // `floor` each only shift the result on some sizes, because everything is inside a ceiling. Seven sizes
+  // from 8 to 40 pin all of them, and the ones below 8 are held by the floor-of-10 fixture above.
+  const pathOf = count => {
+    const vertices = Array.from({ length: count },
+      (_, at) => ({ id: `p${at}`, x: at * 37, y: (at % 3) * 21 }));
+    const edges = Array.from({ length: count - 1 },
+      (_, at) => ({ id: `pe${at}`, id1: `p${at}`, id2: `p${at + 1}` }));
+    return relaxationBag(vertices, edges);
+  };
+  for (const count of [8, 9, 10, 12, 16, 24, 40]) {
+    const bag = pathOf(count);
+    const plan = planOf(relax(bag), bag.idOf)[0];
+    const formula = Math.max(10, Math.ceil(Math.sqrt(13 * (count - 1)) + Math.log(1 + 0.25 * count))) - 1;
+    assert.strictEqual(plan.iterations, formula,
+      `a path of ${count} gets ${formula + 1} iterations, one already spent`);
+  }
+  // Sanity: the sizes chosen really do span the interesting range, rather than all landing on the floor.
+  assert.deepStrictEqual(
+    [8, 40].map(count => planOf(relax(pathOf(count)), pathOf(count).idOf)[0].iterations), [10, 24],
+    'the smallest of them is just above the floor of 10 and the largest well clear of it');
+  // The seed and the anchor count for one of those sizes, pinned: they are what `pickGroupSeeds` and
+  // `findAnchors` decide between them, and the iteration formula above is blind to both.
+  const ten = pathOf(10);
+  const tenPlan = planOf(relax(ten), ten.idOf)[0];
+  assert.strictEqual(tenPlan.seed, 'p4', 'the product-minimiser of a ten-path');
+  assert.strictEqual(tenPlan.root, 'p4');
+  assert.strictEqual(tenPlan.constraints.filter(c => c.endsWith('0.170000')).length, 29,
+    '29 anchor constraints; the tree walk contributes the other 9, one per edge');
+  assert.strictEqual(tenPlan.constraints.length, 38);
+}
+{
+  // `findAnchors`' stopping rule is `depth < minReach && round >= 0`, and the `round >= 0` half is what stops
+  // the SEEDING round (-1) from being able to break. A nine-node path with its first two nodes pinned is one
+  // of the few shapes where the seeding round's candidate is shallower than `minReach`: without the round
+  // guard the anchor list comes back EMPTY and every long-range constraint disappears.
+  const vertices = Array.from({ length: 9 }, (_, at) => ({ id: `p${at}`, x: at * 37, y: (at % 3) * 21 }));
+  const edges = Array.from({ length: 8 },
+    (_, at) => ({ id: `pe${at}`, id1: `p${at}`, id2: `p${at + 1}` }));
+  const bag = relaxationBag(vertices, edges, { fixed: { nodeIds: ['p0', 'p1'] } });
+  const layout = relax(bag);
+  assert.deepStrictEqual(planOf(layout, bag.idOf), [{
+    seed: 'p1',
+    root: 'p1',
+    iterations: 9,
+    constraints: [
+      // Six anchor constraints, all from p0 -- one anchor, found on the seeding round.
+      'p0->p7 len=229.643014 w=0.170000',
+      'p0->p6 len=189.970463 w=0.170000',
+      'p0->p5 len=153.240809 w=0.170000',
+      'p0->p4 len=119.711381 w=0.170000',
+      'p0->p3 len=89.721749 w=0.170000',
+      'p0->p2 len=63.749967 w=0.170000',
+      // p0 and p1 are both pinned and already 42.5 apart, so their tree constraint keeps that distance.
+      'p1->p0 len=42.544095 w=0.853553',
+      'p1->p2 len=14.994816 w=0.707107',
+      'p2->p3 len=14.994816 w=0.707107',
+      'p3->p4 len=14.994816 w=0.707107',
+      'p4->p5 len=14.994816 w=0.707107',
+      'p5->p6 len=14.994816 w=0.707107',
+      'p6->p7 len=14.994816 w=0.707107',
+      'p7->p8 len=14.994816 w=0.853553',
+    ],
+  }], 'the seeding round always contributes an anchor, however shallow its candidate');
+  assert.ok(layout.constraints[0].constraints.some(c => c.w === 0.17),
+    'stated as the property: the long-range constraints exist at all');
+}
+{
+  // PINNED ANCHORS. `bothPinned && straight > touching` appears TWICE -- once in the anchor loop and once in
+  // the tree walk -- and every fixture above with pinned nodes reaches only the tree one, because a pinned
+  // pair has to be an anchor/reached pair for the first. A six-node path with alternate nodes pinned reaches
+  // both, and the six anchor lengths below are straight-line distances rather than derived ones.
+  const vertices = Array.from({ length: 6 }, (_, at) => ({ id: `p${at}`, x: at * 37, y: (at % 3) * 21 }));
+  const edges = Array.from({ length: 5 },
+    (_, at) => ({ id: `pe${at}`, id1: `p${at}`, id2: `p${at + 1}` }));
+
+  const alternate = relaxationBag(vertices.map(v => ({ ...v })), edges,
+    { fixed: { nodeIds: ['p0', 'p2', 'p4'] } });
+  const layout = relax(alternate);
+  assert.deepStrictEqual(resolvedSpeeds(layout, alternate),
+    [['p0', 0], ['p1', 1], ['p2', 0], ['p3', 1], ['p4', 0], ['p5', 1]],
+    'three pinned, three free, so `bothPinned` is true for some anchor pairs and false for others');
+  assert.deepStrictEqual(planOf(layout, alternate.idOf), [{
+    seed: 'p1',
+    root: 'p1',
+    iterations: 9,
+    constraints: [
+      'p0->p4 len=149.482440 w=0.170000',
+      'p0->p3 len=111.059972 w=0.170000',
+      'p4->p1 len=102.893819 w=0.170000',
+      'p0->p2 len=85.088190 w=0.170000',
+      'p4->p2 len=76.922038 w=0.170000',
+      'p2->p4 len=76.922038 w=0.170000',
+      'p1->p0 len=13.530856 w=0.853553',
+      'p1->p2 len=14.994816 w=0.707107',
+      'p2->p3 len=14.994816 w=0.707107',
+      'p3->p4 len=14.994816 w=0.707107',
+      'p4->p5 len=14.994816 w=0.853553',
+    ],
+  }], 'anchor lengths with a mix of pinned and free endpoints, pinned');
+  // p0-p2 and p0-p4 are pinned pairs, and their anchor lengths are EXACTLY the distances between them --
+  // which is the whole claim of the `bothPinned` branch, and is checked against the geometry rather than
+  // against the code. p2 is at (74,42) and p0 at (0,0); p4 is at (148,21).
+  close(85.08819, Math.hypot(74, 42), 'the p0-p2 anchor length is their straight-line distance', 1e-4);
+  close(149.48244, Math.hypot(148, 21), 'and so is p0-p4', 1e-4);
+  // A pinned pair CLOSER than `touching` does not take that branch, which is why the test is `>` and not
+  // simply `bothPinned`: p2 and p4 are 76.9 apart -- far more than two radii -- so this fixture cannot see
+  // that half. The all-pinned fixture below can, since it produces one derived length.
+  const allPinned = relaxationBag(vertices.map(v => ({ ...v })), edges,
+    { fixed: { nodeIds: ['p0', 'p1', 'p2', 'p3', 'p4', 'p5'] } });
+  const stuck = relax(allPinned);
+  assert.deepStrictEqual(planOf(stuck, allPinned.idOf), [{
+    seed: 'p1',
+    root: 'p1',
+    iterations: 9,
+    constraints: [
+      'p5->p1 len=149.482440 w=0.170000',
+      'p0->p4 len=149.482440 w=0.170000',
+      'p5->p2 len=111.000000 w=0.170000',
+      'p0->p3 len=111.000000 w=0.170000',
+      'p5->p3 len=85.088190 w=0.170000',
+      'p0->p2 len=85.088190 w=0.170000',
+      'p1->p0 len=42.544095 w=0.853553',
+      'p1->p2 len=42.544095 w=0.707107',
+      'p2->p3 len=55.973208 w=0.707107',
+      'p3->p4 len=42.544095 w=0.707107',
+      'p4->p5 len=42.544095 w=0.853553',
+    ],
+  }], 'every node pinned: every length is a measured distance, none is derived');
+  assert.deepStrictEqual(positionsOf(allPinned), [
+    'p0 0.000000 0.000000', 'p1 37.000000 21.000000', 'p2 74.000000 42.000000',
+    'p3 111.000000 0.000000', 'p4 148.000000 21.000000', 'p5 185.000000 42.000000',
+  ], 'and nothing moves, because every speed is 0');
+  // `totalSpeed` is 0 here, which is the only way to reach the `Math.max(1, 2 * log(totalSpeed + 1))` FLOOR
+  // in the `wanted` argument: 2*log(1) is 0, so any free node at all puts the expression above the floor.
+  assert.strictEqual(stuck.constraints[0].constraints.filter(c => c.w === 0.17).length, 6,
+    'the anchor count that a `wanted` of exactly 1 produces');
+}
+{
+  // The SPEED FALLBACK. `properties[@@speed] ?? ConstantPropertyMap.fromSize(nodeCount, 1)` -- the dispatcher
+  // always supplies speeds, so the fallback is only reachable from a caller that does not, and the value
+  // matters: a fallback of 0 would pin every node in a graph nobody asked to pin.
+  const bag = relaxationBag(starTailVertices(), starTailEdges);
+  delete bag.properties[LayoutProperty.speed];
+  const layout = relax(bag);
+  assert.deepStrictEqual(resolvedSpeeds(layout, bag),
+    [['c', 1], ['a', 1], ['b', 1], ['d', 1], ['e', 1]], 'no speed property means every node is free');
+  assert.deepStrictEqual(positionsOf(bag), [
+    'c -3.711399 0.000000',
+    'a 16.214167 0.000000',
+    'b -1.961201 20.041879',
+    'd -21.827595 3.475027',
+    'e -40.119384 1.796692',
+  ], 'and the result is identical to the reference run, which supplies speeds of 1 explicitly');
+}
+{
+  // The adaptive branch needs ALL THREE of previous state, `@@vAdaptive` and `@@eAdaptive`. Here the two maps
+  // are present but there is no previous state -- what the FIRST run of an incremental sequence looks like --
+  // and the run must still take the ordinary `pickGroupSeeds` path. Under an `||` it would call
+  // `adaptiveSpeedsAndSeeds` with no previous degrees and read `undefined.get(...)`.
+  const bag = relaxationBag(starTailVertices(), starTailEdges);
+  withAdaptiveMaps(relaxationBag(starTailVertices(), starTailEdges), bag);
+  assert.ok(bag.properties[LayoutProperty.vAdaptive], 'the maps really are present');
+  assert.ok(bag.properties[LayoutProperty.eAdaptive]);
+  const layout = relax(bag);
+  assert.deepStrictEqual(planOf(layout, bag.idOf)[0].constraints, [
+    'e->c len=37.869365 w=0.170000',
+    'b->d len=37.869365 w=0.170000',
+    'a->d len=37.869365 w=0.170000',
+    'c->a len=12.882298 w=0.788675',
+    'c->b len=14.077616 w=0.788675',
+    'c->d len=16.174748 w=0.642229',
+    'd->e len=14.994816 w=0.853553',
+  ], 'maps without previous state take the non-adaptive path');
+  assert.deepStrictEqual(resolvedSpeeds(layout, bag),
+    [['c', 1], ['a', 1], ['b', 1], ['d', 1], ['e', 1]], 'so no node is damped');
+}
+{
+  // A NEW EDGE lifts BOTH its endpoints to at least 0.5, and a node next to it that gained no edge stays
+  // damped. The split-path fixture above only reaches the `from` end of that rule, because the new edge's
+  // other end is a brand-new node already at 1. Here a triangle is CLOSED by a new edge, so both its
+  // endpoints are pre-existing and settled, and the third node is left at SETTLED_SPEED.
+  const previous = relaxationBag([
+    { id: 'q', x: 0, y: 0 }, { id: 'p', x: 40, y: 0 }, { id: 'r', x: 0, y: 40 },
+  ], [
+    { id: 'z0', id1: 'p', id2: 'q' }, { id: 'z1', id1: 'q', id2: 'r' },
+  ]);
+  const current = withAdaptiveMaps(previous, relaxationBag([
+    { id: 'q', x: 0, y: 0 }, { id: 'p', x: 40, y: 0 }, { id: 'r', x: 0, y: 40 },
+  ], [
+    { id: 'z0', id1: 'p', id2: 'q' }, { id: 'z1', id1: 'q', id2: 'r' }, { id: 'z2', id1: 'p', id2: 'r' },
+  ]));
+  const layout = relax(current, { adaptive: true },
+    { previousState: previous.properties[LayoutProperty.degree] });
+  assert.deepStrictEqual(resolvedSpeeds(layout, current), [['q', 0.25], ['p', 0.5], ['r', 0.5]],
+    'both ends of the new p-r edge are lifted to 0.5; q gained nothing and stays at SETTLED_SPEED');
+  // q is listed FIRST and is the one still at SETTLED_SPEED, which is what makes the seed test discriminating:
+  // the rule is `resolved > SETTLED_SPEED`, strictly, so q is passed over and p becomes the seed. With `>=`
+  // the seed would be q, and every fixture where the damped node comes later cannot tell the two apart.
+  assert.deepStrictEqual(planOf(layout, current.idOf), [{
+    seed: 'p',
+    root: 'p',
+    iterations: 9,
+    constraints: [
+      // Every speed is below 1, so every pair is `bothPinned` and every length is a measured distance.
+      'p->q len=40.000000 w=0.707107',
+      'p->r len=56.568542 w=0.707107',
+      'q->r len=40.000000 w=0.707107',
+    ],
+  }], 'the seed is the first node ABOVE the settled speed, not the first at or above it');
+  close(56.568542, Math.hypot(40, 40), 'and p-r really is their straight-line distance', 1e-5);
+}
+{
+  // `iterateAdjacentPairs(false)` DROPS voided edges. `AdjacencyGraph` voids a self-loop rather than
+  // rejecting it, leaving `badIncidence > 0`, and a voided edge's endpoints are -1 -- so iterating them
+  // means `positions.get(-1)`, which is `undefined`. Nothing else in this file builds a graph with a
+  // self-loop, so nothing else can see the flag at all.
+  const previous = relaxationBag([
+    { id: 'a', x: 0, y: 0 }, { id: 'b', x: 40, y: 0 }, { id: 'c', x: 0, y: 40 },
+  ], [
+    { id: 'l0', id1: 'a', id2: 'b' }, { id: 'l1', id1: 'b', id2: 'c' }, { id: 'l2', id1: 'a', id2: 'c' },
+  ]);
+  const current = withAdaptiveMaps(previous, relaxationBag([
+    { id: 'a', x: 0, y: 0 }, { id: 'b', x: 40, y: 0 }, { id: 'c', x: 0, y: 40 },
+  ], [
+    { id: 'l0', id1: 'a', id2: 'b' }, { id: 'l1', id1: 'b', id2: 'c' }, { id: 'loop', id1: 'a', id2: 'a' },
+  ]));
+  assert.ok(current.state.staticGraph.badIncidence > 0, 'the self-loop was voided, not rejected');
+  const layout = relax(current, { adaptive: true },
+    { previousState: previous.properties[LayoutProperty.degree] });
+  assert.deepStrictEqual(resolvedSpeeds(layout, current), [['a', 1], ['b', 0.25], ['c', 1]],
+    'a and c lost the a-c edge and are freed; b is untouched. No throw from a voided edge.');
+  assert.deepStrictEqual(planOf(layout, current.idOf), [{
+    seed: 'a', root: 'b', iterations: 9,
+    constraints: ['b->a len=13.530856 w=0.853553', 'b->c len=14.994816 w=0.853553'],
+  }], 'and the plan is built over the two real edges only');
+}
+{
+  // Determinism. No RNG is involved anywhere in the solver, so two runs over identical input give byte-equal
+  // output -- which is what lets the phased layout be reproducible under a seeded scatter.
+  const once = () => {
+    const bag = relaxationBag(starTailVertices(), starTailEdges);
+    const layout = relax(bag, {}, { runs: 3 });
+    return [planOf(layout, bag.idOf), positionsOf(bag)];
+  };
+  assert.deepStrictEqual(once(), once(), 'the constraint solver is deterministic');
+}
 
 // ============================================================ distanceLevels
 /** The `model.distances(rootId) -> {nodeId: distance}` contract, from a fixture table. */
@@ -1895,6 +2968,55 @@ const itemsOf = ids => {
   const result = assignLevels(items, { neighbours: () => ({ nodes: [] }) }, [], true, undefined, undefined);
   assert.ok(result, 'the simplex strategy returned');
   assert.strictEqual(items.a.level, 0, 'a vertex no component claimed defaults to the top');
+}
+{
+  // An EMPTY roots array with `align` TRUTHY must reach the simplex, because the test is `length > 0` and not
+  // `length >= 0`. Every other fixture here either has roots or has `align` off, so this is the only input
+  // that separates the two -- and the difference is not cosmetic: under `>= 0` the distance strategy runs with
+  // no roots at all and levels nothing.
+  const items = { a: { id: 'a', c: 0 }, b: { id: 'b', c: 0 } };
+  const model = {
+    neighbours: () => ({ nodes: [] }),
+    distances: () => { throw new Error('the distance strategy must not be reached here'); },
+  };
+  const result = assignLevels(items, model, [], true, [], undefined);
+  assert.strictEqual(items.a.level, 0, 'the simplex ran and levelled the items');
+  assert.strictEqual(items.b.level, 0);
+  assert.ok(!Number.isNaN(result.maxLevelNum),
+    'and returned a real figure, where the distance strategy would have returned NaN');
+}
+{
+  // `maxLevelNum` STARTS AT 0, not at -Infinity, and the difference shows only when the scan runs zero times.
+  // Every other fixture has at least one item, and `Math.max(-Infinity, 0)` is 0 -- so the seed is invisible
+  // unless `itemsById` is empty. An empty item set is not a contrived input: it is what a graph with no
+  // vertices produces.
+  const result = assignLevelsByDistance({}, distanceModel({}), []);
+  assert.strictEqual(result.maxLevelNum, 0, 'no items at all still reports 0, not -Infinity');
+  assert.deepStrictEqual(result.topByComponent, {});
+}
+{
+  // `align` is FORWARDED to the property strategy, and forwarded unaltered. The single-component fixture above
+  // cannot see it: with one component the pooled-and-sorted map and the per-component map are identical, so
+  // aligned and independent agree on every level and on the count. Two components using DISJOINT level values
+  // is the shape that separates them -- pooled gives four levels, independent gives two.
+  const items = {
+    a: { id: 'a', c: 0 }, b: { id: 'b', c: 0 }, p: { id: 'p', c: 1 }, q: { id: 'q', c: 1 },
+  };
+  const components = [
+    { vertices: { a: { id: 'a', d: { rank: 100 } }, b: { id: 'b', d: { rank: 200 } } }, edges: [] },
+    { vertices: { p: { id: 'p', d: { rank: 1 } }, q: { id: 'q', d: { rank: 2 } } }, edges: [] },
+  ];
+  const model = { neighbours: () => ({ nodes: [] }), distances: () => { throw new Error('unreachable'); } };
+
+  const aligned = assignLevels(items, model, components, true, ['a'], 'rank');
+  assert.strictEqual(aligned.maxLevelNum, 4, 'aligned: 1, 2, 100 and 200 pooled into four shared levels');
+  assert.deepStrictEqual([items.a.level, items.b.level, items.p.level, items.q.level], [2, 3, 0, 1],
+    'and the two components share one vertical scale');
+
+  const independent = assignLevels(items, model, components, false, ['a'], 'rank');
+  assert.strictEqual(independent.maxLevelNum, 2, 'independent: each component densifies its own two values');
+  assert.deepStrictEqual([items.a.level, items.b.level, items.p.level, items.q.level], [0, 1, 0, 1],
+    'so both components start at 0');
 }
 
 // ============================================================ customLevels: buildLevelIndexMap
