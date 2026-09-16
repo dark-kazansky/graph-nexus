@@ -2123,6 +2123,789 @@ const bridgedTriangles = () => modelOf(['a1', 'a2', 'a3', 'b1', 'b2', 'b3'], [
   assert.strictEqual(arranged.extentsAlongLevel.before, arranged.extentsAlongLevel.after);
 }
 
+// =================================================================================================
+// SECOND MUTATION PASS (fragment: tests/mutation-fragments/graph-analysis-2.md)
+//
+// Everything below was added to kill survivors from a mutant sweep over neighbours.js,
+// nodeGrouping.js, eigenCentrality.js, groupTree.js, linkedList.js, shortestPaths.js and
+// standaloneAnalysis.js. Each block names the assertion weakness it repairs. Values were probed from
+// this port and transcribed, exactly as for the original blocks.
+// =================================================================================================
+
+/** Nodes with arbitrary flags, for the fixtures that need hidden items, combos or aggregates. */
+const rawModel = (nodes, linkDefs) => createAnalysisModel(
+  nodes,
+  Object.fromEntries(linkDefs.map(link => [link.id, { ...link }])),
+  createEventBus(),
+  null,
+);
+
+/** Score maps compared entry-by-entry, for the stochastic-but-converged eigenvector. */
+const assertScoresClose = (actual, expected, tolerance = 1e-6) => {
+  assert.deepStrictEqual(Object.keys(actual).sort(), Object.keys(expected).sort());
+  Object.keys(expected).forEach(id => {
+    assert.ok(Math.abs(actual[id] - expected[id]) < tolerance,
+      `${id}: expected ~${expected[id]}, got ${actual[id]}`);
+  });
+};
+
+// --- neighbours, second pass ----------------------------------------------------------------------
+{
+  // `a1` ARROWHEADS. Every directed fixture above sets only `a2`, which leaves the second half of
+  // `hasArrowAt` — `link.a1 && link.id1 === id` — untested: the `a2` clause alone answered every
+  // query, so the `a1` clause could name either endpoint, or be deleted, without a failure.
+  //
+  // With the arrow at `id1` the direction sense reverses relative to the `a2` fixture: `from` now
+  // walks towards `a`, not `c`.
+  const a1chain = modelOf(['a', 'b', 'c'], [
+    { id: 'ab', id1: 'a', id2: 'b', a1: true },
+    { id: 'bc', id1: 'b', id2: 'c', a1: true },
+  ]);
+  assert.deepStrictEqual(neighbours(a1chain, 'b', { direction: 'from' }),
+    { nodes: ['a'], links: ['ab'] });
+  assert.deepStrictEqual(neighbours(a1chain, 'b', { direction: 'to' }),
+    { nodes: ['c'], links: ['bc'] });
+
+  // AN UNDECORATED LINK IS FOLLOWABLE IN NEITHER DIRECTION. `hasArrowAt` tests the flag *and* the
+  // endpoint; dropping the flag test leaves `link.id2 === id`, which is true for every link's own
+  // second endpoint, so a plain graph would become fully traversable under `direction: 'from'`.
+  const plain = modelOf(['a', 'b'], [{ id: 'ab', id1: 'a', id2: 'b' }]);
+  assert.deepStrictEqual(neighbours(plain, 'a', { direction: 'from' }), { nodes: [], links: [] });
+  assert.deepStrictEqual(neighbours(plain, 'a', { direction: 'to' }), { nodes: [], links: [] });
+  assert.deepStrictEqual(neighbours(plain, 'b', { direction: 'from' }), { nodes: [], links: [] });
+}
+{
+  // DIRECTION ON A *LINK* SEED, which is the mirror-image rule of GAPS.md §5 and was previously
+  // exercised only at `direction: 'any'` — the one value that returns before either arrow test.
+  //
+  // `ab` points at `b`. From the link seed, `from` yields `a` and `to` yields `b`: the opposite of
+  // the node-seed rule, which is the preserved inconsistency. Pinned in both directions so the
+  // mirror cannot be "corrected" silently, and swapping the two arguments now fails.
+  const dchain = modelOf(['a', 'b', 'c'], [
+    { id: 'ab', id1: 'a', id2: 'b', a2: true },
+    { id: 'bc', id1: 'b', id2: 'c', a2: true },
+  ]);
+  assert.deepStrictEqual(neighbours(dchain, 'ab', { direction: 'from' }),
+    { nodes: ['a'], links: [] }, 'PRESERVED MIRROR: a link seed`s `from` is the far endpoint');
+  assert.deepStrictEqual(neighbours(dchain, 'ab', { direction: 'to' }), { nodes: ['b'], links: [] });
+  // An unrecognised direction permits no endpoint either, so the default `return false` is live on
+  // this side too.
+  assert.deepStrictEqual(neighbours(dchain, 'ab', { direction: 'sideways' }),
+    { nodes: [], links: [] });
+
+  // A LINK SEED OVER TWO HOPS. `reachEndpoint` marks the seed link visited even though it never adds
+  // it to `foundLinks`; without that mark the second hop would rediscover `ab` from `b` and report
+  // it, so the "seed link is absent from `links`" note above only holds for `hops: 1`.
+  assert.deepStrictEqual(neighbours(dchain, 'ab', { hops: 2 }),
+    { nodes: ['b', 'a', 'c'], links: ['bc'] }, 'the seed link stays out of `links` at hop 2 too');
+}
+{
+  // `reachEndpoint`'s `visited[endpointId]` GUARD, which decides how much of the seed bookkeeping
+  // gets done. It is genuinely observable, but only in one shape: three loops on a single node, two
+  // of them seeded, over two hops.
+  //
+  // Seeding `aa1` visits the endpoint `a` twice (a loop's two endpoints are the same node) and marks
+  // `aa1` visited. Seeding `aa2` then hits the guard on the FIRST call, and returns *before*
+  // `visited[link.id] = true` — so `aa2` is never marked. Hop two expands `a` as a node, walks its
+  // self-link list, and picks up `aa2` and `aa3` but not `aa1`. Drop the guard and `aa2` gets marked
+  // after all, so it is missing from the result. This was found by a differential sweep over 220
+  // random graphs after an equivalence argument for the guard turned out to be wrong.
+  const loops = modelOf(['a'], [
+    { id: 'aa1', id1: 'a', id2: 'a' },
+    { id: 'aa2', id1: 'a', id2: 'a' },
+    { id: 'aa3', id1: 'a', id2: 'a' },
+  ]);
+  assert.deepStrictEqual(neighbours(loops, ['aa1', 'aa2'], { hops: 1 }),
+    { nodes: ['a'], links: [] }, 'hop one records endpoints only');
+  assert.deepStrictEqual(neighbours(loops, ['aa1', 'aa2'], { hops: 2 }),
+    { nodes: ['a'], links: ['aa2', 'aa3'] },
+    'the second seed escaped being marked visited, so hop two rediscovers it');
+  assert.deepStrictEqual(neighbours(loops, ['aa1', 'aa2', 'aa3'], { hops: 2 }),
+    { nodes: ['a'], links: ['aa2', 'aa3'] });
+}
+{
+  // MUTUALLY-CONNECTED SEEDS. `reachLink`'s backfill (`destination in seeds` -> also record
+  // `origin`) exists so a pair of adjacent seeds both appear in the result. Every earlier fixture
+  // passed a single seed, where the branch is unreachable, so it could be deleted for free.
+  //
+  // Seeds `b` and `c` are adjacent: expanding `b` reaches the seed `c`, which pulls `b` back in.
+  // Without the backfill `b` is missing; the seeds themselves are otherwise never reported, as the
+  // `a`/`c` case below shows.
+  const model = pathGraph();
+  assert.deepStrictEqual(neighbours(model, ['b', 'c'], {}),
+    { nodes: ['a', 'c', 'b', 'd'], links: ['ab', 'bc', 'cd'] });
+  assert.deepStrictEqual(neighbours(pathGraph(), ['a', 'c'], {}),
+    { nodes: ['b', 'd'], links: ['ab', 'bc', 'cd'] }, 'non-adjacent seeds are not reported');
+}
+{
+  // A SUFFIXED SEED. Sub-ids reach the graph as `id\u2704suffix`, and a seed carrying one resolves
+  // to its base node. `toIdLookup` has already stripped the suffix by the time the frontier is
+  // built, so `neighbours`'s own `idWithoutSuffix` in the presence check is redundant — this pins
+  // the *behaviour* (a suffixed seed is accepted and expands as its base) rather than the call.
+  const model = pathGraph();
+  assert.deepStrictEqual(neighbours(model, `a${'\u2704'}sub`, {}), { nodes: ['b'], links: ['ab'] });
+}
+{
+  // HIDDEN ITEMS AND `all`. Every other neighbours fixture is fully visible, so `settings.all`
+  // could be defaulted either way with no failure — and `neighbourLinks`/`linkIdsBetween` are
+  // documented as working over the whole graph, which was equally untested.
+  //
+  // The link is hidden, not the node: `eachVisible` filters links on their own `hi`, so this is the
+  // only shape that separates the two flags.
+  const hiddenLink = rawModel(
+    { a: { id: 'a' }, b: { id: 'b' }, c: { id: 'c' } },
+    [{ id: 'ab', id1: 'a', id2: 'b' }, { id: 'ac', id1: 'a', id2: 'c', hi: true }],
+  );
+  assert.deepStrictEqual(neighbours(hiddenLink, 'a', {}), { nodes: ['b'], links: ['ab'] },
+    'the hidden link is not traversable by default');
+  assert.deepStrictEqual(neighbours(hiddenLink, 'a', { all: true }),
+    { nodes: ['b', 'c'], links: ['ab', 'ac'] }, 'and is with `all`');
+
+  // `neighbourLinks` and `linkIdsBetween` both use `WHOLE_GRAPH`, i.e. `all: true`, so they see the
+  // hidden link regardless.
+  assert.deepStrictEqual(neighbourLinks(hiddenLink, ['a']), ['ab', 'ac'],
+    'WHOLE_GRAPH means all: true');
+  assert.deepStrictEqual(linkIdsBetween(hiddenLink, 'a', 'c'), ['ac']);
+
+  // And `combos: 'all'`, so a combo child is visible to them too. Under `combos: 'toplevel'` the
+  // child is filtered out of the cache entirely and both would answer empty.
+  const combo = rawModel(
+    { a: { id: 'a' }, box: { id: 'box', _combo: true }, kid: { id: 'kid', parentId: 'box' } },
+    [{ id: 'ak', id1: 'a', id2: 'kid' }],
+  );
+  assert.deepStrictEqual(neighbourLinks(combo, ['kid']), ['ak'], 'WHOLE_GRAPH means combos: all');
+  assert.deepStrictEqual(linkIdsBetween(combo, 'a', 'kid'), ['ak']);
+}
+{
+  // `linkIdsBetween` IS NOT SYMMETRIC IN ITS GUARD. The pair's link array is shared, so reading it
+  // as `adjacency[to][from]` gives the same value whenever both buckets exist — but only `from` is
+  // guarded, so an unknown *destination* must answer `[]` while an unknown *source* is the case the
+  // guard is for. The old block tested `('nope', 'a')` only, which the reversed lookup also
+  // survives.
+  const model = pathGraph();
+  assert.deepStrictEqual(linkIdsBetween(model, 'a', 'nope'), [],
+    'an unknown destination answers, rather than throwing on a missing bucket');
+
+  // THE SELF-LINK BRANCH RETURNS A COPY. `adjacency[a][a]` is always absent — loops are held apart
+  // in the cache — so `[].concat(selfAdjacency[a])` and `selfAdjacency[a]` agree on *value*. They
+  // differ in identity, and handing the cache's own array to a caller who then mutates it would
+  // corrupt every later query.
+  const loop = modelOf(['a'], [{ id: 'aa', id1: 'a', id2: 'a' }]);
+  const between = linkIdsBetween(loop, 'a', 'a');
+  assert.deepStrictEqual(between, ['aa']);
+  assert.notStrictEqual(between, loop.getCache({ all: true, combos: 'all' }).selfAdjacency.a,
+    'the result is a fresh array, not the cache`s own');
+
+  // THE ORDINARY BRANCH, BY CONTRAST, ALIASES THE CACHE — and it must be the `WHOLE_GRAPH` cache,
+  // i.e. `{all: true, combos: 'all'}`, not some other memo entry. Identity is the only thing that
+  // distinguishes the two option sets here (a flat graph's adjacency has the same *contents* under
+  // any of them), so this is what pins `WHOLE_GRAPH.combos`.
+  assert.strictEqual(linkIdsBetween(model, 'a', 'b'),
+    model.getCache({ all: true, combos: 'all' }).adjacency.a.b,
+    'the pair`s own array, from the WHOLE_GRAPH cache entry');
+}
+{
+  // `markLinks` USES `aggregateLinks: 'toplevel'`, so an aggregate is marked as one thing rather
+  // than marking each link it stands for. No earlier fixture had an aggregate, so the option was
+  // free to change. `all: false` is equally live once a link is hidden.
+  const model = rawModel(
+    { a: { id: 'a' }, b: { id: 'b' }, c: { id: 'c' } },
+    [
+      { id: 'agg', id1: 'a', id2: 'b', _isAggregate: true },
+      { id: 'und', id1: 'a', id2: 'b', _parentAggregate: 'agg' },
+      { id: 'ac', id1: 'a', id2: 'c', hi: true },
+    ],
+  );
+  const marks = new Map([['a', 1]]);
+  markLinks(model, marks);
+  assert.deepStrictEqual([...marks], [['a', 1], ['agg', 1]],
+    'the aggregate is marked, its underlying link is not, and the hidden link is invisible');
+
+  // A NODE MARK OTHER THAN 1 OR 2. The mark pass writes only to *link* ids; seeding `incident` with
+  // the node ids as well would overwrite this 3 with a 1, which the old fixture (marks of 2, which
+  // the downgrade guard protects anyway) could not see.
+  const nodeMarks = new Map([['a', 3]]);
+  markLinks(pathGraph(), nodeMarks);
+  assert.deepStrictEqual([...nodeMarks], [['a', 3], ['ab', 1]], 'the node mark is left alone');
+}
+
+// --- shortestPaths, second pass -------------------------------------------------------------------
+{
+  // WHICH PREDECESSOR `one` FOLLOWS. On the diamond the old block asserted only
+  // `result.one.length === 3`, so taking the *last* recorded predecessor instead of the first — a
+  // different route through the graph — passed. `previous.t` is `[y, x]` (the `<=` tie-break in
+  // `closestQueuedIndex` settles the later node first), so index 0 is `y`.
+  const diamond = modelOf(['s', 'x', 'y', 't'], [
+    { id: 'sx', id1: 's', id2: 'x' }, { id: 'sy', id1: 's', id2: 'y' },
+    { id: 'xt', id1: 'x', id2: 't' }, { id: 'yt', id1: 'y', id2: 't' },
+  ]);
+  const result = shortestPaths(diamond, 's', 't', {});
+  assert.deepStrictEqual(result.one, ['s', 'y', 't'], 'the FIRST predecessor, which is y');
+  assert.deepStrictEqual(result.onePath, ['s', 'sy', 'y', 'yt', 't']);
+}
+{
+  // A PREDECESSOR ENTRY CARRYING SEVERAL LINKS. `previous[id][n].links` is a list, because parallel
+  // links of equal weight are all equally cheap routes; the `items` union must take all of them.
+  // With one link per pair — every earlier fixture — a loop over `entry.links` and a read of
+  // `entry.links[0]` are indistinguishable.
+  const parallel = modelOf(['a', 'b', 'c'], [
+    { id: 'ab1', id1: 'a', id2: 'b' }, { id: 'ab2', id1: 'a', id2: 'b' },
+    { id: 'bc', id1: 'b', id2: 'c' },
+  ]);
+  const result = shortestPaths(parallel, 'a', 'c', {});
+  assert.deepStrictEqual([...result.items].sort(), ['a', 'ab1', 'ab2', 'b', 'bc', 'c'],
+    'both parallel links are on a shortest path');
+  // `one`/`onePath` still describe a single route, and take the first of the tied links.
+  assert.deepStrictEqual(result.one, ['a', 'b', 'c']);
+  assert.deepStrictEqual(result.onePath, ['a', 'ab1', 'b', 'bc', 'c']);
+}
+{
+  // THE OPTION DEFAULTS. `combos: 'toplevel'` and `aggregateLinks: 'underlying'` were both
+  // unobservable, because every fixture was a flat graph with no aggregates. This one has both, and
+  // each default moves a different id.
+  const mixed = () => rawModel({
+    a: { id: 'a' }, b: { id: 'b' }, box: { id: 'box', _combo: true },
+    kid: { id: 'kid', parentId: 'box' },
+  }, [
+    { id: 'ab', id1: 'a', id2: 'b' },
+    { id: 'agg', id1: 'b', id2: 'box', _isAggregate: true },
+    { id: 'und', id1: 'b', id2: 'box', _parentAggregate: 'agg' },
+    { id: 'kb', id1: 'kid', id2: 'b' },
+  ]);
+  // Default: the combo, not its child, and the underlying link, not the aggregate.
+  assert.deepStrictEqual(shortestPaths(mixed(), 'a', 'box', {}).onePath, ['a', 'ab', 'b', 'und', 'box']);
+  // AND A PRESERVED ODDITY the default exposes. The presence check reads `model.getNodes()`, the
+  // *unfiltered* map, so a combo child passes it — but `combos: 'toplevel'` keeps it out of the
+  // traversed graph, so Dijkstra never records a distance for it at all. `distance[toId]` is then
+  // `undefined`, which is not `=== Infinity`, so the unreachable early return is skipped and the
+  // backward walk runs from a node with no predecessor. The result is a one-element path and an
+  // `undefined` distance rather than the documented `Infinity`. Recorded as found.
+  assert.deepStrictEqual(shortestPaths(mixed(), 'a', 'kid', {}),
+    { onePath: ['kid'], one: ['kid'], items: ['kid'], distance: undefined },
+    'PRESERVED: a filtered-out target gives `undefined`, not `Infinity`');
+  // Under `combos: 'all'` the child is in the graph and the route is ordinary.
+  assert.deepStrictEqual(shortestPaths(mixed(), 'a', 'kid', { combos: 'all' }).onePath,
+    ['a', 'ab', 'b', 'kb', 'kid']);
+  assert.strictEqual(shortestPaths(mixed(), 'a', 'kid', { combos: 'all' }).distance, 2);
+  // And `aggregateLinks: 'toplevel'` swaps which of the two parallel realisations is walked.
+  assert.deepStrictEqual(
+    shortestPaths(mixed(), 'a', 'box', { aggregateLinks: 'toplevel' }).onePath,
+    ['a', 'ab', 'b', 'agg', 'box']);
+}
+
+// --- linkedList, second pass ----------------------------------------------------------------------
+{
+  // `insertAfter(undefined, ...)`. `item._prev = node || null` normalises a missing predecessor to
+  // `null`; `append` and `insertBefore` only ever pass `tail` or `node._prev || null`, which are
+  // already `null`, so nothing above could see the normalisation. A caller passing `undefined`
+  // directly can, and `getPrevious` must answer `null` rather than `undefined`.
+  const list = createLinkedList();
+  const first = { id: 'first' };
+  list.insertAfter(undefined, first);
+  assert.strictEqual(list.getPrevious(first), null, 'a missing predecessor is normalised to null');
+  assert.strictEqual(list.getFirst(), first);
+  assert.strictEqual(list.getLast(), first);
+}
+{
+  // REMOVING THE TAIL RE-POINTS `tail` AT ITS PREDECESSOR. The old block removed the middle, then
+  // the head, then the last remaining item — by which point the survivor's `_prev` was already
+  // `null`, so `tail = item._prev` and `tail = item._next` agreed. Removing the tail of a
+  // two-element list separates them.
+  const list = createLinkedList();
+  const a = { id: 'a' }; const b = { id: 'b' };
+  list.append(a); list.append(b);
+  list.remove(b);
+  assert.strictEqual(list.getLast(), a, 'the tail moved back to a, not to null');
+  assert.deepStrictEqual(list.toArray().map(node => node.id), ['a']);
+  // And appending after that still lands at the end rather than in front of the stale tail.
+  const c = { id: 'c' };
+  list.append(c);
+  assert.deepStrictEqual(list.toArray().map(node => node.id), ['a', 'c']);
+}
+
+// --- groupTree, second pass -----------------------------------------------------------------------
+{
+  // RESOLVING A NESTED PATH. `get` was only ever asked for a root or for a path that fails, and
+  // both answers survive replacing the child-map hop with a second `roots` lookup: `get(['outer',
+  // 'missing'])` still throws naming `outer`. Asking for the path that must SUCCEED is what
+  // distinguishes them.
+  const list = createLinkedList();
+  const tree = createGroupTree(list);
+  const outer = tree.append({ id: 'outer' });
+  const inner = tree.append({ id: 'inner' }, outer);
+  const deep = tree.append({ id: 'deep' }, inner);
+
+  assert.strictEqual(tree.get(['outer', 'inner']), inner, 'the second hop reads the child map');
+  assert.strictEqual(tree.get(['outer', 'inner', 'deep']), deep);
+  assert.strictEqual(tree.hasPath(['outer', 'inner', 'deep']), true);
+  assert.strictEqual(tree.hasPath(['outer', 'deep']), false, 'grandchildren are not children');
+
+  // Three levels of nesting are three nested ranges, and each group's children map holds exactly
+  // its own children — so a shared map, or registering the value instead of the group, fails here.
+  assert.deepStrictEqual(list.toArray().map(node => `${node.id}:${node.isStart ? 's' : 'e'}`),
+    ['outer:s', 'inner:s', 'deep:s', 'deep:e', 'inner:e', 'outer:e']);
+  assert.deepStrictEqual([...outer.getChildren().keys()], ['inner']);
+  assert.deepStrictEqual([...inner.getChildren().keys()], ['deep']);
+  assert.strictEqual(deep.getChildren().size, 0);
+  assert.notStrictEqual(outer.getChildren(), inner.getChildren(), 'each group owns its own map');
+  assert.strictEqual(deep.getParent(), inner);
+}
+
+// --- standaloneAnalysis, second pass --------------------------------------------------------------
+{
+  // `typeCheck` COERCES, IT DOES NOT MERELY VALIDATE. The old blocks all passed clean string ids, so
+  // dropping the call, or emptying the `strings` category, changed nothing. A numeric id must come
+  // back as a string, because every id in the graph is used as an object key downstream and a
+  // caller comparing `id === 5` would silently never match.
+  const engine = createStandaloneAnalysis();
+  engine.load({ items: [
+    { type: 'node', id: 5 }, { type: 'node', id: 'b' },
+    { type: 'link', id: 7, id1: 5, id2: 'b' },
+  ] });
+  assert.deepStrictEqual(engine.components({}), [{ nodes: ['5', 'b'], links: ['7'] }],
+    'ids are coerced to strings by the normalizer');
+  assert.deepStrictEqual(engine.degrees({}), { 5: 1, b: 1 });
+}
+{
+  // HIDDEN PROPAGATION NEEDS A HIDDEN NODE WITH A LINK. The old fixture's `ghost` had no links at
+  // all, so `propagateFlagThroughCombos` could be deleted, or handed a different flag, without any
+  // observable change — the assertion that "its link" was excluded was actually vacuous.
+  const engine = createStandaloneAnalysis();
+  engine.load({ items: [
+    { type: 'node', id: 'a' }, { type: 'node', id: 'b' }, { type: 'node', id: 'g', hi: true },
+    { type: 'link', id: 'ab', id1: 'a', id2: 'b' },
+    { type: 'link', id: 'ag', id1: 'a', id2: 'g' },
+  ] });
+  assert.deepStrictEqual(engine.components({}), [{ nodes: ['a', 'b'], links: ['ab'] }],
+    'the hidden node`s link was flagged hidden too');
+  assert.deepStrictEqual(engine.degrees({}), { a: 1, b: 1 }, 'a`s degree does not count `ag`');
+  // With `all` both come back, so the link was flagged rather than dropped.
+  assert.deepStrictEqual(engine.degrees({ all: true }), { a: 2, b: 1, g: 1 });
+
+  // PRESERVED ODDITY: the propagation tests `node[flag] === true`, and the `booleans` schema
+  // category is never applied by the coercion pass — `coerceByCategory` dispatches on `strings`,
+  // `numbers`, `numOrString`, `colours` and `mapPos` only. So a truthy-but-not-`true` `hi` hides the
+  // node (`eachVisible` tests truthiness) and does NOT hide its link. Recorded, not repaired.
+  const loose = createStandaloneAnalysis();
+  loose.load({ items: [
+    { type: 'node', id: 'a' }, { type: 'node', id: 'b' }, { type: 'node', id: 'g', hi: 'yes' },
+    { type: 'link', id: 'ab', id1: 'a', id2: 'b' },
+    { type: 'link', id: 'ag', id1: 'a', id2: 'g' },
+  ] });
+  assert.deepStrictEqual(loose.components({}), [{ nodes: ['a', 'b'], links: ['ab', 'ag'] }],
+    'PRESERVED: `hi: "yes"` hides the node but not its link');
+}
+{
+  // COMBOS ON LOAD: the parent is dropped because its child is present, and then `parentId` is
+  // stripped from what remains. Both steps were untested, because no earlier fixture had a combo —
+  // and they cancel out in opposite directions, so each has its own assertion.
+  const engine = createStandaloneAnalysis();
+  engine.load({ items: [
+    { type: 'node', id: 'box', _combo: true }, { type: 'node', id: 'kid', parentId: 'box' },
+    { type: 'node', id: 'a' },
+    { type: 'link', id: 'ak', id1: 'a', id2: 'kid', parentId: 'box' },
+  ] });
+  // `box` is gone (`filterComboNodes`), `kid` is present and reachable (`parentId` stripped from
+  // both the node and the link — the cache's default `combos: 'toplevel'` drops anything carrying
+  // one, so leaving either in place would make `kid` or `ak` vanish from every measure).
+  assert.deepStrictEqual(engine.components({}), [{ nodes: ['kid', 'a'], links: ['ak'] }]);
+  assert.deepStrictEqual(engine.degrees({}), { kid: 1, a: 1 });
+}
+{
+  // `d` IS SHARED BY REFERENCE, not cloned — `cloneDeep.dPropFilter` excludes it deliberately,
+  // because user data bags can be large or cyclic. The old block proved the *items* are cloned;
+  // nothing proved the exception, so passing no filter (a full deep clone) survived.
+  const engine = createStandaloneAnalysis();
+  const bag = { cost: 5 };
+  engine.load({ items: [
+    { type: 'node', id: 'a' }, { type: 'node', id: 'b' },
+    { type: 'link', id: 'ab', id1: 'a', id2: 'b', d: bag },
+  ] });
+  assert.deepStrictEqual(engine.distances('a', { value: 'cost' }), { a: 0, b: 5 });
+  bag.cost = 9;
+  assert.deepStrictEqual(engine.distances('a', { value: 'cost' }), { a: 0, b: 9 },
+    'the `d` bag is the caller`s own object, by design');
+}
+{
+  // KEY ORDER OF THE RETURNED SURFACE. `{ ...analysis, load, clear }` puts the measures first and
+  // the two lifecycle methods last. `analysis` carries neither name, so swapping the spread past
+  // them changes no *value* — only the enumeration order, which is all that is left to pin.
+  const keys = Object.keys(createStandaloneAnalysis());
+  assert.strictEqual(keys[0], 'internalMarkLinks', 'the analysis surface comes first');
+  assert.deepStrictEqual(keys.slice(-2), ['load', 'clear'], 'and load/clear are appended');
+}
+
+// --- eigenCentrality, second pass -----------------------------------------------------------------
+// The iteration is stochastic in its SEED but deterministic in its fixed point: re-running the
+// measure on the fixtures below reproduces every score to under 1e-15. So the earlier "ordering
+// only" restriction was stronger than it needed to be — it left the whole of the weighted adjacency
+// arithmetic (accumulation of parallel weights, the mean-weight diagonal shift, the matrix-vector
+// product's indexing) unpinned, because every fixture was unweighted and symmetric enough that any
+// of those could be wrong and still rank the nodes correctly. The values here were probed from this
+// port and are asserted to 1e-6, which is four orders of magnitude looser than the observed spread.
+{
+  // A WEIGHTED 5-NODE GRAPH with no two weights alike and no symmetry. This one fixture is what
+  // makes `linkValue`, `meanWeight` and the product's indexing observable at all.
+  const w5 = () => modelOf(['a', 'b', 'c', 'd', 'e'], [
+    { id: 'ab', id1: 'a', id2: 'b', d: { w: 5 } },
+    { id: 'bc', id1: 'b', id2: 'c', d: { w: 1 } },
+    { id: 'cd', id1: 'c', id2: 'd', d: { w: 3 } },
+    { id: 'da', id1: 'd', id2: 'a', d: { w: 1 } },
+    { id: 'ae', id1: 'a', id2: 'e', d: { w: 2 } },
+  ]);
+  assertScoresClose(eigenCentrality(w5(), { value: 'w' }), {
+    a: 1.6708541594, b: 1.5609084808, c: 0.5861039921, d: 0.5987013553, e: 0.5834320124,
+  });
+  // The unweighted answer over the same shape differs everywhere, so `opts.value` is not inert.
+  assertScoresClose(eigenCentrality(w5(), {}), {
+    a: 1.2766319430, b: 1.0644340193, c: 0.9967641007, d: 1.0644340193, e: 0.5977359176,
+  });
+  // A link with no `d` bag falls back to weight 1 rather than throwing, which is what the `link.d`
+  // half of `linkValue`'s guard is for.
+  assertScoresClose(eigenCentrality(modelOf(['a', 'b', 'c'], [
+    { id: 'ab', id1: 'a', id2: 'b', d: { w: 2 } },
+    { id: 'bc', id1: 'b', id2: 'c' },
+    { id: 'ca', id1: 'c', id2: 'a', d: { w: 1 } },
+  ]), { value: 'w' }), { a: 1.0980762114, b: 1.0980762114, c: 0.8038475773 });
+}
+{
+  // PARALLEL LINKS ACCUMULATE. `weightBetween` is seeded to 0 on first sight of a pair and then
+  // `+=`d per link, and the neighbour lists are appended to only once — three separate decisions,
+  // all invisible on a graph with one link per pair.
+  //
+  // A 4-cycle with a doubled `a`-`b` edge: `a` and `b` outrank `c` and `d` purely because their
+  // shared weight is 2. Replace the `+=` with `=` and all four weights are 1, so all four tie at
+  // exactly 1; seed the pair at 1 instead of 0 and every weight is one too big; drop the
+  // first-sight guard and `b` appears twice in `a`'s neighbour list, double-counting the edge.
+  const par = modelOf(['a', 'b', 'c', 'd'], [
+    { id: 'ab1', id1: 'a', id2: 'b' }, { id: 'ab2', id1: 'a', id2: 'b' },
+    { id: 'bc', id1: 'b', id2: 'c' }, { id: 'cd', id1: 'c', id2: 'd' },
+    { id: 'da', id1: 'd', id2: 'a' },
+  ]);
+  assertScoresClose(eigenCentrality(par, {}),
+    { a: 1.2360679775, b: 1.2360679775, c: 0.7639320225, d: 0.7639320225 });
+
+  // PARALLEL LINKS OF **UNEQUAL** WEIGHT are what separates accumulation from the first-sight
+  // guard. Dropping the guard pushes the pair into the neighbour lists once per link and resets the
+  // stored weight each time, so the product becomes `k * w_last` instead of `w_1 + ... + w_k` —
+  // identical whenever the parallel weights agree, which the unweighted fixture above and every
+  // other fixture in the file do. Here 1 + 7 = 8 must beat 2 x 7 = 14.
+  const uneven = modelOf(['a', 'b', 'c', 'd'], [
+    { id: 'ab1', id1: 'a', id2: 'b', d: { w: 1 } },
+    { id: 'ab2', id1: 'a', id2: 'b', d: { w: 7 } },
+    { id: 'bc', id1: 'b', id2: 'c', d: { w: 2 } },
+    { id: 'cd', id1: 'c', id2: 'd', d: { w: 2 } },
+    { id: 'da', id1: 'd', id2: 'a', d: { w: 2 } },
+  ]);
+  assertScoresClose(eigenCentrality(uneven, { value: 'w' }),
+    { a: 1.5351837585, b: 1.5351837585, c: 0.4648162415, d: 0.4648162415 });
+}
+{
+  // VERY SMALL WEIGHTS, which is what makes the diagonal shift's MAGNITUDE observable.
+  //
+  // The shift is `weightTotal / linkCount`, the mean link weight. As a shift it changes the
+  // eigen*value* but not the eigen*vector*, so on every fixture above — where the iteration
+  // converges comfortably — the shift could be any positive number and the answer would be the same
+  // to 1e-15. What it does change is the CONVERGENCE RATE: a shift much larger than the weights
+  // clusters every eigenvalue together and the hundred iterations are no longer enough.
+  //
+  // Weights around 0.002 make the mean about 0.002. Invert the division and the shift becomes ~500,
+  // i.e. five orders of magnitude larger than the matrix it is added to, and the iteration no longer
+  // converges at all — the result then varies by order 1 between runs of the same call. The
+  // assertion below is on a graph where the correct shift converges exactly (spread 0 over eight
+  // runs), so it is stable, and it fails outright for the inverted shift.
+  const tiny = () => modelOf(['a', 'b', 'c', 't'], [
+    { id: 'ab', id1: 'a', id2: 'b', d: { w: 0.001 } },
+    { id: 'bc', id1: 'b', id2: 'c', d: { w: 0.002 } },
+    { id: 'ca', id1: 'c', id2: 'a', d: { w: 0.001 } },
+    { id: 'at', id1: 'a', id2: 't', d: { w: 0.004 } },
+  ]);
+  assertScoresClose(eigenCentrality(tiny(), { value: 'w' }),
+    { a: 1.4680108391, b: 0.6035679161, c: 0.6035679161, t: 1.3248533286 });
+  // Scale-invariance of the measure, as a cross-check that these are the same graph: multiplying
+  // every weight by 1000 must not move any score.
+  const scaled = modelOf(['a', 'b', 'c', 't'], [
+    { id: 'ab', id1: 'a', id2: 'b', d: { w: 1 } },
+    { id: 'bc', id1: 'b', id2: 'c', d: { w: 2 } },
+    { id: 'ca', id1: 'c', id2: 'a', d: { w: 1 } },
+    { id: 'at', id1: 'a', id2: 't', d: { w: 4 } },
+  ]);
+  assertScoresClose(eigenCentrality(scaled, { value: 'w' }),
+    { a: 1.4680108391, b: 0.6035679161, c: 0.6035679161, t: 1.3248533286 });
+}
+{
+  // `all` IS LIVE. Every earlier fixture was fully visible, so the default could flip for free.
+  const hidden = () => rawModel(
+    { a: { id: 'a' }, b: { id: 'b' }, c: { id: 'c' }, h: { id: 'h', hi: true } },
+    [
+      { id: 'ab', id1: 'a', id2: 'b' }, { id: 'bc', id1: 'b', id2: 'c' },
+      { id: 'ca', id1: 'c', id2: 'a' }, { id: 'ah', id1: 'a', id2: 'h', hi: true },
+    ],
+  );
+  assert.deepStrictEqual(eigenCentrality(hidden(), {}), { a: 1, b: 1, c: 1 },
+    'a uniform triangle scores exactly 1 each; the hidden node is absent');
+  assertScoresClose(eigenCentrality(hidden(), { all: true }),
+    { a: 1.2617952276, b: 1.0783777456, c: 1.0783777456, h: 0.5814492811 });
+}
+{
+  // `settings.combos` IS FORCED TO `'toplevel'`, overriding whatever the caller asked for —
+  // eigenvector centrality over a graph containing both a combo and its children would count the
+  // same structure twice. Untestable until a fixture has a combo child, and the child has to be
+  // *visible* under `combos: 'all'` for the override to show.
+  const combo = () => rawModel({
+    a: { id: 'a' }, b: { id: 'b' }, box: { id: 'box', _combo: true },
+    kid: { id: 'kid', parentId: 'box' },
+  }, [
+    { id: 'ab', id1: 'a', id2: 'b' },
+    { id: 'abox', id1: 'a', id2: 'box' }, { id: 'bbox', id1: 'b', id2: 'box' },
+  ]);
+  // The combo triangle, and no `kid` — under `combos: 'all'` `kid` would be an extra isolated
+  // component scoring 1, and under `'underlying'` `box` would give way to it.
+  assert.deepStrictEqual(eigenCentrality(combo(), {}), { a: 1, b: 1, box: 1 });
+  assert.deepStrictEqual(eigenCentrality(combo(), { combos: 'all' }), { a: 1, b: 1, box: 1 },
+    'the caller`s `combos` is overridden, not honoured');
+  assert.deepStrictEqual(eigenCentrality(combo(), { combos: 'underlying' }),
+    { a: 1, b: 1, box: 1 });
+}
+{
+  // A LINK WITH ONE ENDPOINT OUTSIDE THE COMPONENT. `eachLink` is not filtered by endpoint
+  // visibility, so a link to a combo child survives into the scan while the child does not survive
+  // into `memberSet`. The `||` in the membership guard is what discards it; with `&&` the link is
+  // processed, `indexById[kid]` is `undefined`, and `neighbours[undefined].push(...)` throws.
+  const dangling = rawModel(
+    { a: { id: 'a' }, b: { id: 'b' }, c: { id: 'c' }, kid: { id: 'kid', parentId: 'box' } },
+    [
+      { id: 'ab', id1: 'a', id2: 'b' }, { id: 'bc', id1: 'b', id2: 'c' },
+      { id: 'ca', id1: 'c', id2: 'a' }, { id: 'ak', id1: 'a', id2: 'kid' },
+    ],
+  );
+  assert.deepStrictEqual(eigenCentrality(dangling, {}), { a: 1, b: 1, c: 1 },
+    'the link to a filtered-out node is skipped, not half-processed');
+}
+{
+  // `validateWeights` AND THE FORCED `direction`. Both are one line each and both were free to
+  // delete: no fixture had a non-positive weight, and no fixture could tell `any` from `from`
+  // because neither `components` nor `eachLink` consults `direction` at all.
+  //
+  // The two interact, and that interaction is the only place `direction` is observable here:
+  // `linkWeight` returns NaN for a link it may not follow, and `NaN <= 0` is false, so a
+  // zero-weight link only trips the validator while the direction is `any`. This graph has no
+  // arrowheads, so under `from` nothing is followable and the zero would slip through.
+  const zeroWeight = () => modelOf(['a', 'b', 'c'], [
+    { id: 'ab', id1: 'a', id2: 'b', d: { w: 0 } },
+    { id: 'bc', id1: 'b', id2: 'c', d: { w: 1 } },
+    { id: 'ca', id1: 'c', id2: 'a', d: { w: 1 } },
+  ]);
+  assert.throws(() => eigenCentrality(zeroWeight(), { value: 'w' }),
+    /Link Weight must be Positive/, 'the weights are validated');
+  // And the caller cannot escape the check by asking for a direction: it is overridden to `any`
+  // before the validator runs.
+  assert.throws(() => eigenCentrality(zeroWeight(), { value: 'w', direction: 'from' }),
+    /Link Weight must be Positive/, '`direction` is forced to `any`, so the check still bites');
+  assert.throws(() => eigenCentrality(zeroWeight(), { value: 'w', direction: 'to' }),
+    /Link Weight must be Positive/);
+}
+{
+  // PERIODIC RENORMALISATION IS NOT COSMETIC. Every ten iterations the vector is rescaled to unit
+  // L1 norm; with weights around 1 the growth per step is small enough that a hundred iterations
+  // never overflow, which is why no earlier fixture could see the rescale at all. At weights of
+  // 1e6 the growth is ~1e6 per step, so a hundred unrescaled steps reach ~1e600 — every score
+  // becomes NaN once `Infinity / Infinity` is taken.
+  const heavy = modelOf(['a', 'b', 'c', 'd'], [
+    { id: 'ab', id1: 'a', id2: 'b', d: { w: 1e6 } },
+    { id: 'bc', id1: 'b', id2: 'c', d: { w: 1e6 } },
+    { id: 'cd', id1: 'c', id2: 'd', d: { w: 2e6 } },
+    { id: 'da', id1: 'd', id2: 'a', d: { w: 1e6 } },
+    { id: 'ac', id1: 'a', id2: 'c', d: { w: 1e6 } },
+  ]);
+  const scores = eigenCentrality(heavy, { value: 'w' });
+  Object.entries(scores).forEach(([id, value]) => {
+    assert.ok(Number.isFinite(value), `${id} stayed finite: ${value}`);
+  });
+  assertScoresClose(scores,
+    { a: 0.9679048807, b: 0.7026298935, c: 1.2331798678, d: 1.0962853580 });
+}
+
+// --- nodeGrouping, second pass --------------------------------------------------------------------
+// Still partial in the sense described above — `sizes.box` is a stub — but no longer *degenerate*.
+// Every earlier fixture used a centred, square 10x10 box and one or two members in a single flat
+// row, which made the two axes interchangeable, the level/cross distinction invisible, the rebase
+// origin always 0, and both extents always symmetric. The fixtures below break each of those.
+const SQUARE_BOX = { box: () => ({ x1: -5, y1: -5, x2: 5, y2: 5 }) };
+/** A box that is neither centred nor square, and that reads the `detail` argument. */
+const LOPSIDED_BOX = {
+  box: (id, detail) => (detail === 1
+    ? { x1: -2, y1: -8, x2: 6, y2: 4 }
+    : { x1: 0, y1: 0, x2: 1, y2: 1 }),
+};
+const groupMembers = count => Object.fromEntries(
+  Array.from({ length: count }, (unused, at) => [`n${at + 1}`, {
+    id: `n${at + 1}`, x: at * 10, y: at * 3, lc: at + 1, c: 7, level: 3, col: 1,
+  }]),
+);
+const memberIdsUpTo = count => Array.from({ length: count }, (unused, at) => `n${at + 1}`);
+{
+  // FOUR MEMBERS, SQUARING ALLOWED — the only shape that reaches `aspectRatio = 1`. This pins
+  // `MIN_MEMBERS_TO_SQUARE` from above (a 2x2 block, so the group is genuinely two-dimensional and
+  // the level/cross axes are no longer interchangeable) and, because the block straddles the level
+  // line, gives the first LOPSIDED `extentsBetweenLevels` in the file.
+  const items = groupMembers(4);
+  const arranged = arrangeGroupMembers(memberIdsUpTo(4), items, SQUARE_BOX,
+    createGridArranger(0, 0), 'x', true);
+  assert.deepStrictEqual(arranged.positions, [-5, 5, -5, 5], 'two columns, walked row by row');
+  assert.deepStrictEqual(arranged.extentsAlongLevel, { before: 10, after: 10 });
+  assert.deepStrictEqual(arranged.extentsBetweenLevels, { before: 5, after: 15 },
+    'LOPSIDED: measured from the rebase origin, not from the block`s centre');
+  assert.strictEqual(arranged.lc, 10, 'link counts are summed, not counted');
+  // Two rows, so the offsets are two distinct values rebased to start at zero.
+  assert.deepStrictEqual(memberIdsUpTo(4).map(id => items[id].offsetFromLevel), [0, 0, 10, 10]);
+
+  // THE SAME FOUR MEMBERS WITHOUT the squaring allowance form one wide row instead, which is what
+  // `allowSquare` is for and what the `count >= 4` test guards.
+  const rowItems = groupMembers(4);
+  const row = arrangeGroupMembers(memberIdsUpTo(4), rowItems, SQUARE_BOX,
+    createGridArranger(0, 0), 'x', false);
+  assert.deepStrictEqual(row.positions, [-15, -5, 5, 15], 'a single row of four');
+  assert.deepStrictEqual(row.extentsAlongLevel, { before: 20, after: 20 });
+  assert.deepStrictEqual(row.extentsBetweenLevels, { before: 5, after: 5 });
+  assert.deepStrictEqual(memberIdsUpTo(4).map(id => rowItems[id].offsetFromLevel), [0, 0, 0, 0]);
+
+  // AND THREE MEMBERS WITH the allowance are still a line, because 3 < 4. Together with the two
+  // cases above this pins the boundary from both sides and rules out `count > 4`, `count >= 3` and
+  // an `||` in place of the `&&`.
+  const three = groupMembers(3);
+  const line = arrangeGroupMembers(memberIdsUpTo(3), three, SQUARE_BOX,
+    createGridArranger(0, 0), 'y', true);
+  assert.deepStrictEqual(line.positions, [-10, 0, 10], 'a single column of three');
+  assert.deepStrictEqual(line.extentsAlongLevel, { before: 15, after: 15 });
+  assert.deepStrictEqual(line.extentsBetweenLevels, { before: 5, after: 5 });
+}
+{
+  // A RAGGED SQUARE — five members, squaring allowed. This is the only shape in the file where
+  // `preferRows` changes the grid at all. With `preferRows: false` (which is what `!alongX` gives on
+  // an `x` level) the arranger solves columns first: ceil(sqrt(5)) = 3 columns, 2 rows, one empty
+  // cell, a landscape grid whose ragged edge comes off the final row. Flip the flag and it solves
+  // rows first instead — 3 rows of 2 — and every position moves. With 4 members, or with any
+  // count whose square is exact, both orders agree, which is why the 2x2 block above cannot see it.
+  const items = groupMembers(5);
+  const arranged = arrangeGroupMembers(memberIdsUpTo(5), items, SQUARE_BOX,
+    createGridArranger(0, 0), 'x', true);
+  assert.deepStrictEqual(arranged.positions, [-10, 0, 10, -10, 0], 'three columns, then two');
+  assert.deepStrictEqual(arranged.extentsAlongLevel, { before: 15, after: 15 });
+  assert.deepStrictEqual(arranged.extentsBetweenLevels, { before: 5, after: 15 });
+  assert.deepStrictEqual(memberIdsUpTo(5).map(id => items[id].offsetFromLevel), [0, 0, 0, 10, 10]);
+  assert.strictEqual(arranged.lc, 15);
+}
+{
+  // THE LEVEL AXIS IS `y`, AND THE BLOCK IS SQUARE. Along a vertical level the roles of the two
+  // extents swap, so the same 2x2 block reports its *x* spread symmetrically and its *y* spread
+  // from the rebase origin. With a square box and a flat row this was indistinguishable from the
+  // `x` case; a 2x2 block distinguishes them, and the positions differ from the `x` case too
+  // (column-major rather than row-major), which is `preferRows` doing its job.
+  const items = groupMembers(4);
+  const arranged = arrangeGroupMembers(memberIdsUpTo(4), items, SQUARE_BOX,
+    createGridArranger(0, 0), 'y', true);
+  assert.deepStrictEqual(arranged.positions, [-5, -5, 5, 5],
+    'along y the two members of a row share a position');
+  assert.deepStrictEqual(arranged.extentsAlongLevel, { before: 10, after: 10 });
+  assert.deepStrictEqual(arranged.extentsBetweenLevels, { before: 5, after: 15 });
+  assert.deepStrictEqual(memberIdsUpTo(4).map(id => items[id].offsetFromLevel), [0, 10, 0, 10],
+    'the cross axis is x here, so the offsets alternate');
+}
+{
+  // A BOX THAT IS NEITHER CENTRED NOR SQUARE, and that reads `detail`.
+  //
+  // Three things become observable only here. `sizes.box(id, 1)` — the detail argument was never
+  // checked, so any value passed. The `(x2 - x1) / 2` halving — with a 10-wide box the half and the
+  // whole were both plausible round numbers. And, most importantly, the REBASE ORIGIN: this box's
+  // upward extent (8) exceeds its downward one (4), so the grid arranger centres the row at
+  // `y = +2`, every member's cross coordinate is POSITIVE, and `Math.min(..., 0)` therefore keeps
+  // 0 rather than the members' own minimum. That is exactly the "starts at 0 rather than at the
+  // first value" note in the module docstring, and no fixture above could reach it — a centred box
+  // always puts the row at y = 0.
+  const items = groupMembers(2);
+  const arranged = arrangeGroupMembers(['n1', 'n2'], items, LOPSIDED_BOX,
+    createGridArranger(0, 0), 'x', false);
+  assert.deepStrictEqual(arranged.positions, [-6, 2], 'an 8-wide box, so the row spans 16');
+  assert.deepStrictEqual(arranged.extentsAlongLevel, { before: 8, after: 8 });
+  assert.deepStrictEqual(arranged.extentsBetweenLevels, { before: 6, after: 6 },
+    'measured from the ORIGIN, which is above the row, so before === after despite the lopsided box');
+  assert.strictEqual(items.n1.offsetFromLevel, 2, 'the row sits BELOW the rebase origin');
+  assert.strictEqual(items.n2.offsetFromLevel, 2);
+
+  // The same box along a `y` level: now the cross axis is x, the row becomes a column, and the
+  // between-levels extent IS lopsided.
+  const yItems = groupMembers(2);
+  const alongY = arrangeGroupMembers(['n1', 'n2'], yItems, LOPSIDED_BOX,
+    createGridArranger(0, 0), 'y', false);
+  assert.deepStrictEqual(alongY.positions, [-4, 8], 'a 12-tall box, so the column spans 24');
+  assert.deepStrictEqual(alongY.extentsAlongLevel, { before: 12, after: 12 },
+    'half the HEIGHT here, not half the width');
+  assert.deepStrictEqual(alongY.extentsBetweenLevels, { before: 2, after: 6 },
+    'LOPSIDED, and in this order: before is `crossOrigin - x1`');
+  assert.deepStrictEqual(['n1', 'n2'].map(id => yItems[id].offsetFromLevel), [0, 0]);
+}
+{
+  // AN EMPTY GROUP is the only way to reach the `!bounds` branch: `unionBoxList([])` is undefined,
+  // and `boxes` is empty exactly when `ids` is.
+  const arranged = arrangeGroupMembers([], {}, SQUARE_BOX, createGridArranger(0, 0), 'x', false);
+  assert.deepStrictEqual(arranged, {
+    lc: 0,
+    positions: [],
+    extentsAlongLevel: { before: 0, after: 0 },
+    extentsBetweenLevels: { before: 0, after: 0 },
+  });
+}
+{
+  // `createGroupNode` WITH THE SQUARING ALLOWANCE *AND* A PADDING, which is the only combination
+  // that divides the padding — the old fixtures passed `allowSquare: false` with a padding, and
+  // `allowSquare: true` with a padding of 0, so the divisor itself was never applied to anything.
+  //
+  // Padding 9 becomes 3, which shows up as the gap between the two columns: positions ±6.5 rather
+  // than the ±5 of the unpadded 2x2 block above. A divisor of 1 or 2 gives ±8 or ±7.25.
+  const items = groupMembers(4);
+  const group = createGroupNode('grp', memberIdsUpTo(4), items, SQUARE_BOX, 'x', true, 9);
+  assert.deepStrictEqual(group.group,
+    { ids: memberIdsUpTo(4), positions: [-6.5, 6.5, -6.5, 6.5] });
+  assert.deepStrictEqual(group.extentsAlongLevel, { before: 11.5, after: 11.5 });
+  assert.deepStrictEqual(group.extentsBetweenLevels, { before: 5, after: 18 });
+  // The mean of x = 0,10,20,30 and y = 0,3,6,9. Distinct means, so an x/y swap fails.
+  assert.strictEqual(group.x, 15);
+  assert.strictEqual(group.y, 4.5);
+  assert.strictEqual(group.lc, 10);
+  // THE RADIUS TAKES THE WIDER OF EACH PAIR. `extentsBetweenLevels` is lopsided here (5 vs 18), so
+  // `Math.max` and `Math.min` differ — with the symmetric fixtures above they did not, and neither
+  // did taking the along-level pair twice.
+  assert.ok(Math.abs(group.r - Math.sqrt(11.5 * 11.5 + 18 * 18)) < 1e-9,
+    `r was ${group.r}`);
+}
+{
+  // HIERARCHY ATTRIBUTES COME FROM THE **FIRST** MEMBER. Every earlier fixture gave all members the
+  // same `c`/`level`/`col`, which is the documented invariant but also meant "first" and "last"
+  // were the same answer — the repaired `n[e[0]]` could have decoded to any member.
+  const items = {
+    head: { id: 'head', x: 0, y: 0, lc: 1, c: 1, level: 5, col: 2 },
+    tail: { id: 'tail', x: 8, y: 4, lc: 2, c: 9, level: 6, col: 8 },
+  };
+  const group = createGroupNode('grp', ['head', 'tail'], items, SQUARE_BOX, 'x', false, 0);
+  assert.strictEqual(group.c, 1, 'the FIRST member`s component');
+  assert.strictEqual(group.level, 5);
+  assert.strictEqual(group.col, 2);
+  assert.strictEqual(group.x, 4);
+  assert.strictEqual(group.y, 2);
+}
+{
+  // THE RADIUS FLOOR, reached only when BOTH extents are zero — a zero-size box. The old
+  // one-member fixture asserted `r >= 0.0001` but its true radius was `sqrt(50)`, so the floor was
+  // never the answer and could have been any value at all, or absent.
+  const items = { z: { id: 'z', x: 3, y: 7, lc: 0, c: 2, level: 1, col: 4 } };
+  const zeroBox = { box: () => ({ x1: 0, y1: 0, x2: 0, y2: 0 }) };
+  const group = createGroupNode('deg', ['z'], items, zeroBox, 'x', false, 0);
+  assert.deepStrictEqual(group.extentsAlongLevel, { before: 0, after: 0 });
+  assert.deepStrictEqual(group.extentsBetweenLevels, { before: 0, after: 0 });
+  assert.strictEqual(group.r, 0.0001, 'the floor IS the answer here, exactly');
+}
+
 // --- cross-check: the measures agree with each other ---------------------------------------------
 {
   // Independent measures over one graph must tell a consistent story. On the bridged triangles the

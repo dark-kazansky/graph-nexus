@@ -37,7 +37,35 @@ import {
 } from '../src/shadowHitTest.js';
 import { PrimitiveType } from '../src/constants.js';
 import { LAYER } from '../src/layerStack.js';
-import { NAMED_COLORS, rgb } from '../src/color.js';
+import { NAMED_COLORS, rgb, toRgbaChannelsCached } from '../src/color.js';
+
+/**
+ * Runs `body` with `Math.random` replaced by a fixed queue of values.
+ *
+ * The shadow hit tester's two secrets -- the reserved background colour and the per-item colours --
+ * are drawn from `Math.random` and are otherwise unobservable, which is why several of its
+ * behaviours went unpinned: the background short-circuit could only be reached by a pixel whose
+ * colour equalled the reserved one, and the collision avoidance could only be reached by forcing a
+ * collision. Both become reachable once the source of randomness is known.
+ *
+ * `channel()` is `Math.floor(239 * Math.random()) + 1`, so a queued 0 yields channel 1.
+ * Exhausting the queue falls back to 0, which keeps a runaway from hanging.
+ */
+const withRandom = (values, body) => {
+  const real = Math.random;
+  const queue = [...values];
+  const drawn = [];
+  Math.random = () => {
+    const value = queue.length ? queue.shift() : 0;
+    drawn.push(value);
+    return value;
+  };
+  try {
+    return body(drawn);
+  } finally {
+    Math.random = real;
+  }
+};
 
 /* ============================================================ shared doubles */
 
@@ -248,6 +276,47 @@ const link = (id, id1, id2, extra = {}) => ({ id, type: 'link', id1, id2, ...ext
   assert.deepStrictEqual(plain, [{ x1: 0, y1: 0, x2: 10, y2: 20 }], 'default radii are all zero');
   assert.deepStrictEqual(roundedRectRegions(0, 0, 10, 20, [0, 0, 0, 0]), plain,
     'explicit zero radii take the same path');
+  // The four coordinates are passed straight through in their own slots. The fixture above starts
+  // at the origin, so x1 and y1 are both 0 there and an axis swap between them would be invisible;
+  // this one gives all four distinct non-zero values so the identity is actually pinned.
+  assert.deepStrictEqual(roundedRectRegions(3, 7, 11, 29),
+    [{ x1: 3, y1: 7, x2: 11, y2: 29 }], 'each coordinate keeps its own slot');
+}
+{
+  // THE SHORT-CIRCUIT NEEDS ALL FOUR RADII ZERO, so any single rounded corner forces the full
+  // decomposition. Checked one corner at a time: dropping any one conjunct from the guard would
+  // send exactly one of these four down the cheap single-region path.
+  //
+  // Each case also pins that the decomposition emits four rectangles plus exactly one circle, and
+  // that the circle is the corner that was actually rounded -- so a guard that let a zero-radius
+  // corner through (`>= 0` instead of `> 0`) shows up as a fifth region.
+  const soloCases = [
+    ['top-left', [6, 0, 0, 0], { cx: 6, cy: 6, r: 6 }],
+    ['top-right', [0, 6, 0, 0], { cx: 34, cy: 6, r: 6 }],
+    ['bottom-right', [0, 0, 6, 0], { cx: 34, cy: 24, r: 6 }],
+    ['bottom-left', [0, 0, 0, 6], { cx: 6, cy: 24, r: 6 }],
+  ];
+  soloCases.forEach(([name, radii, circle]) => {
+    const regions = roundedRectRegions(0, 0, 40, 30, radii);
+    assert.strictEqual(regions.length, 5,
+      `${name}: one rounded corner still forces the decomposition`);
+    assert.deepStrictEqual(regions.slice(0, 4).map(region => region.cx), [undefined, undefined, undefined, undefined],
+      `${name}: the first four are rectangles`);
+    assert.deepStrictEqual(regions[4], circle,
+      `${name}: exactly one circle, at that corner`);
+  });
+  // And with three of four rounded, the ZERO corner contributes no circle -- the count is three,
+  // not four, which is what `> 0` buys over `>= 0`.
+  [
+    ['top-left zero', [0, 2, 3, 4]],
+    ['top-right zero', [1, 0, 3, 4]],
+    ['bottom-right zero', [1, 2, 0, 4]],
+    ['bottom-left zero', [1, 2, 3, 0]],
+  ].forEach(([name, radii]) => {
+    const circles = roundedRectRegions(0, 0, 40, 30, radii).filter(region => region.cx !== undefined);
+    assert.strictEqual(circles.length, 3, `${name}: a square corner gets no circle`);
+    assert.ok(circles.every(region => region.r > 0), `${name}: and no degenerate zero-radius circle`);
+  });
 }
 {
   // THE ORDER IS THE PRIORITY ORDER THE CALLER SEES: four rectangles first, then one circle per
@@ -384,6 +453,67 @@ const viewport = { x: x => x * 2 + 100, y: y => y * 2 + 200 };
   assert.strictEqual(sink.all.length, 8);
 }
 {
+  // EVERY HANDLE'S FULL ARGUMENT LIST, positionally, for an asymmetric box away from the origin.
+  //
+  // This is the assertion the block below used to be missing. Previously only the `n` and `s`
+  // handles' x coordinates were checked, so eleven of the sixteen corner/edge coordinates were
+  // unpinned: reading `x2` where the code reads `x1`, or `halfHeight` where it reads `halfWidth`,
+  // changed nothing any assertion looked at.
+  //
+  // The fixture is chosen so that no two quantities coincide -- x1 != y1, x2 != y2,
+  // halfWidth (50) != halfHeight (30) != halfSize (4) -- which is what makes each substitution
+  // observable. Both widths are odd so the floors are live as well.
+  const sink = makeSink();
+  const bounds = { x1: 10, y1: 20, x2: 111, y2: 81 };
+  drawResizeHandles(sink, viewport, bounds, 1, 'itm', 'red', SUB);
+
+  const halfWidth = Math.floor((bounds.x2 - bounds.x1) / 2);
+  const halfHeight = Math.floor((bounds.y2 - bounds.y1) / 2);
+  assert.deepStrictEqual([halfWidth, halfHeight], [50, 30], 'the fixture is asymmetric and odd');
+  const half = 4;
+
+  // The border width and the trailing flags are part of each call and are asserted with it, so a
+  // changed constant or a swapped fill/border pair cannot slip through.
+  const circleAt = (x, y, direction) => ({
+    kind: 'circle',
+    args: [
+      viewport.x(x), viewport.y(y), half + 1, 'red', 1, NAMED_COLORS.white,
+      true, `itm${SUB}${direction}-resize`, -1, undefined, false,
+    ],
+  });
+  const rectAt = (x, y, direction) => ({
+    kind: 'rect',
+    args: [
+      viewport.x(x) - half, viewport.y(y) - half, viewport.x(x) + half, viewport.y(y) + half,
+      'red', 1, NAMED_COLORS.white, true, `itm${SUB}${direction}-resize`, -1,
+    ],
+  });
+
+  assert.deepStrictEqual(sink.all, [
+    circleAt(10, 20, 'nw'),
+    rectAt(10 + halfWidth, 20, 'n'),
+    circleAt(111, 20, 'ne'),
+    rectAt(111, 20 + halfHeight, 'e'),
+    circleAt(111, 81, 'se'),
+    rectAt(111 - halfWidth, 81, 's'),
+    circleAt(10, 81, 'sw'),
+    rectAt(10, 81 - halfHeight, 'w'),
+  ], 'eight handles, clockwise from the top-left, each at its own corner or edge midpoint');
+
+  // Spelled out as a cross-check on the table above: the north/south pair share the top/bottom
+  // edges and the east/west pair share the sides, so an axis mix-up between halfWidth and
+  // halfHeight is visible as an edge handle leaving its own edge.
+  const rectCentre = call => [(call.args[0] + call.args[2]) / 2, (call.args[1] + call.args[3]) / 2];
+  assert.deepStrictEqual(rectCentre(sink.rects[0])[1], viewport.y(bounds.y1), 'n sits on the top edge');
+  assert.deepStrictEqual(rectCentre(sink.rects[1])[0], viewport.x(bounds.x2), 'e on the right edge');
+  assert.deepStrictEqual(rectCentre(sink.rects[2])[1], viewport.y(bounds.y2), 's on the bottom edge');
+  assert.deepStrictEqual(rectCentre(sink.rects[3])[0], viewport.x(bounds.x1), 'w on the left edge');
+  // The vertical midpoints are floored from y1 and from y2 respectively, so on an odd height they
+  // differ by one -- the same preserved asymmetry as n/s on an odd width.
+  assert.strictEqual(rectCentre(sink.rects[1])[1], viewport.y(50), 'e at y1 + floor(h/2)');
+  assert.strictEqual(rectCentre(sink.rects[3])[1], viewport.y(51), 'w at y2 - floor(h/2)');
+}
+{
   // THE EMISSION ORDER IS CLOCKWISE FROM THE TOP-LEFT, and each handle's id is
   // `<itemId><separator><direction>-resize` -- which is simultaneously the sub-id the resize
   // dragger decodes and the CSS cursor name. Both consumers depend on that exact string, so it is
@@ -493,6 +623,14 @@ const viewport = { x: x => x * 2 + 100, y: y => y * 2 + 200 };
   const viaBounds = makeSink();
   drawResizeHandles(viaBounds, viewport, { x1: 40, y1: 30, x2: 60, y2: 50 }, 1, 'n', 'red', '-');
   assert.deepStrictEqual(viaPrimitive.all, viaBounds.all, 'identical emission');
+  // The scale is FORWARDED, not defaulted. Driven at a scale other than 1, because at 1 a
+  // hardcoded `1` in the forwarding call is indistinguishable from passing the argument through.
+  const scaled = makeSink();
+  drawHandlesForPrimitive(scaled, viewport, shape, 3, 'n', 'red', '-');
+  const scaledBounds = makeSink();
+  drawResizeHandles(scaledBounds, viewport, { x1: 40, y1: 30, x2: 60, y2: 50 }, 3, 'n', 'red', '-');
+  assert.deepStrictEqual(scaled.all, scaledBounds.all, 'the scale reaches drawResizeHandles');
+  assert.strictEqual(scaled.circles[0].args[2], Math.floor(4 * 3) + 1, 'and really did scale');
 }
 
 /* ============================================================ shadowHitTest */
@@ -523,6 +661,105 @@ const viewport = { x: x => x * 2 + 100, y: y => y * 2 + 200 };
   assert.strictEqual(NOTHING_HIT.rgb, undefined, 'and no css colour to draw with');
   // An unallocated colour reads back as null, not undefined -- callers test against null.
   assert.strictEqual(map.getId('rgb(1,2,3)'), null);
+}
+{
+  // COLLISIONS ARE ACTIVELY AVOIDED: the existing colour-to-id map is handed to `randomColor`, which
+  // redraws until it finds a colour nobody holds. Two random 24-bit colours essentially never
+  // collide, so the previous `notStrictEqual(second.rgb, first.rgb)` assertion passed either way and
+  // the avoidance was untested. Here the randomness is pinned so that the SECOND allocation draws
+  // the FIRST one's colour and must redraw.
+  //
+  // Without the avoidance the reverse map is clobbered -- two ids share one colour and the earlier
+  // one becomes unreachable, which silently breaks every hit test on it. That is the failure this
+  // guards, so it is asserted on the reverse lookup, not just on the two colours differing.
+  withRandom([0, 0, 0, 0, 0, 0, 0.5, 0.5, 0.5], (drawn) => {
+    const map = createShadowColourMap();
+    const first = map.getColour('n1');
+    assert.strictEqual(first.rgb, rgb(1, 1, 1), 'the first allocation is the queued colour');
+    const second = map.getColour('n2');
+    assert.strictEqual(second.rgb, rgb(120, 120, 120),
+      'the second draws n1\'s colour, finds it taken, and redraws');
+    assert.strictEqual(drawn.length, 9, 'nine channel draws: three allocations\' worth');
+    assert.strictEqual(map.getId(rgb(1, 1, 1)), 'n1', 'n1 still owns its colour');
+    assert.strictEqual(map.getId(rgb(120, 120, 120)), 'n2');
+  });
+}
+{
+  // THE WEBGL CHANNELS BYPASS THE SHARED COLOUR CACHE. `toRgbaChannelsCached(colour, true)` skips
+  // the cache, so each entry owns its own channel array rather than aliasing the module-wide one --
+  // which matters because a WebGL caller receiving the shared array could mutate it under every
+  // other consumer of the same colour.
+  //
+  // Observable only by identity: the values are equal either way, so a value assertion cannot see
+  // the difference. That is why the flag was unpinned before.
+  const map = createShadowColourMap();
+  const entry = map.getColour('gl');
+  const cached = toRgbaChannelsCached(entry.rgb);
+  assert.deepStrictEqual(entry.webgl, cached, 'same channel values');
+  assert.notStrictEqual(entry.webgl, cached, 'but not the shared cached array');
+  assert.strictEqual(toRgbaChannelsCached(entry.rgb), cached, 'the cache itself does alias');
+  assert.strictEqual(entry.webgl.length, 4, 'rgba, ready for a shader');
+}
+{
+  // THE RESERVED BACKGROUND COLOUR SHORT-CIRCUITS, and that is the only reason an empty pixel is
+  // cheap: it returns null on the first read, with NO outward search.
+  //
+  // Previously the background was untestable -- it is drawn from `Math.random` at construction and
+  // exposed nowhere -- so the suite settled for an *unallocated* colour, which also returns null but
+  // takes all six reads. Removing the background check entirely was therefore invisible. Pinning the
+  // randomness makes the reserved colour known, so the short-circuit can be exercised directly.
+  withRandom([0, 0, 0], () => {
+    const background = rgb(1, 1, 1);
+    const reads = [];
+    const context = {
+      getImageData(x, y) { reads.push({ x, y }); return { data: [1, 1, 1, 255] }; },
+    };
+    const tester = createShadowHitTester(context, { webgl: false }, 'state');
+    assert.strictEqual(tester.test(60, 70, { drawShadowCanvas: () => {} }), null,
+      'the background means nothing there');
+    assert.deepStrictEqual(reads, [{ x: 60, y: 70 }],
+      'exactly one read: the background short-circuits before the search');
+    // And the reserved colour is genuinely reserved -- an item cannot be allocated it, so a
+    // background pixel can never be mistaken for an item.
+    assert.strictEqual(tester.getShadowColourMap().getId(background), null,
+      'no id was ever allocated the background colour');
+  });
+  // Contrast: a non-background unknown colour costs the full six reads. Asserted alongside so the
+  // "one read" figure above is a real discrimination rather than an arbitrary count.
+  withRandom([0, 0, 0], () => {
+    const reads = [];
+    const context = {
+      getImageData(x, y) { reads.push({ x, y }); return { data: [200, 200, 200, 255] }; },
+    };
+    const tester = createShadowHitTester(context, { webgl: false }, 'state');
+    assert.strictEqual(tester.test(60, 70, { drawShadowCanvas: () => {} }), null);
+    assert.strictEqual(reads.length, MAX_SEARCH_STEPS + 1, 'an unreserved miss does search');
+  });
+}
+{
+  // THE DIRECTION GUARD IS A CONJUNCTION OVER BOTH AXES, checked on a point where the two axes
+  // DISAGREE. Every earlier fixture used x === y, so `&&`, `||` and a duplicated `x + attempt`
+  // test were all indistinguishable -- three quite different guards passing the same assertions.
+  //
+  // At (100, 0) the x test is true and the y test is false, so the conjunction is false and the
+  // walk steps OUTWARDS until y catches up with the try count, then turns round. Under `||`, or
+  // under an x-only guard, it would step inward from the first try and read negative y.
+  const reads = [];
+  const context = { getImageData(x, y) { reads.push([x, y]); return { data: [200, 200, 200, 255] }; } };
+  const tester = createShadowHitTester(context, { webgl: false }, 'state');
+  tester.test(100, 0, { drawShadowCanvas: () => {} });
+  assert.deepStrictEqual(reads, [[100, 0], [101, 1], [102, 2], [103, 3], [102, 2], [101, 1]],
+    'both axes must exceed the try count before the walk turns inward');
+  assert.ok(reads.every(([, y]) => y >= 0), 'so y never goes negative');
+
+  // The mirrored point, where it is y that is large: the same shape, which is what makes the guard
+  // symmetric in its two operands rather than secretly reading x twice.
+  const mirrorReads = [];
+  const mirror = { getImageData(x, y) { mirrorReads.push([x, y]); return { data: [200, 200, 200, 255] }; } };
+  const mirrorTester = createShadowHitTester(mirror, { webgl: false }, 'state');
+  mirrorTester.test(0, 100, { drawShadowCanvas: () => {} });
+  assert.deepStrictEqual(mirrorReads, [[0, 100], [1, 101], [2, 102], [3, 103], [2, 102], [1, 101]],
+    'symmetric in x and y');
 }
 {
   // The search radius is a small fixed number; pinned so the recursion depth below is anchored to
@@ -821,6 +1058,31 @@ const makeShadowContext = (background) => {
   dragger.endDrag();
   dragger.endDrag();
   assert.strictEqual(legacy.calls.length, after, 'no duplicate events');
+  // But `dragMove` is NOT guarded by the same latch -- unlike `viewPanDragger`, which returns early
+  // once ended. There is nothing to protect here, since a move only records a position, so the
+  // tracking keeps working after the gesture is over. Pinned because adding the guard for symmetry
+  // would be an invisible behaviour change otherwise.
+  dragger.dragMove(frame(makeProps(), 123, 456));
+  assert.strictEqual(dragger.getLastProps().x, 123, 'a post-end move still updates the tracking');
+  assert.strictEqual(legacy.calls.length, after, 'and still fires nothing');
+}
+{
+  // THE END EVENTS REPORT THE BASE ID, not the sub-id-bearing id the pan began on. Only `dragstart`
+  // gets the suffix, and separately. Previously every `endDrag` fixture passed `id: null`, so
+  // reporting the raw id and reporting the stripped id were indistinguishable at the end of the
+  // gesture -- the whole point of computing `itemId` once was unpinned.
+  const legacy = makeLegacy();
+  const { chart } = makeChart({ legacy });
+  const grabbed = `n1${SUB}glyph`;
+  const props = makeProps({ x: 1, y: 2, id: grabbed });
+  const dragger = panDragger(chart, grabbed, props);
+  dragger.dragMove(frame(props, 33, 44));
+  dragger.endDrag();
+  assert.deepStrictEqual(legacy.calls, [
+    ['dragstart', 'hand', 'n1', 1, 2, 'glyph'],
+    ['dragend', 'hand', 'n1', 33, 44],
+    ['dragcomplete', 'hand', 'n1', 33, 44],
+  ], 'the suffix is reported only by dragstart, and only in its own slot');
 }
 {
   // THE PRESERVED DEVIATION (GAPS §5): the `dragstart` return value is DISCARDED, so unlike every
@@ -2701,6 +2963,199 @@ const offsetItems = () => ({
   // spanY = 100 the formula gives -(0 - 60) * 100 / 100 = 60.
   dragger.dragMove(frame(props, 60, 50));
   assert.strictEqual(items.ab.off, 60, 'measured against the stand-in, not the hidden node');
+}
+{
+  // THE POINTER'S *X* IS CONVERTED TO WORLD UNITS TOO, not just its y.
+  //
+  // Every fixture above uses a HORIZONTAL link, for which `spanY` is zero and the offset reduces to
+  // the negated world y -- so `viewToWorldX` could have been dropped altogether and nothing would
+  // have noticed. Here the grabbed link is VERTICAL, which makes the offset depend on x alone, and
+  // the view is zoomed and panned so the conversion is not the identity.
+  const items = {
+    a: node('a', 0, 0),
+    g: node('g', 0, 100),
+    ag: link('ag', 'a', 'g'),
+  };
+  const view = makeView({ zoom: 2, offsetX: 10, offsetY: 20 });
+  const { chart } = makeChart({ items, view });
+  const props = makeProps({ x: 10, y: 20, id: 'ag' });
+  const dragger = linkOffsetDragger(chart, items.ag, props);
+  // For a link from (0,0) to (0,100): spanX = 0, spanY = 100, so offset = worldX.
+  // View x 110 is world x 50 -- an unconverted read would give 110.
+  dragger.dragMove(frame(props, 110, 20));
+  assert.strictEqual(items.ag.off, 50, 'world x, not screen x');
+}
+
+/**
+ * A grabbed HORIZONTAL link plus a non-grabbed VERTICAL one, at a zoom, from a non-square origin.
+ *
+ * The vertical partner is the point: for a link from (50,100) to (50,300) the offset is
+ * `worldX - 50`, so the *x* half of the world drag delta and the *x* half of the midpoint are both
+ * directly observable in its stored offset. Against the two horizontal links used elsewhere they
+ * were not observable at all.
+ */
+const mixedOffsetItems = () => ({
+  a: node('a', 0, 0),
+  b: node('b', 100, 0),
+  p: node('p', 50, 100),
+  q: node('q', 50, 300),
+  ab: link('ab', 'a', 'b', { off: 0 }),
+  pq: link('pq', 'p', 'q', { off: 30 }),
+});
+
+{
+  // THE WORLD DRAG DELTA IS A DIFFERENCE OF TWO CONVERSIONS, on both axes, measured from the drag
+  // ORIGIN. At zoom 2 a screen delta of +120 is a world delta of +60, and the non-grabbed link's
+  // offset is exactly that delta added to its own original -- which is what makes the x half
+  // checkable at last.
+  const items = mixedOffsetItems();
+  const view = makeView({ zoom: 2 });
+  const { chart, legacy } = makeChart({ items, selection: ['ab', 'pq'], view });
+  // A start position whose x and y DIFFER, so a swap between them is visible in the dragstart
+  // report as well as in the arithmetic. Previously every fixture started at x = 0 or y = 0.
+  const props = makeProps({ x: 200, y: 0, id: 'ab' });
+  const dragger = linkOffsetDragger(chart, items.ab, props);
+  assert.deepStrictEqual(legacy.calls[0], ['dragstart', 'offset', 'ab', 200, 0, null],
+    'the start position is reported x then y');
+
+  // Screen (320, -100) at zoom 2 is a world delta of (+60, -50) from the origin (100, 0).
+  dragger.dragMove(frame(props, 320, -100));
+  assert.strictEqual(items.ab.off, 50,
+    'the grabbed horizontal link follows the pointer: -worldY');
+  assert.strictEqual(items.pq.off, 90,
+    'the vertical partner shifts by the world x delta (+60) on top of its own 30');
+
+  // AND THE SNAP APPLIES TO A NON-GRABBED LINK RELATIVELY: a world x delta of -25 proposes
+  // 30 - 25 = 5, which is inside the 12-unit zone, so the partner lands on exactly straight -- via
+  // `-originalOffsets`, since its offset is a delta rather than an absolute.
+  dragger.dragMove(frame(props, 150, -100));
+  assert.strictEqual(items.ab.off, 50, 'the grabbed link is unmoved on y');
+  assert.strictEqual(items.pq.off, 0,
+    'a partner proposed inside the snap zone becomes exactly straight, not merely small');
+}
+{
+  // THE ENDPOINT RESOLUTION ORDER IS `id1` THEN `id2`, EVERY TIME -- including the extra pair the
+  // non-grabbed branch resolves for its own midpoint.
+  //
+  // `firstVisibleItemInAncestry` is the model double's weakest method: it was `id => items[id]`,
+  // recording nothing. Swapping `id1` and `id2` in the midpoint block is arithmetically invisible,
+  // because `(from.x + to.x) / 2` is symmetric in its operands -- a 94,080-case differential sweep
+  // over every offset, geometry, zoom and ending found ZERO divergence in any value. The only
+  // observable difference is the ORDER of the two lookups, which a non-recording double discards.
+  // Recorded here, so the two resolutions are pinned as a sequence rather than as a set.
+  const items = mixedOffsetItems();
+  const { chart, model } = makeChart({ items, selection: ['ab', 'pq'] });
+  const looked = [];
+  const realAncestry = model.firstVisibleItemInAncestry;
+  model.firstVisibleItemInAncestry = (id) => { looked.push(id); return realAncestry(id); };
+  const props = makeProps({ x: 200, y: 0, id: 'ab' });
+  const dragger = linkOffsetDragger(chart, items.ab, props);
+  dragger.dragMove(frame(props, 320, -100));
+  assert.deepStrictEqual(looked, ['a', 'b', 'p', 'q', 'p', 'q'],
+    'grabbed link: id1, id2. Partner: id1, id2 for the midpoint, then id1, id2 again for the offset');
+  // The partner really is resolved twice per frame -- once for its midpoint and once inside the
+  // shared offset routine -- which is worth pinning because deduplicating it would be a plausible
+  // and behaviour-preserving-looking refactor that changed the model's observed access pattern.
+  assert.strictEqual(looked.filter(id => id === 'p').length, 2, 'twice per frame, not once');
+}
+{
+  // A LINK DELETED MID-DRAG IS SKIPPED, not thrown on. The guard is inside the per-link loop and is
+  // separate from the grabbed-link guard in `endDrag`, so it needs a NON-grabbed link to disappear
+  // while the gesture continues. No fixture did that before.
+  const items = mixedOffsetItems();
+  const { chart } = makeChart({ items, selection: ['ab', 'pq'] });
+  const props = makeProps({ x: 200, y: 0, id: 'ab' });
+  const dragger = linkOffsetDragger(chart, items.ab, props);
+  dragger.dragMove(frame(props, 200, -100));
+  assert.strictEqual(items.pq.off, 30 + 0, 'partner enrolled and tracking');
+
+  delete items.pq;
+  assert.doesNotThrow(() => dragger.dragMove(frame(props, 200, -140)),
+    'the vanished link is skipped');
+  assert.strictEqual(items.ab.off, 140, 'and the surviving link keeps following the pointer');
+  // DEFECT (as-found): `endDrag`'s existence guard covers only the GRABBED link, while the commit
+  // loop walks every enrolled id and reads `model.getByID(id).off` on each. So a *partner* deleted
+  // mid-drag survives `dragMove` -- which does guard -- and then throws on commit. Preserved, and
+  // pinned here so the asymmetry between the two guards is recorded rather than accidental.
+  assert.throws(() => dragger.endDrag(false), TypeError,
+    'DEFECT: the commit loop is unguarded for non-grabbed links');
+}
+{
+  // The cancel path takes the same walk but reads only `originalOffsets`, which the dragger owns, so
+  // a deleted partner is harmless there. The two paths genuinely differ.
+  const items = mixedOffsetItems();
+  const { chart } = makeChart({ items, selection: ['ab', 'pq'] });
+  const props = makeProps({ x: 200, y: 0, id: 'ab' });
+  const dragger = linkOffsetDragger(chart, items.ab, props);
+  dragger.dragMove(frame(props, 200, -100));
+  delete items.pq;
+  assert.throws(() => dragger.endDrag(true), TypeError,
+    'though the restore still writes through the model, which no longer has the link');
+}
+{
+  // AN ABSENT `off` IS ZERO, and that zero is what a cancel restores. Every cancel fixture set an
+  // explicit offset first, so `item.off || 0` could have defaulted to anything and the restore
+  // would still have looked right.
+  const items = offsetItems();
+  assert.strictEqual(items.ab.off, undefined, 'the fixture link starts with no offset at all');
+  const { chart } = makeChart({ items });
+  const props = makeProps({ x: 50, y: 0, id: 'ab' });
+  const dragger = linkOffsetDragger(chart, items.ab, props);
+  dragger.dragMove(frame(props, 50, -300));
+  assert.strictEqual(items.ab.off, 300, 'moved');
+  dragger.endDrag(true);
+  assert.strictEqual(items.ab.off, 0, 'restored to zero, not to a stand-in default');
+}
+{
+  // THE REST OF THE DRAGGER OBJECT'S SURFACE. `scrollable` is what lets the interactions layer
+  // auto-scroll during the gesture, and the props accessors are how the pointer layer substitutes a
+  // scrolled position -- none of which was asserted, so any of them could have been dropped.
+  const items = offsetItems();
+  const legacy = makeLegacy();
+  const { chart } = makeChart({ items, legacy });
+  const props = makeProps({ x: 50, y: 0, id: 'ab' });
+  const dragger = linkOffsetDragger(chart, items.ab, props);
+  assert.strictEqual(dragger.scrollable, true, 'the gesture may auto-scroll');
+  assert.strictEqual(dragger.getLastProps(), props, 'the start props until a frame arrives');
+  const moved = frame(props, 50, -100);
+  dragger.dragMove(moved);
+  assert.strictEqual(dragger.getLastProps(), moved, 'then the latest frame, by identity');
+  const substituted = frame(props, 77, -88);
+  dragger.setLastProps(substituted);
+  assert.strictEqual(dragger.getLastProps(), substituted, 'and a substituted one wins');
+  dragger.endDrag(false);
+  // Both end events report the substituted position, x then y.
+  assert.deepStrictEqual(legacy.calls.filter(call => call[0] === 'dragend'),
+    [['dragend', 'offset', 'ab', 77, -88]], 'dragend reports x then y');
+  assert.deepStrictEqual(legacy.calls.at(-1), ['dragcomplete', 'offset', 'ab', 77, -88]);
+}
+{
+  // `started` IS READ FROM THE *LATEST* FRAME, not from the captured start props -- the opposite of
+  // `viewPanDragger`'s preserved deviation. Observable only when the two disagree, which no fixture
+  // arranged: here the gesture starts as a drag and the final frame reports it was not one, and the
+  // commit block is skipped.
+  const items = offsetItems();
+  const { chart, events } = makeChart({ items });
+  const props = makeProps({ x: 50, y: 0, id: 'ab', started: true });
+  const dragger = linkOffsetDragger(chart, items.ab, props);
+  dragger.dragMove(frame(props, 50, -100, { dragging: { started: false } }));
+  dragger.endDrag(false);
+  assert.strictEqual(events.fired.filter(entry => entry.name === 'prechange').length, 0,
+    'the latest frame decides, and it says this never became a drag');
+}
+{
+  // THE MODERN `prechange` CARRIES THE GESTURE UNDER `type`, which is the shape every other
+  // dragger fires and the shape handlers destructure. The payload was never inspected before, only
+  // the event name.
+  const items = offsetItems();
+  items.ab.off = 10;
+  const { chart, events } = makeChart({ items });
+  const props = makeProps({ x: 50, y: 0, id: 'ab' });
+  const dragger = linkOffsetDragger(chart, items.ab, props);
+  dragger.dragMove(frame(props, 50, -200));
+  dragger.endDrag(false);
+  assert.deepStrictEqual(events.fired.filter(entry => entry.name === 'prechange'),
+    [{ name: 'prechange', event: { type: 'offset' } }], 'name and payload');
 }
 
 /* ============================================================ createLinkDragger */

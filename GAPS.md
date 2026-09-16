@@ -20840,3 +20840,1108 @@ one gradient was created.
    a real handler in the 2D backend and would silently be drawn by the wrong function — survived.
 8. **Beziers had no culling coverage at all**, so an inverted `if (offScreen) return` that drops every
    visible link passed.
+
+## Mutation batch 10 — graph analysis wave 2, webgl wave 2, draggers wave 2
+
+761 mutants over fifteen modules (325 graph analysis, 167 webgl, 269 draggers), 730 killed, 28 proved
+equivalent, 3 left `unresolved`. The three fragments below carry the per-mutant evidence. What generalises:
+
+- **The fourth port error, and the first one no suite had noticed.** `webglShaders.uploadData` was missing
+  `gl.bindBuffer(gl.ARRAY_BUFFER, buffers.elementBuffer)` in both the bezier and the line shader, where the
+  artifact has it at 27376 and 27469. Every vertex upload landed on the `null` binding — an
+  `INVALID_OPERATION` that silently discards the data. The reason twelve hundred lines of webgl assertions
+  could not see it: they all read `gl.opsOf(name)`, which buckets calls by name and discards the
+  interleaving. A missing `bindBuffer` is not a wrong argument to a call that happened, it is a call that
+  did not happen *next to another one*. **Ordering defects need an ordered recording.** No assertion over
+  per-call-name buckets can find them, no matter how many arguments it checks.
+- **A fixture whose axes agree cannot detect an axis mix-up.** Three separate modules in this batch were
+  compromised by it: every `linkOffsetDragger` fixture used a horizontal link (`spanY === 0`, so the entire
+  x half of the geometry was dead code and `viewToWorldX` could have been deleted outright — eight
+  survivors), every `selectionHandles` box was square and origin-anchored (`halfHeight` substitutable by
+  `halfWidth`, `x1` by `y1` — eleven survivors), and every `shadowHitTest` search fixture used `x === y`, so
+  `&&`, `||` and an x-only guard reading `x + attempt` twice were all indistinguishable. Fixtures now use
+  distinct, non-zero, differently-signed coordinates on each axis as a matter of course.
+- **Two waves had their equivalence claims disproved by their own sweeps, both on ORDER alone.**
+  `linkOffsetDragger/other-branch-ends-swapped` diverged in nothing but the sequence of two ancestry
+  lookups, because `(from.x + to.x) / 2` is symmetric in its operands — every *value* in all 94,080 cases
+  was identical, and the model double was `id => items[id]`, recording nothing.
+  `neighbours/endpoint-visited-off` went the same way. This is the twelfth and thirteenth time a
+  value-only equivalence argument has been wrong, and both times the sweep caught it only because the sweep
+  is required to record callback order.
+- **A sweep harness can be dead, and must prove it isn't.** The `standaloneAnalysis` sweep returned
+  IDENTICAL for its control on the first run: the probe emitted string ids exclusively, so the control never
+  had anything to diverge on. It was repaired and a second control added before any verdict from it was
+  accepted. Same requirement as a mutation run needing a baseline that passes.
+- **An unstable baseline is not an oracle.** `eigenCentrality`'s sweep had to seed `Math.random`, because
+  unseeded the *unmutated* module differs from itself run to run at 1e-3. The three `unresolved` survivors
+  are all of that shape: they change only how far the power iteration runs, they agree bit-for-bit wherever
+  the graph converges, and where it does not converge there is no non-flaky assertion to write. Recorded as
+  unresolved rather than equivalent, because "the baseline is too noisy to tell" is not a proof.
+- **A stub needs a clock to see work it does not perform itself.** `webglRenderer.initialise`'s ordering was
+  checked with `assert.strictEqual(imageStore.resetCount, 1)`, which reads `1` on either side of the real
+  core's construction. Making the double sample `gl.countOf('createProgram')` at call time turns a counter
+  into a timestamp and makes the surrounding real work visible from inside the fake.
+- **`assert.ok` cannot tell you *which* value, and that hid a cache-aliasing hazard.**
+  `assert.ok(Array.isArray(first.webgl))` was the only check on `toRgbaChannelsCached(colour, true)`, whose
+  entire effect is *identity*: with the flag each entry owns a fresh array, without it every entry aliases
+  the module-wide cache and one WebGL caller can mutate it under all the others. Identity assertions, not
+  value assertions, are what test a flag whose only output is aliasing.
+- **A value that is "random and private" is reachable by pinning the randomness.** The shadow hit tester's
+  reserved background colour was documented as unobservable and identified by elimination, so the suite
+  substituted an unallocated colour for it — but an unallocated colour costs six reads and the background
+  costs one, so deleting the background check entirely survived. A `withRandom` helper made the reserved
+  colour known, and the same helper made `randomColor`'s collision avoidance reachable for the first time by
+  queueing a collision, where `assert.notStrictEqual(second.rgb, first.rgb)` had passed regardless because
+  two random 24-bit colours do not collide in practice.
+- **A repaired line deserves mutants of the error class that was repaired.** Seven were authored against
+  `shadowHitTest`'s fixed step, re-introducing counter-for-literal in each direction and each combination.
+  All seven died, pinning the offset to 1, the counter to +1, and the reachable radius to exactly 5 px.
+- **One new as-found defect, pinned not fixed.** `linkOffsetDragger.dragMove` guards a vanished link
+  (`if (!link) return;`) but `endDrag`'s commit loop does not: its existence guard checks only the *grabbed*
+  link while the loop reads `model.getByID(id).off` for every enrolled id. Deleting a *partner* mid-drag
+  therefore throws on commit, on both the commit and the cancel path. Pinned with `assert.throws`; the first
+  attempt at this test asserted `doesNotThrow` and was wrong.
+# Mutation pass 2 — the graph-analysis suite, seven modules
+
+**Suite** `tests/suite-graph-analysis.mjs`
+**Banner** `suite-graph-analysis: all assertions passed`
+
+**Driver line**
+
+```
+node tests/mutate.mjs <target-src-file> tests/suite-graph-analysis.mjs "$(cat /tmp/ga6/<module>.json)" 'suite-graph-analysis: all assertions passed'
+```
+
+Targets: `src/neighbours.js`, `src/nodeGrouping.js`, `src/eigenCentrality.js`, `src/groupTree.js`,
+`src/linkedList.js`, `src/shortestPaths.js`, `src/standaloneAnalysis.js`.
+
+`git status --porcelain src/` is clean: no port error was found in any of the seven, so nothing under
+`src/` was touched. All changes are in the suite.
+
+Every mutant `find` string was verified to occur exactly once in its target before the run
+(`original.split(find).length - 1 === 1`), so no mutant was silently skipped.
+
+## Counts (one final pass, against the finished suite)
+
+| module | run | killed | survivors |
+| --- | --- | --- | --- |
+| neighbours.js | 69 | 63 | 6 |
+| nodeGrouping.js | 59 | 54 | 5 |
+| eigenCentrality.js | 65 | 57 | 8 |
+| groupTree.js | 36 | 35 | 1 |
+| linkedList.js | 37 | 36 | 1 |
+| shortestPaths.js | 35 | 34 | 1 |
+| standaloneAnalysis.js | 24 | 21 | 3 |
+| **total** | **325** | **300** | **25** |
+
+Survivor classification: **22 equivalent**, **3 unresolved**. First pass over the same mutant sets
+killed 231/325; the 69 additional kills came from the assertions listed in the final section.
+
+Two equivalence claims made during the pass were **disproved by their own sweep** and became kills:
+`neighbours/endpoint-visited-off` and `neighbours/wholegraph-combos-toplevel`. Both are described in
+the weaknesses section. A third harness was found dead (`standaloneAnalysis`, control did not
+diverge) and was repaired before its results were accepted.
+
+## Survivors
+
+### neighbours.js — 6, all equivalent
+
+The first five share one containment argument, stated once and then applied.
+
+**The frontier-bookkeeping argument.** `reachLink` records `visited[linkId]` before doing anything
+else, so **every link is traversed at most once for the whole call**, and a node's entire incident
+link set is scanned the first time that node is expanded. Therefore:
+
+* adding an already-scanned node to `nextFrontier` is a no-op — the second scan finds every link
+  already visited and returns from `reachLink` immediately;
+* `frontierSize` only ever decides how many further iterations of the `while` loop run, and an
+  iteration over a frontier of already-scanned nodes (or an empty one) writes nothing;
+* the reachable set is therefore monotone and complete, and cannot be *enlarged* or *reordered* by
+  scanning more.
+
+1. **`reachlink-frontier-to-next`** — `if (!(destination in frontier))` → `if (!(destination in nextFrontier))`.
+   `nextFrontier` is accumulated during the current hop, so the mutant's `nextFrontier` is a superset
+   of the baseline's: it additionally admits destinations that were in `frontier`, i.e. nodes already
+   scanned this hop. By the argument above those extra entries are no-ops.
+2. **`reachlink-frontier-guard-off`** — the same guard → `if (true)`. Strictly more nodes admitted,
+   all of them already in `frontier` and therefore already scanned.
+3. **`reachlink-seed-to-frontier`** — `if (destination in seeds)` → `if (destination in frontier)`.
+   The backfill writes `foundNodes[origin] = true`. Every frontier node at hop ≥ 2 was placed there
+   by `reachLink` or `reachEndpoint`, both of which set `foundNodes` for it first, so at hop ≥ 2 the
+   backfill is always a no-op under either condition. At hop 1 `frontier === seeds` — the same
+   object, assigned by `const seeds = frontier`. Conversely a *node* seed's incident links are all
+   scanned and marked visited during hop 1, so a node seed can never be re-reached at hop ≥ 2, and
+   the baseline's condition cannot fire there either.
+4. **`while-drop-frontier-check`** — `while (settings.hops-- && frontierSize)` → `while (settings.hops--)`.
+   Removes only the early exit. The loop is still bounded by `hops`, and the extra iterations run
+   over an empty or fully-scanned frontier.
+5. **`while-frontier-not-reset`** — deletes `frontierSize = 0;`, so the counter accumulates and never
+   returns to zero. Same effect: the loop runs its full `hops` budget over no-op frontiers.
+6. **`seed-no-suffix-strip`** — `const baseId = idWithoutSuffix(id);` → `const baseId = id;`.
+   Containment: `frontier` comes from `toIdLookup(ids)`, whose body is
+   `lookup[idWithoutSuffix(id)] = true` (`coreUtils.js:386`). The suffix has therefore already been
+   stripped by the time the validation loop iterates the lookup, so `id === idWithoutSuffix(id)` for
+   every key and the second call cannot change `baseId`.
+
+**Sweep (all six).** `/tmp/ga6/p_neighbours.mjs` against `/tmp/ga6/sweep.mjs`, byte-exact comparison
+of 206 841 output lines / 13.2 MB.
+
+* **Graphs:** 220 — 11 shapes (1–12 nodes, 0–20 links) × 4 repetitions × 5 flag sets (plain;
+  arrowheads; hidden nodes and links; hidden + combos + aggregates + arrowheads; combos only),
+  from a fixed LCG so the domain is reproducible.
+* **Parameters per graph:** every single node id, every single link id, several multi-id seed sets, a
+  mixed node+link seed set and a suffixed seed × `direction` ∈ {`any`, `from`, `to`, `sideways`} ×
+  `hops` ∈ {1,2,3,4} × `all` ∈ {`false`, `true`, `1`}.
+* **Observed surface:** `neighbours`'s `nodes` and `links` arrays **in order** (they are
+  `Object.keys` of insertion-ordered maps, so order is observable); `neighbourLinks` over six id
+  lists including a repeated id and an absent id, in order and with duplicates; `linkIdsBetween` over
+  every ordered pair plus absent ids, together with two **identity** flags recording whether the
+  returned array aliases the cache's adjacency array or its self-adjacency array; and `markLinks`'s
+  mutated `Map` dumped in full **iteration order** for seven different seed mark sets. Throws are
+  captured as values.
+* **Control:** `reachlink-self-invert` (`if (destination === origin) return;` → `!==`) — **diverged**.
+* **Result:** all six IDENTICAL.
+
+The identity flags in this harness are what caught `wholegraph-combos-toplevel`, which had been
+claimed equivalent: changing `WHOLE_GRAPH.combos` changes the memo key, so `linkIdsBetween` returns
+an array from a *different* cache entry. That is observable, and it is now asserted.
+
+### nodeGrouping.js — 5, all equivalent
+
+1. **`bounds-array-branch-swap`** — `if (Array.isArray(items)) items.forEach(collect); else forEachValue(items, collect);`
+   → the branches swapped. Containment: `forEachValue`'s own array fast path is literally
+   `collection.forEach(visit)` (`coreUtils.js:111-114`), with the same arguments, so for an array the
+   two calls are the same call. Reachability: `boundsOfPositioned` has exactly one caller and it
+   passes `arranged`, which is the array `arranger.arrange` returns, so the non-array branch is dead.
+2. **`member-xy-swap`** — `members.push({ id, x: item.x, y: item.y, bb })` → `x`/`y` swapped.
+   Reachability: `createGridArranger`'s `arrange` reads only `items[at].bb` (its two loops destructure
+   `bb` and nothing else) and **unconditionally assigns** `items[at].x = x; items[at].y = y` for every
+   item (`gridArranger.js:261-262`). `arrangeGroupMembers` then reads `item[levelAxis]` and
+   `item[crossAxis]` from that output. The input `x`/`y` are never read and always overwritten.
+3. **`arrange-mode-fixed`** — `arranger.arrange(members, 'auto', ...)` → `'fixed'`. Containment:
+   `arrange` passes the argument to `normaliseGridShape`, whose `isPlainish` test requires
+   `typeof shape !== 'string'`; any string therefore falls through to `return 'auto'`.
+4. **`nobounds-lc-zero`** — the `!bounds` early return's `lc: totalLinkCount` → `lc: 0`. Containment:
+   `bounds` is `unionBoxList(boxes)`, falsy only when `boxes` is empty; `boxes` gets one push per
+   entry of `arranged`, which is `members`, which gets one push per entry of `ids`. So `bounds` is
+   falsy only when `ids` is empty, and `totalLinkCount` is then still its initial `0`.
+5. **`widest-along-min`** — `Math.max(extentsAlongLevel.before, .after)` → `Math.min`. Containment:
+   both branches of the measurement build `extentsAlongLevel = { before: half, after: half }` from
+   one local, so `before === after` always and `max === min`. (The between-levels pair genuinely is
+   lopsided; `widest-between-min` is killed.)
+
+**Sweep (all five).** `/tmp/ga6/p_nodeGrouping.mjs`, byte-exact over 7 681 lines / 5.2 MB.
+
+* **Cases:** 1 920 configurations — 8 `sizes.box` implementations (centred square; lopsided and
+  `detail`-sensitive; width varying by id; height varying by id; zero-size; `null`; `undefined`;
+  `null` only at `detail === 1`) × member counts {0,1,2,3,4,5,6,7,9,12} × `levelAxis` ∈ {`x`,`y`} ×
+  `allowSquare` ∈ {false,true} × `padding` ∈ {`undefined`,0,3,6,9,0.5}, and for
+  `arrangeGroupMembers` also × `paddingProportion` ∈ {0,0.05,0.5}. Members carry distinct `x`, `y`,
+  `lc`, `c`, `level` and `col` so no two fields can be confused.
+* **Observed surface:** for `arrangeGroupMembers`, `Object.keys` of the result **and** the full
+  result **and** every member's `x`, `y`, `lc`, `c`, `level`, `col`, `offsetFromLevel` (distinguishing
+  absent from present) **and** each member's own `Object.keys` order — the function mutates
+  `itemsById`, so the mutated fields are part of the surface. For `createGroupNode`, the same plus
+  the returned pseudo-node's full contents and key order. Throws captured as values. Probe verified
+  run-to-run identical (`selfdiff=0`).
+* **Controls:** `crossaxis-swap` and `widest-between-min` — **both diverged**.
+* **Result:** all five IDENTICAL.
+
+### eigenCentrality.js — 5 equivalent, 3 unresolved
+
+**Sweep harness for all eight.** `/tmp/ga6/p_eigen.mjs`, byte-exact over 5 611 lines.
+
+* **Graphs:** 330 — 11 shapes (0–11 nodes, 0–22 links) × 6 repetitions × 5 flag sets (plain; hidden;
+  combos; arrowheads; all three), links carrying both a positive weight `w` and a zero weight `z`.
+* **Parameters per graph:** 17 option sets — `{}`, `all` ∈ {`true`,`1`,`'yes'`,`0`,`null`},
+  `value` ∈ {`w`,`z`,`missing`}, `direction` ∈ {`from`,`to`,`any`}, `combos` ∈ {`all`,`underlying`},
+  `aggregateLinks: 'toplevel'`, and a combined set.
+* **Observed surface:** the entire returned map — `Object.keys` **in insertion order** (which follows
+  the component order and `eachNode` order) and every value to 12 decimal places; throws captured as
+  values. That is the whole surface: the function mutates nothing the caller can see.
+* **`Math.random` is seeded inside the probe** with an xorshift PRNG. Without this the baseline is
+  not a valid oracle: on graphs the power iteration has not converged, two runs of the *unmutated*
+  module differ by order 1e-3 (measured: 260 of 5 612 lines differ between two baseline runs at 1e-9,
+  57 at 1e-3). Seeding makes every run bit-identical and gives the mutant the same starting vector,
+  so the comparison is exact rather than tolerance-based.
+* **Control:** `mult-diagonal-neighbour` (`meanWeight * current[row]` → `current[0]`) — **diverged on
+  1 838 of 5 612 lines, max relative difference 1.76e+2**.
+
+Equivalent:
+
+1. **`renormalise-every-1`** — `RENORMALISE_EVERY` 10 → 1. Algebraic: `normaliseInPlace` multiplies
+   the whole vector by a positive scalar, `multiplyByAdjacency` is linear, and the final
+   unconditional `normaliseInPlace` divides out all accumulated scale. The output is identical in
+   exact arithmetic regardless of how often the rescale happens. **0 divergent lines.**
+2. **`drop-normalise-all`** — deletes `normaliseAllFlag(settings)`, so `settings.all` keeps whatever
+   the caller passed. Reachability: the flag reaches only `components(model, settings)` — which calls
+   `applyDefaults`, producing a *copy*, and normalises that copy itself — and `model.eachNode` /
+   `eachLink` / `validateWeights`, where `eachVisible` reads it as `const includeHidden = opts.all`,
+   a truthiness test. It never reaches a cache key from here (`getCache`'s key is
+   `settings.all ? 'all' : 'visible'`, also a truthiness test) and is never compared strictly.
+   Swept with `all` ∈ {`true`,`1`,`'yes'`,`0`,`null`}. **0 divergent lines.**
+3. **`empty-component-guard`** — `if (memberIds.length === 0)` → `=== -1`. Reachability: unreachable
+   as written, and the fall-through is harmless anyway. `componentEigenvector` is called once per
+   entry of `components()`, and `components` derives its groups from a connected-components pass, so
+   every group has at least one vertex; and with `memberIds` empty the loops below all have zero
+   iterations and `result` stays `{}`. **0 divergent lines.**
+4. **`mult-weight-transposed`** — `weightBetween[row][neighbour]` → `weightBetween[neighbour][row]`.
+   Containment: `weightBetween` is symmetric by construction — it is only ever written in pairs
+   (`weightBetween[to][from] = 0; weightBetween[from][to] = 0;` and then
+   `weightBetween[from][to] += value; weightBetween[to][from] += value;`), never singly. **0
+   divergent lines.**
+5. **`l1norm-no-abs`** — `total += Math.abs(values[at])` → `total += values[at]`. Containment: every
+   vector entry is non-negative throughout. The start values are `Math.random()` ∈ [0,1);
+   `validateWeights` has rejected any weight ≤ 0 so every `weightBetween` entry is positive;
+   `meanWeight` is a positive mean; so `multiplyByAdjacency` is a non-negative combination of
+   non-negative values, and the rescale factor `1 / l1Norm` is positive. `Math.abs` is the identity
+   on the whole reachable domain. **0 divergent lines.**
+
+**Unresolved (3).** All three change *how far the power iteration runs* or *how fast it converges*.
+The converged fixed point is the same in every case, so on a graph that converges they agree to the
+last bit; on a graph that does not converge they differ, but that graph's baseline output is itself
+unstable run-to-run (the module seeds from unseeded `Math.random`), so no stable assertion can
+observe the difference. Killing them would need an assertion tighter than the module's own
+reproducibility, i.e. a flaky test. Recorded rather than folded into the equivalents.
+
+6. **`iterations-per-sqrt-0`** — `ITERATIONS_PER_SQRT_NODE` 5 → 0, i.e. `Math.max(100, 5*sqrt(n))`
+   becomes `Math.max(100, 0)`. The general sweep above showed 0 divergent lines, but its largest
+   component is 11 nodes, where `5*sqrt(n) = 16.6 < 100` and both expressions give 100 — **the
+   general sweep's domain is dead for this mutant**. A second, targeted sweep
+   (`/tmp/ga6/p_eigen_big.mjs`: single components of 399, 400, 401, 500 and 900 nodes at three
+   densities, × `{}` and `{value:'w'}`, every score to 12 dp, seeded, `selfdiff=0`, 15 630 lines)
+   **diverges** — first difference `0.643790943983` vs `0.642188774029`, i.e. in the third decimal.
+   Controls for that sweep: `mult-diagonal-neighbour` diverged; `min-iterations-1` was IDENTICAL
+   there, which is the expected reading (above 400 nodes the `sqrt` term dominates the floor) and is
+   why `min-iterations-1` had to be killed by the small fixtures instead. Not equivalent; not
+   killable without a 400-plus-node fixture whose baseline is provably stable.
+7. **`iter-loop-lte`** — `step < iterations` → `step <= iterations`: one extra multiplication.
+   Diverged on 343 of 5 612 lines, max relative difference **4.12e-3**. A search over 392 candidate
+   graphs (weight scales 1e-3 … 1e3 × 7 shapes × 8 repetitions), keeping only those where six
+   unseeded baseline runs agreed to 1e-10, found **zero** graphs where the mutant then differed by
+   more than 1e-5: wherever the baseline is stable enough to assert, one more iteration changes
+   nothing beyond rounding.
+8. **`iter-renorm-mod-1`** — `step % RENORMALISE_EVERY === 0` → `=== 1`, shifting the renormalisation
+   phase by one step. By the same scale-invariance argument as `renormalise-every-1` this is exact in
+   exact arithmetic; the sweep shows it diverging on **5 of 5 612** lines with a max absolute
+   difference of **1.00e-12** and max relative **1.40e-12** — floating-point rounding only, and below
+   the module's own unseeded run-to-run spread.
+
+### groupTree.js — 1, equivalent
+
+1. **`append-nested-order-swap`** — the nested branch's two insertions
+   ```
+   list.insertBefore(parent.getEndMarker(), group.getStartMarker());
+   list.insertAfter(group.getStartMarker(), group.getEndMarker());
+   ```
+   replaced by
+   ```
+   list.insertBefore(parent.getEndMarker(), group.getEndMarker());
+   list.insertBefore(group.getEndMarker(), group.getStartMarker());
+   ```
+   Containment: both sequences end with exactly `[… , startMarker, endMarker, parentEndMarker, …]`
+   and the same `_prev`/`_next` on every node. The first places start before the parent's end and
+   then end immediately after start; the second places end before the parent's end and then start
+   immediately before end. The two differ only in the intermediate list state between the two calls,
+   which no caller observes — `append` does nothing else between them and returns afterwards.
+
+**Sweep.** `/tmp/ga6/p_groupTree.mjs`, byte-exact over 13 201 lines / 3.4 MB.
+
+* **Trials:** 150 random trees × 12 `append`s each, each append choosing a random existing group as
+  parent (45 % roots), with a 60 % chance of inserting a primitive into a randomly chosen group
+  afterwards — so nesting depth, sibling order and primitive placement are all varied.
+* **Observed surface:** after **every** append, the whole flat list in order with each node's
+  group/marker role; and for every group so far, its value, the **full sorted key/value dump of both
+  markers** (so `isStart`, `isGroup`, the copied value fields and the partner references are all
+  compared), both partner-identity checks, its parent's id, and its children map's **keys and values
+  in iteration order**. Then `get` and `hasPath` over every real path, every one-element prefix,
+  every reversed path, every path plus a missing id, the empty path and a missing root. Then an
+  unplaced `createGroup`, its empty list, its dump, and its list after manual placement and an
+  `insert`.
+* **Control:** `append-root-order-swap` — **diverged**. A second entry in the same run,
+  `getchildren-returns-copy`, also diverged, which is consistent with the suite killing it.
+* **Result:** IDENTICAL.
+
+### linkedList.js — 1, equivalent
+
+1. **`insertbefore-nullish-drop`** — `insertAfter(node._prev || null, item)` → `insertAfter(node._prev, item)`.
+   Containment: the only difference is passing `undefined` rather than `null` when `node._prev` is
+   nullish, and `insertAfter` normalises immediately — `item._prev = node || null` gives `null` for
+   both, and `if (node)` takes the same branch for both. No other read of the parameter exists.
+
+**Sweep.** `/tmp/ga6/p_linkedList.mjs`, byte-exact over 7 501 lines / 2.7 MB.
+
+* **Trials:** 300 × 18 random operations over a 7-item pool, drawn from `append`, `insertAfter`,
+  `insertBefore`, `remove`, `clear`, `insertAfter(undefined, …)`, and inserts anchored on two items
+  that are **not in the list** — a bare `{id}` (so `_prev` is `undefined`, the exact case the `|| null`
+  exists for) and one with `_prev`/`_next` explicitly set to `undefined`.
+* **Observed surface:** after **every** operation, the list order walked via `getNext`, the order from
+  `toArray`, `getFirst`, `getLast`, the `forEach` walk order, and for **every item in the pool** its
+  own `_prev` and `_next` **plus** `getPrevious`/`getNext`, each distinguishing `undefined` from
+  `null` from an id. Walks are capped at 40 nodes because random `insertAfter` on out-of-list anchors
+  can build a cycle; the cap is recorded in the output so a changed cycle is still a divergence.
+  Then `append` of `null`, `undefined`, `'str'`, `5`, `true`, `0`, `''`, capturing throws.
+* **Control:** `insertafter-prev-not-null` (`item._prev = node || null` → `= node`, the mutation this
+  claim's argument depends on) — **diverged**.
+* **Result:** IDENTICAL.
+
+### shortestPaths.js — 1, equivalent
+
+1. **`drop-normalise-all`** — deletes `normaliseAllFlag(settings)`. Reachability, as for
+   eigenCentrality: `settings.all` reaches only `dijkstra` → `model.getCache(settings)` and
+   `eachLink`/`eachNode`, where it is read as `opts.all` in a truthiness position
+   (`eachVisible`: `const includeHidden = opts.all`) and as `settings.all ? 'all' : 'visible'` in the
+   memo key. A truthy non-boolean therefore selects the same cache entry and the same filter.
+
+**Sweep.** `/tmp/ga6/p_shortestPaths.mjs`, byte-exact over 89 251 lines / 12.8 MB.
+
+* **Graphs:** 200 — 8 shapes (1–10 nodes, 0–18 links) × 5 repetitions × 5 flag sets (plain;
+  arrowheads; hidden; combos; all three), links carrying weights 1–5.
+* **Parameters per graph:** every ordered `(from, to)` pair × 14 option sets, including
+  `all` ∈ {`true`,`1`,`'yes'`,`0`,`null`} — the whole point of the claim — plus `value`,
+  `direction`, `combos` and `aggregateLinks` variants.
+* **Observed surface:** `Object.keys` of the result **and** the full result, so `one`, `onePath`,
+  `items` and `distance` are all compared **with their array orders**; throws captured as values.
+* **Control:** `walk-pred-last` — **diverged**.
+* **Result:** IDENTICAL.
+
+### standaloneAnalysis.js — 3, all equivalent
+
+All three concern `ANALYSIS_SCHEMA` categories that the coercion path does not consult.
+
+1. **`schema-booleans-drop-hi`** — `booleans: { hi: true, a1: true, a2: true }` → `hi` removed.
+2. **`schema-hi-as-number`** — `hi` moved out of `booleans` into an unrecognised category key.
+   Containment for both: `categories.booleans` is read in exactly one place,
+   `deleteIfListed(target, key, categories.booleans)` inside `coerceKnownProperties`, and it is
+   guarded by `if (stripInternalFlags)`. `stripInternalFlags` is `coerceKnownProperties`'s second
+   parameter, which is `allowPartial`, which `typeCheck` passes as the literal `false`
+   (`typeCheck(items, knownNodes) { ensureTypesInArray(items, false, knownNodes); }`). Note in
+   particular that `coerceByCategory` — the only dispatcher — tests `strings`, `numbers`,
+   `numOrString`, `colours` and `mapPos`, and **never** `booleans`: `coerceBoolean` exists but is
+   unreachable from this path. So the `booleans` category has no effect on a standalone load at all.
+   This is now pinned positively in the suite: `hi: 'yes'` hides the node (`eachVisible` tests
+   truthiness) but does **not** hide its links (`propagateFlagThroughCombos` tests `=== true`).
+3. **`schema-numbers-empty`** — `numbers: { x: true, y: true }` → `numbers: {}`. Reachability: no
+   member of the object `createStandaloneAnalysis` returns reads `x` or `y`. The surface is
+   `internalMarkLinks`, `privateGetLinkIdsBetween`, `privateNeighbourLinks`, `privateSetProperties`,
+   `clearCache`, `connections`, `findAdjacency`, `betweenness`, `closeness`, `clusters`, `components`,
+   `degrees`, `distances`, `eigenCentrality`, `kCores`, `neighbours`, `pageRank`, `shortestPaths`,
+   `load`, `clear` — every one of them a graph-structure measure. The cache's `vertices` map is the
+   only consumer of positions in the analysis stack, and `getCache` is not exposed; the one module
+   that reads `vertices` (`dbscan.js`) is not on this surface.
+
+**Sweep (all three).** `/tmp/ga6/p_standalone.mjs`, byte-exact over 16 705 lines / 1.3 MB.
+
+* **Graphs:** 72 — node counts {1,2,3,4,5,7} × 6 repetitions × `selfLinks` ∈ {false,true}.
+* **Awkward inputs, which is the point:** every node draws its `x`/`y` from six shapes — negative
+  fractions, numeric strings, `Infinity`/`NaN`, plain numbers, `null`/`undefined`, and a nested
+  object/array — and its `hi` from six shapes: `true`, `'yes'`, `1`, `0`, `''`, absent. Links
+  likewise draw `a1`/`a2`/`hi` from truthy strings, numbers and booleans, and every link also carries
+  an `x`. Ids are deliberately mixed string, numeric and numeric-string.
+* **Observed surface:** `Object.keys(engine)` **in order**, then every measure — `components`,
+  `degrees`, `clusters`, `kCores`, `pageRank`, `connections`, and per node `distances`, `neighbours`
+  and `shortestPaths` to every other node — under five option sets; then
+  `privateGetLinkIdsBetween` and `findAdjacency` over every ordered pair; `privateNeighbourLinks`;
+  `internalMarkLinks` with its **mutated Map dumped in iteration order**; and the two async measures
+  `betweenness` and `closeness`. Then `clear()` and the whole surface again, so the cleared state is
+  compared too. Throws captured as values. `pageRank` is rounded to 4 dp (it seeds from unseeded
+  `Math.random`); `eigenCentrality` is **excluded** and says so at the site — on one of these random
+  graphs its power iteration has not converged and two runs of the unmutated module differ at 1e-3,
+  so it cannot serve as an oracle. Probe verified run-to-run identical (`selfdiff=0`) after those two
+  adjustments.
+* **Controls:** `no-propagate-flag` and `schema-strings-drop-id` — **both diverged**.
+* **Result:** all three IDENTICAL.
+
+  *This harness was dead on its first run.* The only control was `schema-strings-drop-id`, and it
+  came back IDENTICAL because the probe generated string ids exclusively, so there was nothing to
+  coerce. The probe was changed to emit mixed id types and a second, structural control was added
+  before any of the three results was accepted.
+
+## What the tests were doing wrong
+
+Numbered, most valuable first. Each entry quotes the old assertion that let the mutant live.
+
+1. **`eigenCentrality` was tested by ordering only, so none of its arithmetic was pinned.** The old
+   header said so explicitly — "Every assertion here is an ordering or a tolerance" — and every
+   assertion was of the form `assert.ok(star.hub > star.l1)` or
+   `assert.ok(Math.abs(star.l1 - star.l2) < 1e-6)`. Worse, **every fixture was unweighted**, so
+   `linkValue` never returned anything but 1, `weightTotal === linkCount` made `meanWeight` exactly 1
+   whatever the expression, and the four-node graphs were symmetric enough that the matrix-vector
+   product could be misindexed and still rank the nodes correctly. The justification was that the
+   iteration seeds from unseeded `Math.random`, but that only makes the *seed* stochastic: measuring
+   the same fixture eight times gave a spread of 6.7e-16, so the converged values were assertable at
+   1e-6 all along — four orders of magnitude of headroom. Adding a weighted, asymmetric 5-node
+   fixture and pinning all five scores killed `linkvalue-always-1`, `meanweight-zero`,
+   `mult-diagonal-subtract`, `mult-index-current-row`, `mult-diagonal-neighbour`, `l1norm-squared`,
+   `normalise-multiply-norm` and eight more.
+2. **`nodeGrouping` used a centred 10x10 square box and a single flat row, which collapsed every
+   distinction the module exists to make.** With `sizes.box: () => ({x1:-5,y1:-5,x2:5,y2:5})` and two
+   members, the two axes are interchangeable, the arranged row sits exactly on `y = 0`, and both
+   extents are symmetric — so `assert.deepStrictEqual(arranged.extentsBetweenLevels, {before: 5, after: 5})`
+   was true for `{before: crossOrigin - y1, after: y2 - crossOrigin}`, for the pair swapped, and for
+   `{before: -y1, after: y2}` with the rebase origin deleted entirely. The docstring's own warning —
+   "the rebase minimum starts at 0 rather than at the first value" — was untestable, because a
+   centred box always puts the row at 0 where the two agree. Four new box shapes and member counts up
+   to 12 killed 21 mutants: a **lopsided** box (`y1:-8, y2:4`) makes the arranger centre the row at
+   `y = +2`, so the members' cross coordinates are all positive and `Math.min(…, 0)` genuinely keeps
+   0; a **2x2 block** makes `extentsBetweenLevels` `{before: 5, after: 18}`, which no longer survives
+   a swap; a **ragged 5-member square** is the only shape where `preferRows` changes the grid at all;
+   a **zero-size** box makes the `0.0001` radius floor the actual answer rather than a lower bound
+   that `sqrt(50)` clears anyway.
+3. **`markLinks` was tested on a flat visible graph, so two of its three cache options were free.**
+   The old block used `pathGraph()` and asserted `marks.get('bc') === 1`. But the option object is
+   `{ combos: 'all', all: false, aggregateLinks: 'toplevel' }`, and with no aggregate and nothing
+   hidden, `aggregateLinks` and `all` were both inert. A fixture with an aggregate, its underlying
+   link and a hidden link now pins all three at once:
+   `assert.deepStrictEqual([...marks], [['a', 1], ['agg', 1]])`.
+4. **`neighbours` had no `a1` arrowhead anywhere**, so `hasArrowAt`'s second clause was dead. Every
+   directed fixture used `{ id: 'ab', id1: 'a', id2: 'b', a2: true }`, and the `a2` clause alone
+   answered every query — the `a1` clause could name either endpoint or be deleted. Worse, no fixture
+   ever asked a *directed* question about an *undecorated* link, so dropping the flag test from
+   `link.a2 && link.id2 === id` left `link.id2 === id`, which is true of every link's own second
+   endpoint, and a plain graph would have become fully traversable under `direction: 'from'`.
+5. **The link-seed direction rule was only ever exercised at `direction: 'any'` — the one value that
+   returns before either arrow test.** The old block was
+   `assert.deepStrictEqual(neighbours(model, 'bc', {}), { nodes: ['c', 'b'], links: [] })` and nothing
+   else, so the preserved mirror-image inconsistency recorded in GAPS.md §5 — `from` testing the arrow
+   at the *far* endpoint — was documented in a comment and asserted nowhere. It is now pinned in both
+   directions plus the unrecognised-direction default.
+6. **`neighbours` was only ever given one seed, so the seed-backfill branch was unreachable.** With a
+   single seed, `destination in seeds` can only fire on a graph where the seed is its own neighbour,
+   and none was. `assert.deepStrictEqual(neighbours(model, ['b', 'c'], {}), { nodes: ['a', 'c', 'b', 'd'], … })`
+   — two *adjacent* seeds — is what makes the branch fire, and the neighbouring assertion with two
+   *non-adjacent* seeds is what shows seeds are otherwise absent from the result.
+7. **`shortestPaths` asserted the length of `one`, not its contents.**
+   `assert.strictEqual(result.one.length, 3, '`one` is a single route through one side')` cannot tell
+   the `x` route from the `y` route, so taking the *last* recorded predecessor instead of the first
+   passed. The very next line in the same block asserted the sorted `items` union, which is
+   route-independent. `assert.deepStrictEqual(result.one, ['s', 'y', 't'])` fixes it, and follows the
+   tie-break direction the `shortestPath` block already documents.
+8. **No `shortestPaths` fixture had parallel links, so `entry.links` was always a one-element list.**
+   Every predecessor entry carries *all* equally-cheap links into a node, and the `items` union loops
+   over them — but with one link per pair, that loop and a read of `entry.links[0]` are the same
+   thing. Two parallel links between `a` and `b` now make `items` contain both.
+9. **`standaloneAnalysis`'s hidden-node fixture had no links, so the whole propagation step was
+   vacuous.** The comment claimed otherwise — "The hidden node is excluded from every
+   default-visibility measure, and so is its link" — but `ghost` was declared as
+   `{ type: 'node', id: 'ghost', hi: true }` with no link mentioning it, so
+   `propagateFlagThroughCombos(graph.nodes, graph.links, 'hi')` could be deleted outright, or handed
+   the flag `'a1'`, and every assertion still passed. A hidden node *with* a link now pins it from
+   both sides, including `engine.degrees({ all: true })` showing the link was flagged rather than
+   dropped.
+10. **`standaloneAnalysis` had no combo fixture, so the two `load` steps that handle combos were both
+    free.** `filterComboNodes: true` and the `delete node.parentId` / `delete link.parentId` loops
+    push in opposite directions — the first removes the parent, the second stops the cache's default
+    `combos: 'toplevel'` from removing what is left — so with no combo in the data all three could be
+    deleted. A `box`/`kid` pair with a link carrying `parentId` now needs all three.
+11. **`typeCheck` was only ever given clean data, so nothing proved it does anything.** Every earlier
+    `load` used string ids, so `normalizer.typeCheck(items)` could be deleted and the `strings`
+    schema category emptied with no failure. `{ type: 'node', id: 5 }` coming back as `'5'` — which
+    matters, because every id is used as an object key downstream — is the pin.
+12. **`cloneDeep.dPropFilter` was untested even though its exception is the interesting part.** The
+    old block proved the *items* are cloned (`items[0].id = 'mutated'` does not reach the graph) but
+    not that `d` is deliberately **excluded** from the clone, so passing no filter at all — a full
+    deep copy — survived. Mutating the caller's `d` bag and watching `distances(…, {value: 'cost'})`
+    change from 5 to 9 pins the exception.
+13. **`linkIdsBetween` was tested with an unknown *source* but never an unknown *destination*.**
+    `assert.deepStrictEqual(linkIdsBetween(model, 'nope', 'a'), [])` exercises the `if (cache.adjacency[from])`
+    guard, but reading the pair as `adjacency[to][from]` — the arrays are shared, so the *value* is
+    identical whenever both buckets exist — survives it and throws only on an unknown destination,
+    which nothing asked for.
+14. **Nothing asserted which of `linkIdsBetween`'s two branches copies and which aliases.** The
+    self-link branch is `result.concat(selfAdjacency[from])`, a fresh array, and
+    `result = selfAdjacency[from]` gives the same *value* on every graph — `adjacency[a][a]` is always
+    absent, since loops are held apart in the cache — while handing the caller the cache's own array
+    to mutate. Two identity assertions now pin both branches, and the aliasing one is also what pins
+    `WHOLE_GRAPH.combos`, whose two values are otherwise indistinguishable.
+15. **`markLinks` was seeded with node marks of 2, the one value its downgrade guard protects
+    anyway.** `assert.strictEqual(marks.get('b'), 2, 'the node mark is unchanged')` cannot see a
+    mutant that adds the marked *nodes* to the incident set, because `if (existing === 2) return`
+    saves them. A node seeded with 3 shows it.
+16. **`linkedList`'s remove sequence never separated `tail = item._prev` from `tail = item._next`.**
+    The old block removed the middle, then the head, then the last survivor — by which point that
+    survivor's `_prev` was already `null`, so both expressions gave `null` and
+    `assert.strictEqual(list.getLast(), null)` held either way. Removing the tail of a two-element
+    list is the case that distinguishes them.
+17. **`insertAfter` was never called with `undefined`.** `append` passes `tail` and `insertBefore`
+    passes `node._prev || null`, both already `null`, so `item._prev = node || null` had nothing to
+    normalise and `assert.strictEqual(list.getPrevious(a), null)` was satisfied by `= node` too.
+18. **`groupTree.get` was asked for roots and for failures, never for a path that must succeed.**
+    `assert.throws(() => tree.get(['outer', 'missing']), /Last entry: outer/)` and
+    `assert.strictEqual(tree.get(['outer']), outer)` are both satisfied by a `get` that looks every
+    hop up in `roots` and ignores the child maps — the failing path still fails, naming `outer`.
+    `assert.strictEqual(tree.get(['outer', 'inner']), inner)` is the discriminator, and a third level
+    of nesting also separates children from grandchildren.
+19. **`shortestPaths` had no combo or aggregate fixture, so two of its three option defaults were
+    inert.** Every graph was flat, so `combos: 'toplevel'` and `aggregateLinks: 'underlying'` could be
+    set to anything. Adding a mixed fixture also surfaced a preserved oddity worth recording: the
+    presence check reads the *unfiltered* `model.getNodes()`, so a combo child passes it, Dijkstra
+    then never records a distance for it, `distance[toId]` is `undefined` rather than `Infinity`, the
+    unreachable early return is skipped, and the result is `{onePath: ['kid'], one: ['kid'], items: ['kid'], distance: undefined}`.
+20. **`neighbours` had no hidden item at all, so `settings.all` could default either way.** It also
+    took a hidden *link* rather than a hidden node to make the flag observable: `eachVisible` filters
+    links on their own `hi`, and a hidden node's links stay visible in a directly-constructed model.
+21. **`reachEndpoint`'s `visited[endpointId]` guard needed a shape no plausible fixture would
+    reach.** This one was first *claimed equivalent* and the claim was disproved by its own sweep
+    over 220 random graphs. The shape is three loops on one node with two of them seeded: seeding
+    `aa1` visits the endpoint `a` twice (a loop's endpoints are the same node) and marks `aa1`
+    visited, so seeding `aa2` hits the guard on its *first* call and returns **before**
+    `visited[link.id] = true` — leaving `aa2` unmarked, so hop two rediscovers it. The suite now
+    asserts `{ nodes: ['a'], links: ['aa2', 'aa3'] }`. It is a good illustration of why an
+    equivalence argument that reasons only about the *value* written is not enough: the writes here
+    are all idempotent, and the difference is entirely in *which of them is reached*.
+22. **The diagonal shift's magnitude needed very small weights.** `meanWeight` is added to the
+    diagonal, and a diagonal shift changes the eigen*value* but not the eigen*vector* — so on every
+    converged fixture the shift could be any positive number. What it does change is the convergence
+    rate. With weights around 0.002 the correct shift is ~0.002 and the inverted one is ~500, five
+    orders of magnitude larger than the matrix it is added to, and the iteration stops converging
+    altogether. A weight-0.001 fixture (verified: spread 0 over eight runs) kills `meanweight-flip`,
+    which the weight-1-to-10 fixtures could not.
+# Mutation testing — WebGL wave 2
+
+**Suite:** `tests/suite-webgl.mjs`
+**Banner:** `suite-webgl: all assertions passed`
+
+**Driver line:**
+
+```
+node tests/mutate.mjs <target-src-file> tests/suite-webgl.mjs "$(cat /tmp/wg7/<module>.json)" 'suite-webgl: all assertions passed'
+```
+
+with `<module>` one of `shaders`, `renderer`, `glyphs`. Mutant sets are generated by
+`/tmp/wg7/gen-<module>.mjs`, which refuses to emit a set unless every `find` occurs exactly once in
+the target.
+
+**The `/* SCRATCH */` capture block was converted to assertions.** The block at the old line 1590
+printed six golden GL call logs (`SCRATCH-ARC`, `SCRATCH-ARC-COMPILE`, `SCRATCH-BEZ`, `SCRATCH-TRI`,
+`SCRATCH-TEX`, `SCRATCH-RTT`) and asserted nothing. Each is now an `assert.deepStrictEqual` against a
+literal expected script, plus a seventh — the LINE shader — that was never captured at all but needed
+the same treatment, since the line and bezier shaders are near-duplicates and a defect in one would
+otherwise hide behind the other's coverage. All `console.log('SCRATCH-…')` calls are gone;
+`npm test` output contains no `SCRATCH`. The `glScript(gl, names)` recorder is kept and is what the
+new assertions read.
+
+The captured logs were **not** trusted blindly. Every stride, offset, enum, buffer identity and
+ordering was re-derived from `src/webglShaders.js` before being written down. That review found one
+real defect — see below — and confirmed everything else.
+
+## A proven port error, repaired
+
+The captured `SCRATCH-BEZ` log showed the bezier vertex `bufferData` landing on the **null**
+`ARRAY_BUFFER` binding:
+
+```
+["bindBuffer","ARRAY_BUFFER","null"],
+["bufferData","ARRAY_BUFFER","Float32Array[64]","DYNAMIC_DRAW"],
+```
+
+`uploadData` never bound the element buffer before uploading into it. In real WebGL that is an
+`INVALID_OPERATION` and the vertex data never reaches the GPU. The artifact does bind it —
+`test.js:27376`, inside the bezier shader's `h(t, n)`:
+
+```
+      if (t.alwaysUpdate || 0 !== t.rebuildBuffers) {
+        e.bindBuffer(e.ARRAY_BUFFER, n.elementBuffer);
+        n.needsResize ? e.bufferData(e.ARRAY_BUFFER, n.elementData, e.DYNAMIC_DRAW) : e.bufferSubData(e.ARRAY_BUFFER, 0, n.elementData);
+```
+
+and identically at `test.js:27469` for the line shader. Both `gl.bindBuffer(gl.ARRAY_BUFFER,
+buffers.elementBuffer);` lines were restored in `src/webglShaders.js`. This is a dropped line in the
+reconstruction, not an artifact defect: the artifact's own text has it, twice.
+
+`git status --porcelain src/` therefore shows `M src/webglShaders.js` and nothing else, and that
+modification is exactly the two restored lines.
+
+Everything else in the captured logs checked out and is pinned as found, including three preserved
+oddities: the triangle shader's draw does **not** unbind afterwards (unlike the other four); the
+render-to-texture shader looks up `u_image` and never assigns it, relying on unit 0 being the
+default; and `uploadData` clears `needsResize` inside the index branch, which the caller then clears
+again unconditionally.
+
+## Results
+
+| module | run | killed | survivors |
+| --- | --- | --- | --- |
+| `src/webglShaders.js` | 90 | 89 | 1 |
+| `src/webglRenderer.js` | 38 | 37 | 1 |
+| `src/atlasGlyphs.js` | 39 | 37 | 2 |
+| **total** | **167** | **163** | **4** |
+
+Counts are from one final pass of the full mutant set for each module against the finished suite.
+All four survivors are **EQUIVALENT**, each by a differential sweep over the whole observable surface
+with a control mutant that diverged in that same sweep. There are no `unresolved` mutants.
+
+## Survivors
+
+### 1. `triangle: bindTextures before buffer binds` — EQUIVALENT
+
+```js
+// original
+    layer.triangleBuffers.needsResize = false;
+    bindTextures(textAtlas, fontIconAtlas, imageAtlases, anchorTexture);
+// mutant
+    bindTextures(textAtlas, fontIconAtlas, imageAtlases, anchorTexture);
+    layer.triangleBuffers.needsResize = false;
+```
+
+**Containment argument.** `bindTextures` reads only its four atlas arguments and never
+`layer.triangleBuffers`; the cleared flag is written to `layer.triangleBuffers.needsResize` and is
+read only by `uploadBuffer`, which has already run for all four groups. The two statements touch
+disjoint state, and the mutation moves no GL call relative to another GL call.
+
+**Sweep** (`/tmp/wg7/sweep.mjs`). 2304 cases: the cross product of `rebuildBuffers` ∈ {0,1,2} ×
+`alwaysUpdate` × `useAbsolutePosition` × `needsResize` × text banks ∈ {0,1,3} × font-icon present ×
+image atlases ∈ {0,2} × anchor-texture-is-float × `atlas.rebuild` × pre-existing texture. Each case
+draws **twice**, so first-frame writes (released `img`/`data`, reused textures, the cleared flag)
+become observable on the second. Recorded per case: the full ordered GL call log with every argument
+and every buffer/texture identity; the contents and cursors of all four vertex buffers; the layer's
+`needsResize`; and the post-draw state of all eight atlases.
+
+- MUTANT divergent cases: **0**
+- CONTROL — `needsResize = false` deleted entirely, the same statement in the same neighbourhood —
+  divergent cases: **1152**, first at
+  `{rebuildBuffers:0, alwaysUpdate:false, useAbsolutePosition:false, needsResize:true, textBanks:0, …}`
+
+### 2. `initialise: order scene/atlasStore swapped` — EQUIVALENT
+
+```js
+// original
+    scene = createWebglScene(canvas, graphemes);
+    atlasStore = createAtlasStore(graphemes, imageStore);
+// mutant: the two lines exchanged
+```
+
+**Reachability argument.** `createWebglScene` (`src/webglSceneState.js:43-55`) is a pure object-literal
+constructor: it stores `canvas` and `stringSplitter` and reads nothing else, calls nothing, and
+touches no shared state. `createAtlasStore(graphemes, imageStore)` receives no argument derived from
+`scene`. Neither writes state the other reads, and the first statement that reads both —
+`createBufferBuilder(scene, atlasStore, imageStore)` — sees both fully constructed either way.
+
+**Sweep** (`/tmp/wg7/sweep-renderer.mjs`). 288 cases: `OES_texture_float` present × `rebuildLevel` ∈
+{0,1,2} × overview present × `viewLayersOnly` × `disableFloatTexture` × call sequence ∈ {plain, reset,
+reset-twice, update-then-build, build-then-update, destroy}. Recorded per case: the ordered
+collaborator-call log with every argument rendered structurally **and a GL clock sample at each call**;
+the full ordered GL log; the return value of every facade member; and any thrown error.
+
+- MUTANT divergent cases: **0**
+- CONTROL — `atlasStore = createAtlasStore(...)` moved one step further, to after
+  `builder = createBufferBuilder(...)`, so the builder receives `undefined` — divergent cases:
+  **288** (all of them).
+
+### 3. `getGlyphs: noteMissingGlyphs called unconditionally` — EQUIVALENT
+
+```js
+// original
+    if (anyMissing) noteMissingGlyphs(Object.keys(missing), rebuildFlags);
+// mutant
+    noteMissingGlyphs(Object.keys(missing), rebuildFlags);
+```
+
+**Reachability argument.** `anyMissing` and `missing[character]` are written by the same statement pair
+and by nothing else, so `anyMissing === false` implies `missing` has no own enumerable keys and
+`Object.keys(missing)` is `[]`. `noteMissingGlyphs([])` runs a zero-iteration loop, leaves both local
+flags `false`, and so writes nothing to `rebuildFlags` and nothing to `nonEmojiGlyphs`. The guard is an
+optimisation, not a behaviour. (The one asymmetric case — a missing character named `__proto__`, which
+sets `anyMissing` but adds no own key — is in the sweep and behaves identically under both.)
+
+### 4. `getGlyphs: cache has -> get` — EQUIVALENT
+
+```js
+// original
+      if (!isEmojiCache.has(character)) {
+// mutant
+      if (!isEmojiCache.get(character)) {
+```
+
+**Reachability argument.** The two differ only when the cache holds `false`: `has` skips, `get`
+recomputes. `hasEmojiPresentation` is pure — `splitCodePoints`, `codePointOf` and the frozen
+`EMOJI_CODEPOINT_RANGES` table, no injected collaborator, no state — and deterministic, so the
+recomputation writes the same `false` back. Nothing outside the module can observe the extra work: it
+reaches none of the four doubles.
+
+**Sweep for 3 and 4** (`/tmp/wg7/sweep-glyphs.mjs`). 576 configurations — splitter kind ∈ {spread,
+with-empty, clusters} × emoji-store behaviour ∈ {none, someEmoji, allEmoji, knownButBlank} × glyph-info
+shape ∈ {empty, regularOnly, both, boldOnly} × `isBold` × `forceRtl` × family ∈ {'Preferred', '',
+undefined} — each walked over the same 23 texts **on one shared resolver**, so the emoji cache and the
+accumulated glyph set carry across calls exactly as in a real frame. Texts include the empty string,
+seeded and unseeded characters, both range endpoints and the character just below, repeats, mixed
+emoji/text, RTL runs, neutral-only runs, `__proto__` and `constructor`. Recorded per text: the returned
+array's length, each element's **identity**, and whether each slot is really present rather than a
+hole; `rebuildFlags`' own keys **and values** in insertion order; the sorted contents of
+`getNonEmojiGlyphs()`; and the ordered log of every call into every double with arguments and return
+values.
+
+- mutantA (survivor 3) divergent configurations: **0**
+- controlA — the same guard **inverted**, `if (!anyMissing)` — divergent: **360**
+- mutantB (survivor 4) divergent configurations: **0**
+- controlB — the same test **negated**, `if (isEmojiCache.has(character))` — divergent: **576**
+
+## What the tests were doing wrong
+
+This is the part worth reading. Eleven distinct faults, in rough order of how much they were hiding.
+
+1. **A capture step was left in place of the assertions it was meant to produce.** The
+   `/* SCRATCH */` block ran five real draws and then printed the results. It contributed nothing but
+   runtime, and it read as coverage:
+
+   ```js
+   console.log('SCRATCH-ARC', JSON.stringify(glScript(gl, ['bindBuffer', 'bufferData', 'bufferSubData',
+     'enableVertexAttribArray', 'vertexAttribPointer', 'drawArrays', 'useProgram'])));
+   ```
+
+2. **Every shader assertion filtered the GL log to one call name, discarding the interleaving.** The
+   whole module was checked through `gl.opsOf(name)`:
+
+   ```js
+   const pointers = gl.opsOf('vertexAttribPointer')
+     .map(([location, size, type, normalise, stride, offset]) => [size, type, stride, offset]);
+   ```
+
+   Note what that `.map` throws away: the attribute **location**, so the pointers could not be told
+   apart from each other — and the buffer they point into, which is not in the call at all. A group
+   that bound the wrong one of four identically-shaped buffers, or bound it after setting its
+   pointers, passed every assertion. Fixed by pinning each of the five draws as a literal ordered
+   script with buffer identities (`buffer#4` is the creation order), which is what caught the missing
+   `bindBuffer` port error and what kills the ordering mutants (`arc: bindPositions/bindCore order
+   swapped`, `triangle: bindShadow/bindColours order swapped`, `rtt: uniforms after bindQuad`).
+
+3. **Which GLSL source went to which shader was never asserted.** `createArcShader` and
+   `createBezierShader` share the `line-fragment` source and differ only in their vertex source, and
+   nothing checked either. Now asserted by decoding the base64 table — `atob(SHADER_SOURCES[name])`,
+   which is what `compileShader` does — and pairing each source with the shader object's type.
+
+4. **Texture work was counted rather than described.**
+
+   ```js
+   assert.strictEqual(gl.countOf('generateMipmap'), 7,
+     'the seven image-backed atlases are mipmapped; the float texture is not');
+   ```
+
+   Seven mipmaps on the wrong seven units is the same number. The eight uploads are now a literal
+   script, unit by unit, every parameter of both paths in order — which is what pins unit 3 being the
+   only `RGB` one and unit 7 being the only `LUMINANCE`/`FLOAT`/`NEAREST` one.
+
+5. **Rebuild level 1 — a MOVE — was never exercised for three of the five shaders.** Every arc,
+   bezier and line draw passed `rebuildBuffers: 2`, where all buffers upload and the guards are
+   indistinguishable. That is the level the guards exist for, and the same number means opposite
+   things in two shaders: for the arc, level 1 uploads one of four groups; for the interleaved pair it
+   uploads everything. Both now asserted, as ordered scripts, because "one `bufferSubData` happened"
+   cannot say which group it belonged to.
+
+6. **`needsResize` was asserted only as an outcome, never as an input.**
+
+   ```js
+   assert.strictEqual(layer.arcBuffers.needsResize, false, 'the resize flag is cleared by the draw');
+   ```
+
+   No arc fixture ever set it, so the reallocate path was dead in the arc blocks and the position of
+   the clear relative to the four groups was unobservable. Now set, and all four groups are asserted
+   to reallocate — including the core buffer, which binds after the flag has already been read three
+   times.
+
+7. **A weak existential over a value that coincided with an unrelated argument.**
+
+   ```js
+   assert.ok(gl.opsOf('uniform1f').some(([n, v]) => n === 'u:u_anchorTextureSize' && v === 2));
+   ```
+
+   The call was `assignGlobalUniforms(400, 300, 2, false, fixtures.anchorTexture, true, …)` and
+   `anchorTexture.size` was also `2` — so a uniform fed from the **pixel ratio** instead of the
+   texture passed the assertion. Two faults in one line: `assert.ok(…some(…))` cannot say the uniform
+   was assigned once and only once, and the fixture made two distinct sources numerically equal. Now a
+   `deepStrictEqual` on the whole `uniform1f` list, with a size of 64 and a pixel ratio of 3.
+
+8. **Optional-argument guards were never taken.** `if (fontIconAtlas)` — a chart with no font icons
+   has none — was unreachable because every fixture supplied one. Covered now, and the assertion is
+   that unit 3 is **skipped** rather than bound to null, and that the image atlases still start at
+   unit 4 rather than shifting down.
+
+9. **A two-clause condition was tested through one clause only.** `if (!atlas.texture ||
+   atlas.rebuild)` — every fixture arrived with `rebuild: false` and no texture, so the repack path
+   (keep the texture object, contents stale) never ran, and neither did the reuse path. All three
+   outcomes are now asserted side by side in one script, plus the second frame that shows the
+   `rebuild` flag was consumed and that the reuse branch leaves `img` in place.
+
+10. **Coercions were tested only where they are the identity.** `0 | layer.shadowType` was checked
+    with `shadowType: 3`:
+
+    ```js
+    assert.ok(gl.opsOf('uniform1f').some(([name, value]) => name === 'u:u_shadowType' && value === 3));
+    ```
+
+    An absent shadow type — the case the coercion exists for — sends `NaN` without it. Now asserted
+    with `undefined` and with `2.9`, which also pins the cast as truncating rather than rounding.
+
+11. **A double recorded only what it was asked about, so an ordering was unobservable.** The facade's
+    `initialise` ends `core = createWebglRendererCore(scene); imageStore.resetUpdatedImages();`. The
+    ordered `events` log covered every call through a double — but the renderer core is **real**, so
+    its five program compiles land in the GL log, which `events` never sees. The check was a counter:
+
+    ```js
+    assert.strictEqual(imageStore.resetCount, 1,
+      'and the image store\'s dirty set was cleared last, since a fresh scene has no textures yet');
+    ```
+
+    which reads `1` whichever side of the core construction the clear happens on — so the comment's
+    claim of "last" was untested. Fixed by sampling the GL log **from inside the double**: it now
+    records `gl.countOf('createProgram')` at the moment of each call, and the suite asserts that
+    clock reads `5`. A double that records only its own arguments filters the observable surface; a
+    double that also samples the surrounding state does not.
+# Mutation testing: draggers, wave 2
+
+- **Suite**: `tests/suite-draggers.mjs`
+- **Banner**: `suite-draggers: all assertions passed`
+- **Driver**:
+  ```
+  node tests/mutate.mjs <target-src-file> tests/suite-draggers.mjs "$(cat /tmp/dr6/<module>.json)" 'suite-draggers: all assertions passed'
+  ```
+- Mutant sets: `/tmp/dr6/{hitRegions,selectionHandles,panDragger,shadowHitTest,linkOffsetDragger}.json`
+- Equivalence sweep harness: `/tmp/dr6/sweep.mjs`
+- `src/` untouched. No proven port error found in this wave; the one repair already in
+  `shadowHitTest.js` is now pinned from both sides (see §Repair below).
+
+## Counts
+
+Counts are from a single final pass over the whole mutant set against the finished suite.
+
+| module | run | killed | survivors |
+|---|---|---|---|
+| src/hitRegions.js | 25 | 25 | 0 |
+| src/selectionHandles.js | 52 | 52 | 0 |
+| src/panDragger.js | 30 | 30 | 0 |
+| src/shadowHitTest.js | 57 | 57 | 0 |
+| src/linkOffsetDragger.js | 105 | 103 | 2 |
+| **total** | **269** | **267** | **2** |
+
+No mutant was SKIPped; every `find` was verified to occur exactly once against the real file text
+before the run.
+
+## The repaired line, pinned from both sides
+
+`shadowHitTest.js` was previously repaired for a proven port error: it stepped the diagonal search by
+the recursion counter where artifact line 14670 steps by the literal `1`
+(`l + y > s && d + y > s ? u(l - 1, d - 1, f, ++y) : u(l + 1, d + 1, f, ++y)`).
+Seven mutants were authored specifically to re-introduce that class of error and its neighbours. All
+seven died:
+
+| label | mutation | killed by |
+|---|---|---|
+| `REPAIR-step-by-attempt-both` | both offsets `1` → `attempt` | the exact read sequence `100,99,98,97,96,95` |
+| `REPAIR-step-by-attempt-inward` | inward offset only | same |
+| `REPAIR-step-by-attempt-outward` | outward offset only | the asymmetric-guard walk `100,101,102,103,102,101` |
+| `REPAIR-step-2` | both offsets `1` → `2` | reachable-radius assertions (5 px reachable, 6 px not) |
+| `REPAIR-inward-step-2` | inward offset `1` → `2` | read sequence |
+| `REPAIR-counter-not-incremented` | `attempt + 1` → `attempt` (infinite recursion) | driver timeout / stack |
+| `REPAIR-counter-step-2` | `attempt + 1` → `attempt + 2` | read count `MAX_SEARCH_STEPS + 1` |
+
+The repair is therefore pinned on the offset (must be 1), on the counter (must advance by exactly 1),
+and on the resulting reachable radius (exactly 5 px, not 15).
+
+## Survivors
+
+Both survivors are in `src/linkOffsetDragger.js`, both in the dead-zone latch, and both are proven
+**EQUIVALENT** by a containment argument *and* a differential sweep with a diverging control.
+
+### 1. `engage-against-working` — EQUIVALENT
+
+```
+- if (withinDeadZone[link.id] && Math.abs(offset - originalOffsets[link.id]) > ENGAGE_THRESHOLD) {
++ if (withinDeadZone[link.id] && Math.abs(offset - workingOffsets[link.id]) > ENGAGE_THRESHOLD) {
+```
+
+**Containment.** `workingOffsets[id]` is initialised to `item.off || 0`, the same value as
+`originalOffsets[id]`, and is assigned in exactly one place: inside `if (!withinDeadZone[link.id])`.
+The mutated expression is evaluated only when `withinDeadZone[link.id]` is true (short-circuit `&&`),
+i.e. only on iterations where no write to `workingOffsets[id]` has yet occurred. So at every
+evaluation of the mutated read, `workingOffsets[id] === originalOffsets[id]`.
+
+### 2. `engage-latch-drops-guard` — EQUIVALENT
+
+```
+- if (withinDeadZone[link.id] && Math.abs(offset - originalOffsets[link.id]) > ENGAGE_THRESHOLD) {
++ if (Math.abs(offset - originalOffsets[link.id]) > ENGAGE_THRESHOLD) {
+```
+
+**Containment.** The guarded body is the single statement `withinDeadZone[link.id] = false`. Dropping
+the guard can only reach that statement in states where `withinDeadZone[link.id]` is already `false`,
+where the assignment is idempotent. `applyOffsetFrom` is called only for ids present in
+`workingOffsets`, and `enrol` writes `withinDeadZone[id] = true` for exactly those ids, so the field
+is never `undefined` at this point and there is no third state.
+
+### Differential sweep
+
+`/tmp/dr6/sweep.mjs` drives `linkOffsetDragger` through **94,080 cases** — the cross product of
+
+- 7 link-geometry pairs (horizontal, vertical, diagonal, negative coordinates, short/long,
+  both-horizontal, right-to-left partner),
+- 7 original-offset pairs (including `0`, values straddling the 8 and 12 thresholds, and opposite signs),
+- 3 zooms (`1`, `2`, `0.5`) at a non-zero view offset,
+- 4 drag origins (including one with `x !== y` and one negative),
+- 15 frame sequences (1–4 frames, sitting on and either side of both thresholds, including backtracks),
+- 5 endings (commit, cancel, never-started, `dragend` veto, no `endDrag` at all),
+- selected / unselected grabbed link.
+
+Each case records the **whole observable surface in order**: every dragger property and accessor
+return, `getLastProps` identity, `getDragIds`, every `model.getByID` call with hit/miss, every
+`firstVisibleItemInAncestry` call, every `setLinkOffset(id, off)` call, every legacy trigger with its
+arguments, every modern event with its payload, `cancelScroll`, any thrown error type, the offsets
+after each frame, and the final offsets.
+
+Results:
+
+| variant | divergent cases |
+|---|---|
+| `engage-against-working` | **0** of 94,080 |
+| `engage-latch-drops-guard` | **0** of 94,080 |
+| `other-branch-ends-swapped` | 47,040 of 94,080 |
+| `CONTROL-midX-minus` | 33,600 of 94,080 |
+
+The control (`(from.x + to.x) / 2` → `(from.x - to.x) / 2`) diverged, so the harness measures
+something. `other-branch-ends-swapped` was a *candidate* equivalent that the sweep **disproved**: it
+diverges in nothing but the **order** of two `firstVisibleItemInAncestry` calls
+(`ancestry(p)|ancestry(q)` becomes `ancestry(q)|ancestry(p)`), because `(from.x + to.x) / 2` is
+symmetric in its operands. Every value in every case was identical. It is now killed by an
+order-recording double, which is exactly why the sweep has to cover callback order and not just
+values.
+
+**Unresolved: none.**
+
+## What the tests were doing wrong
+
+1. **Every `linkOffsetDragger` fixture used a horizontal link, so the entire x axis was dead code.**
+   `offsetItems()` builds `a(0,0)–b(100,0)` and `c(0,200)–d(100,200)`. For a horizontal link
+   `spanY === 0` and the offset formula collapses to `-worldY`. Eight mutants survived on this alone:
+   `worldX-no-convert`, `worldDx-no-start-subtract`, `worldDx-reversed`, `worldD-screen-delta`,
+   `midX-no-halve`, `midX-minus`, `other-branch-dx-minus`, `dragstart-xy-swap`.
+   `viewToWorldX` could have been deleted outright and the suite would have passed.
+   Fixed by adding a vertical grabbed link at zoom 2 with a panned view, and a `mixedOffsetItems()`
+   fixture pairing a horizontal grabbed link with a *vertical* partner — for which the offset is
+   `worldX - 50`, putting the x half of the world delta and of the midpoint directly into an
+   assertable value.
+
+2. **Every drag origin had `x === 0`, `y === 0`, or both.** The only assertion on the `dragstart`
+   arguments was
+   ```js
+   assert.deepStrictEqual(legacy.calls[0], ['dragstart', 'offset', 'ab', 0, 0, null],
+     'no suffix on a plain link id');
+   ```
+   With both coordinates zero, swapping `startX` and `startY` in the trigger is invisible. Now
+   asserted from a start of `(200, 0)`.
+
+3. **The snap-to-straight zone was only ever tested on the *grabbed* link.** The two branches of
+   `offset = isGrabbed ? 0 : -originalOffsets[link.id]` are documented as landing on the same final
+   value by different routes, and only the first was exercised. Four mutants survived:
+   `proposed-relative-minus`, `proposed-always-absolute`, `snap-relative-sign`, `snap-both-zero`.
+   Fixed with a partner whose original offset is 30 driven to a world delta of −25, so the *proposed*
+   value 5 falls inside the zone and the relative branch is the one that runs.
+
+4. **`assert.doesNotThrow` was hiding an asymmetry, and my first attempt at fixing it was wrong.**
+   The existing deleted-link test only ever deleted the *grabbed* link. Adding a case that deletes a
+   *partner* revealed that `dragMove` guards (`if (!link) return;`) while `endDrag`'s commit loop does
+   not — it reads `model.getByID(id).off` for every enrolled id behind a guard that checks only the
+   grabbed link. That is a real as-found defect, so it is now pinned with `assert.throws(..., TypeError)`
+   and a note, on both the commit and the cancel path, rather than smoothed over.
+
+5. **The model double's `firstVisibleItemInAncestry` recorded nothing** — it was literally
+   `id => items[id]`. This is the "weak double" failure mode: the endpoint resolution happens six
+   times per frame in a two-link selection and the double discarded all of it. It let
+   `other-branch-ends-swapped` survive, and a 94,080-case value sweep could not have caught it either,
+   because the swap is arithmetically symmetric. Only the call *order* differs. Now recorded, and the
+   partner's double resolution per frame (midpoint, then offset) is pinned too.
+
+6. **`drawResizeHandles` asserted eight ids and two of sixteen coordinates.** The geometry check was
+   ```js
+   assert.strictEqual(worldX((north.args[0] + north.args[2]) / 2), 50, 'n at x1 + floor(w/2)');
+   assert.strictEqual(worldX((south.args[0] + south.args[2]) / 2), 51, 's at x2 - floor(w/2)');
+   ```
+   — the `n` and `s` x coordinates only. Eleven mutants survived: `nw-uses-x2`, `ne-uses-y2`,
+   `e-minus-halfHeight`, `e-uses-x1`, `se-uses-x1`, `sw-uses-y1`, `w-plus-halfHeight`,
+   `w-anchored-y1`, `halfHeight-no-floor`, `halfHeight-uses-x`, `BORDER-2`. Fixed with a full
+   positional `deepStrictEqual` on all eight emitted argument lists, over a box at
+   `(10,20)-(111,81)` where `x1 ≠ y1`, `x2 ≠ y2`, `halfWidth (50) ≠ halfHeight (30) ≠ halfSize (4)`,
+   and both extents are odd so the floors stay live.
+
+7. **Existing selectionHandles fixtures were square and origin-anchored.** `{x1:0,y1:0,x2:100,y2:60}`
+   and `{x1:0,y1:0,x2:10,y2:10}` let `halfHeight` be substituted by `halfWidth` (and `x1` by `y1`)
+   without observable effect. Same root cause as (1): a fixture whose axes agree cannot detect an axis
+   mix-up.
+
+8. **`borderWidth` and the circle's trailing `false` were never read.** `HANDLE_BORDER_WIDTH` could
+   be any number and `drawCircleHandle`'s eleventh argument any value. Both are now part of the
+   positional comparison, and because `fillColour` ('red') and `borderWidth` (1) are different types
+   in the fixture, a swap between the two slots is caught as well.
+
+9. **`drawHandlesForPrimitive` was only ever called at scale 1**, so a hardcoded `1` in the forwarding
+   call was indistinguishable from passing `scale` through. Now also driven at scale 3.
+
+10. **`panDragger`'s `endDrag` fixtures all passed `id: null`.** The one fixture with a sub-id
+    (`n1✂glyph`) asserted only the `dragstart` call and never ended the gesture, so
+    ```js
+    assert.deepStrictEqual(legacy.calls, [['dragstart', 'hand', 'n1', 10, 20, 'glyph']]);
+    ```
+    was the whole test. Reporting the raw suffixed id from `dragend`/`dragcomplete` survived. Now a
+    suffixed gesture is driven to completion and all three calls are asserted together.
+
+11. **`panDragger.dragMove` has no `ended` guard, and nothing said so.** Adding one for symmetry with
+    `viewPanDragger` survived. The unguarded behaviour is now pinned: a post-`endDrag` move still
+    updates the tracked position while firing nothing.
+
+12. **The shadow hit tester's reserved background colour was treated as unobservable, so the suite
+     substituted an *unallocated* colour for it.** The old comment says as much: *"The background is
+     random and private, so it is identified by elimination."* But an unallocated colour returns null
+     after all six reads, while the background returns null after **one** — so deleting the background
+     check entirely, or replacing the reserved colour with a value no pixel can hold, both survived.
+     Fixed with a `withRandom` helper that pins `Math.random`, making the reserved colour known and
+     the short-circuit directly reachable; the one-read and six-read costs are now asserted against
+     each other.
+
+13. **`randomColor`'s collision avoidance was never exercised.** The assertion was
+    ```js
+    assert.notStrictEqual(second.rgb, first.rgb, 'distinct ids get distinct colours');
+    ```
+    which passes whether or not the taken-colour map is consulted, because two random 24-bit colours
+    do not collide in practice. Passing `randomColor()` instead of `randomColor(byColour)` survived.
+    Now the randomness is queued so the second allocation *draws the first one's colour*, and the
+    assertion is on the reverse lookup — the thing that actually breaks, since a clobbered
+    `byColour[colour]` makes the earlier item permanently unhittable.
+
+14. **`toRgbaChannelsCached(colour, true)`'s skip-cache flag is invisible to any value assertion.**
+    The only check was `assert.ok(Array.isArray(first.webgl))`, an example of the "`assert.ok` on a
+    value cannot tell you which value" failure. The flag's whole effect is *identity*: with it, each
+    entry owns a fresh array; without it, every entry aliases the module-wide cache and a WebGL caller
+    could mutate it under every other consumer. Now asserted with `notStrictEqual` against
+    `toRgbaChannelsCached(entry.rgb)`, plus a positive control that the cache does alias itself.
+
+15. **Every shadow-search fixture used `x === y`.** `test(50,50)`, `test(0,0)`, `test(100,100)` — so
+    the direction guard `x + attempt > MAX && y + attempt > MAX` was indistinguishable from `||` and
+    from an x-only guard reading `x + attempt` twice. Three quite different guards passed the same
+    assertions. Now driven at `(100, 0)` and `(0, 100)`, where the two axes disagree: the conjunction
+    steps outward until y catches up with the try count and only then turns inward, whereas `||`
+    reads negative coordinates from the first try.
+
+16. **`hitRegions`' zero-radius short-circuit was tested only all-zero and all-nonzero.** Dropping any
+    single conjunct from `topLeft === 0 && topRight === 0 && bottomRight === 0 && bottomLeft === 0`
+    survived, and so did loosening the per-corner `> 0` push guards to `>= 0`. The `[5,0,0,7]` fixture
+    happened to have a non-zero top-left, which masked both. Now every corner is exercised alone
+    (`[6,0,0,0]` through `[0,0,0,6]`, five regions each) and every corner is exercised as the single
+    *zero* among three rounded ones (three circles, none with `r === 0`).
+
+17. **The plain-rectangle fixture started at the origin.** `roundedRectRegions(0, 0, 10, 20)` has
+    `x1 === y1 === 0`, so swapping them in the returned object was invisible. Now also checked at
+    `(3, 7, 11, 29)`, where all four coordinates are distinct.
+
+18. **`linkOffsetDragger`'s object surface was half-asserted.** `scrollable`, `getLastProps` identity
+    and `setLastProps` had no assertions at all, and neither did the `dragend` arguments (only
+    `dragcomplete`'s) or the modern `prechange` payload — `assert.ok(legacy.names().includes('prechange'))`
+    checked the name and nothing else. Five mutants survived on this. All are now asserted, the props
+    accessors by object identity rather than by field value.
+
+19. **`item.off || 0` was never reached with an absent `off`.** Every cancel fixture assigned an
+    explicit offset first, so the default could have been any number and the restore would still have
+    looked right. Now a link with no `off` at all is dragged and cancelled, and must come back to `0`.
+
+20. **`lastProps.dragging.started` was never made to disagree with `pointerProps.dragging.started`.**
+    `linkOffsetDragger` reads the *latest* frame — the opposite of `viewPanDragger`'s preserved
+    deviation, which the suite documents at length for that module but never contrasted here. Reading
+    the captured props instead survived. Now a gesture that starts as a drag and whose final frame
+    reports `started: false` is asserted to skip the commit block.

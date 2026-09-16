@@ -394,6 +394,7 @@ export function createBezierShader(gl) {
    */
   function uploadData(layer, buffers) {
     if (layer.alwaysUpdate || 0 !== layer.rebuildBuffers) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, buffers.elementBuffer);
       uploadBuffer(
         gl, buffers.needsResize, buffers.elementData, gl.DYNAMIC_DRAW,
       );
@@ -520,6 +521,7 @@ export function createLineShader(gl) {
 
   function uploadData(layer, buffers) {
     if (layer.alwaysUpdate || 0 !== layer.rebuildBuffers) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, buffers.elementBuffer);
       uploadBuffer(
         gl, buffers.needsResize, buffers.elementData, gl.DYNAMIC_DRAW,
       );
