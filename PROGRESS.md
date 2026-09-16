@@ -229,21 +229,26 @@ issues, listener sets that are empty again after teardown. Degenerate input is c
 graph, single node, coincident points, zero radius, zero-size viewport — because several modules reach `NaN`
 or `Infinity` on such input without throwing, and those cases are pinned as found rather than repaired.
 
-**What remains is mutation evidence, not coverage.** 67 modules have been mutation-tested under the current
-protocol; the other 185 carry a suite whose *strength* is unmeasured. A suite that runs is not the same as a
-suite that would fail. See the `Mutation testing` row in the generated block, which is deliberately careful
-about what it does and does not know per module.
+**What remains is mutation evidence, not coverage.** Quote the generated `Mutation testing` row rather than any
+figure written here — it is derived from the table below and cannot drift. At the time of writing it reads 92
+modules measured and 160 not, and it is deliberately careful about the fact that "not measured under the current
+protocol" covers two different situations it cannot tell apart. A suite that runs is not the same as a suite that
+would fail.
 
-**Seventeen second-wave modules have now been measured, and the result is the argument for measuring the rest.**
-1,696 mutants, 1,605 killed, 84 argued equivalent, 7 left unresolved — and roughly **900 assertions had to be
-added** to six suites to get there. Those suites were new, written by sessions reading the modules closely, with
-degenerate cases covered and defects pinned. They were still missing most of what mutation asks of them, and
-almost none of the gap was exotic: the great majority of first-round survivors lived in **fixture symmetries**
-rather than in hard code. A horizontal link makes `x` and `y` interchangeable; scale 1 hides every `* scale`;
-equal node radii hide every source/target swap; an identity viewport is not a transform; a two-level fixture
-cannot exercise a sweep. `GAPS.md` states the pattern once at the head of its mutation sections, because it is
-the same handful of mistakes in modules with nothing else in common. **Writing a suite and measuring a suite are
-different activities**, and the second is what turns coverage into evidence.
+**The second-wave modules measured so far are the argument for measuring the rest**, and the shape of the result
+has held across every batch: those suites were new, written by sessions reading the modules closely, with
+degenerate cases covered and defects pinned — and they were still missing most of what mutation asks of them.
+Roughly **2,400 assertions** have had to be added across twelve suites. Almost none of the gap was exotic. The
+great majority of first-round survivors lived in **fixture symmetries** rather than in hard code: a horizontal
+link makes `x` and `y` interchangeable; scale 1 hides every `* scale`; equal node radii hide every source/target
+swap; an identity viewport is not a transform; a two-level fixture cannot exercise a sweep; a spacing fixture
+starting at 0 cannot tell assignment from accumulation. `GAPS.md` states the pattern once at the head of its
+mutation sections, because it is the same handful of mistakes in modules with nothing else in common. **Writing a
+suite and measuring a suite are different activities**, and the second is what turns coverage into evidence.
+
+The counter-evidence is worth keeping beside that, because it says the work converges: batches whose suites were
+built with the earlier lessons already in view have come in at 95-96% killed on the first pass, against about 40%
+for the first batch. The lessons transfer; they are not per-module folklore.
 
 The new suites also surfaced roughly seventy previously-unrecorded defects and doc/code mismatches. Each was
 checked against `test.js` to separate the artifact's own behaviour from a porting error, and the verdict is
