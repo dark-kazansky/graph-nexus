@@ -55,13 +55,13 @@ list in fan-in order.
 
 | | |
 |---|---|
-| Mutation testing | **10,729** mutants across the 122 modules whose runs are tabulated below, **96.7%** killed; 351 were proved equivalent or dead code, and **3 survived unexplained** — neither killed nor argued away, listed as `unresolved` in the rows below. The other 130 covered modules have **not** been mutation-tested under the current protocol: some were tested under the earlier one, which deleted the suite afterwards and left its evidence as prose in `GAPS.md`, and the rest carry a suite but no mutation evidence. Nothing here can tell those two groups apart — treat the distinction as unknown per module |
+| Mutation testing | **11,211** mutants across the 131 modules whose runs are tabulated below, **96.6%** killed; 373 were proved equivalent or dead code, and **4 survived unexplained** — neither killed nor argued away, listed as `unresolved` in the rows below. The other 121 covered modules have **not** been mutation-tested under the current protocol: some were tested under the earlier one, which deleted the suite afterwards and left its evidence as prose in `GAPS.md`, and the rest carry a suite but no mutation evidence. Nothing here can tell those two groups apart — treat the distinction as unknown per module |
 | Suites in the `npm test` chain | **97** |
 | Modules in `src/` | 252 (plus the `index.js` barrel) |
 | Exports from `src/index.js` | 1,300 |
 | Reconstructed source lines | 76,186 |
 | Artifact lines | 28,823 |
-| `GAPS.md` | 20,423 lines |
+| `GAPS.md` | 20,842 lines |
 | Audit scripts | 18, plus the `mutate.mjs` driver, the `build-mapping.mjs` generator, the `rank-unmeasured.mjs` queue and this script |
 
 <!-- END GENERATED STATUS -->
@@ -76,7 +76,7 @@ carries risk, not by size.
 
 | # | outstanding | scale | blocked on |
 |---|---|---|---|
-| 1 | Mutation-test the remaining second-wave modules | **94, derived** | nothing — `npm run rank-unmeasured --by-suite` gives the queue |
+| 1 | Mutation-test the remaining second-wave modules | **56, derived** | nothing — `npm run rank-unmeasured --by-suite` gives the queue |
 | ~~2~~ | ~~Unresolved mutants in `crossingSweep.js`~~ | **closed** | 5 killed, 2 swept equivalent |
 | ~~3~~ | ~~Five doc comments describing behaviour the code does not have~~ | **closed** | corrected |
 | ~~4~~ | ~~Four port deviations awaiting a decision~~ | **closed** | 2 confirmed, 1 confirmed-and-strengthened, 1 reversed as a third port error |
@@ -391,6 +391,15 @@ so that two runs never edited the same file. `npm run rank-unmeasured` derives t
 | `dummyChains.js` | 1 | `suite-layered-layout.mjs` | 82, 1 equivalent |
 | `nodeRanking.js` | 1 | `suite-layered-layout.mjs` | 106, 11 equivalent |
 | `brandesKopf.js` | 1 | `suite-layered-layout.mjs` | 178, 3 equivalent |
+| `twinMerging.js` | 2 | `suite-layered-layout.mjs` | 48, 0 survived |
+| `crossingReduction.js` | 2 | `suite-layered-layout.mjs` | 44, 9 equivalent + 1 unresolved |
+| `layerAssignment.js` | 2 | `suite-layered-layout.mjs` | 30, 5 equivalent |
+| `edgeDirection.js` | 2 | `suite-layered-layout.mjs` | 32, 4 equivalent |
+| `dummyChainEnds.js` | 3 | `suite-layered-layout.mjs` | 33, 0 survived |
+| `bezierRendering.js` | 2 | `suite-rendering.mjs` | 117, 4 equivalent |
+| `primitiveFactory.js` | 2 | `suite-rendering.mjs` | 80, 0 survived |
+| `canvasRenderer.js` | 3 | `suite-rendering.mjs` | 53, 0 survived |
+| `backgroundPaint.js` | 2 | `suite-rendering.mjs` | 45, 0 survived |
 
 `crossingSweep.js` carried the project's only **unresolved** survivors for a while, and closing them is worth
 reading as a method note. Seven mutants in its round-scoring bookkeeping were neither killed nor provably

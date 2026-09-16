@@ -129,12 +129,47 @@ const byId = (...items) => {
   assert.strictEqual(resolved.head, 'b');
   assert.strictEqual(resolved.directionInferred, true);
   assert.strictEqual(resolved.netDirection, -1);
+  // Declared the other way round, so tier 2 and tier 3 DISAGREE. Above, `a`/`b` with a bare link puts the
+  // head at `b`, which is also what the id-order fallback would say -- the two tiers coincide and a gate
+  // that dropped negative totals through to tier 3 would look correct. Here tier 2 says `a` and tier 3
+  // would say `b`, so the answer names which tier actually fired.
+  const [reversed] = inferEdgeDirections([{ id: 'e', id1: 'b', id2: 'a', links: [bareLink()] }]);
+  assert.strictEqual(reversed.head, 'a', 'tier 2 decided, not the id-order fallback');
+  assert.strictEqual(reversed.tail, 'b');
+  assert.strictEqual(reversed.netDirection, -1, 'a negative total is still a decision');
   // An arrowhead anywhere in the bundle overrides every bare link, however many there are.
   const [dominated] = inferEdgeDirections([{
     id: 'e', id1: 'a', id2: 'b', links: [bareLink(), bareLink(), { sign: -1, a2: true }],
   }]);
   assert.strictEqual(dominated.head, 'a', 'the single arrow wins outright');
   assert.strictEqual(dominated.directionInferred, false);
+  // And the CONFIDENCE is the winning tier's total alone: +1 from the one arrow, not that plus the -2 the
+  // two bare links contributed. Mixing the tiers here would report -1 -- the wrong magnitude AND the wrong
+  // sign, which is what `chooseEdgesToReverse` sorts on.
+  assert.strictEqual(dominated.netDirection, 1, 'the arrowed total only');
+}
+{
+  // `sign` is what records whether a member link runs WITH or AGAINST the aggregate, and every fixture
+  // above uses sign 1 -- which makes each contribution indistinguishable from a constant step. A link
+  // against the aggregate has to push the other way.
+  const [againstArrow] = inferEdgeDirections([{
+    id: 'e', id1: 'a', id2: 'b', links: [{ sign: -1, a1: true }],
+  }]);
+  assert.strictEqual(againstArrow.head, 'b', 'an arrow at end 1 on a REVERSED link points at end 2');
+  assert.strictEqual(againstArrow.netDirection, -1);
+  assert.strictEqual(againstArrow.directionInferred, false);
+
+  const [againstBare] = inferEdgeDirections([{ id: 'e', id1: 'a', id2: 'b', links: [{ sign: -1 }] }]);
+  assert.strictEqual(againstBare.head, 'a', 'and a reversed bare link orients the other way too');
+  assert.strictEqual(againstBare.netDirection, 1);
+  assert.strictEqual(againstBare.directionInferred, true);
+
+  // Two links of opposite sign cancel in the bare tier as well, dropping to the id-order fallback.
+  const [cancelled] = inferEdgeDirections([{
+    id: 'e', id1: 'b', id2: 'a', links: [{ sign: 1 }, { sign: -1 }],
+  }]);
+  assert.strictEqual(cancelled.netDirection, 0);
+  assert.strictEqual(cancelled.head, 'b', 'tier 3: the larger id');
 }
 {
   // Tier 3. No evidence at all: the LARGER id becomes the head. Arbitrary but deterministic, which is
@@ -831,11 +866,39 @@ const completeDigraph = (n) => {
   assert.deepStrictEqual(single, { a: 0 });
 }
 {
+  // A HOLE in a successor list is not an edge. `if (successor)` skips it, and dropping that guard would
+  // record a predecessor under the property key `"undefined"` -- which is why the fixture also contains a
+  // vertex with that exact id. Without it the guard is unobservable: the bogus key would sit in the
+  // predecessor map unread. With it, the hole in `a`'s list would push that vertex down to level 1.
+  const levels = {};
+  assignLevelsByPeeling({ a: ['b', undefined], b: [], undefined: [] }, levels);
+  assert.deepStrictEqual(levels, { a: 0, undefined: 0, b: 1 },
+    'the vertex named "undefined" is still a source');
+  // Same for a null hole, which coerces to the key "null".
+  const nulls = {};
+  assignLevelsByPeeling({ a: ['b', null], b: [], null: [] }, nulls);
+  assert.deepStrictEqual(nulls, { a: 0, null: 0, b: 1 });
+}
+{
   // The caller's `levels` object is written into, not replaced, and pre-existing keys survive -- which is
   // how `assignLevelsToComponents` accumulates one shared map across every component.
   const levels = { untouched: 99 };
   assignLevelsByPeeling({ a: [] }, levels);
   assert.deepStrictEqual(levels, { untouched: 99, a: 0 });
+}
+{
+  // The INPUT graph is read-only. The function copies the key set and tracks progress in its own `assigned`
+  // map rather than shrinking the graph, and callers rely on that -- `assignLevelsToComponents` hands the
+  // same adjacency map on afterwards. Both the successor arrays' identity and their contents are checked,
+  // since a shallow copy shares the arrays and a `splice` on one would not show up as a missing key.
+  const successorsOfA = ['b', 'c'];
+  const graph = { a: successorsOfA, b: ['d'], c: ['d'], d: [] };
+  const levels = {};
+  assignLevelsByPeeling(graph, levels);
+  assert.deepStrictEqual(levels, { a: 0, b: 1, c: 1, d: 2 });
+  assert.deepStrictEqual(Object.keys(graph), ['a', 'b', 'c', 'd'], 'no vertex removed');
+  assert.strictEqual(graph.a, successorsOfA, 'the caller keeps its own arrays');
+  assert.deepStrictEqual(graph, { a: ['b', 'c'], b: ['d'], c: ['d'], d: [] }, 'and their contents');
 }
 
 // --- networkSimplex: the small helpers ------------------------------------------------------------
@@ -1270,6 +1333,16 @@ const arc = (id, tail, head) => ({ id, id1: tail, id2: head, tail, head });
   const real = item('r');
   const items = byId(real);
   assert.deepStrictEqual(dummyChainEndpoints(real, items), { parent: real, child: real });
+
+  // And a real node with real NEIGHBOURS still answers with itself. The isolated node above cannot show
+  // that: with no parents or children the search would return the start whether the early return fired or
+  // not. Wired up, dropping the guard hands back the neighbour instead.
+  const above = item('above', { level: 0, children: ['mid'] });
+  const mid = item('mid', { level: 1, parents: ['above'], children: ['below'] });
+  const below = item('below', { level: 2, parents: ['mid'] });
+  const wired = byId(above, mid, below);
+  assert.deepStrictEqual(dummyChainEndpoints(mid, wired), { parent: mid, child: mid },
+    'a real node is its own pair of ends, neighbours or not');
 }
 {
   // A three-level span: P at 0, two chain dummies at 1 and 2, C at 3. From either dummy the endpoints
@@ -1311,6 +1384,63 @@ const arc = (id, tail, head) => ({ id, id1: tail, id2: head, tail, head });
   const found = findRealChainEnd(d, items, 'parents');
   assert.ok(found === p1 || found === p2);
   assert.strictEqual(found.duType, undefined, 'a REAL node, always');
+  // And WHICH one is not arbitrary: the `break` stops at the first entry in the list, so listing the
+  // parents the other way round returns the other node. Without that pinned, a search that kept going and
+  // overwrote its answer with the last real neighbour would look identical.
+  const reordered = item('d2', { level: 1, duType: 'chain', parents: ['p2', 'p1'], children: [] });
+  assert.strictEqual(findRealChainEnd(reordered, byId(p1, p2, reordered), 'parents'), p2,
+    'first in the list, not last');
+}
+{
+  // BREADTH-first, and the queue is drained from the FRONT. Two dummy parents each lead to a different real
+  // node, so the order the frontier is consumed in decides the answer: `shift` reaches `X` through the
+  // first-listed dummy, `pop` or an `unshift` would come back with `Y`. Single-file chains cannot show this
+  // -- the queue never holds more than one node.
+  const start = item('dq', { level: 2, duType: 'chain', parents: ['d1a', 'd1b'], children: [] });
+  const d1a = item('d1a', { level: 1, duType: 'chain', parents: ['X'], children: ['dq'] });
+  const d1b = item('d1b', { level: 1, duType: 'chain', parents: ['Y'], children: ['dq'] });
+  const x = item('X', { level: 0, children: ['d1a'] });
+  const y = item('Y', { level: 0, children: ['d1b'] });
+  assert.strictEqual(findRealChainEnd(start, byId(start, d1a, d1b, x, y), 'parents'), x);
+}
+{
+  // A SAME-LEVEL dummy is not part of the chain and is never followed: the guard is `<` when searching up,
+  // and neither disjunct accepts an equal level. So this search exhausts its queue and comes back with the
+  // start -- the orphan behaviour pinned above -- even though a real node sits one hop beyond.
+  const start = item('e1', { level: 1, duType: 'chain', parents: ['s'], children: [] });
+  const sideways = item('s', { level: 1, duType: 'chain', parents: ['R2'], children: [] });
+  const r2 = item('R2', { level: 0, children: ['s'] });
+  const items = byId(start, sideways, r2);
+  assert.strictEqual(findRealChainEnd(start, items, 'parents'), start,
+    'the sideways dummy is not a route out');
+  // CONTROL for that negative result: reachable when the same node is one level UP instead of alongside.
+  sideways.level = 0;
+  r2.level = -1;
+  assert.strictEqual(findRealChainEnd(start, items, 'parents'), r2,
+    'and the route really does exist once the level differs');
+}
+{
+  // PRESERVED DEVIATION (GAPS §5), pinned rather than corrected. The follow guard reads
+  // `(searchingUp && below) || above`, and the trailing disjunct is NOT gated on the direction -- so
+  // searching UPWARDS also follows a neighbour that is DEEPER. `buildLevelStructure` never produces such a
+  // graph, which is why it is harmless, but the function is exported and this is what it does. Pinned so
+  // that "fixing" it to `searchingUp ? below : above` shows up as a behaviour change rather than a silent
+  // one.
+  const start = item('f1', { level: 1, duType: 'chain', parents: ['f2'], children: [] });
+  const deeper = item('f2', { level: 2, duType: 'chain', parents: ['R3'], children: [] });
+  const r3 = item('R3', { level: 3 });
+  assert.strictEqual(findRealChainEnd(start, byId(start, deeper, r3), 'parents'), r3,
+    'followed downwards while searching up');
+}
+{
+  // EVERY neighbour is examined, at its own index. Here the first entry is a dead end -- a same-level dummy
+  // that is neither real nor followable -- and the real node is the SECOND entry, so a walk that only ever
+  // looked at index 0, or stepped through the list two at a time, would come back with the start instead.
+  const start = item('g1', { level: 1, duType: 'chain', parents: ['s2', 'P'], children: [] });
+  const deadEnd = item('s2', { level: 1, duType: 'chain', parents: [], children: [] });
+  const parent = item('P', { level: 0, children: ['g1'] });
+  assert.strictEqual(findRealChainEnd(start, byId(start, deadEnd, parent), 'parents'), parent,
+    'the second entry is reached');
 }
 
 // --- barycenterOrdering ---------------------------------------------------------------------------
@@ -1855,6 +1985,59 @@ function swappableFixture() {
   assert.deepStrictEqual(levels[1].vertices, ['c1', 'c0']);
 }
 {
+  // The BACKWARD walk, in one call. Three children whose single parents run in reverse order: a plain
+  // left-to-right sweep fixes the pair at 0, then the pair at 1, and never returns to the pair at 0 that
+  // the second swap re-inverted -- it would report 2 removed and leave one crossing behind. Reversing after
+  // each successful swap is what gets all three. Asserting on the SINGLE call matters: the outer driver
+  // loops until nothing improves, so it hides the difference entirely.
+  const es = [
+    { id: 'x0', id1: 'p2', id2: 'c0', numLinks: 1 },
+    { id: 'x1', id1: 'p1', id2: 'c1', numLinks: 1 },
+    { id: 'x2', id1: 'p0', id2: 'c2', numLinks: 1 },
+  ];
+  const items = byId(
+    item('p0', { level: 0, orderPos: 0, childEdges: [es[2]] }),
+    item('p1', { level: 0, orderPos: 1, childEdges: [es[1]] }),
+    item('p2', { level: 0, orderPos: 2, childEdges: [es[0]] }),
+    item('c0', { level: 1, orderPos: 0, parentEdges: [es[0]] }),
+    item('c1', { level: 1, orderPos: 1, parentEdges: [es[1]] }),
+    item('c2', { level: 1, orderPos: 2, parentEdges: [es[2]] }),
+  );
+  const levels = [
+    { vertices: ['p0', 'p1', 'p2'], edges: [] },
+    { vertices: ['c0', 'c1', 'c2'], edges: es },
+  ];
+  assert.strictEqual(countCrossingsBetweenLevels(levels, 1, items), 3, 'fully reversed: three crossings');
+  assert.strictEqual(refineLevelBySwaps(levels, 1, items), 3, 'all three removed in ONE call');
+  assert.strictEqual(countCrossingsBetweenLevels(levels, 1, items), 0);
+  assert.deepStrictEqual(levels[1].vertices, ['c2', 'c1', 'c0']);
+  assert.deepStrictEqual([items.c0.orderPos, items.c1.orderPos, items.c2.orderPos], [2, 1, 0]);
+}
+{
+  // `hasLevelBelow` is `levelIndex < levels.length - 1`, and the off-by-one is observable: these bottom-level
+  // nodes DO carry child edges, into a level the caller did not pass in. Those edges must be ignored -- here
+  // counting them would make the swap look break-even (1 crossing gained below for 1 removed above) and
+  // `before <= after` would roll it back.
+  const e1 = { id: 'e1', id1: 'p0', id2: 'c1', numLinks: 1 };
+  const e2 = { id: 'e2', id1: 'p1', id2: 'c0', numLinks: 1 };
+  const b0 = { id: 'b0', id1: 'c0', id2: 'g0', numLinks: 1 };
+  const b1 = { id: 'b1', id1: 'c1', id2: 'g1', numLinks: 1 };
+  const items = byId(
+    item('p0', { level: 0, orderPos: 0, childEdges: [e1] }),
+    item('p1', { level: 0, orderPos: 1, childEdges: [e2] }),
+    item('c0', { level: 1, orderPos: 0, parentEdges: [e2], childEdges: [b0] }),
+    item('c1', { level: 1, orderPos: 1, parentEdges: [e1], childEdges: [b1] }),
+    item('g0', { level: 2, orderPos: 0, parentEdges: [b0] }),
+    item('g1', { level: 2, orderPos: 1, parentEdges: [b1] }),
+  );
+  const levels = [
+    { vertices: ['p0', 'p1'], edges: [] },
+    { vertices: ['c0', 'c1'], edges: [e1, e2] },
+  ];
+  assert.strictEqual(refineLevelBySwaps(levels, 1, items), 1, 'the level below is not there to cross');
+  assert.deepStrictEqual(levels[1].vertices, ['c1', 'c0']);
+}
+{
   // A swap that leaves the count UNCHANGED is rejected. `before <= after` rolls back, so only strict
   // improvements survive -- which is exactly why the outer loop is guaranteed to stop.
   const items = byId(
@@ -1880,6 +2063,51 @@ function swappableFixture() {
   // The SAME column is not a constraint, so the swap goes ahead.
   items.c1.col = 0;
   assert.strictEqual(refineLevelBySwaps(levels, 1, items), 1);
+
+  // Nor is ONE pinned node a constraint: the pin fixes nothing about a neighbour that has no column, so
+  // BOTH `col`s must be defined before the pair is skipped. Checking only the left one would freeze this.
+  const half = swappableFixture();
+  half.items.c0.col = 0;
+  assert.strictEqual(half.items.c1.col, undefined, 'right end genuinely unpinned');
+  assert.strictEqual(refineLevelBySwaps(half.levels, 1, half.items), 1);
+  assert.deepStrictEqual(half.levels[1].vertices, ['c1', 'c0']);
+  // And the mirror image, so neither end is special.
+  const otherHalf = swappableFixture();
+  otherHalf.items.c1.col = 3;
+  assert.strictEqual(refineLevelBySwaps(otherHalf.levels, 1, otherHalf.items), 1);
+}
+{
+  // The neighbour-set comparison BELOW is keyed on `id2`, the far end. Keyed on `id1` instead it would see
+  // only the two nodes themselves -- two distinct endpoints -- and call any pair with exactly two child
+  // edges each "interchangeable", skipping the count and leaving four crossings in place. Both middles here
+  // have exactly two children, which is what makes that miscount reachable; the parents are shared so the
+  // level above contributes nothing and the decision rests entirely on the level below.
+  const up0 = { id: 'u0', id1: 'p0', id2: 'm0', numLinks: 1 };
+  const up1 = { id: 'u1', id1: 'p0', id2: 'm1', numLinks: 1 };
+  const down = [
+    { id: 'd0', id1: 'm0', id2: 'g2', numLinks: 1 },
+    { id: 'd1', id1: 'm0', id2: 'g3', numLinks: 1 },
+    { id: 'd2', id1: 'm1', id2: 'g0', numLinks: 1 },
+    { id: 'd3', id1: 'm1', id2: 'g1', numLinks: 1 },
+  ];
+  const items = byId(
+    item('p0', { level: 0, orderPos: 0, childEdges: [up0, up1] }),
+    item('m0', { level: 1, orderPos: 0, parentEdges: [up0], childEdges: [down[0], down[1]] }),
+    item('m1', { level: 1, orderPos: 1, parentEdges: [up1], childEdges: [down[2], down[3]] }),
+    item('g0', { level: 2, orderPos: 0, parentEdges: [down[2]] }),
+    item('g1', { level: 2, orderPos: 1, parentEdges: [down[3]] }),
+    item('g2', { level: 2, orderPos: 2, parentEdges: [down[0]] }),
+    item('g3', { level: 2, orderPos: 3, parentEdges: [down[1]] }),
+  );
+  const levels = [
+    { vertices: ['p0'], edges: [] },
+    { vertices: ['m0', 'm1'], edges: [up0, up1] },
+    { vertices: ['g0', 'g1', 'g2', 'g3'], edges: down },
+  ];
+  assert.strictEqual(countCrossingsBetweenLevels(levels, 2, items), 4, 'four crossings below');
+  assert.strictEqual(refineLevelBySwaps(levels, 1, items), 4, 'one swap removes all four');
+  assert.deepStrictEqual(levels[1].vertices, ['m1', 'm0']);
+  assert.strictEqual(countCrossingsBetweenLevels(levels, 2, items), 0);
 }
 {
   // Interchangeable nodes -- identical neighbour sets -- are detected and skipped without counting, which
@@ -1921,6 +2149,62 @@ function swappableFixture() {
   const settled = levels.map(level => [...level.vertices]);
   refineAllLevelsBySwaps(levels, items);
   assert.deepStrictEqual(levels.map(level => [...level.vertices]), settled);
+}
+{
+  // MORE THAN ONE ROUND. Every other driver fixture here is settled after a single top-to-bottom sweep, so
+  // the round loop is doing nothing observable in them. This one is not: sweeping all three levels once
+  // removes a single crossing, and only then do two further swaps on level 0 become profitable. A driver
+  // capped at one round, or one that tracks only the LAST level's improvement instead of the sum, stops
+  // here and leaves two crossings behind.
+  const spec = [['a1', 'b0'], ['a2', 'b1'], ['a1', 'b2'], ['b1', 'c0'], ['b0', 'c1'], ['b0', 'c2']];
+  const buildRounds = () => {
+    const names = [['a0', 'a1', 'a2'], ['b0', 'b1', 'b2'], ['c0', 'c1', 'c2']];
+    const items = {};
+    names.forEach((ids, level) => ids.forEach((id, i) => {
+      items[id] = item(id, { level, orderPos: i });
+    }));
+    const levels = names.map(ids => ({ vertices: [...ids], edges: [] }));
+    spec.forEach(([from, to]) => {
+      const e = { id: `${from}_${to}`, id1: from, id2: to, numLinks: 1 };
+      items[from].childEdges.push(e);
+      items[to].parentEdges.push(e);
+      levels[items[to].level].edges.push(e);
+    });
+    return { items, levels };
+  };
+  const totalCrossings = (levels, items) => levels
+    .reduce((sum, unused, at) => sum + countCrossingsBetweenLevels(levels, at, items), 0);
+
+  // One manual round, level by level, to show a single sweep is NOT enough.
+  const manual = buildRounds();
+  assert.strictEqual(totalCrossings(manual.levels, manual.items), 3, 'three crossings to start');
+  const firstRound = manual.levels
+    .map((unused, at) => refineLevelBySwaps(manual.levels, at, manual.items));
+  assert.deepStrictEqual(firstRound, [0, 1, 0], 'round one gains one crossing, and NOT on the last level');
+  assert.strictEqual(totalCrossings(manual.levels, manual.items), 2, 'two still left after one sweep');
+  const secondRound = manual.levels
+    .map((unused, at) => refineLevelBySwaps(manual.levels, at, manual.items));
+  assert.deepStrictEqual(secondRound, [2, 0, 0], 'the second round finds two more, on level 0');
+  assert.strictEqual(totalCrossings(manual.levels, manual.items), 0);
+
+  // The driver keeps going until a whole round gains nothing, so it reaches the same crossing-free state.
+  const driven = buildRounds();
+  refineAllLevelsBySwaps(driven.levels, driven.items);
+  assert.strictEqual(totalCrossings(driven.levels, driven.items), 0, 'the driver finishes the job');
+  assert.deepStrictEqual(driven.levels.map(level => level.vertices),
+    [['a0', 'a2', 'a1'], ['b1', 'b0', 'b2'], ['c0', 'c1', 'c2']]);
+}
+{
+  // The LAST level is swept too. With the top level pinned into fixed columns the only available fix is on
+  // the bottom level, so a loop bound of `levels.length - 1` would leave the crossing in place.
+  const { items, levels } = swappableFixture();
+  items.p0.col = 0;
+  items.p1.col = 1;
+  assert.strictEqual(countCrossingsBetweenLevels(levels, 1, items), 1);
+  refineAllLevelsBySwaps(levels, items);
+  assert.strictEqual(countCrossingsBetweenLevels(levels, 1, items), 0, 'fixed on the bottom level');
+  assert.deepStrictEqual(levels[0].vertices, ['p0', 'p1'], 'the pinned level did not move');
+  assert.deepStrictEqual(levels[1].vertices, ['c1', 'c0']);
 }
 {
   // Three levels, with a crossing in each gap, so the driver has to fix more than one level.
@@ -3061,7 +3345,13 @@ const boxSizes = { box: () => ({ x1: -5, y1: -5, x2: 5, y2: 5 }) };
   assert.strictEqual(group.col, undefined);
   // Position is the MEAN of the members', so collapsing does not move the group as a whole.
   assert.strictEqual(group.x, 10);
-  assert.ok(group.r > 0, 'and it has a usable radius');
+  // `padding` and `allowSquare` are FORWARDED to the group arranger, and the member offsets are where that
+  // shows. With padding 4 the two 10-wide boxes sit at -7 and +7; drop the padding, or swap the two
+  // arguments so `padding` arrives as `false`, and they close up to -5 and +5. `assert.ok(r > 0)` alone
+  // could not tell those apart.
+  assert.deepStrictEqual(group.group.positions, [-7, 7], 'padding 4 spaces the members apart');
+  assert.deepStrictEqual(group.extentsAlongLevel, { before: 12, after: 12 });
+  assert.strictEqual(group.r, 13, 'the diagonal of the two widest extents');
   // Link counts accumulate into the pseudo-node.
   assert.strictEqual(group.lc, 2);
 
@@ -3071,7 +3361,13 @@ const boxSizes = { box: () => ({ x1: -5, y1: -5, x2: 5, y2: 5 }) };
   const merged = edges[2];
   assert.strictEqual(merged.numLinks, 7, '2 + 5');
   assert.strictEqual(merged.arrowSize, 7, 'the maximum, not the sum');
-  assert.deepStrictEqual([merged.id1, merged.id2].sort(), ['p', groupId].sort());
+  // The ENDS keep their sides: `id1` is whatever the original `id1` re-pointed to, `id2` likewise. A sorted
+  // comparison here would accept the pair swapped, and `id1`/`id2` are read as tail/head downstream.
+  // The merged edge's own id IS the composite key, both ends in sorted order -- not one end's id. Later
+  // passes index edges by id, so two group edges sharing an id would overwrite each other.
+  assert.strictEqual(merged.id, `${groupId}\u2704p`, 'the group id sorts before "p"');
+  assert.strictEqual(merged.id1, 'p');
+  assert.strictEqual(merged.id2, groupId);
   assert.strictEqual(merged.c, 0);
 }
 {
@@ -3088,6 +3384,40 @@ const boxSizes = { box: () => ({ x1: -5, y1: -5, x2: 5, y2: 5 }) };
   ];
   assert.deepStrictEqual(mergeTwins(items, edges, boxSizes, 'x', false, 4), {});
   assert.strictEqual(edges.length, 3, 'nothing appended');
+}
+{
+  // The same-level guard again, but with the fixture symmetry removed. In the block above the along-level
+  // edge is BETWEEN the two candidates, so it also makes their neighbour sets differ -- they would be left
+  // alone even with no guard at all. Here the along-level neighbour is a THIRD node `a` shared by both, so
+  // the twins keep identical neighbour sets and only the guard stops them bundling.
+  //
+  // `a` is also named so it sorts FIRST in the neighbour list: the guard is `indexOf(level) >= 0`, and with
+  // the same-level neighbour at index 0 a `> 0` boundary would miss it. Both mutants -- dropping the guard
+  // and tightening it to `> 0` -- bundle this fixture, so the empty result is load-bearing twice over.
+  const items = byId(
+    item('z', { level: 0 }),
+    item('a', { level: 1 }),
+    item('t1', { level: 1 }), item('t2', { level: 1 }),
+  );
+  const sameLevelEdges = [
+    { id: 'e1', id1: 'z', id2: 't1', c: 0, numLinks: 1 },
+    { id: 'e2', id1: 'z', id2: 't2', c: 0, numLinks: 1 },
+    { id: 'e3', id1: 'a', id2: 't1', c: 0, numLinks: 1 },
+    { id: 'e4', id1: 'a', id2: 't2', c: 0, numLinks: 1 },
+  ];
+  assert.deepStrictEqual(mergeTwins(items, sameLevelEdges, boxSizes, 'x', false, 4), {});
+  assert.strictEqual(sameLevelEdges.length, 4, 'no merged edge appended either');
+
+  // CONTROL. The same fixture with `a` moved up a level -- so nothing is along-level any more -- DOES
+  // bundle. Without this the empty result above could just as well mean the twins were never candidates.
+  const lifted = byId(
+    item('z', { level: 0 }),
+    item('a', { level: 0 }),
+    item('t1', { level: 1 }), item('t2', { level: 1 }),
+  );
+  const liftedMap = mergeTwins(lifted, sameLevelEdges.map(e => ({ ...e })), boxSizes, 'x', false, 4);
+  assert.strictEqual(liftedMap.t1, liftedMap.t2);
+  assert.ok(liftedMap.t1, 'the twins really are bundleable once the along-level edge is gone');
 }
 {
   // Different neighbour sets are not twins, however alike they otherwise look.
@@ -3142,6 +3472,49 @@ const boxSizes = { box: () => ({ x1: -5, y1: -5, x2: 5, y2: 5 }) };
   // sorted, so an edge and its reverse land in the same slot rather than making two.
   assert.strictEqual(edges.length, 4 + 1);
   assert.strictEqual(edges[4].numLinks, 4, 'the merged edge stands for all four');
+}
+{
+  // The merged-edge key is SORTED, so an edge and its reverse land in the same slot. The block above cannot
+  // show that: all four of its edges are declared parent-first, so from/to come out in the same order every
+  // time and an unsorted key would merge them just as well. Here `d` is declared CHILD-FIRST, which is the
+  // only arrangement that separates the two.
+  const items = byId(
+    item('p1', { level: 0 }), item('p2', { level: 0 }),
+    item('t1', { level: 1 }), item('t2', { level: 1 }),
+  );
+  const edges = [
+    { id: 'a', id1: 'p1', id2: 't1', c: 0, numLinks: 1, arrowSize: 9 },
+    { id: 'b', id1: 'p2', id2: 't1', c: 0, numLinks: 1, arrowSize: 2 },
+    { id: 'c', id1: 'p1', id2: 't2', c: 0, numLinks: 1, arrowSize: 1 },
+    { id: 'd', id1: 't2', id2: 'p2', c: 0, numLinks: 1, arrowSize: 4 },
+  ];
+  const map = mergeTwins(items, edges, boxSizes, 'x', false, 4);
+  assert.strictEqual(map.t1, map.t2, 'still twins: adjacency is undirected');
+  assert.strictEqual(map.p1, map.p2);
+  assert.strictEqual(edges.length, 5, 'ONE merged edge, not one per declared direction');
+  assert.strictEqual(edges[4].numLinks, 4, 'and it carries all four link counts, none stranded');
+  // The largest arrow size is DECLARED FIRST here, so it can only survive if the first edge seeds the
+  // merged entry with its own size rather than with zero. Elsewhere the maximum arrives last and a
+  // zero seed is indistinguishable.
+  assert.strictEqual(edges[4].arrowSize, 9, 'the max, carried from the first edge seen');
+}
+{
+  // Only the GROUPED end is re-pointed; the other end is carried through untouched. Every other fixture
+  // declares the grouped node as `id2`, so a re-point that read the wrong end for `to` would be invisible.
+  // Here the twins are declared FIRST and the ungrouped node `z` second.
+  const items = byId(
+    item('z', { level: 0 }),
+    item('t1', { level: 1 }), item('t2', { level: 1 }),
+  );
+  const edges = [
+    { id: 'a', id1: 't1', id2: 'z', c: 0, numLinks: 1 },
+    { id: 'b', id1: 't2', id2: 'z', c: 0, numLinks: 1 },
+  ];
+  const map = mergeTwins(items, edges, boxSizes, 'x', false, 4);
+  assert.strictEqual(map.t1, map.t2);
+  assert.strictEqual(edges.length, 3);
+  assert.strictEqual(edges[2].id1, map.t1, 'the grouped end became the group');
+  assert.strictEqual(edges[2].id2, 'z', 'and the ungrouped end is still z, not a copy of the other end');
 }
 {
   // `requireCrowdedLevel` suppresses bundling where the neighbours sit on sparsely populated levels: with

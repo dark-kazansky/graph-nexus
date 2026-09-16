@@ -59,7 +59,15 @@ const installDom = () => {
     createElement(tag) {
       if (tag === 'canvas') {
         const canvas = { tagName: 'CANVAS', width: 0, height: 0, style: {} };
-        canvas.getContext = () => recordingContext({ canvas });
+        // THE DOUBLE WAS THE BLIND SPOT. `getContext` ignored its argument entirely and the context read
+        // `canvas.width` lazily, so `createOffscreenContext` asking for a `webgl` context, or sizing the
+        // canvas AFTER `getContext` instead of before, both went unnoticed. Recorded here: the type
+        // requested, and the size AT THE MOMENT the context was taken.
+        canvas.getContext = (type) => {
+          canvas.requestedContextType = type;
+          canvas.sizeWhenContextTaken = { width: canvas.width, height: canvas.height };
+          return recordingContext({ canvas });
+        };
         created.push(canvas);
         return canvas;
       }
@@ -992,6 +1000,12 @@ const view = createUnboundedViewport(1);
   assert.strictEqual(CANVAS_2D_HANDLERS[PrimitiveType.rectangle], drawRect);
   assert.strictEqual(CANVAS_2D_HANDLERS[PrimitiveType.bezier], strokeBezier);
   assert.strictEqual(CANVAS_2D_HANDLERS.path, strokePath);
+  // The remaining four were checked only for PRESENCE by the key list above, which cannot tell a text
+  // primitive routed to `drawTriangle` from one routed to `drawText`.
+  assert.strictEqual(CANVAS_2D_HANDLERS[PrimitiveType.text], drawText);
+  assert.strictEqual(CANVAS_2D_HANDLERS[PrimitiveType.line], strokeLine);
+  assert.strictEqual(CANVAS_2D_HANDLERS[PrimitiveType.triangle], drawTriangle);
+  assert.strictEqual(CANVAS_2D_HANDLERS[PrimitiveType.image], drawImage);
   // 'path' is NOT in `PrimitiveType` -- it is produced only when a dashed border is decomposed into
   // runs, so it exists in the handler table but not in the primitive enum.
   assert.strictEqual(Object.values(PrimitiveType).includes('path'), false);
@@ -1023,6 +1037,13 @@ const view = createUnboundedViewport(1);
   const context = createOffscreenContext(123, 45);
   assert.strictEqual(context.canvas.width, 123);
   assert.strictEqual(context.canvas.height, 45);
+  // The two assertions above hold whenever the canvas ends up the right size, whatever order it happened
+  // in -- the double read `canvas.width` lazily, so the comment's claim was untested. This reads the size
+  // AS IT WAS when `getContext` ran, which is the only thing that distinguishes the two orders.
+  assert.deepStrictEqual(context.canvas.sizeWhenContextTaken, { width: 123, height: 45 },
+    'sized before the context was taken');
+  // And it is a 2D context that is asked for, not a WebGL one. The double ignored the argument.
+  assert.strictEqual(context.canvas.requestedContextType, '2d');
 }
 
 /**
@@ -1191,6 +1212,115 @@ const forwardingRenderer = (primitive, viewport, isShadow, layer, bgOpacity, ghO
   });
   assert.strictEqual(lookupsCreated, 1, 'one lookup for three images');
   assert.strictEqual(main.callsTo('drawImage').length, 3);
+}
+{
+  // A CUSTOM HANDLER ON A BACKGROUND LAYER receives the ACCUMULATOR, not the main context. The existing
+  // custom-handler case uses a foreground layer only, where the two are the same object -- so a handler
+  // handed `mainContext` unconditionally survived it. An intercepting caller has to see which canvas a
+  // primitive belonged to, or a hit test cannot tell background chrome from graph content.
+  const main = recordingContext();
+  const background = recordingContext();
+  const seen = [];
+  withStubRenderer(forwardingRenderer, () => {
+    drawToCanvas(
+      sourceOf([
+        { layer: { bg: true }, flags: { bg: true }, primitives: [{ command: { type: 'circle', x: 1, y: 1, r: 1 } }] },
+        { layer: { bg: false }, flags: { bg: true }, primitives: [{ command: { type: 'circle', x: 2, y: 2, r: 1 } }] },
+      ]),
+      main, background, undefined, {}, false, false, undefined, false, 1, 1, undefined, undefined,
+      { circle: (target, command) => seen.push([target, command.x]) },
+    );
+  });
+  assert.deepStrictEqual(seen.map(entry => entry[1]), [1, 2]);
+  assert.strictEqual(seen[0][0], background, 'the background primitive saw the accumulator');
+  assert.strictEqual(seen[1][0], main, 'the foreground primitive saw the main context');
+  assert.notStrictEqual(background, main, 'the two contexts are distinct, so the check is live');
+}
+{
+  // WITH NO ACCUMULATOR, a background layer still draws -- onto the main context. `drawToBackground` is
+  // guarded on the accumulator existing; without the guard `target` becomes `undefined` and the layer's
+  // primitives are handed a missing context. The shadow and hit-test passes both run this way.
+  const main = recordingContext();
+  const drawn = [];
+  withStubRenderer(forwardingRenderer, () => {
+    drawToCanvas(
+      sourceOf([{ layer: { bg: true }, flags: { bg: true }, primitives: [{ command: { type: 'circle', x: 4, y: 4, r: 2, fill: { colour: 'rgb(0,0,0)', opacity: 1 } } }] }]),
+      main, undefined, undefined, {}, false, false, undefined, false, 1, 1, undefined, undefined,
+      { circle: target => drawn.push(target) },
+    );
+  });
+  assert.deepStrictEqual(drawn, [main], 'target fell back to the main context, not to undefined');
+}
+{
+  // THE COMMIT READS THE ACCUMULATOR BEFORE CLEARING IT. Both operations happen, so neither context's own
+  // recorded sequence can tell the two orders apart -- the composite touches `main`, the clear touches
+  // `background`. This probe closes that: the accumulator's `width`, which `compositeCanvas` reads while
+  // building its `drawImage`, records how many times the accumulator had been cleared at that moment. One
+  // (the up-front clear) if the composite came first, two if the clear was moved ahead of it.
+  const main = recordingContext();
+  let backgroundContext;
+  const clearsAtCompositeTime = [];
+  const backgroundCanvas = {
+    height: 100,
+    get width() {
+      clearsAtCompositeTime.push(backgroundContext.callsTo('clearRect').length);
+      return 200;
+    },
+  };
+  backgroundContext = recordingContext({ canvas: backgroundCanvas });
+  withStubRenderer(forwardingRenderer, () => {
+    drawToCanvas(
+      sourceOf([
+        { layer: { bg: true }, flags: { bg: true }, primitives: [{ command: { type: 'circle', x: 0, y: 0, r: 1, fill: { colour: 'rgb(0,0,0)', opacity: 1 } } }] },
+        { layer: { bg: false }, flags: { bg: true }, primitives: [] },
+      ]),
+      main, backgroundContext, undefined, {}, false, false, undefined, false, 1, 1, undefined,
+    );
+  });
+  // Three reads of `width` in total: the up-front `clearCanvas` (0 clears so far), the composite, and the
+  // post-commit `clearCanvas`. In the correct order the composite is the SECOND read and sees 1 clear;
+  // clearing first would make it the third and it would see 2.
+  assert.deepStrictEqual(clearsAtCompositeTime, [0, 1, 1],
+    'the composite read the accumulator after one clear, not two');
+  assert.strictEqual(backgroundContext.callsTo('clearRect').length, 2, 'and it was cleared again after');
+}
+/** A renderer stub that records the opacities and layer it was handed, then draws nothing. */
+const recordingRenderer = commands => (primitive, viewport, isShadow, layer, bgOpacity, ghOpacity) => {
+  commands.push({ id: primitive.id, isShadow, layer, bgOpacity, ghOpacity });
+};
+{
+  // THE TWO OPACITIES REACH THE RENDERER IN THE RIGHT ORDER. `drawToCanvas` forwards nine arguments to
+  // `drawLayers`, and nothing observed the pair beyond the background opacity used for the composite --
+  // which comes from `drawToCanvas`'s own closure, not from `drawLayers`. So swapping them there survived.
+  // 0.25 and 0.75 are distinct and neither is 1, the value every other fixture uses.
+  const seen = [];
+  const main = recordingContext();
+  withStubRenderer(recordingRenderer(seen), () => {
+    drawToCanvas(
+      sourceOf([{ layer: { bg: false }, flags: {}, primitives: [{ id: 'p1' }] }]),
+      main, undefined, undefined, {}, false, false, undefined, false, 0.25, 0.75, undefined,
+    );
+  });
+  assert.deepStrictEqual(seen.map(entry => [entry.bgOpacity, entry.ghOpacity]), [[0.25, 0.75]]);
+  assert.strictEqual(seen[0].isShadow, false, 'and isShadow is not the overviewOnly flag');
+}
+{
+  // `isExport` REACHES `drawLayers` AS `isExport`, not as `viewSpacePass`. The two sit next to each other
+  // in the argument list and every existing case passes `false` and `undefined`, which swap harmlessly.
+  // A layer marked `hideFromExport` is the observable: on an export it must not draw at all.
+  const seen = [];
+  const main = recordingContext();
+  withStubRenderer(recordingRenderer(seen), () => {
+    drawToCanvas(
+      sourceOf([
+        { layer: { bg: false, hideFromExport: true }, flags: {}, primitives: [{ id: 'chrome' }] },
+        { layer: { bg: false }, flags: {}, primitives: [{ id: 'content' }] },
+      ]),
+      main, undefined, undefined, {}, false, false, undefined, true, 1, 1, undefined,
+    );
+  });
+  assert.deepStrictEqual(seen.map(entry => entry.id), ['content'],
+    'the hideFromExport layer was skipped, so isExport arrived as true');
 }
 
 // ============================================================== drawLoop: layer ordering
@@ -1382,6 +1512,26 @@ const forwardingRenderer = (primitive, viewport, isShadow, layer, bgOpacity, ghO
   assert.deepStrictEqual(context.callsTo('fillRect')[0].args, [0, 0, 400, 300]);
 }
 {
+  // THE SAME ROUTE AT A NON-UNIT OPACITY, and reading back what was actually assigned to `fillStyle`.
+  // The case above uses opacity 1 -- the layer opacity every fixture in this file used to carry -- under
+  // which `applyOpacity(c, 1)` returns the colour unchanged, so a route that ignored the opacity entirely
+  // was indistinguishable. And nothing asserted that the created gradient is the object that gets painted
+  // with, so a `fillStyle` set to a flat colour instead survived too.
+  const context = recordingContext();
+  paintBackgroundGradient(context,
+    [{ r: 0, c: 'rgb(0,0,0)' }, { r: 0.25, c: 'rgb(10,20,30)' }, { r: 1, c: 'rgb(255,255,255)' }],
+    0.6, 400, 300, true);
+  assert.deepStrictEqual(context.gradients[0].stops, [
+    { offset: 0, colour: 'rgba(0,0,0,0.6)' },
+    { offset: 0.25, colour: 'rgba(10,20,30,0.6)' },
+    { offset: 1, colour: 'rgba(255,255,255,0.6)' },
+  ], 'every stop faded once, at its own ratio');
+  // The gradient OBJECT is what is painted with -- identity, not just "something truthy".
+  assert.strictEqual(context.setsOf('fillStyle')[0], context.gradients[0]);
+  // A middle stop that is neither 0 nor 1 means the ratios cannot be confused with the loop index.
+  assert.strictEqual(context.gradients.length, 1, 'one gradient, not one per stop');
+}
+{
   // MISSING STOPS PAINT NOTHING AT ALL, leaving whatever is already there -- not a black fill, and not
   // a throw. An empty array, by contrast, is truthy and does paint: an empty gradient.
   const context = recordingContext();
@@ -1448,6 +1598,16 @@ const assertBuilderShape = (harness, id, type, why) => {
   // Colours are stored TWICE -- CSS string plus pre-converted WebGL channels -- so the per-frame cost
   // is paid only when a colour actually changes.
   assert.deepStrictEqual(Array.from(arc.webglColour).slice(0, 3), [1, 0, 0]);
+  // ...and colour2 is converted from COLOUR2. Only `webglColour` was checked, so a second conversion
+  // reading the first colour -- the easiest copy-paste slip in a builder that stores four colour fields --
+  // went unseen. The two colours are chosen so no channel is shared.
+  assert.deepStrictEqual(Array.from(arc.webglColour2).slice(0, 3), [0, 0, 1]);
+  // The GEOMETRY was entirely unasserted here: x, y, and the two angles. `x = y` and swapped angles both
+  // survived. x 10 / y 20 and 0 / PI are pairwise distinct, so neither confusion can hide.
+  assert.strictEqual(arc.x, 10);
+  assert.strictEqual(arc.y, 20);
+  assert.strictEqual(arc.startAngle, 0);
+  assert.strictEqual(arc.endAngle, Math.PI);
 }
 {
   // A LINK arc is positioned absolutely and takes no anchor (-1); a DONUT segment rotates with its
@@ -1482,10 +1642,20 @@ const assertBuilderShape = (harness, id, type, why) => {
   // place between frames without rebuilding the primitive.
   const harness = factoryHarness();
   const curve = { xs: [0, 1, 2, 3], ys: [0, 1, 2, 3], midpoint: 0.5 };
-  makeBezierBuilder(harness.emit, harness.allocate)(curve, 'rgb(0,0,0)', undefined, 3, 'link2', 'solid');
+  // Two DISTINCT colours, where this previously passed `undefined` for colour2. With colour2 undefined a
+  // swapped pair of colour assignments and a `width` taking colour2 instead of the stroke width both
+  // survived: `undefined` is indistinguishable from an unset field.
+  makeBezierBuilder(harness.emit, harness.allocate)(
+    curve, 'rgb(9,0,0)', 'rgb(0,0,9)', 3, 'link2', 'solid',
+  );
   const bezier = assertBuilderShape(harness, 'link2', PrimitiveType.bezier, 'bezier');
   assert.strictEqual(bezier.bezier, curve);
   assert.strictEqual(bezier.anchorIndex, -1, 'a curve is positioned absolutely');
+  assert.strictEqual(bezier.width, 3, 'the stroke width, not a colour');
+  assert.strictEqual(bezier.colour, 'rgb(9,0,0)');
+  assert.strictEqual(bezier.colour2, 'rgb(0,0,9)');
+  assert.deepStrictEqual(Array.from(bezier.webglColour).slice(0, 3), [9, 0, 0]);
+  assert.deepStrictEqual(Array.from(bezier.webglColour2).slice(0, 3), [0, 0, 9]);
 }
 {
   // The circle builder, including `noMinBorderWidth` -- set for handles and other fixed-size chrome,
@@ -1498,6 +1668,15 @@ const assertBuilderShape = (harness, id, type, why) => {
   assert.deepStrictEqual([circle.x, circle.y, circle.r], [1, 2, 3]);
   assert.strictEqual(circle.borderStyle, 'dotted');
   assert.strictEqual(circle.noMinBorderWidth, true);
+  // `isFilled`, `anchorIndex`, `borderWidth` and the two WebGL colour fields were all unasserted, and
+  // three mutants exploited that: `isFilled` taking the anchor index, `anchorIndex` taking the border
+  // width, and the fill's channels converted from the BORDER colour. The values are pairwise distinct --
+  // anchor 0, border width 2, isFilled true -- so no substitution among them holds.
+  assert.strictEqual(circle.isFilled, true);
+  assert.strictEqual(circle.anchorIndex, 0);
+  assert.strictEqual(circle.borderWidth, 2);
+  assert.deepStrictEqual(Array.from(circle.webglBorderColour).slice(0, 3), [0, 0, 0]);
+  assert.deepStrictEqual(Array.from(circle.webglFillColour).slice(0, 3), [255, 0, 0]);
   // The border style defaults to solid when omitted.
   const plain = factoryHarness();
   makeCircleBuilder(plain.emit, plain.allocate)(0, 0, 1, 'rgb(0,0,0)', 1, 'rgb(0,0,0)', true, 'n', 0);
@@ -1581,6 +1760,124 @@ const assertBuilderShape = (harness, id, type, why) => {
   const hidden = factoryHarness();
   makeTriangleBuilder(hidden.emit, hidden.allocate)(0, 0, 10, 0, 5, 8, 'rgb(0,0,0)', 1, 'rgb(0,0,0)', true, 'l', -1, undefined, true);
   assert.strictEqual(hidden.emitted[0].hiddenByGenerator, true, 'stored, and ignored downstream');
+  // The two colours were passed but never READ BACK, so a builder storing the fill as the border and vice
+  // versa survived. Distinct channels in each.
+  assert.strictEqual(triangle.borderColour, 'rgb(0,0,0)');
+  assert.strictEqual(triangle.fillColour, 'rgb(255,0,0)');
+  assert.deepStrictEqual(Array.from(triangle.webglFillColour).slice(0, 3), [255, 0, 0]);
+}
+/**
+ * SYSTEMIC FIXTURE WEAKNESS. The builder cases above assert each builder's DISTINCTIVE fields -- the ones
+ * the port's notes single out -- and leave the bulk coordinate and colour copying unread. Twenty-four
+ * mutants lived in that gap: swapped endpoints in `line`, `image`, `rect` and `text`; a rectangle's
+ * border and fill colours exchanged; a line's stroke width taking a colour; an anchor index forced to
+ * -1. The fixtures compounded it by being symmetric -- `(0, 0, 10, 10)`, `(0, 0, 1, 1)`, a text backing
+ * box of `(-20, -10, 20, 10)` -- under which swapping a pair of coordinates changes nothing.
+ *
+ * These four cases use PAIRWISE DISTINCT coordinates (11, 22, 33, 44 and 60, 70, 80, 90), an anchor index
+ * that is neither 0 nor -1, and colours sharing no channel, and read every stored field back.
+ */
+{
+  // Images: four corners, an anchor, and no colours at all.
+  const harness = factoryHarness();
+  makeImageBuilder(harness.emit, harness.allocate)(11, 22, 33, 44, 'pic.png', 'img9', 5, '3x', 0.25, false);
+  const image = harness.emitted[0];
+  assert.deepStrictEqual([image.x1, image.y1, image.x2, image.y2], [11, 22, 33, 44]);
+  // 5 is neither the unanchored -1 nor the donut slot 0, so a builder substituting either is caught.
+  assert.strictEqual(image.anchorIndex, 5);
+}
+{
+  // Lines: endpoints, the unanchored marker, the stroke width, and both colours in both representations.
+  const harness = factoryHarness();
+  makeLineBuilder(harness.emit, harness.allocate)(
+    11, 22, 33, 44, 'rgb(7,0,0)', 'rgb(0,0,7)', 6, 'line9', 'dashed',
+  );
+  const line = assertBuilderShape(harness, 'line9', PrimitiveType.line, 'line');
+  assert.deepStrictEqual([line.x1, line.y1, line.x2, line.y2], [11, 22, 33, 44]);
+  assert.strictEqual(line.anchorIndex, -1, 'a line is positioned absolutely, not anchored to slot 0');
+  assert.strictEqual(line.width, 6, 'the stroke width, not a colour');
+  assert.strictEqual(line.colour, 'rgb(7,0,0)');
+  assert.strictEqual(line.colour2, 'rgb(0,0,7)');
+  assert.deepStrictEqual(Array.from(line.webglColour).slice(0, 3), [7, 0, 0]);
+  assert.deepStrictEqual(Array.from(line.webglColour2).slice(0, 3), [0, 0, 7]);
+}
+{
+  // Rectangles: corners, anchor, both colours, and the border width -- distinct from the anchor and from
+  // the selection margin, which two mutants tried to substitute for one another.
+  const harness = factoryHarness();
+  makeRectBuilder(harness.emit, harness.allocate)(
+    11, 22, 33, 44, 'rgb(7,0,0)', 6, 'rgb(0,0,7)', true, 'rect9', 5, [1, 2, 3, 4], 'dashed', 9, false, true, 13,
+  );
+  const rect = harness.emitted[0];
+  assert.deepStrictEqual([rect.x1, rect.y1, rect.x2, rect.y2], [11, 22, 33, 44]);
+  assert.strictEqual(rect.anchorIndex, 5, 'the anchor, not the selection margin of 9');
+  assert.strictEqual(rect.selectionMargin, 9);
+  assert.strictEqual(rect.borderWidth, 6);
+  assert.strictEqual(rect.borderColour, 'rgb(7,0,0)');
+  assert.strictEqual(rect.fillColour, 'rgb(0,0,7)');
+  assert.deepStrictEqual(Array.from(rect.webglBorderColour).slice(0, 3), [7, 0, 0]);
+  assert.deepStrictEqual(Array.from(rect.webglFillColour).slice(0, 3), [0, 0, 7]);
+  // `isFilled` is true while `isSelectionBorder` is FALSE, so a builder reading the wrong one is visible.
+  // Both true -- the obvious fixture -- makes the substitution invisible.
+  assert.strictEqual(rect.isFilled, true);
+  assert.strictEqual(rect.isSelectionBorder, false);
+}
+{
+  // Text: the glyph origin, the backing box, and the four booleans, every one distinct from its neighbour.
+  const harness = factoryHarness();
+  makeTextBuilder(harness.emit, harness.allocate)(
+    11, 22, 'Label', 'rgb(7,0,0)', 12, false, 'text9', 5, 'Arial', true, 40, false, true,
+    60, 70, 80, 90, 'rgb(0,0,7)', 4, 3.9,
+  );
+  const label = harness.emitted[0];
+  assert.deepStrictEqual([label.x, label.y], [11, 22]);
+  // The backing box is asymmetric, unlike the (-20, -10, 20, 10) used above, so swapping its corners shows.
+  assert.deepStrictEqual([label.x1, label.y1, label.x2, label.y2], [60, 70, 80, 90]);
+  assert.strictEqual(label.fontSize, 12, 'the font size, not the 40px text width');
+  assert.strictEqual(label.textWidth, 40);
+  // isBold FALSE while isCentred TRUE, and isFontIcon FALSE while hasBacking TRUE: each pair disagrees, so
+  // neither can be read in the other's place.
+  assert.strictEqual(label.isBold, false);
+  assert.strictEqual(label.isCentred, true);
+  assert.strictEqual(label.isFontIcon, false);
+  assert.strictEqual(label.back, true);
+  assert.strictEqual(label.anchorIndex, 5);
+  assert.deepStrictEqual(Array.from(label.webglFontColour).slice(0, 3), [7, 0, 0]);
+  assert.deepStrictEqual(Array.from(label.webglBackColour).slice(0, 3), [0, 0, 7]);
+}
+{
+  // The two text fallbacks that only fire on an ABSENT argument, which no case above supplies: `wmargin`
+  // defaults to 0 rather than being left undefined, because the renderer adds it to a width.
+  const harness = factoryHarness();
+  makeTextBuilder(harness.emit, harness.allocate)(
+    0, 0, 't', 'rgb(0,0,0)', 10, false, 'text8', 0, 'Arial', false, 1, false, false,
+    0, 0, 0, 0, 'rgb(9,9,9)',
+  );
+  const label = harness.emitted[0];
+  assert.strictEqual(label.wmargin, 0, 'defaulted, not undefined');
+  // And with NO BACKING the supplied colour is DISCARDED in both representations. The earlier case passed
+  // `undefined` for the colour, so it could not tell "not stored" from "stored an undefined". Here a real
+  // colour is passed and must still be dropped -- otherwise flipping `back` on later picks up a stale one.
+  assert.strictEqual('backColour' in label, true, 'the key exists, so absence is not what is being read');
+  assert.strictEqual(label.backColour, undefined, 'rgb(9,9,9) was discarded');
+  assert.strictEqual(label.webglBackColour, undefined);
+}
+{
+  // `yOffset` is `(yOffset || 0) | 0`. The `|| 0` is REDUNDANT -- `| 0` is ToInt32, which already maps
+  // every falsy value to 0 -- so dropping it is an equivalent mutation rather than a defect. Rather than
+  // claim that, it is swept: the entire JavaScript falsy set, which is what the two forms could possibly
+  // disagree on, must all give integer 0. Anything truthy is returned unchanged by `||`, so the two forms
+  // are then textually the same expression.
+  const falsy = [undefined, null, false, 0, -0, NaN, '', 0n];
+  for (const value of falsy) {
+    const harness = factoryHarness();
+    makeTextBuilder(harness.emit, harness.allocate)(0, 0, 't', 'rgb(0,0,0)', 10, false, 'y', 0,
+      undefined, false, 1, false, false, 0, 0, 0, 0, undefined, 0, value);
+    assert.strictEqual(harness.emitted[0].yOffset, 0, `falsy yOffset ${String(value)} becomes 0`);
+    // Not merely `== 0`: an integer, and not -0, since a negative zero would print as "-0" downstream.
+    assert.ok(Object.is(harness.emitted[0].yOffset, 0), `${String(value)} is +0`);
+  }
+  assert.strictEqual(falsy.length, 8, 'the whole falsy set, so the sweep is exhaustive');
 }
 
 // =============================================================== primitiveLayers
@@ -4156,6 +4453,73 @@ const arcShape = (over = {}) => ({
   assert.strictEqual(halved.gradient.stops[1].offset, 2 * whole.gradient.stops[1].offset);
 }
 {
+  // FIXTURE SYMMETRY BROKEN. Every `buildTangentGradient` case above uses `angle` 0 with every point on
+  // the x axis and the axis starting at the origin. That fixture cannot see four separate defects:
+  // `cos(bearing + angle)` for `cos(bearing - angle)` (identical at angle 0); projecting from the axis
+  // END rather than its START (a projection of a collinear point onto its own line is the point itself,
+  // whichever point on the line you measure from); a coincident-stop guard testing `!==` instead of
+  // `===` (needs stopA and stopB to differ in BOTH coordinates, never true when every y is 0); and
+  // measuring the band from the axis start rather than from the first stop (identical when the first
+  // stop IS the axis start). So: a non-zero angle, an axis not through the origin, and a stopB off the
+  // axis in both coordinates. Expected values are the whole observable return, so any drift shows.
+  const general = buildTangentGradient(
+    1, 2, 11, 5, 0.6, 3, 9, true, 7, 4, 1, 'rgb(255,0,0)', 'rgb(0,0,255)', 1,
+  );
+  assert.strictEqual(general.undrawnFrac, 0, 'this band fits, so nothing is extended');
+  assert.strictEqual(general.gradient.direction.start.x, 1);
+  assert.strictEqual(general.gradient.direction.start.y, 2);
+  // The axis end is the PROJECTION of (11, 5) onto the ray, not (11, 5) itself.
+  assert.ok(Math.abs(general.gradient.direction.end.x - 9.209847401334208) < 1e-9, 'axis end x');
+  assert.ok(Math.abs(general.gradient.direction.end.y - 7.616658798121122) < 1e-9, 'axis end y');
+  // Both offsets are strictly interior and distinct, so an unclamped or swapped one is visible. A
+  // coincident-stop misfire would make them equal.
+  assert.ok(Math.abs(general.gradient.stops[0].offset - 0.5632862986723023) < 1e-9, 'first stop offset');
+  assert.ok(Math.abs(general.gradient.stops[1].offset - 0.6113526968335095) < 1e-9, 'second stop offset');
+  assert.notStrictEqual(general.gradient.stops[0].offset, general.gradient.stops[1].offset);
+}
+{
+  // The same skewed geometry with the axis too SHORT, which is the only branch where `wanted` and
+  // `available` are read. Both are measured from the FIRST STOP, not from the axis start -- the fixtures
+  // above put the first stop exactly on the axis start, which makes the two indistinguishable. Here the
+  // first stop is well away from it, so either substitution changes the shortfall.
+  const overrun = buildTangentGradient(
+    1, 2, 4, 3, 0.6, 3, 9, true, 30, 20, 1, 'rgb(255,0,0)', 'rgb(0,0,255)', 1,
+  );
+  assert.ok(Math.abs(overrun.undrawnFrac - 0.9100716742656155) < 1e-9, 'the exact shortfall');
+  // The FAR end moved out to the second stop, since this is the first half.
+  assert.ok(Math.abs(overrun.gradient.direction.end.x - 29.142539213616804) < 1e-9);
+  assert.ok(Math.abs(overrun.gradient.direction.end.y - 21.253346956234715) < 1e-9);
+  assert.strictEqual(overrun.gradient.direction.start.x, 1, 'the near end did not move');
+  assert.ok(Math.abs(overrun.gradient.stops[0].offset - 0.1643239979256882) < 1e-9);
+  assert.strictEqual(overrun.gradient.stops[1].offset, 1, 'the stop sits at the extended end');
+
+  // And the mirror: for the SECOND half the NEAR end moves instead, so the axis runs backwards and the
+  // colours are swapped. Asserted on skewed geometry because a collinear fixture cannot tell the two
+  // ends apart once both are on one line through the origin.
+  const second = buildTangentGradient(
+    1, 2, 4, 3, 0.6, 3, 9, false, 30, 20, 1, 'rgb(255,0,0)', 'rgb(0,0,255)', 1,
+  );
+  assert.ok(Math.abs(second.undrawnFrac - 0.8033639861407964) < 1e-9);
+  assert.ok(Math.abs(second.gradient.direction.start.x - 29.142539213616804) < 1e-9, 'near end moved');
+  assert.ok(Math.abs(second.gradient.direction.end.x - 3.509556174698624) < 1e-9, 'far end untouched');
+  assert.strictEqual(second.gradient.stops[0].colour, 'rgb(0,0,255)');
+  assert.strictEqual(second.gradient.stops[1].colour, 'rgb(255,0,0)');
+}
+{
+  // THE EXTENSION BOUNDARY IS STRICT: `available < wanted`. Equality must NOT extend. Built so the two
+  // are exactly equal AND the second stop is on the OPPOSITE side of the first stop from the axis end --
+  // equal distances, different points -- because when they coincide the extension is a no-op and the
+  // boundary is unobservable. axisStart 0, axisEnd 2, firstStop 4, secondStop 6: wanted 2, available 2.
+  const atBoundary = buildTangentGradient(
+    0, 0, 2, 0, 0, 4, 0, true, 6, 0, 1, 'rgb(255,0,0)', 'rgb(0,0,255)', 1,
+  );
+  assert.strictEqual(atBoundary.undrawnFrac, 0);
+  assert.strictEqual(atBoundary.gradient.direction.end.x, 2, 'the axis was NOT extended at equality');
+  // Both stops project beyond the un-extended axis, so both clamp to 1. Extending would move the far end
+  // out to 6 and pull the first offset down to 4/6, which is what distinguishes `<=` from `<`.
+  assert.deepStrictEqual(atBoundary.gradient.stops.map(stop => stop.offset), [1, 1]);
+}
+{
   // A SINGLE CUBIC yields exactly one style: the whole blend band sits inside it, so one gradient laid
   // along the tangent at the midpoint covers everything.
   const xs = [0, 10, 20, 30];
@@ -4196,6 +4560,142 @@ const arcShape = (over = {}) => ({
   assert.strictEqual(styles.length, 2);
   assert.strictEqual(styles[1].type, 'solid');
   assert.strictEqual(styles[1].colour, 'rgb(0,0,255)', 'the far half is the end colour');
+}
+/**
+ * FIXTURE SYMMETRY BROKEN, part two. The three `buildBezierGradients` cases above use a cubic that is
+ * SYMMETRIC about its midpoint (`ys` [0, 10, 10, 0]) or a curve with every `ys` ZERO, and they assert
+ * shape -- style count, type, stop ordering, finiteness -- rather than geometry. Between them that let
+ * nineteen mutants live: the band fractions could be swapped or re-halved, the tangent's atan2 arguments
+ * swapped, `ys` read as `xs` in three places, the gradient's own stops swapped, its divisor changed, its
+ * colours swapped, its axis end index changed, and every comparison in the branch selector moved.
+ *
+ * These curves are asymmetric in both axes and share no coordinate between `xs` and `ys`, opacity is
+ * 0.8 rather than 1, and the whole returned geometry is asserted.
+ */
+const ASYM_CUBIC_XS = [3, 8, 40, 50];
+const ASYM_CUBIC_YS = [-4, 30, -10, 20];
+const ASYM_SPLIT_XS = [0, 10, 25, 30, 45, 55, 70];
+const ASYM_SPLIT_YS = [0, 20, 5, -10, 25, 40, 15];
+/** Asserts a gradient style's axis and stops against exact expected values. */
+const assertGradientStyle = (style, expected, why) => {
+  assert.strictEqual(style.type, 'gradient', `${why}: is a gradient`);
+  const actual = [style.direction.start.x, style.direction.start.y,
+    style.direction.end.x, style.direction.end.y,
+    style.stops[0].offset, style.stops[1].offset];
+  for (let at = 0; at < expected.length; at++) {
+    assert.ok(Math.abs(actual[at] - expected[at]) < 1e-9,
+      `${why}: value ${at} was ${actual[at]}, expected ${expected[at]}`);
+  }
+};
+
+{
+  // A SINGLE ASYMMETRIC CUBIC. The axis starts at the cubic's own first control point -- (3, -4), not the
+  // origin -- and ends at the projection of the LAST control point onto the midpoint tangent. The two
+  // offsets are interior, unequal, and neither is the other's complement, so swapping the band's start
+  // and end fractions, halving one again, swapping the tangent's atan2 arguments, or reading `ys` where
+  // `xs` was meant all change at least one of these six numbers.
+  const [style] = buildBezierGradients(
+    ASYM_CUBIC_XS, ASYM_CUBIC_YS, 0.5, 'rgb(255,0,0)', 'rgb(0,0,255)', 0.8, 0.4,
+  );
+  assertGradientStyle(style,
+    [3, -4, 43.47883638602433, -12.198245344004926, 0.17866176028837483, 0.734474316611595],
+    'single asymmetric cubic');
+  // Opacity is 0.8 in BOTH stops: a fixture at opacity 1 cannot tell a dropped opacity argument from a
+  // kept one, which has already bitten this suite seven times elsewhere.
+  assert.deepStrictEqual(style.stops.map(stop => stop.opacity), [0.8, 0.8]);
+  assert.deepStrictEqual(style.stops.map(stop => stop.colour), ['rgb(255,0,0)', 'rgb(0,0,255)'],
+    'colour then colour2, since this is the first half');
+}
+{
+  // A SPLIT CURVE with the band CONFINED to the cubic containing the midpoint, on both sides of the join.
+  // With the midpoint in the FIRST cubic the gradient comes first and the second half is a flat colour2;
+  // with it in the SECOND, a flat colour comes first. That ordering is the whole point of the two solid
+  // pushes, and the values pin which control points each axis is built from.
+  const firstCubic = buildBezierGradients(
+    ASYM_SPLIT_XS, ASYM_SPLIT_YS, 0.5, 'rgb(255,0,0)', 'rgb(0,0,255)', 0.8, 0.1,
+  );
+  assert.deepStrictEqual(firstCubic.map(style => style.type), ['gradient', 'solid']);
+  assertGradientStyle(firstCubic[0],
+    [0, 0, 27.169811320754718, -15.09433962264151, 0.28719140625000017, 0.5444257812500002],
+    'split, midpoint in the first cubic');
+  assert.deepStrictEqual(firstCubic[1], { type: 'solid', colour: 'rgb(0,0,255)', opacity: 0.8 });
+
+  const secondCubic = buildBezierGradients(
+    ASYM_SPLIT_XS, ASYM_SPLIT_YS, 1.5, 'rgb(255,0,0)', 'rgb(0,0,255)', 0.8, 0.1,
+  );
+  assert.deepStrictEqual(secondCubic.map(style => style.type), ['solid', 'gradient']);
+  assert.deepStrictEqual(secondCubic[0], { type: 'solid', colour: 'rgb(255,0,0)', opacity: 0.8 },
+    'the leading solid is the START colour, not the end one');
+  // The axis starts at index 3 -- the JOIN -- because `midCubic` selects the second cubic. That index is
+  // what a `midpoint <= 1` boundary or swapped ternary arms would get wrong.
+  assertGradientStyle(secondCubic[1],
+    [30, -10, 66.58536585365854, 19.268292682926834, 0.6195874999999998, 0.8482374999999999],
+    'split, midpoint in the second cubic');
+}
+{
+  // THE TWO SPILL BRANCHES, which are where the four repaired `ys` corruptions live (GAPS.md §2). Each
+  // lays a SECOND gradient along the neighbouring cubic's CHORD, and that chord's angle is
+  // `atan2(ys[6] - ys[3], xs[6] - xs[3])` or `atan2(ys[3] - ys[0], xs[3] - xs[0])`. The corrupted form
+  // was `atan2(-NaN, …)`. Asserting exact chord endpoints rather than finiteness alone means a chord
+  // angle that is merely WRONG -- arguments swapped, or the delta negated -- is caught too, which
+  // finiteness cannot do.
+  const spillForward = buildBezierGradients(
+    ASYM_SPLIT_XS, ASYM_SPLIT_YS, 0.9, 'rgb(255,0,0)', 'rgb(0,0,255)', 0.8, 1,
+  );
+  assert.deepStrictEqual(spillForward.map(style => style.type), ['gradient', 'gradient'],
+    'midpoint in the first cubic, band spilling into the second: no solid at all');
+  assertGradientStyle(spillForward[0],
+    [0, 0, 14.371289261886103, -30.735677034544732, 0, 1], 'spill forward, tangent gradient');
+  // The chord gradient runs from the extended NEAR end to (xs[6], ys[6]) = (70, 15) -- a point on its own
+  // chord projects to itself, so that endpoint is exactly the last control point. A NaN chord angle makes
+  // both coordinates NaN; a negated delta reflects them.
+  assertGradientStyle(spillForward[1],
+    [-41.573446657957106, -54.733404161223206, 70, 15, 1, 0], 'spill forward, chord gradient');
+  assert.deepStrictEqual(spillForward[1].stops.map(stop => stop.colour), ['rgb(0,0,255)', 'rgb(255,0,0)'],
+    'the chord half is the second half, so its colours are reversed');
+
+  // MIDPOINT EXACTLY 1 -- the join -- takes the SECOND-cubic branch, and the chord gradient is laid
+  // BACKWARDS along the first cubic from (xs[0], ys[0]). Pushed BEFORE the tangent gradient so the styles
+  // stay in curve order; asserting the order is what catches a swapped pair of pushes.
+  const spillBack = buildBezierGradients(
+    ASYM_SPLIT_XS, ASYM_SPLIT_YS, 1, 'rgb(255,0,0)', 'rgb(0,0,255)', 0.8, 1,
+  );
+  assert.deepStrictEqual(spillBack.map(style => style.type), ['gradient', 'gradient']);
+  assertGradientStyle(spillBack[0],
+    [0, 0, 60.00000000000001, -20.000000000000004, 0, 1], 'spill back, chord gradient comes first');
+  assert.deepStrictEqual(spillBack[0].stops.map(stop => stop.colour), ['rgb(255,0,0)', 'rgb(0,0,255)'],
+    'the chord half here is the FIRST half, so colour then colour2');
+  assertGradientStyle(spillBack[1],
+    [33.5, -20.5, 26.5, 0.5000000000000018, 1, 0], 'spill back, tangent gradient comes second');
+}
+{
+  // THE TWO BRANCH-SELECTOR BOUNDARIES, each hit EXACTLY rather than approximately -- a boundary fixture
+  // that is not on the boundary tests nothing, which has already happened in this file's rotated-cull
+  // block. `remapThroughMidpoint(2, m, (1 + t) / 2)` is `m + (2 - m) * t`, so `t = 0.5, m = 0` puts
+  // bandEndParam at exactly 1; and the start fraction path is `m * (1 - t)`, so `t = 0.5, m = 2` puts
+  // bandStartParam at exactly 1. Both comparisons are inclusive, so equality takes the ONE-CUBIC branch.
+  const atEnd = buildBezierGradients(
+    ASYM_SPLIT_XS, ASYM_SPLIT_YS, 0, 'rgb(255,0,0)', 'rgb(0,0,255)', 0.8, 0.5,
+  );
+  // bandEndParam === 1: a single gradient plus the trailing solid. An exclusive `< 1` would fall through
+  // to the spill branch instead and produce a different axis entirely.
+  assert.deepStrictEqual(atEnd.map(style => style.type), ['gradient', 'solid'],
+    'bandEndParam exactly 1 stays in the one-cubic branch');
+  assertGradientStyle(atEnd[0],
+    [0, 0, 2.000000000000003, 4.000000000000004, 0, 1], 'bandEndParam at the boundary');
+  assert.deepStrictEqual(atEnd[1], { type: 'solid', colour: 'rgb(0,0,255)', opacity: 0.8 });
+
+  const atStart = buildBezierGradients(
+    ASYM_SPLIT_XS, ASYM_SPLIT_YS, 2, 'rgb(255,0,0)', 'rgb(0,0,255)', 0.8, 0.5,
+  );
+  // bandStartParam === 1: the LEADING solid fires and the gradient follows. An exclusive `> 1` would
+  // instead take the mirror spill branch, which pushes its styles in the same order but with a chord
+  // gradient in place of the solid -- so the types are what distinguish them.
+  assert.deepStrictEqual(atStart.map(style => style.type), ['solid', 'gradient'],
+    'bandStartParam exactly 1 stays in the one-cubic branch');
+  assert.deepStrictEqual(atStart[0], { type: 'solid', colour: 'rgb(255,0,0)', opacity: 0.8 });
+  assertGradientStyle(atStart[1],
+    [30, -10, 29.558823529411764, -9.264705882352938, 0, 1], 'bandStartParam at the boundary');
 }
 
 /** A bezier primitive. `xs`/`ys` are 4 points for a plain curve, 7 for a split one. */
@@ -4250,6 +4750,18 @@ const bezierShape = (over = {}) => ({
   assert.ok(command.segments[1].offset > 0, 'measured, not -1');
   assert.ok(Math.abs(command.segments[1].offset - 30) < 1e-6, "the first cubic's length");
   assert.ok(command.dashing);
+  // `assert.ok(strokeStyle)` above cannot tell styles[1] from styles[0] -- both are truthy. The two
+  // segments must carry DIFFERENT styles, and specifically the second must be the SECOND one, or the
+  // whole point of splitting the curve is lost: both halves would paint in the first half's colour.
+  assert.notDeepStrictEqual(command.segments[1].strokeStyle, command.segments[0].strokeStyle);
+  assert.strictEqual(command.segments[0].strokeStyle.type, 'gradient');
+  // Both halves are gradients here, but they run in OPPOSITE senses -- the first fades colour ->
+  // colour2, the second colour2 -> colour, because each runs outwards from the midpoint. So the stop
+  // colours are the discriminator: a second segment handed styles[0] would start at rgb(255,0,0).
+  assert.deepStrictEqual(command.segments[1].strokeStyle.stops.map(stop => stop.colour),
+    ['rgb(0,0,255)', 'rgb(255,0,0)'], 'the second half starts at colour2');
+  assert.deepStrictEqual(command.segments[0].strokeStyle.stops.map(stop => stop.colour),
+    ['rgb(255,0,0)', 'rgb(0,0,255)'], 'the first half starts at colour');
 }
 {
   // A curve whose colour2 EQUALS its colour is not treated as two-coloured -- decomposing it would cost
@@ -4287,6 +4799,119 @@ const bezierShape = (over = {}) => ({
   const emit = collector();
   renderBezier(bezierShape({ colour: undefined, shadowColour: 'rgb(1,2,3)' }), view, true, 1, 1, emit, {}, 1, 0);
   assert.strictEqual(emit.commands.length, 0);
+}
+{
+  // FIXTURE SYMMETRY BROKEN, part three. Every `renderBezier` case above uses the IDENTITY unbounded
+  // viewport, under which `viewport.x` and `viewport.y` are the same function, `sw` and `w` are the same
+  // function, and no culling comparison can ever fire. Against it, mapping `xs` through `viewport.y`,
+  // mapping `ys` through `viewport.x`, taking the first segment's `ys` from `xs`, and swapping the shadow
+  // and normal stroke-width scalers all survived. `skewView` distinguishes all four.
+  const emit = collector();
+  renderBezier(bezierShape({
+    bezier: { xs: ASYM_SPLIT_XS, ys: ASYM_SPLIT_YS, midpoint: 1 },
+  }), skewView, false, 1, 1, emit, { linkStyle: { transition: 0.5 } }, 1, 0);
+  const [command] = emit.commands;
+  // x adds 5, y adds 7: no coordinate of one axis can be produced by the other's transform.
+  assert.deepStrictEqual(command.segments[0].xs, [5, 15, 30, 35]);
+  assert.deepStrictEqual(command.segments[0].ys, [7, 27, 12, -3]);
+  assert.deepStrictEqual(command.segments[1].xs.slice(1), [50, 60, 75]);
+  assert.deepStrictEqual(command.segments[1].ys.slice(1), [32, 47, 22]);
+  // `w` scales a normal stroke (x2), `sw` a shadow's (x3). The identity viewport cannot tell them apart.
+  assert.strictEqual(command.strokeWidth, 4, 'w: 2 * 2');
+  // The command ECHOES the primitive's own type. Nothing asserted this anywhere, so a command emitted
+  // under any other type -- 'path', say, which has a real handler in the 2D backend -- would have been
+  // dispatched to the wrong draw function with nothing in the suite noticing.
+  assert.strictEqual(command.type, PrimitiveType.bezier);
+  // The seam nudge runs along the JOIN TANGENT in the MAPPED space, so it is not axis-aligned here --
+  // which is what makes a swapped tangent component or a flipped sign observable.
+  assert.ok(Math.abs(command.segments[1].xs[0] - 34.80304035071042) < 1e-9, 'nudged x');
+  assert.ok(Math.abs(command.segments[1].ys[0] - -3.459572515009029) < 1e-9, 'nudged y');
+
+  // The SHADOW pass over the same shape: `sw` gives 6, and the style is the SHADOW colour, not the
+  // shape's own. Asserting the colour is what separates `colour && shadowColour` from
+  // `shadowColour && colour` -- both are truthy here, and the two expressions return different strings.
+  const shadow = collector();
+  renderBezier(bezierShape({
+    shadowColour: 'rgb(1,2,3)', bezier: { xs: ASYM_SPLIT_XS, ys: ASYM_SPLIT_YS, midpoint: 1 },
+  }), skewView, true, 1, 1, shadow, {}, 1, 0);
+  assert.strictEqual(shadow.commands[0].strokeWidth, 6, 'sw: 2 * 3');
+  assert.deepStrictEqual(shadow.commands[0].segments[0].strokeStyle,
+    { type: 'solid', colour: 'rgb(1,2,3)', opacity: 1 }, 'the shadow colour, not rgb(255,0,0)');
+  // A shadow is never dashed, so it carries no pattern at all.
+  assert.strictEqual(shadow.commands[0].dashing, undefined);
+}
+{
+  // THE STROKE-WIDTH FLOOR. Without adaptive styling the floor is 1 -- a sub-pixel link would otherwise
+  // vanish -- and WITH it the floor is `detailForScale(zoomScale)`, which is below 1 when zoomed out so a
+  // thin link stays thin rather than being fattened. A fixture whose scaled width already exceeds both
+  // floors cannot see either, which is why the width here is 0.1 (scaled to 0.2 by `w`).
+  const zoomedOut = { ...skewView, getZoomScale: () => 0.1 };
+  const plain = collector();
+  renderBezier(bezierShape({ width: 0.1 }), zoomedOut, false, 1, 1, plain, { linkStyle: { transition: 0.5 } }, 1, 0);
+  assert.strictEqual(plain.commands[0].strokeWidth, 1, 'floored at 1, not left at 0.2 and not 0.5');
+
+  const adaptive = collector();
+  renderBezier(bezierShape({ width: 0.1 }), zoomedOut, false, 1, 1, adaptive,
+    { linkStyle: { transition: 0.5 }, zoom: { adaptiveStyling: true } }, 1, 0);
+  // detailForScale(0.1) is 0.5, so the floor drops below 1. Distinct from both 1 and 0.2, so the two
+  // ternary arms cannot be swapped and the floor cannot be dropped to 0 without changing this.
+  assert.strictEqual(adaptive.commands[0].strokeWidth, 0.5, 'floored at detailForScale(0.1)');
+}
+{
+  // A FLOW-STYLE link, which is the only style whose pattern depends on the zoom scale and the clock at
+  // all: `resolveStrokePattern` ignores both for `dashed` and `dotted`. The suite's dashed cases
+  // therefore could not see the `zoomScale` and `timeMs` arguments being passed in the wrong order.
+  const emit = collector();
+  renderBezier(bezierShape({ lineStyle: 'flow', flowVelocity: 4 }), skewView, false, 1, 1, emit,
+    { linkStyle: { transition: 0.5 } }, 0.1, 500);
+  // Exact pattern: gap from the stroke width, dash twice the gap, and the offset from the nominal
+  // 100px length with the travelled distance folded in. Swapping scale and clock changes the gap.
+  assert.deepStrictEqual(emit.commands[0].dashing, { dash: 8, gap: 4, dashOffset: -49 });
+}
+{
+  // CULLING WAS ENTIRELY UNTESTED for beziers: ten mutants across the control-hull bounds and the four
+  // edge comparisons survived, including one that inverted the decision so every visible link was
+  // dropped. `skewView` has a FINITE 200x100 extent, so all four comparisons are live.
+  const cull = { linkStyle: { transition: 0.5 }, _rendering: { canvasSkipItemsOutOfView: true } };
+  const flat = value => [value, value, value, value];
+  const emitted = (xs, ys, options = cull) => {
+    const emit = collector();
+    renderBezier(bezierShape({ bezier: { xs, ys, midpoint: 0.5 } }), skewView, false, 1, 1, emit, options, 1, 0);
+    return emit.commands.length;
+  };
+
+  // An on-screen link is NOT dropped. Load-bearing twice over: it is the case that catches an inverted
+  // `if (offScreen) return`, and the one that catches `minX` accumulating with `Math.max` -- which leaves
+  // it at Infinity and culls everything.
+  assert.strictEqual(emitted([0, 10, 20, 30], [0, 10, 10, 0]), 1, 'a visible link survives culling');
+  // Each edge in turn. Distinct per-axis translations mean a comparison reading the wrong axis or the
+  // wrong extent gives a different answer on at least one of these.
+  assert.strictEqual(emitted(flat(300), flat(0)), 0, 'wholly off the right edge');
+  assert.strictEqual(emitted(flat(-100), flat(0)), 0, 'wholly off the left edge');
+  assert.strictEqual(emitted(flat(0), flat(200)), 0, 'wholly below');
+  // Off the TOP is the case that pins `maxY` accumulating from `ys`: with `xs` substituted the bound
+  // comes out positive and the link is kept.
+  assert.strictEqual(emitted(flat(0), flat(-100)), 0, 'wholly above');
+
+  // Both `>` comparisons are STRICT and both `<` comparisons are strict, so a shape resting exactly on an
+  // edge is KEPT. Each of these is exactly on its boundary after mapping -- 195 + 5 = 200, -5 + 5 = 0,
+  // -7 + 7 = 0 -- rather than merely near it.
+  assert.strictEqual(emitted(flat(195), flat(0)), 1, 'minX exactly at the right edge is kept');
+  assert.strictEqual(emitted(flat(-5), flat(0)), 1, 'maxX exactly 0 is kept');
+  assert.strictEqual(emitted(flat(0), flat(-7)), 1, 'maxY exactly 0 is kept');
+
+  // WIDTH AND HEIGHT ARE NOT INTERCHANGEABLE. 200x100 with a shape at x 155 (inside the width, beyond the
+  // height) and one at y 157 (beyond the height, inside the width) give opposite answers, and swapping
+  // the two extents flips both.
+  assert.strictEqual(emitted(flat(150), flat(0)), 1, 'x 155 is inside a 200-wide viewport');
+  assert.strictEqual(emitted(flat(0), flat(150)), 0, 'y 157 is below a 100-tall viewport');
+
+  // THE HULL SPANS EVERY CONTROL POINT, including the last. Only the fourth point is on screen here, and
+  // a cubic is contained by its control hull, so the link may still be partly visible and must be kept.
+  assert.strictEqual(emitted([300, 300, 300, 190], flat(0)), 1, 'the last control point counts');
+
+  // And with the option off, nothing is culled however far away it is -- the bounds are not even computed.
+  assert.strictEqual(emitted(flat(300), flat(0), { linkStyle: { transition: 0.5 } }), 1, 'culling opt-in');
 }
 
 // ========================================================== primitiveRenderers

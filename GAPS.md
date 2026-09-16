@@ -20421,3 +20421,422 @@ median step is now genuinely reached, and `bk163`'s zero is a result rather than
    Not flaky against correct code (0 deviations in 200 000 runs), but its verdicts on `nr94`, `nr95`, `nr101`
    and `nr103` reversed between the first round and the final pass, and on re-runs. All four are in the
    sweep-backed equivalence family, and are counted as survivors rather than kills for that reason.
+
+## Mutation batch 9 — layered layout wave 4 and rendering wave 3
+
+482 mutants over nine modules (187 layered, 295 rendering), 459 killed, 22 proved equivalent, one left
+`unresolved`. The two fragments below carry the per-mutant evidence. What generalises out of them:
+
+- **Five of the eight `canvasRenderer` survivors were killed by strengthening the test DOUBLES, not the
+  fixtures.** Sixth consecutive batch where that was the dominant repair. A recording stub that stores only
+  the arguments it was asked about is a filter on the observable surface, and mutants hide behind the part it
+  drops. The stubs now record every call with every argument in order, and the assertions read that log.
+- **`assert.ok(segments[1].strokeStyle)` cannot distinguish `styles[0]` from `styles[1]`.** Both are truthy.
+  A truthiness assertion on a value drawn from an indexed collection tests only that indexing happened at
+  all; it says nothing about which index. Every such assertion in the rendering suite was replaced with an
+  equality against the specific expected element, which is what the code is choosing between.
+- **A corruption block that asserts only FINITENESS cannot catch a merely-wrong chord angle.** The bezier
+  corruption guard checked `Number.isFinite` on every control point, which a mutant that swaps the chord
+  angle's operands satisfies perfectly — it produces a finite curve going somewhere else. Finiteness is a
+  liveness property; the angle needed a value assertion.
+- **`0n | 0` throws, which disproved an eleventh equivalence claim.** A mutant substituting a BigInt zero for
+  a numeric zero was argued equivalent on the ground that both are zero. Mixing BigInt into a bitwise
+  operation is a `TypeError`, so the mutant is observable at the first bit-twiddle downstream. Same lesson as
+  the previous ten: the claim has to be swept, and the sweep needs a control that diverges.
+- **The bezier path had zero culling coverage.** Every fixture was on-screen, so the whole
+  viewport-rejection branch ran with the same verdict throughout and its mutants were free. Fixtures with
+  curves wholly left of, right of, above and below the viewport now pin each comparison separately.
+- **A sorted `[id1, id2]` comparison accepted swapped link ends.** The dummy-chain-ends fixture normalised
+  each edge to a sorted pair before comparing, which is exactly the information a direction mutant destroys.
+  Direction is asserted on the unsorted pair now, with the sorted form kept only where the code genuinely
+  does not care.
+- **`assert.ok(group.r > 0)` accepted any geometry at all.** A positive radius is true of the right circle
+  and of most wrong ones. Replaced with the computed radius to the tolerance the module itself uses.
+# Mutation evidence: layered layout, wave 4
+
+Suite: `tests/suite-layered-layout.mjs` (banner `suite-layered-layout: all assertions passed`).
+Driver: `node tests/mutate.mjs <target> tests/suite-layered-layout.mjs "$(cat /tmp/ll5/<module>.json)" 'suite-layered-layout: all assertions passed'`.
+Mutant arrays kept in a private `/tmp/ll5/`, never the shared `/tmp/f.json`. Every `find` was counted with
+`original.split(find).length - 1` before running; no mutant was SKIPped in a scoring run.
+
+| module | run | killed | survivors |
+| --- | --- | --- | --- |
+| `src/twinMerging.js` | 48 | 48 | 0 |
+| `src/crossingReduction.js` | 44 | 34 | 10 (9 equivalent, 1 unresolved) |
+| `src/layerAssignment.js` | 30 | 25 | 5 (all equivalent) |
+| `src/edgeDirection.js` | 32 | 28 | 4 (all equivalent) |
+| `src/dummyChainEnds.js` | 33 | 33 | 0 |
+| **total** | **187** | **168** | **19** |
+
+Every kill below was re-run against the final suite: the per-module tables above come from one final pass of
+the whole mutant set against the finished suite, not from the batch in which the mutant was first authored.
+
+---
+
+## src/twinMerging.js — 48 run, 48 killed
+
+First-round survivors and their disposition (all KILLED):
+
+| mutant | why it survived | assertion added |
+| --- | --- | --- |
+| `tm05` same-level guard `indexOf(level) > 0` | fixture symmetry: in the existing along-level fixture the same-level neighbour sorted to index 1, so a `> 0` boundary still caught it | new fixture whose along-level neighbour is named `a`, sorting to index 0 |
+| `tm09` same-level guard dropped entirely | worse symmetry: the along-level edge ran BETWEEN the two candidates, so it also made their neighbour sets differ — they were left alone with no guard at all | same fixture: the along-level neighbour is a THIRD node shared by both twins, so their keys stay identical and only the guard stops the bundle. Plus a CONTROL that lifts that node one level and checks the twins really do bundle |
+| `tm19` merged key not sorted | every edge in the old fixtures was declared parent-first, so `from`/`to` always came out in the same order | a fixture with one edge declared CHILD-first; asserts one merged edge with all four link counts |
+| `tm22` merged `arrowSize` seeded 0 instead of the first edge's | the largest arrow size always arrived LAST, where `Math.max(0, max)` is still right | the same reversed-declaration fixture now declares the largest arrow FIRST |
+| `tm23` merged `id1`/`id2` swapped | the suite compared `[merged.id1, merged.id2].sort()` — a sorted comparison accepts the pair swapped | explicit `merged.id1 === 'p'`, `merged.id2 === groupId` |
+| `tm31` `allowSquare`/`padding` swapped at `createGroupNode` | nothing observed the group's internal geometry; `assert.ok(group.r > 0)` cannot tell padding 4 from padding `false` | pinned `group.group.positions === [-7, 7]`, `extentsAlongLevel === {12, 12}`, `r === 13` |
+| `tm33` merged edge `id` is one end's id | the merged edge's own `id` was never read | `merged.id === \`${groupId}✄p\`` |
+| `tm38` `padding` forwarded as 0 | same blind spot as `tm31` | same geometry assertions |
+| `tm47` `to` re-pointed from the wrong end | every fixture declared the grouped node as `id2`, so the ungrouped end was never `id2` | a fixture with the twins declared FIRST and the ungrouped node `z` second |
+
+Preserved behaviour pinned, not fixed: twins are found per level independently, so the complete-bipartite
+fixture collapses BOTH levels and all four edges land on a single group-to-group edge. The suite says so
+explicitly rather than asserting "one merged edge per parent".
+
+Vacuous assertion found and replaced: `assert.deepStrictEqual([merged.id1, merged.id2].sort(), ...)` (accepted
+the ends swapped) and `assert.ok(group.r > 0)` (accepted any geometry at all).
+
+---
+
+## src/crossingReduction.js — 44 run, 34 killed, 10 survivors
+
+Killed after new assertions:
+
+| mutant | why it survived | assertion added |
+| --- | --- | --- |
+| `cr03` always step forward (no backward walk) | every fixture was two nodes wide, where a single forward pass is optimal | three children whose single parents run in reverse order: one CALL must return 3, and the level must end `['c2','c1','c0']`. Asserting on the single call matters — the driver loop hides the difference |
+| `cr06` `hasLevelBelow` off by one | bottom-level nodes had no `childEdges`, so counting a non-existent level below cost nothing | a truncated `levels` array whose bottom nodes DO carry child edges arranged to make the swap look break-even |
+| `cr08` / `cr08b` `pinnedApart` reading only one `col` | fixtures pinned both ends or neither | one end pinned, the other undefined — and the mirror image, so neither end is special |
+| `cr29` neighbour-set comparison below keyed on `id1` | no fixture had two level-1 nodes with exactly two child edges each, which is when the wrong key reports "interchangeable" | shared parents above (so the decision rests on the level below) and two children each; four crossings must go |
+| `cr31` one round only | every driver fixture settled in a single top-to-bottom sweep | a 3-level fixture where round 1 removes one crossing and round 2 then removes two more on level 0; the manual per-level rounds are asserted as `[0,1,0]` then `[2,0,0]` |
+| `cr35` driver skips the last level | the last level's crossing was always fixable from above too | top level pinned into fixed columns, so only the bottom level can fix it |
+| `cr36` driver tracks the last level instead of the sum | needed a round whose LAST level gains nothing while an earlier one does | the same multi-round fixture: round 1 is `[0,1,0]`, so `improvement = last` ends the loop early |
+
+Survivors:
+
+- **`cr21`, `cr22` (`fixedEnd`/`freeEnd` swapped in `countCrossingsWeighted`) — EQUIVALENT.**
+  Values argument, so swept. `countCrossingsWeighted` is symmetric in its two end arguments — that is exactly
+  why `countCrossingsBetweenLevels` picks the roles by level size — and the array it sorts in place is the
+  `concat` temporary returned by `compareNeighbourSets`, never a caller-owned list. Sweep: 3000 random
+  three-level fixtures, random degrees, weights, pinned columns and starting orders, every level index
+  refined. Observed surface: return values, all three `vertices` arrays, every `orderPos`, and the element
+  order of every `parentEdges`/`childEdges`/`levels[].edges` array. Divergences: `cr21` 0, `cr22` 0,
+  **control (count the level below as empty) 452** — harness alive.
+- **`cr27` (`compareNeighbourSets` left/right swapped) — EQUIVALENT.**
+  `common` is `left.length === distinct && right.length === distinct`, symmetric; `edges` is the pooled
+  concat, whose order does not matter because `countCrossingsWeighted` sorts it; `verts` is unread here.
+  Same sweep, 0 divergences against the live control.
+- **`cr30` (top/bottom fallback `common: false`) — EQUIVALENT, containment.**
+  The fallback object is `{ common: true, edges: [] }`. Both arms of `above.common ? [] : above.edges`
+  therefore yield an empty list, and `common` is read nowhere else. No sweep needed.
+- **`cr15` (`resumeAt = Math.min`), `cr18` (no jump back to `resumeAt` at the front) — EQUIVALENT.**
+  Both make the walk resume no LATER than stock does, so they examine a superset of pairs, and any extra pair
+  can only be accepted if it strictly improves. Sweep: all 872 single-parent permutations for n = 2..6 plus
+  600 random weighted multi-parent fixtures. Divergences 0 and 0; **control (turnaround removed) diverged
+  810** in the first family. Additionally measured: stock's returned level had NO improvable adjacent pair in
+  1472 of 1472 fixtures, which is the mechanism a divergence would need. Residual gap stated plainly: the
+  argument is a containment argument plus 1472 fixtures, not a proof — a swap made during the backward walk
+  could in principle re-open a pair between it and `resumeAt`, which stock skips and both mutants re-check.
+- **`cr33` (`improvement >= 0`), `cr37` (`improvement` seeded 1) — EQUIVALENT, containment.**
+  Both make the driver burn all 100 rounds. When a round's improvement is 0 no level changed, so the next
+  round replays a deterministic function over identical state and also changes nothing; by induction the
+  extra rounds are no-ops, and the round count itself is not observable (`refineAllLevelsBySwaps` returns
+  nothing). Confirmed anyway: 4000 random multi-level fixtures, 0 divergences, **control (one round) 819**.
+- **`cr40` (`step` starts at -1) — EQUIVALENT, containment.**
+  The first iteration is at index 0 either way, and every path out of index 0 sets `step = 1` before the
+  increment: on a successful swap through the `at === 0` branch, on an unsuccessful one through
+  `!swapped && step === -1`. `resumeAt` is 0 in both. So the two are in identical state after the first
+  iteration. Included in the 4000-fixture sweep above: 0 divergences.
+- **`cr32` (`--roundsLeft >= 0`) — unresolved.**
+  Only observable on a graph that needs exactly 101 improving rounds. The round cap is documented as a safety
+  net, and the improvement per round is a positive integer, so such a graph needs >100 crossings and exactly
+  one improving round per crossing. What would be needed: a constructed fixture with that property, or a
+  proof that the number of rounds is bounded below 101. Neither attempted — I will not manufacture an
+  argument from the fact that random fixtures settle in one or two rounds.
+
+---
+
+## src/layerAssignment.js — 30 run, 25 killed, 5 survivors
+
+Killed after new assertions:
+
+| mutant | why it survived | assertion added |
+| --- | --- | --- |
+| `la06` `if (successor)` hole guard dropped | a hole records a predecessor under the property key `"undefined"`, which no fixture had as a vertex id | `{ a: ['b', undefined], b: [], undefined: [] }` must still put the vertex named `undefined` at level 0; same for a `null` hole and a vertex named `null` |
+| `la30` (authored to prove the new invariant load-bearing) caller's successor arrays cleared | nothing checked the input graph afterwards | the input graph's key list, array identity and array contents are all asserted unchanged after the call |
+
+Survivors — all five are the same claim about the shallow clone, and all are containment arguments:
+
+- **`la17` walk `adjacency` directly, `la23` clone the successor arrays too, `la24` second loop over
+  `Object.keys(adjacency)`, `la28` recursion passed a fresh spread of `graph`, `la29` delete placed vertices
+  from the clone as it goes — EQUIVALENT.**
+  Nothing in the function writes to the graph or to a successor array: the walk tracks progress in `assigned`.
+  `cloneDeep` here copies every key (`shouldIncludeKey` defaults to always-true) and shares the arrays, so
+  clone and original have identical key sets and identical values — that covers `la17`, `la23`, `la24`,
+  `la28`. `la29` removes exactly the vertices that carry `assigned[vertex]`, which both loops already skip.
+  Values sweep for the two that change the data the walk reads (`la17`, `la23`): 4000 random DAGs over 1..7
+  vertices with holes, `null`s, empty-string and numeric ids, comparing the `levels` output AND the input
+  graph before/after. Divergences 0 and 0; **control (`unassignedCount - 1`) diverged 4000**.
+
+---
+
+## src/edgeDirection.js — 32 run, 28 killed, 4 survivors
+
+Killed after new assertions:
+
+| mutant | why it survived | assertion added |
+| --- | --- | --- |
+| `ed09` tier-2 gate `unarrowed > 0` | fixture symmetry: for `a`/`b` with a bare link, tier 2 and the id-order fallback give the SAME head, so dropping negatives through to tier 3 looked correct | the edge declared `id1: 'b', id2: 'a'`, where tier 2 says `a` and tier 3 would say `b` |
+| `ed19` `netDirection` is `arrowed + unarrowed` | the mixed-evidence fixture asserted `head` and `directionInferred` but never `netDirection` | `dominated.netDirection === 1` — the arrowed total alone, not `1 + (-2)` |
+| `ed27` bare links contribute a constant, `ed30`/`ed31` arrowheads contribute a constant | every fixture used `sign: 1`, which makes each contribution indistinguishable from a fixed step | a block on links that run AGAINST the aggregate: `{sign: -1, a1: true}` heads at `id2`; `{sign: -1}` heads at `id1`; two bare links of opposite sign cancel to tier 3 |
+| `ed32` links with both arrowheads also counted as bare | no fixture had a link with both `a1` and `a2` | covered by the same block's cancellation case |
+
+Survivors:
+
+- **`ed08` (`arrowed >= 0`), `ed11` (`unarrowed >= 0`) — EQUIVALENT, containment.** Each sits inside a branch
+  guarded by `!== 0` on the very value being compared, so the `=== 0` case the mutant changes is unreachable.
+- **`ed14` (tier 3 `id1 <= id2`) — EQUIVALENT, containment.** The two differ only when `id1 === id2`, and then
+  both arms return the same string.
+- **`ed25` (spread applied last) — EQUIVALENT, reachability.** The four keys the trailing spread could shadow
+  are exactly the four this function writes. The only in-tree caller is `layerComponent`, which passes
+  `component.edges` and keeps the returned copies in a separate local — an already-inferred edge is never fed
+  back in, so no input carries `head`, `tail`, `netDirection` or `directionInferred`.
+
+---
+
+## src/dummyChainEnds.js — 33 run, 33 killed
+
+First-round survivors, all KILLED:
+
+| mutant | why it survived | assertion added |
+| --- | --- | --- |
+| `dc02` real-node early return dropped | the real-node fixture was an ISOLATED node, so the search returned the start whether the guard fired or not — "never looked" was indistinguishable from "looked and found nothing" | a real node WITH a real parent and a real child still reports itself as both ends |
+| `dc12` `pop` instead of `shift`, `dc21` `unshift` instead of `push` | single-file chains never put two nodes in the queue at once | a dummy with two dummy parents leading to two DIFFERENT real nodes; the first-listed route must win |
+| `dc15` no `break` on the first real neighbour | the two-real-parents fixture said "either is acceptable" | the first entry in the list wins; listing the parents the other way round returns the other node |
+| `dc16` `<=`, `dc17` `>=` in the follow guard | no fixture had a same-level dummy in a neighbour list | a sideways dummy is not a route out — plus a CONTROL that moves the same node one level up and checks the route then exists |
+| `dc19` the preserved deviation "corrected" to `searchingUp ? below : above` | no fixture had a deeper dummy in a `parents` list | PINNED, not fixed: a deeper dummy in `parents` IS followed while searching up. The guard's trailing disjunct is not gated on direction, `buildLevelStructure` never produces such a graph, and this makes any "fix" a visible behaviour change (GAPS §5) |
+| `dc30` every other neighbour, `dc31` always neighbour 0 | the answer never depended on a non-first list entry | a dead-end same-level dummy FIRST and the real parent SECOND |
+
+One mutant was re-authored for non-uniqueness of effect rather than of text: `dc29 endpoints missing child`
+inserted `child: undefined` BEFORE the real `child:` key, so the later key won and the mutant was a no-op. It
+was replaced by two real mutants (`dc29` child searched upwards, `dc29b` child `undefined`), both killed. No
+other mutant needed re-authoring; the `find` counter reported `all unique` for every batch.
+
+---
+
+## What the suite was asserting wrongly or vacuously
+
+1. `assert.deepStrictEqual([merged.id1, merged.id2].sort(), ['p', groupId].sort())` — a sorted comparison
+   accepts the two ends swapped, and `id1`/`id2` are read as tail/head downstream. Replaced with explicit
+   per-end assertions.
+2. `assert.ok(group.r > 0, 'and it has a usable radius')` — true for any geometry whatsoever. It hid both
+   arguments the grouping call forwards (`allowSquare`, `padding`). Replaced with the actual member offsets,
+   extents and radius.
+3. The mixed-evidence edge-direction fixture asserted `head` and `directionInferred` but not `netDirection`,
+   which is the number `chooseEdgesToReverse` sorts on. Added.
+4. The along-level twin fixture put the along-level edge BETWEEN the two candidates, which also made their
+   neighbour sets differ — so it passed with the guard removed entirely. It was asserting the right outcome
+   for the wrong reason.
+5. The real-node case in `dummyChainEnds` used an isolated node, so it could not distinguish "returned itself
+   because the early return fired" from "returned itself because there was nowhere to go".
+6. `assert.ok(found === p1 || found === p2)` accepted either answer where the `break` makes it deterministic.
+7. Every `refineAllLevelsBySwaps` fixture settled in one round and every `refineLevelBySwaps` fixture was two
+   nodes wide, so the round loop and the backward walk — the two things the module exists to do — were
+   entirely unmeasured.
+# Mutation evidence — rendering wave 3
+
+Suite: `tests/suite-rendering.mjs` · banner `suite-rendering: all assertions passed`
+Driver: `node tests/mutate.mjs <target> tests/suite-rendering.mjs "$(cat /tmp/rd5/<batch>.json)" 'suite-rendering: all assertions passed'`
+Mutant arrays live in the private `/tmp/rd5/`, not the shared `/tmp/f.json`.
+
+Every `find` was counted with `original.split(find).length - 1` before running (helper
+`/tmp/rd5/count.mjs`). **Four mutants were re-authored for non-uniqueness** — all four in
+`backgroundPaint`, where `target.fillRect(0, 0, width, height);\n    return;` appears in both
+`paintBackgroundColour` and `paintBackgroundGradient`; disambiguated by prefixing the preceding
+`fillStyle` assignment (`= faded` vs `= gradient`). No mutant was SKIPped in any run.
+
+## Totals
+
+| Module | Mutants | Killed first round | Survivors | Killed by new assertions | Equivalent | Unresolved |
+|---|---|---|---|---|---|---|
+| `bezierRendering.js` | 117 | 68 | 49 | 45 | 4 | 0 |
+| `primitiveFactory.js` | 80 | 48 | 32 | 32 | 0 | 0 |
+| `canvasRenderer.js` | 53 | 45 | 8 | 8 | 0 | 0 |
+| `backgroundPaint.js` | 45 | 43 | 2 | 2 | 0 | 0 |
+| **total** | **295** | **204** | **91** | **87** | **4** | **0** |
+
+Final confirmation run of all eight batches against the strengthened suite: 291 killed, 4 survived
+(the four equivalents). Suite exits 0; final line unchanged.
+
+---
+
+## `src/bezierRendering.js` — 117 mutants, 4 batches
+
+### Batch b1 — `projectOntoRay`, `buildTangentGradient` (28 mutants: 22 killed, 6 survivors)
+
+Survivors, all one fixture defect: **every existing `buildTangentGradient` case used `angle` 0 with
+every point on the x axis and the axis starting at the origin.**
+
+| Survivor | Disposition |
+|---|---|
+| `cos(bearing + angle)` for `cos(bearing - angle)` | KILLED — identical at angle 0 |
+| coincident-stop guard `===` → `!==` | KILLED — needs stopA/stopB differing in BOTH coordinates; every fixture had y = 0 in both |
+| `wanted` measured from `axisStart` | KILLED — the fixtures put the first stop exactly on the axis start |
+| `available` measured from `axisStart` | KILLED — same |
+| extension boundary `<` → `<=` | KILLED — needs `available === wanted` exactly, AND the second stop on the opposite side of the first stop from the axis end (when they coincide the extension is a no-op and the boundary is unobservable) |
+| stopB projected from the axis END | KILLED — projecting a collinear point onto its own line gives the point itself, whichever point on the line is the origin |
+
+Assertions added: a `general` case (axis (1,2)→(11,5), angle 0.6, stopA (3,9), stopB (7,4)) asserting
+the whole returned geometry; an `overrun` case with the first stop well off the axis start plus its
+`isFirstHalf: false` mirror; and an `atBoundary` case built so `wanted === available === 2` with the
+stops straddling. Re-run after each: 6 killed, 0 survived.
+
+### Batch b2 — `buildBezierGradients` (29 mutants: 10 killed, 19 survivors)
+
+The worst result of the wave. Two causes, both fixture symmetry:
+- the single-cubic fixture was **symmetric about its midpoint** (`ys` `[0, 10, 10, 0]`), and the split
+  fixture had **every `ys` zero**, so `xs`/`ys` confusions and band-fraction swaps were invisible;
+- the split-curve case asserted only **finiteness**, and the single-cubic case only style count, type,
+  `stops.length` and `stops[0].offset <= stops[1].offset`.
+
+All 19 killed. New fixtures: `ASYM_CUBIC_XS/YS` and `ASYM_SPLIT_XS/YS`, asymmetric in both axes with no
+coordinate shared between `xs` and `ys`, opacity 0.8 rather than 1, and a helper `assertGradientStyle`
+that pins all six numbers of a gradient (axis start x/y, axis end x/y, both stop offsets).
+
+Notable:
+- **the two repaired-corruption branches (GAPS §2) now assert VALUES, not finiteness.** `midpoint 0.9,
+  transition 1` reaches the forward chord gradient (`atan2(ys[6] - ys[3], …)`) and `midpoint 1,
+  transition 1` the backward one (`atan2(ys[3] - ys[0], …)`). The chord endpoint is exactly the last/first
+  control point, because a point on its own chord projects to itself — so a NaN angle gives NaN and a
+  merely *wrong* angle gives a different number. Finiteness alone could not see the second.
+- **both branch-selector boundaries are now hit exactly.** `remapThroughMidpoint(2, m, (1+t)/2)` is
+  `m + (2-m)t`, so `t = 0.5, m = 0` puts `bandEndParam` at exactly 1; the start path is `m(1-t)`, so
+  `t = 0.5, m = 2` puts `bandStartParam` at exactly 1. Two further mutants (`<= 1` → `< 1`,
+  `>= 1` → `> 1`) survived the first re-run because the asymmetric fixtures were merely *near* the
+  boundaries; both died once the fixtures were on them.
+- style ORDER is now pinned in both spill branches (a `styles.unshift` mutant and a swapped push pair).
+
+### Batch b3 — `renderBezier` transforms, culling, shadow, dashing (32 mutants: 13 killed, 19 survivors)
+
+**Culling was entirely untested for beziers, and every case used the identity unbounded viewport.**
+
+| Survivor group | Disposition |
+|---|---|
+| `xs` mapped through `viewport.y`, `ys` through `viewport.x`, first segment's `ys` from `xs`, `sw`/`w` swapped | KILLED — reused the existing `skewView` (x +5, y +7, w ×2, sw ×3) |
+| non-adaptive floor 1 → 0, adaptive ternary arms swapped | KILLED — the fixture width already exceeded both floors. Now width 0.1 (scaled to 0.2) at `getZoomScale` 0.1, where `detailForScale` is 0.5: three distinct values 0.2 / 0.5 / 1 |
+| 10 culling mutants (loop bound, `Math.max` for `Math.min`, `maxY` from `xs`, all four edge comparisons, inverted decision) | KILLED — a new block with `skewView`'s finite 200×100 extent |
+| shadow guard operands swapped, shadow paints the shape colour | KILLED — the suite asserted only that a shadow with no `colour` emits nothing; it never read the shadow's own colour back |
+| dash pattern `zoomScale`/`timeMs` swapped | KILLED — `resolveStrokePattern` ignores both for `dashed` and `dotted`; only `flow` reads them, and no bezier case used `flow` |
+
+The culling block includes three exact-boundary cases (mapped `minX === 200`, `maxX === 0`,
+`maxY === 0`, all "kept"), a width-vs-height discrimination pair, a last-control-point case, and an
+opt-out case. The plain on-screen case is load-bearing twice: it is what catches the inverted decision
+and the `Math.max` accumulator that leaves `minX` at `Infinity`.
+
+### Batch b4 — `renderBezier` split segments (28 mutants: 23 killed, 5 survivors)
+
+| Survivor | Disposition |
+|---|---|
+| second segment takes `styles[0]` | **KILLED.** The existing assertion was `assert.ok(command.segments[1].strokeStyle)` — a truthiness check that cannot tell `styles[1]` from `styles[0]`. Replaced with the stop COLOUR ORDER of each half (`colour → colour2` for the first, `colour2 → colour` for the second, since each runs outwards from the midpoint) |
+| split guard `&&` → `\|\|` | **EQUIVALENT.** Diverges only when `xs.length !== ys.length`. The geometry pipeline mutates the two arrays strictly in lockstep — `linkGeometry.collapseDegenerateHalf` splices both, `bezierLinkGeometry.trimBezierControlPoints` splices, splits and reverses both — so equal length is a producer invariant. Live control in the same batch: `xs.length < CUBIC_POINTS` **killed** |
+| split guard `<` → `<=` | **EQUIVALENT.** Same argument: `xs.length <= 7 && ys.length < 7` differs from `< 7 && < 7` only when `xs.length === 7` while `ys.length < 7`. Same control |
+| dash phase `bezierLength(ys, xs, …)` | **EQUIVALENT** by algebra, not by sweep: the summand is `sqrt(dx*dx + dy*dy)`, symmetric under exchange of the two arrays, so the return value is identical for every input. Control mutant `bezierLength(xs, xs, …)` **killed**, so the harness reads the value |
+| emitted `type` hardcoded to `'bezier'` | **EQUIVALENT.** `PrimitiveType.bezier === 'bezier'`, and `renderBezier` is only ever reached through `PRIMITIVE_RENDERERS[PrimitiveType.bezier]`, so `shape.type` is that string whenever it runs. **The first control mutant here — `type: 'path'` — SURVIVED**, i.e. nothing in the suite read `command.type` for a bezier at all. An assertion was added and the control now dies |
+
+---
+
+## `src/primitiveFactory.js` — 80 mutants, 2 batches
+
+### Batch p1 — `resolveFlow`, arc, bezier, circle (35 mutants: 27 killed, 8 survivors)
+
+The distinctive fields (parameter order, anchor slots, flow override, defaults) were well covered. What
+was not covered: fields that were *passed* by the fixtures and never *read back*.
+
+All 8 killed:
+- arc `x`/`y` swapped and `startAngle`/`endAngle` swapped — the arc case passed `10, 20, 0, Math.PI` and
+  asserted none of the four.
+- arc `webglColour2` converted from `colour` — only `webglColour` was checked; the copy-paste slip in the
+  second of four colour conversions was invisible.
+- bezier `width` taking `colour2`, and the bezier colours swapped — **the fixture passed `undefined` for
+  `colour2`**, which is indistinguishable from an unset field. Changed to two distinct real colours.
+- circle `isFilled` taking `anchorIndex`, `anchorIndex` taking `borderWidth`, `webglFillColour` from
+  `borderColour` — none of the five fields was asserted. The existing values (anchor 0, width 2,
+  `isFilled` true, black border / red fill) are already pairwise distinct, so only assertions were needed.
+
+### Batch p2 — image, line, rect, text, triangle (45 mutants: 21 killed, 24 survivors)
+
+Systemic: the bulk coordinate and colour copying in four builders was never read back, and the fixtures
+were geometrically symmetric — `(0, 0, 10, 10)`, `(0, 0, 1, 1)`, and a text backing box of
+`(-20, -10, 20, 10)`, under which swapping a pair of coordinates changes nothing.
+
+All 24 killed by five new blocks using pairwise-distinct coordinates (11/22/33/44 and 60/70/80/90), an
+anchor index of 5 (neither the unanchored −1 nor the donut slot 0), and colours sharing no channel.
+Specific traps closed:
+- `rect.isFilled` taking `isSelectionBorder` needed a fixture where the two DISAGREE; the obvious
+  both-true fixture hides it.
+- `label.isCentred` taking `isBold`, and `isFontIcon` taking `hasBacking` — same, each pair now disagrees.
+- `wmargin || 0` → `wmargin` only fires on an ABSENT argument; every case passed 0 explicitly.
+- `backColour = hasBacking ? backColour : undefined` → unguarded: the existing "no backing" case passed
+  `undefined` for the colour, so `strictEqual(x, undefined)` could not tell "discarded" from "stored an
+  undefined". A real colour is now passed and must still be dropped, plus an
+  `assert.strictEqual('backColour' in label, true)` so absence of the key is not what is being read.
+
+**One equivalence claim was disproved by its own sweep.** `(yOffset || 0) | 0` → `yOffset | 0` looked
+equivalent: `| 0` is ToInt32, which maps every falsy value to 0. Rather than assert that, the whole
+falsy set was swept — and `0n | 0` **throws a TypeError** (BigInt cannot be mixed with `|`), where
+`(0n || 0) | 0` gives 0. The mutant was killed by the sweep, not argued away. Two controls (`|| 1`, and
+the result negated) also die.
+
+---
+
+## `src/canvasRenderer.js` — 53 mutants, 1 batch (45 killed, 8 survivors)
+
+**Five of the eight survivors were the DOUBLES, not the fixtures.**
+
+| Survivor | Disposition |
+|---|---|
+| `createOffscreenContext` sized AFTER `getContext` | KILLED — **the DOM double's `getContext` returned a context that read `canvas.width` lazily**, so the order the suite's own comment calls load-bearing was untested. The double now records the size at the moment the context is taken |
+| `getContext('webgl')` for `getContext('2d')` | KILLED — **the double ignored its argument entirely.** It now records the requested type |
+| clear before compositing | KILLED — both operations happen, on DIFFERENT contexts, so neither context's recorded sequence can order them. A getter on the accumulator's `canvas.width` (which `compositeCanvas` reads while building its `drawImage`) records the clear count at that instant: `[0, 1, 1]` correct, `[0, 1, 2]` mutated |
+| custom handler gets `mainContext` | KILLED — the existing custom-handler case used a foreground layer only, where target and main are the SAME object. Now a background layer too |
+| `drawToBackground` guard dropped | KILLED — diverges only with no accumulator, which no case combined with a background layer |
+| `CANVAS_2D_HANDLERS` text → `drawTriangle` | KILLED — the table was checked for key PRESENCE plus five of nine identities. The other four (text, line, triangle, image) are now pinned |
+| `drawLayers` opacities swapped | KILLED — nothing observed the pair beyond the background opacity used for the composite, which comes from `drawToCanvas`'s own closure rather than from `drawLayers`. A new recording renderer stub captures them; 0.25 / 0.75, neither of them 1 |
+| `drawLayers` `isExport`/`viewSpacePass` swapped | KILLED — adjacent arguments, and every case passed `false` and `undefined`, which swap harmlessly. Observed through a `hideFromExport` layer on an export |
+
+## `src/backgroundPaint.js` — 45 mutants, 1 batch (43 killed, 2 survivors)
+
+The best-covered of the four; both preserved defects (double-applied opacity on the colour CSS route,
+and the sibling that gets it right) are pinned tightly enough that *correcting* them fails the suite.
+
+| Survivor | Disposition |
+|---|---|
+| canvas gradient stops ignore the opacity | KILLED — the canvas gradient case used **opacity 1**, under which `applyOpacity(c, 1)` returns the colour unchanged. This is the same layer-opacity-1 symmetry that let seven `toColorAndOpacity` sites drop their opacity in an earlier wave |
+| `fillStyle` set to a flat colour rather than the gradient | KILLED — nothing asserted the created gradient is the object painted with |
+
+New block: three stops (ratios 0, 0.25, 1 — the middle one distinguishable from a loop index) at opacity
+0.6, asserting each faded stop, `fillStyle` by IDENTITY against `context.gradients[0]`, and that exactly
+one gradient was created.
+
+---
+
+## What the suite was asserting wrongly or vacuously
+
+1. **`assert.ok(command.segments[1].strokeStyle)`** — a truthiness check where the defect of interest is
+   *which* style. `styles[0]` and `styles[1]` are both truthy objects.
+2. **`assert.strictEqual(context.canvas.width, 123)` for `createOffscreenContext`** — true whenever the
+   canvas ends up the right size, in any order. The comment above it claims the order is load-bearing;
+   the double made the claim untestable.
+3. **The split-curve corruption block asserted FINITENESS only.** It catches the historical
+   `atan2(-NaN, …)` and nothing else — a chord angle with its arguments swapped or its delta negated
+   stayed finite and stayed wrong. Now the chord endpoints are asserted exactly.
+4. **`buildBezierGradients`'s single-cubic case asserted `stops[0].offset <= stops[1].offset`** — an
+   ordering that holds for a wide family of wrong answers, on a fixture symmetric about its midpoint.
+5. **`makeBezierBuilder` was exercised with `colour2: undefined`**, so two mutants that stored
+   `undefined` where a colour belonged read as correct.
+6. **`strictEqual(negative.emitted[0].backColour, undefined)`** — the fixture passed `undefined` for that
+   colour, so the assertion could not distinguish "deliberately discarded" from "copied through".
+7. **`renderBezier` never asserted `command.type`.** A control mutant emitting `type: 'path'` — which has
+   a real handler in the 2D backend and would silently be drawn by the wrong function — survived.
+8. **Beziers had no culling coverage at all**, so an inverted `if (offScreen) return` that drops every
+   visible link passed.
