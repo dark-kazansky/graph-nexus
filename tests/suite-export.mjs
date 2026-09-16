@@ -89,6 +89,11 @@ const descendants = element => element.childNodes
 
 /** Flip to false to exercise the "no 2D context" branches (`fontIconAsImage`, `toDataUri`). */
 let canvasContextAvailable = true;
+/**
+ * Flip to true to make `getImageData` throw, which is the only way to reach `imageStore`'s CORS
+ * retry: a tainted canvas is detected by provoking the read, not by waiting for an error.
+ */
+let canvasReadThrows = false;
 /** Every canvas the code under test created, newest last. */
 const canvases = [];
 
@@ -111,6 +116,21 @@ const createCanvasStub = () => {
           drawImage: (...a) => calls.push(['drawImage', ...a]),
           // Deterministic width so measured/centred positions are computable in the assertions.
           measureText: text => ({ width: text.length * 10 }),
+          // The rest exist for `imageStore`'s taint probe, `circularCutoutOf` and
+          // `colouriseImage`. None of the earlier sections calls any of them, so they only ever
+          // record; `getImageData` is the one with a switchable failure.
+          clearRect: (...a) => calls.push(['clearRect', ...a]),
+          save: () => calls.push(['save']),
+          restore: () => calls.push(['restore']),
+          beginPath: () => calls.push(['beginPath']),
+          arc: (...a) => calls.push(['arc', ...a]),
+          clip: () => calls.push(['clip']),
+          putImageData: (...a) => calls.push(['putImageData', ...a.slice(1)]),
+          getImageData: (x, y, w, h) => {
+            calls.push(['getImageData', x, y, w, h]);
+            if (canvasReadThrows) throw new Error('tainted canvas');
+            return { data: new Uint8ClampedArray(Math.max(w * h, 1) * 4) };
+          },
         };
       }
       return canvas.context;
@@ -162,9 +182,35 @@ const drainTimers = () => { while (timers.length) timers.shift()(); };
 const requests = [];
 globalThis.XMLHttpRequest = class {
   constructor() { this.DONE = 4; this.readyState = 4; this.status = 200; requests.push(this); }
-  open(method, url) { this.url = url; }
+  open(method, url) { this.method = method; this.url = url; }
   send() { this.sent = true; }
+  /** `imageStore.loadSvg` sets both of these before sending; the font path uses neither. */
+  overrideMimeType(mimeType) { this.mimeType = mimeType; }
   finish(response) { this.response = response; this.onload(); }
+};
+
+/**
+ * `imageStore.loadSvg` parses a data-URI SVG directly and tests the result with `instanceof
+ * SVGElement`, so the stub parser has to produce something that satisfies that check for markup that
+ * looks like SVG and something that does not for markup that does not.
+ */
+globalThis.SVGElement = class SVGElement extends StubElement {};
+globalThis.DOMParser = class {
+  parseFromString(markup, mimeType) {
+    const looksLikeSvg = /^\s*<svg\b/.test(markup);
+    const documentElement = looksLikeSvg
+      ? new globalThis.SVGElement('svg', SVG_NAMESPACE_LITERAL)
+      : new StubElement('html', null);
+    documentElement.setAttribute('data-parsed', `${mimeType}|${markup}`);
+    return { documentElement };
+  }
+};
+/** Spelled out rather than imported: the stubs block runs before the module imports. */
+const SVG_NAMESPACE_LITERAL = 'http://www.w3.org/2000/svg';
+
+/** Only `defaultImageFactory` reaches this; every store in the suite injects its own factory. */
+globalThis.Image = class {
+  constructor() { this.src = ''; this.onload = null; this.onerror = null; this.naturalWidth = 1; }
 };
 
 /* ============================================================ modules under test */
@@ -203,7 +249,7 @@ import {
 } from '../src/exportOverlays.js';
 import { loadExportPlugin, renderAndFinishExport, createImageExporter } from '../src/imageExporter.js';
 import { EXPORT_ERRORS, FONT_WARNINGS, PDF_STANDARD_FONTS } from '../src/exportFonts.js';
-import { MISSING_IMAGE_PNG } from '../src/imageStore.js';
+import { MISSING_IMAGE_PNG, createImageStore, defaultImageFactory } from '../src/imageStore.js';
 
 /* ============================================================ shared fixtures */
 
@@ -228,6 +274,10 @@ function createPdfDoc(overrides = {}) {
     find: name => calls.filter(call => call[0] === name),
     x: 20,
     y: 30,
+    // A NON-identity matrix, so `beginTransparencyGroup` stashing it and `endTransparencyGroup`
+    // restoring it are distinguishable from the identity it installs in between. Only pdfShapes
+    // touches `_ctm`.
+    _ctm: [2, 0, 0, 3, 7, 11],
     // Created up front rather than lazily, so a copy made with `Object.assign` shares this object and
     // the stream handlers registered by `finish` are reachable from the copy.
     handlers: {},
@@ -500,9 +550,11 @@ function createPdfDoc(overrides = {}) {
 
   // One path per arc segment. Segments exist because a link may change colour along its length; each
   // carries its own offset so a dash pattern continues across the join instead of restarting.
+  // The centre is off-origin with x !== y, and the radius differs from both, so a transposed centre or
+  // a radius read from the wrong variable changes the emitted path. An arc at (0, 0) hides all three.
   const arcParent = root();
   appendArc(arcParent, {
-    x: 0, y: 0, r: 10, strokeWidth: 2, dashing: { dash: 4, gap: 2 },
+    x: 4, y: 9, r: 10, strokeWidth: 2, dashing: { dash: 4, gap: 2 },
     segments: [
       { startAngle: 0, endAngle: 1, strokeStyle: solidStroke(RED), offset: 0 },
       { startAngle: 1, endAngle: 2, strokeStyle: solidStroke(BLUE), offset: 7 },
@@ -514,7 +566,18 @@ function createPdfDoc(overrides = {}) {
   assert.strictEqual(arcParent.childNodes[1].getAttribute('stroke'), BLUE);
   assert.strictEqual(arcParent.childNodes[0].getAttribute('stroke-dashoffset'), '0');
   assert.strictEqual(arcParent.childNodes[1].getAttribute('stroke-dashoffset'), '7');
-  assert.strictEqual(arcParent.childNodes[1].getAttribute('d'), arcPath(0, 0, 10, 1, 2));
+  assert.strictEqual(arcParent.childNodes[0].getAttribute('d'), arcPath(4, 9, 10, 0, 1));
+  assert.strictEqual(arcParent.childNodes[1].getAttribute('d'), arcPath(4, 9, 10, 1, 2));
+
+  // A segment with NO `offset` still passes `undefined` through, so `extraDashOffset`'s default is
+  // reachable and must be 0. Nothing else in the suite exercises that default: every other dashed
+  // call site supplies an offset explicitly, which would let a non-zero default through unnoticed.
+  const noOffsetParent = root();
+  appendArc(noOffsetParent, {
+    x: 0, y: 0, r: 10, strokeWidth: 2, dashing: { dash: 4, gap: 2 },
+    segments: [{ startAngle: 0, endAngle: 1, strokeStyle: solidStroke(RED) }],
+  }, addGradient);
+  assert.strictEqual(noOffsetParent.childNodes[0].getAttribute('stroke-dashoffset'), '0');
 
   // A line is a two-command path rather than <line>, so dashing/gradients/offsets go through exactly the
   // same code as every other stroked primitive.
@@ -536,11 +599,15 @@ function createPdfDoc(overrides = {}) {
       // No style of its own: falls back to segments[0].strokeStyle. That fallback is a reconstruction —
       // the artifact's expression evaluated to undefined, which would have emitted `stroke: undefined`.
       { xs: [3, 4, 5, 6], ys: [13, 14, 15, 16] },
+      // A style of its own, DIFFERENT from the first segment's, so the fallback is a fallback rather
+      // than an override: reversing the two operands would repaint this segment red.
+      { xs: [6, 7, 8, 9], ys: [16, 17, 18, 19], strokeStyle: solidStroke(BLUE) },
     ],
   }, addGradient);
   assert.strictEqual(bezierParent.childNodes[0].getAttribute('d'), 'M 0 10 C 1 11 2 12 3 13');
   assert.strictEqual(bezierParent.childNodes[1].getAttribute('d'), 'M 3 13 C 4 14 5 15 6 16');
   assert.strictEqual(bezierParent.childNodes[1].getAttribute('stroke'), RED, 'inherits the first segment style');
+  assert.strictEqual(bezierParent.childNodes[2].getAttribute('stroke'), BLUE, 'keeps its own style');
 
   // appendPath spreads `{type:'solid', ...stroke}` — a DEFAULT, not a forcing, because the spread comes
   // second. A gradient-stroked path therefore still takes the gradient branch. Reversing the order would
@@ -553,6 +620,12 @@ function createPdfDoc(overrides = {}) {
   }, addGradient);
   assert.strictEqual(solidPathParent.childNodes[0].getAttribute('d'), 'M 0 0 L 5 5 Z');
   assert.strictEqual(solidPathParent.childNodes[0].getAttribute('stroke'), RED);
+  // The width comes from the stroke's own `width`, which is deliberately different from its opacity
+  // here — the two are adjacent properties on one object and easy to transpose.
+  assert.strictEqual(solidPathParent.childNodes[0].getAttribute('stroke-width'), '2');
+  assert.strictEqual(solidPathParent.childNodes[0].getAttribute('stroke-opacity'), '1');
+  // fill:none on a stroked path, for the same reason as everywhere else: the SVG default is black.
+  assert.strictEqual(solidPathParent.childNodes[0].getAttribute('fill'), 'none');
 
   const gradientPathParent = root();
   appendPath(gradientPathParent, {
@@ -569,6 +642,22 @@ function createPdfDoc(overrides = {}) {
     cx: '5', cy: '6', r: '7', fill: BLUE, 'fill-opacity': '1', stroke: 'none',
   });
 
+  // A circle WITH an outline and a dash pattern. Without this case the `outlineAttributes(stroke,
+  // dashing)` call is only ever made with two undefined arguments, so transposing them — or dropping
+  // the dashing altogether — produces the identical `{ stroke: 'none' }` and looks correct.
+  const dashedCircleParent = root();
+  appendCircle(dashedCircleParent, {
+    x: 12, y: 5, r: 8,
+    fill: { colour: BLUE, opacity: 0.4 },
+    stroke: { colour: RED, opacity: 0.9, width: 3 },
+    dashing: { dash: 6, gap: 2 },
+  });
+  assert.deepStrictEqual(dashedCircleParent.childNodes[0].attributes, {
+    cx: '12', cy: '5', r: '8',
+    fill: BLUE, 'fill-opacity': '0.4',
+    stroke: RED, 'stroke-opacity': '0.9', 'stroke-width': '3', 'stroke-dasharray': '6 2',
+  });
+
   // Rectangle, square corners: a <rect> with width/height, wrapped in a <g>. The group looks redundant
   // but it means a later transform composes with the shape instead of replacing its attributes.
   const rectParent = root();
@@ -583,6 +672,14 @@ function createPdfDoc(overrides = {}) {
   assert.strictEqual(rect.getAttribute('height'), '20');
   assert.strictEqual(rect.getAttribute('x'), '1');
   assert.strictEqual(rect.getAttribute('d'), null, 'no path data on the <rect> branch');
+  // The whole attribute set, not a selection: x and y are distinct here (1 and 2) and the outline is
+  // present, so a transposed corner or a dropped outline spread cannot slip past an assertion that
+  // only names the attributes it already expects.
+  assert.deepStrictEqual(rect.attributes, {
+    height: '20', width: '10', x: '1', y: '2',
+    fill: RED, 'fill-opacity': '1',
+    stroke: BLUE, 'stroke-opacity': '1', 'stroke-width': '1',
+  });
 
   // Any non-zero corner radius switches to a path, because <rect>'s rx/ry round all four corners equally
   // and the chart rounds them independently.
@@ -1263,6 +1360,7 @@ const PRIMITIVE_TYPES = {
   // Identity matrix while the group is open, so its contents are in its own coordinate space.
   assert.deepStrictEqual(doc._ctm, [1, 0, 0, 1, 0, 0]);
   assert.strictEqual(group.savedPage, originalPage);
+  assert.deepStrictEqual(group.savedMatrix, [2, 0, 0, 3, 7, 11], 'the caller\'s matrix is stashed');
 
   // The stand-in page SHARES the real page's resource collections rather than copying them, so anything
   // registered while drawing lands on the group's resource dictionary.
@@ -1271,7 +1369,10 @@ const PRIMITIVE_TYPES = {
   assert.strictEqual(doc.page.xobjects, originalPage.xobjects);
   assert.strictEqual(doc.page.ext_gstates, originalPage.ext_gstates);
   assert.strictEqual(doc.page.patterns, originalPage.patterns);
+  // Page dimensions are copied across, and 500x700 is deliberately not square so a transposed copy
+  // is visible.
   assert.strictEqual(doc.page.width, 500);
+  assert.strictEqual(doc.page.height, 700);
 
   // Output is redirected into the XObject.
   doc.page.write('BT /F1 12 Tf ET');
@@ -1290,7 +1391,7 @@ const PRIMITIVE_TYPES = {
 
   // Restored, then painted at the requested opacity through the resource name.
   assert.strictEqual(doc.page, originalPage);
-  assert.deepStrictEqual(doc._ctm, group.savedMatrix);
+  assert.deepStrictEqual(doc._ctm, [2, 0, 0, 3, 7, 11], 'restored to the stashed matrix, not identity');
   assert.strictEqual(doc.page.xobjects.G1, group.xobj);
   assert.deepStrictEqual(doc.find('fillOpacity'), [['fillOpacity', 0.4]]);
   assert.deepStrictEqual(doc.find('addContent'), [['addContent', '/G1 Do']]);
@@ -1303,6 +1404,10 @@ const PRIMITIVE_TYPES = {
   assert.deepStrictEqual(discardDoc.find('addContent'), []);
   assert.deepStrictEqual(discardDoc.find('fillOpacity'), []);
   assert.deepStrictEqual(discardDoc.page.xobjects, {});
+  // All four collections were empty, so NONE of them is written. This is the other side of the
+  // non-empty guard: dropping any one guard would put `Font: {}` or `Pattern: {}` into a dictionary a
+  // reader then rejects, and the group above only proves it for the three that happened to be empty.
+  assert.deepStrictEqual(discarded.resources.data, {});
 
   // Group names are unique per document, and the counter survives across groups.
   const secondGroup = beginTransparencyGroup(discardDoc, 10, 10);
@@ -1318,14 +1423,16 @@ const PRIMITIVE_TYPES = {
   // Three stop groups: the caller's stops, plus explicit clamps at 0 and 1, because PDFKit needs those to
   // define the clamped extension. A gradient spanning 0.3-0.7 is flat colour outside that band.
   const doc = createPdfDoc();
+  // The two opacities differ from each other AND from 1, so each clamp's opacity has to be carried
+  // from its own stop — a clamp hard-wired to fully opaque would be invisible at opacity 1.
   const ordered = pdfLinearGradient(doc, gradient(
-    [{ offset: 0.3, colour: RED, opacity: 1 }, { offset: 0.7, colour: BLUE, opacity: 0.5 }],
+    [{ offset: 0.3, colour: RED, opacity: 0.25 }, { offset: 0.7, colour: BLUE, opacity: 0.5 }],
     { x: 1, y: 2 }, { x: 3, y: 4 },
   ));
   assert.deepStrictEqual(doc.find('linearGradient'), [['linearGradient', 1, 2, 3, 4]]);
   assert.deepStrictEqual(ordered.stops, [
-    [0, '#ff0000', 1],
-    [0.3, '#ff0000', 1],
+    [0, '#ff0000', 0.25],
+    [0.3, '#ff0000', 0.25],
     [0.7, '#0000ff', 0.5],
     [1, '#0000ff', 0.5],
   ]);
@@ -1377,6 +1484,13 @@ const PRIMITIVE_TYPES = {
   assert.deepStrictEqual(doc.find('lineCap'), [['lineCap', 'butt'], ['lineCap', 'round']]);
   assert.deepStrictEqual(doc.find('dash'), [['dash', 0.5, { space: 2, phase: 0 }]]);
 
+  // The threshold is EXCLUSIVE and its value is 1: a dash of exactly 1 keeps butt caps. Without this
+  // case, dashes of 4 and 0.5 sit either side of any threshold between them, so both the comparison's
+  // strictness and the constant itself are unpinned.
+  doc = createPdfDoc();
+  applyStroke(doc, solidStroke(), 1, { dash: 1, gap: 2 });
+  assert.deepStrictEqual(doc.find('lineCap'), [['lineCap', 'butt']], 'exactly 1 is not short enough');
+
   // A gradient stroke goes through the gradient builder rather than a colour string.
   doc = createPdfDoc();
   applyStroke(doc, gradient([{ offset: 0, colour: RED, opacity: 1 }]), 2);
@@ -1422,38 +1536,60 @@ const PRIMITIVE_TYPES = {
 
 {
   // One stroked path per arc segment, each with its own stroke state applied first.
+  // Centre off-origin with x !== y !== r, and DASHED with per-segment offsets that differ from each
+  // other and from zero. At (0, 0) a transposed centre is invisible, and with no dashing the segment
+  // offset reaches nothing observable at all.
   let doc = createPdfDoc();
   drawArc(doc, {
-    x: 0, y: 0, r: 10, strokeWidth: 2, dashing: undefined,
+    x: 4, y: 9, r: 10, strokeWidth: 2, dashing: { dash: 5, gap: 3 },
     segments: [
-      { startAngle: 0, endAngle: 1, strokeStyle: solidStroke(RED), offset: 0 },
-      { startAngle: 1, endAngle: 2, strokeStyle: solidStroke(BLUE), offset: 0 },
+      { startAngle: 0, endAngle: 1, strokeStyle: solidStroke(RED), offset: 2 },
+      { startAngle: 1, endAngle: 2, strokeStyle: solidStroke(BLUE), offset: 6 },
     ],
   });
   assert.deepStrictEqual(doc.names(), [
-    'strokeColor', 'lineWidth', 'lineCap', 'undash', 'path', 'stroke',
-    'strokeColor', 'lineWidth', 'lineCap', 'undash', 'path', 'stroke',
+    'strokeColor', 'lineWidth', 'lineCap', 'dash', 'path', 'stroke',
+    'strokeColor', 'lineWidth', 'lineCap', 'dash', 'path', 'stroke',
   ]);
   // The same path builder as the SVG exporter — that shared string is why `svgPaths` is not SVG-only.
   assert.deepStrictEqual(doc.find('path').map(call => call[1]), [
-    arcPath(0, 0, 10, 0, 1), arcPath(0, 0, 10, 1, 2),
+    arcPath(4, 9, 10, 0, 1), arcPath(4, 9, 10, 1, 2),
   ]);
   assert.strictEqual(doc.find('strokeColor')[1][1], '#0000ff');
+  // Each segment's own offset becomes the dash phase, so a dash pattern continues across the join.
+  assert.deepStrictEqual(doc.find('dash'), [
+    ['dash', 5, { space: 3, phase: 2 }],
+    ['dash', 5, { space: 3, phase: 6 }],
+  ]);
 
   // Bezier: the same `segments[0].strokeStyle` fallback as the SVG emitter. Two independently written
   // emitters sharing the damaged expression is what corroborates the reconstruction.
   doc = createPdfDoc();
   drawBezier(doc, {
     strokeWidth: 1,
+    // Every x differs from every y, so a transposed coordinate pair changes the path string. The
+    // previous fixture used xs === ys, which made the whole command interchangeable.
     segments: [
-      { xs: [0, 1, 2, 3], ys: [0, 1, 2, 3], strokeStyle: solidStroke(RED), offset: 0 },
-      { xs: [3, 4, 5, 6], ys: [3, 4, 5, 6], offset: 0 },
+      { xs: [0, 1, 2, 3], ys: [10, 11, 12, 13], strokeStyle: solidStroke(RED), offset: 0 },
+      { xs: [3, 4, 5, 6], ys: [13, 14, 15, 16], offset: 0 },
+      // Its own style, DIFFERENT from the first segment's, so the fallback cannot masquerade as an
+      // override.
+      { xs: [6, 7, 8, 9], ys: [16, 17, 18, 19], strokeStyle: solidStroke(BLUE), offset: 0 },
     ],
   });
   assert.deepStrictEqual(doc.find('path').map(call => call[1]), [
-    'M 0 0 C 1 1 2 2 3 3', 'M 3 3 C 4 4 5 5 6 6',
+    'M 0 10 C 1 11 2 12 3 13', 'M 3 13 C 4 14 5 15 6 16', 'M 6 16 C 7 17 8 18 9 19',
   ]);
-  assert.deepStrictEqual(doc.find('strokeColor').map(call => call[1]), ['#ff0000', '#ff0000']);
+  assert.deepStrictEqual(
+    doc.find('strokeColor').map(call => call[1]),
+    ['#ff0000', '#ff0000', '#0000ff'],
+  );
+  // Each segment is STROKED, not filled — a filled bezier would paint a lens-shaped blob.
+  assert.deepStrictEqual(doc.names(), [
+    'strokeColor', 'lineWidth', 'lineCap', 'undash', 'path', 'stroke',
+    'strokeColor', 'lineWidth', 'lineCap', 'undash', 'path', 'stroke',
+    'strokeColor', 'lineWidth', 'lineCap', 'undash', 'path', 'stroke',
+  ]);
 
   // drawCircle: both applyFill and applyOutline must run before paint, since each sets state as well as
   // reporting. Evaluating them as arguments is what guarantees that, so the call order is the assertion.
@@ -1461,11 +1597,15 @@ const PRIMITIVE_TYPES = {
   drawCircle(doc, {
     x: 1, y: 2, r: 3,
     fill: { colour: RED, opacity: 1 }, stroke: { colour: BLUE, opacity: 1, width: 1 },
+    // Dashed, so the third argument to `applyOutline` reaches something observable. Without it,
+    // dropping `dashing` from that call produces the identical call sequence.
+    dashing: { dash: 7, gap: 4 },
   });
   assert.deepStrictEqual(doc.names(), [
-    'circle', 'fillColor', 'strokeColor', 'lineWidth', 'lineCap', 'undash', 'fillAndStroke',
+    'circle', 'fillColor', 'strokeColor', 'lineWidth', 'lineCap', 'dash', 'fillAndStroke',
   ]);
   assert.deepStrictEqual(doc.find('circle'), [['circle', 1, 2, 3]]);
+  assert.deepStrictEqual(doc.find('dash'), [['dash', 7, { space: 4 }]]);
 
   doc = createPdfDoc();
   drawCircle(doc, { x: 0, y: 0, r: 1, fill: undefined, stroke: undefined });
@@ -1492,11 +1632,12 @@ const PRIMITIVE_TYPES = {
   doc = createPdfDoc();
   drawRectangle(doc, {
     x1: 0, y1: 0, x2: 10, y2: 10, cornerRadii: [2, 0, 0, 0],
-    rotation: { angle: Math.PI / 2, origin: { x: 5, y: 5 } },
+    // Origin x !== y, so a transposed translate is visible. A rotation about (5, 5) is not.
+    rotation: { angle: Math.PI / 2, origin: { x: 5, y: 12 } },
     fill: undefined, stroke: { colour: RED, opacity: 1, width: 1 },
   });
   assert.deepStrictEqual(doc.names().slice(0, 3), ['translate', 'rotate', 'path']);
-  assert.deepStrictEqual(doc.find('translate'), [['translate', 5, 5]]);
+  assert.deepStrictEqual(doc.find('translate'), [['translate', 5, 12]]);
   assert.deepStrictEqual(doc.find('rotate'), [['rotate', 90]]);
   assert.strictEqual(doc.find('path')[0][1], roundedRectanglePath(0, 10, 0, 10, [2, 0, 0, 0]));
   assert.strictEqual(doc.names().pop(), 'stroke');
@@ -2857,6 +2998,686 @@ const ATTRIBUTION_STYLE = {
   });
   // No leaflet map available is an error rather than an empty export.
   assert.throws(() => mapExporter.exportImage({ type: 'png' }, () => {}), /Unable to Export/);
+}
+
+/* ============================================================ imageStore */
+
+/**
+ * `imageStore` reaches the export stack through `createImageLookup` — `getDataUri`, `getSVG` and
+ * `getHTMLElement` are exactly what `svgTextAndImages` and `pdfExportPlugin` are handed — so the
+ * store is exercised here rather than only through the `MISSING_IMAGE_PNG` constant.
+ *
+ * Placed LAST on purpose: `canvases`, `allElements` and `blobs` are shared append-only logs and the
+ * earlier sections index into them from the end, so anything the store creates must come after.
+ *
+ * Every quantity in these fixtures is distinct from every other — widths differ from heights, no box
+ * sits at the origin, the two colours differ, and cache-key sizes are transposes of one another —
+ * because the interchangeable-fixture failure mode is what hides swapped arguments.
+ */
+
+/** A hand-driven image element. `srcHistory` is what makes the retry ladder observable. */
+function fakeImage() {
+  const element = {
+    srcHistory: [],
+    width: 0,
+    height: 0,
+    naturalWidth: 7,
+    onload: null,
+    onerror: null,
+    _src: '',
+    get src() { return this._src; },
+    set src(value) { this._src = value; this.srcHistory.push(value); },
+  };
+  return element;
+}
+
+/** A store over hand-driven elements, keeping every element it produced. */
+function storeRig({ preferHighRes = false, baseUrl = '', resolveCrossOrigin } = {}) {
+  const created = [];
+  const factory = () => { const element = fakeImage(); created.push(element); return element; };
+  const store = createImageStore(factory, preferHighRes, baseUrl, resolveCrossOrigin);
+  return { store, created, last: () => created[created.length - 1] };
+}
+
+{
+  // The placeholder is embedded and marked loaded up front, so the failure path never itself depends
+  // on the network. One shared record, and its element is the first thing the factory produced.
+  const { store, created } = storeRig();
+  const missing = store.getMissingImage();
+  assert.strictEqual(created.length, 1, 'exactly one element before any image is requested');
+  assert.strictEqual(missing.im, created[0]);
+  assert.strictEqual(missing.im.src, MISSING_IMAGE_PNG);
+  assert.strictEqual(missing.src, '', 'keyed by the empty source, which is why forEach appends it');
+  assert.strictEqual(missing.isLoaded, true);
+  assert.strictEqual(store.getMissingImage(), missing);
+  assert.strictEqual(store.isReady(), true, 'a constant: the artifact date-gate is removed');
+
+  // `defaultImageFactory` is the seam that makes the injection above possible.
+  const plain = defaultImageFactory();
+  assert.strictEqual(plain instanceof globalThis.Image, true);
+}
+
+{
+  // urlFor: a relative source gets the base prefix, a data URI does NOT — prefixing one corrupts it.
+  // The test is `indexOf('data:') === -1`, so a data URI anywhere in the string suppresses the base.
+  const { store, last } = storeRig({ baseUrl: 'https://cdn/assets/' });
+  store.get('node.png');
+  assert.deepStrictEqual(last().srcHistory, ['https://cdn/assets/node.png']);
+  store.get('data:image/png;base64,QUJD');
+  assert.deepStrictEqual(last().srcHistory, ['data:image/png;base64,QUJD']);
+
+  // `get` IS the cache: a second request for the same source returns the SAME record and creates no
+  // second element. That deduplication is what stops a chart with 500 nodes fetching one icon 500
+  // times, and nothing else in the suite would notice its absence — every other assertion holds just
+  // as well for a freshly loaded duplicate.
+  const before = store.get('node.png');
+  const elements = last();
+  assert.strictEqual(store.get('node.png'), before);
+  assert.strictEqual(last(), elements, 'no second element');
+  assert.strictEqual(store.has('node.png'), true);
+  assert.strictEqual(store.has('absent.png'), false, '`has` does not load');
+}
+
+{
+  // High resolution needs BOTH the caller's request and a display that warrants it. With
+  // devicePixelRatio at 1 and preferHighRes false, a caller asking for @2x does not get it.
+  const plain = storeRig();
+  plain.store.get('node.png', true);
+  assert.deepStrictEqual(plain.last().srcHistory, ['node.png']);
+
+  // preferHighRes alone satisfies the density half. `highResSourceFor` drops the last four
+  // characters, so the extension is replaced rather than appended.
+  const preferred = storeRig({ preferHighRes: true });
+  const record = preferred.store.get('node.png', true);
+  assert.strictEqual(record.isHiRes, true);
+  assert.deepStrictEqual(preferred.last().srcHistory, ['node@2x.png']);
+
+  // ...but the caller's own flag is still required: preferHighRes does not force @2x on everything.
+  preferred.store.get('other.png', false);
+  assert.deepStrictEqual(preferred.last().srcHistory, ['other.png']);
+
+  // The density threshold is 1.5 and the comparison is `>=`, so 1.5 qualifies and 1.4 does not.
+  // Both sides of the boundary are pinned because an off-by-one here is invisible at ratio 1 or 2.
+  window.devicePixelRatio = 1.5;
+  const atThreshold = storeRig();
+  assert.strictEqual(atThreshold.store.get('a.png', true).isHiRes, true);
+  window.devicePixelRatio = 1.4;
+  const belowThreshold = storeRig();
+  assert.strictEqual(belowThreshold.store.get('a.png', true).isHiRes, false);
+  window.devicePixelRatio = 1;
+}
+
+{
+  // A successful load records the ELEMENT's dimensions on the record. 41x17: width and height are
+  // different primes, so transposing them is visible.
+  const { store, last } = storeRig();
+  const record = store.get('node.png');
+  assert.strictEqual(record.isLoaded, false);
+  assert.strictEqual(store.hasPendingImages(), true);
+  const element = last();
+  element.width = 41;
+  element.height = 17;
+  element.onload();
+  assert.strictEqual(record.isLoaded, true);
+  assert.strictEqual(record.width, 41);
+  assert.strictEqual(record.height, 17);
+  assert.deepStrictEqual([element.width, element.height], [41, 17], 'a standard image is untouched');
+  assert.strictEqual(store.hasPendingImages(), false, 'and the pending cache clears itself');
+  assert.strictEqual(store.hasUpdatedImages(), true);
+  store.imagesUpdated();
+  assert.strictEqual(store.hasUpdatedImages(), false);
+
+  // The taint probe ran, and it probes a 1x1 region — a larger read would be slower and a zero-sized
+  // one would not provoke the error it exists to provoke.
+  const probe = canvases[canvases.length - 1];
+  assert.deepStrictEqual(probe.calls, [
+    ['drawImage', element, 0, 0, 1, 1],
+    ['getImageData', 0, 0, 1, 1],
+  ]);
+}
+
+{
+  // A high-resolution image reports @2x pixels, so the ELEMENT is halved to give layout the logical
+  // size while the RECORD keeps the device size. 48x22 halves to 24x11, all four values distinct.
+  const { store, last } = storeRig({ preferHighRes: true });
+  const record = store.get('node.png', true);
+  const element = last();
+  element.width = 48;
+  element.height = 22;
+  element.onload();
+  assert.deepStrictEqual([record.width, record.height], [48, 22], 'the record keeps device pixels');
+  assert.deepStrictEqual([element.width, element.height], [24, 11], 'the element is logical');
+}
+
+{
+  // The error ladder steps down from @2x before giving up: a missing retina variant is not a missing
+  // image. The same element is reused, so the retry shows up as a second entry in its src history.
+  const { store, last } = storeRig({ preferHighRes: true });
+  const record = store.get('node.png', true);
+  const element = last();
+  element.onerror(new Error('404'));
+  assert.deepStrictEqual(element.srcHistory, ['node@2x.png', 'node.png']);
+  assert.strictEqual(record.isHiRes, false);
+  assert.strictEqual(record.isMissing, false, 'not given up on yet');
+
+  // The second failure is terminal: the placeholder is substituted, the record marked loaded (it will
+  // never be more loaded than this), the error kept, and hasControlColour CLEARED so the placeholder
+  // is never recoloured.
+  record.hasControlColour = true;
+  const failure = new Error('gone');
+  element.onerror(failure);
+  assert.strictEqual(record.isMissing, true);
+  assert.strictEqual(record.isLoaded, true);
+  assert.strictEqual(record.error, failure);
+  assert.strictEqual(record.hasControlColour, false);
+  assert.strictEqual(record.im, store.getMissingImage().im);
+  assert.strictEqual(record.ci, store.getMissingImage().im);
+  assert.strictEqual(record.co, store.getMissingImage().im);
+  assert.deepStrictEqual(element.srcHistory, ['node@2x.png', 'node.png'], 'no third attempt');
+  // Substituting the placeholder CHANGES the pixels for that source, so it needs a texture rebuild
+  // just as a successful load does. Every other flag markMissing sets is asserted above; this one is
+  // the only side effect visible outside the record.
+  assert.strictEqual(store.hasUpdatedImages(), true);
+  store.imagesUpdated();
+  assert.strictEqual(store.hasUpdatedImages(), false, 'and it is a one-shot notification');
+}
+
+{
+  // The taint probe's 2D context is CACHED across images — one context for the whole store, because
+  // creating a canvas per image would be the expensive part of loading. Counting canvases is the only
+  // way to see it: the probe's result is identical either way.
+  const { store, last } = storeRig();
+  store.get('one.png');
+  const beforeFirstProbe = canvases.length;
+  last().onload();
+  assert.strictEqual(canvases.length, beforeFirstProbe + 1, 'created on first need');
+  store.get('two.png');
+  last().onload();
+  assert.strictEqual(canvases.length, beforeFirstProbe + 1, 'and reused for the next image');
+
+  // ...but a failure DISCARDS it, because a tainted context stays tainted and would then report every
+  // subsequent image as unusable. Without this case the `taintProbeContext = null` line is invisible.
+  canvasReadThrows = true;
+  store.get('three.png');
+  last().onload();
+  canvasReadThrows = false;
+  const beforeRebuild = canvases.length;
+  store.get('four.png');
+  last().onload();
+  assert.strictEqual(canvases.length, beforeRebuild + 1, 'a fresh context after a failed probe');
+}
+
+{
+  // A load that arrives for a deleted record is ignored — the request was in flight when the record
+  // went, and writing to it would resurrect an entry the caller removed.
+  const { store, last } = storeRig();
+  const record = store.get('node.png');
+  const element = last();
+  assert.strictEqual(store.delete('node.png'), true);
+  assert.strictEqual(store.delete('node.png'), false, 'and reports it was already gone');
+  element.width = 33;
+  element.onload();
+  assert.strictEqual(record.isLoaded, false, 'nothing written back');
+  assert.strictEqual(record.width, 64, 'still the placeholder size');
+
+  // Deleting an UNLOADED record does not set the deletion flag — it changed no texture.
+  assert.strictEqual(store.hasUpdatedImages(), false);
+
+  // Deleting a LOADED one does, even though it changed no source. That is exactly why the flag is
+  // separate from the changed-source set.
+  store.get('other.png');
+  last().onload();
+  store.imagesUpdated();
+  assert.strictEqual(store.hasUpdatedImages(), false);
+  store.delete('other.png');
+  assert.strictEqual(store.hasUpdatedImages(), true);
+  // And `imagesUpdated` clears the deletion flag as well as the changed-source set. Clearing only the
+  // set would leave every later frame believing the textures were still stale.
+  store.imagesUpdated();
+  assert.strictEqual(store.hasUpdatedImages(), false);
+}
+
+{
+  // The CORS retry: an image can load and still be unusable, so the taint probe provokes the read.
+  // A FRESH element is required, because crossOrigin has to be set before the request begins.
+  canvasReadThrows = true;
+  const { store, created, last } = storeRig({ baseUrl: 'https://cdn/' });
+  const record = store.get('node.png');
+  const first = last();
+  assert.strictEqual(created.length, 2);
+  first.onload();
+  assert.strictEqual(created.length, 3, 'a new element, not the tainted one');
+  assert.strictEqual(record.isCors, true);
+  assert.notStrictEqual(record.im, first);
+  assert.strictEqual(record.im.crossOrigin, 'anonymous', 'the default policy');
+  assert.deepStrictEqual(record.im.srcHistory, ['https://cdn/node.png'], 'and it is re-requested');
+  assert.strictEqual(record.isMissing, false);
+
+  // Only ONE retry: a second taint means the server genuinely will not permit it, so the placeholder
+  // is substituted rather than a third element created.
+  const second = record.im;
+  second.onload();
+  assert.strictEqual(created.length, 3, 'no further element');
+  assert.strictEqual(record.isMissing, true);
+  assert.strictEqual(record.im, store.getMissingImage().im);
+  canvasReadThrows = false;
+}
+
+{
+  // The resolver is consulted with the RESOLVED url and only a string reply is honoured — anything
+  // else leaves the 'anonymous' default in place rather than setting crossOrigin to a non-string.
+  canvasReadThrows = true;
+  const seen = [];
+  const stringRig = storeRig({
+    baseUrl: 'https://cdn/', resolveCrossOrigin: url => { seen.push(url); return 'use-credentials'; },
+  });
+  const stringRecord = stringRig.store.get('node.png');
+  stringRig.last().onload();
+  assert.deepStrictEqual(seen, ['https://cdn/node.png']);
+  assert.strictEqual(stringRecord.im.crossOrigin, 'use-credentials');
+
+  const nonStringRig = storeRig({ resolveCrossOrigin: () => 42 });
+  const nonStringRecord = nonStringRig.store.get('node.png');
+  nonStringRig.last().onload();
+  assert.strictEqual(nonStringRecord.im.crossOrigin, 'anonymous');
+
+  // A data URI never reaches the resolver: there is no origin to negotiate. The guard compares the
+  // first eleven characters against 'data:image/'.
+  const skipped = [];
+  const dataRig = storeRig({ resolveCrossOrigin: url => { skipped.push(url); return 'anonymous'; } });
+  dataRig.store.get('data:image/png;base64,QUJD');
+  dataRig.last().onload();
+  assert.deepStrictEqual(skipped, [], 'the resolver was not consulted for a data URI');
+
+  // A throwing resolver is rethrown ASYNCHRONOUSLY, so it surfaces as an unhandled error instead of
+  // derailing the ladder. The retry still completes.
+  const throwingRig = storeRig({ resolveCrossOrigin: () => { throw new Error('policy boom'); } });
+  const throwingRecord = throwingRig.store.get('node.png');
+  throwingRig.last().onload();
+  assert.strictEqual(throwingRecord.isCors, true, 'the ladder carried on');
+  assert.strictEqual(throwingRecord.im.crossOrigin, 'anonymous');
+  assert.strictEqual(timers.length, 1, 'the rethrow was deferred, not swallowed');
+  assert.throws(() => timers.shift()(), /policy boom/);
+  canvasReadThrows = false;
+}
+
+{
+  // An image that did not decode is rejected before the probe is even attempted: naturalWidth 0 after
+  // load is the browser's only signal, and probing a non-decoded image says nothing.
+  const { store, last } = storeRig();
+  const record = store.get('broken.png');
+  const element = last();
+  element.naturalWidth = 0;
+  element.onload();
+  assert.strictEqual(record.isCors, true, 'a decode failure enters the CORS rung too');
+  record.im.naturalWidth = 0;
+  record.im.onload();
+  assert.strictEqual(record.isMissing, true);
+  assert.strictEqual(record.error.message, 'Invalid Image');
+}
+
+{
+  // getDataUri: a source that is already a data URI is returned unchanged; re-rasterising it would
+  // only lose quality. The prefix test is the first eleven characters.
+  const { store, last } = storeRig();
+  assert.strictEqual(store.getDataUri('data:image/gif;base64,R0lG'), 'data:image/gif;base64,R0lG');
+  assert.strictEqual(store.has('data:image/gif;base64,R0lG'), false, 'and no record is created');
+
+  // Null while still loading, which the exporters treat as "omit it".
+  assert.strictEqual(store.getDataUri('node.png', 30, 12), null);
+
+  const element = last();
+  element.width = 25;
+  element.height = 9;
+  element.onload();
+  const record = store.get('node.png');
+
+  // The cache key is `WIDTHxHEIGHT`, and the two requests below are TRANSPOSES of one another. A key
+  // built from one dimension, or from the pair in the other order, would collide and return the first
+  // answer for the second request.
+  assert.strictEqual(store.getDataUri('node.png', 30, 12), 'data:image/png;base64,CANVAS30x12');
+  assert.strictEqual(store.getDataUri('node.png', 12, 30), 'data:image/png;base64,CANVAS12x30');
+  // Same width, different height — the pair that COLLIDES if the key is built from one dimension.
+  assert.strictEqual(store.getDataUri('node.png', 30, 40), 'data:image/png;base64,CANVAS30x40');
+  // And a pair whose digits concatenate identically (1|23 and 12|3), which is what the `x` separator
+  // is there to keep apart.
+  assert.strictEqual(store.getDataUri('node.png', 1, 23), 'data:image/png;base64,CANVAS1x23');
+  assert.strictEqual(store.getDataUri('node.png', 12, 3), 'data:image/png;base64,CANVAS12x3');
+  // Omitted dimensions fall back to the ELEMENT's size, not the record's — and the element's are
+  // 25x9, distinct from every size requested above.
+  assert.strictEqual(store.getDataUri('node.png'), 'data:image/png;base64,CANVAS25x9');
+
+  // Cached: a repeat request rasterises nothing new. The canvas log is the evidence.
+  const before = canvases.length;
+  assert.strictEqual(store.getDataUri('node.png', 30, 12), 'data:image/png;base64,CANVAS30x12');
+  assert.strictEqual(canvases.length, before, 'served from the per-size cache');
+
+  // A failed rasterisation is NOT cached, so a later attempt can succeed.
+  canvasContextAvailable = false;
+  assert.strictEqual(store.getDataUri('node.png', 8, 6), null);
+  // A second failure at a size that is never retried, so the absence of the entry is what is checked
+  // rather than its later replacement.
+  assert.strictEqual(store.getDataUri('node.png', 9, 4), null);
+  canvasContextAvailable = true;
+  assert.strictEqual(store.getDataUri('node.png', 8, 6), 'data:image/png;base64,CANVAS8x6');
+
+  // An UNKNOWN source is loaded on the spot, and the two size arguments double as the load flags:
+  // `Boolean(width)` becomes the high-resolution request and `Boolean(height)` the asset flag. With a
+  // width and no height, that asymmetry is what distinguishes them.
+  // The cache map itself, which `get` hands out on the record. Its KEY NAMES are part of what the
+  // store exposes, and it holds no null values — a null result must leave no entry at all. A
+  // differential sweep of 20,000 requests over a colliding size alphabet was what showed these two
+  // properties to be observable: a transposed key and a cached failure both survive every assertion
+  // that looks only at returned values.
+  assert.deepStrictEqual(
+    Object.keys(record.uri).sort(),
+    ['12x3', '12x30', '1x23', '25x9', '30x12', '30x40', '8x6'],
+  );
+  assert.strictEqual(Object.values(record.uri).some(value => !value), false, 'no null entries');
+  assert.strictEqual('9x4' in record.uri, false, 'the failure at 9x4 left no entry behind');
+
+  const hiRes = storeRig({ preferHighRes: true });
+  assert.strictEqual(hiRes.store.getDataUri('fresh.png', 16), null, 'created unloaded');
+  assert.strictEqual(hiRes.store.get('fresh.png').isHiRes, true, 'the width became wantHighRes');
+  assert.strictEqual(hiRes.store.get('fresh.png').isAsset, false, 'the absent height became isAsset');
+  assert.deepStrictEqual(hiRes.last().srcHistory, ['fresh@2x.png']);
+}
+
+{
+  // createImageLookup is the narrow read-only view the exporters get. It returns ELEMENTS, and null
+  // while unloaded — a record would be useless to a caller that wants something to draw.
+  const { store, last } = storeRig();
+  // The recolourer holds its reference and target colours as state, so a control colour must be set
+  // before any 'co' variant is asked for; `colouriseImage` reads them per pixel.
+  store.resetControlColour('rgb(0, 128, 0)');
+  const lookup = store.createImageLookup();
+  assert.deepStrictEqual(
+    Object.keys(lookup).sort(),
+    ['getDataUri', 'getHTMLElement', 'getMissingImage', 'getSVG'],
+  );
+  assert.strictEqual(lookup.getHTMLElement('node.png'), null, 'not loaded yet');
+  const element = last();
+  element.width = 21;
+  element.height = 13;
+  element.onload();
+  assert.strictEqual(lookup.getHTMLElement('node.png'), element, 'the default variant is `im`');
+
+  // 'co' recolours and 'ci' cuts out, and each is a DIFFERENT canvas from the element and from each
+  // other — returning `im` for either would look right in any single-variant fixture.
+  const recoloured = lookup.getHTMLElement('node.png', 'co');
+  const cutout = lookup.getHTMLElement('node.png', 'ci');
+  assert.notStrictEqual(recoloured, element);
+  assert.notStrictEqual(cutout, element);
+  assert.notStrictEqual(recoloured, cutout);
+  // The recoloured copy is drawn at the RECORD's size and the cutout at the element's shorter side,
+  // so the two are distinguishable by shape alone.
+  assert.deepStrictEqual([recoloured.width, recoloured.height], [21, 13]);
+  assert.deepStrictEqual([cutout.width, cutout.height], [13, 13], 'square, at min(21, 13)');
+
+  assert.strictEqual(lookup.getSVG('node.png'), null, 'no markup was fetched for a png');
+  assert.strictEqual(lookup.getMissingImage(), store.getMissingImage());
+  assert.strictEqual(lookup.getDataUri('node.png', 30, 12), 'data:image/png;base64,CANVAS30x12');
+}
+
+{
+  // getCutoutImage / getControlColourImage flag the record even before it loads, so the derived copy
+  // is prepared when the pixels arrive rather than being forgotten.
+  const { store, last } = storeRig();
+  store.resetControlColour('rgb(0, 128, 0)');
+  const cutoutRecord = store.getCutoutImage('face.png');
+  assert.strictEqual(cutoutRecord.hasCutout, true);
+  assert.strictEqual(cutoutRecord.ci, null, 'nothing to cut out of yet');
+  assert.strictEqual(store.getCutoutImage('face.png'), cutoutRecord, 'and it is cached');
+  const faceElement = last();
+  faceElement.width = 30;
+  faceElement.height = 18;
+  faceElement.onload();
+  assert.notStrictEqual(cutoutRecord.ci, null, 'the flag was honoured on load');
+  assert.deepStrictEqual([cutoutRecord.ci.width, cutoutRecord.ci.height], [18, 18]);
+  // Asking again does NOT re-cut: the whole point of clipping at load time is that it happens once.
+  const firstCutout = cutoutRecord.ci;
+  assert.strictEqual(store.getCutoutImage('face.png').ci, firstCutout, 'the existing cutout is kept');
+
+  const colourRecord = store.getControlColourImage('badge.png');
+  assert.strictEqual(colourRecord.hasControlColour, true);
+  assert.strictEqual(colourRecord.co, null);
+  const badgeElement = last();
+  badgeElement.width = 26;
+  badgeElement.height = 14;
+  badgeElement.onload();
+  assert.deepStrictEqual([colourRecord.co.width, colourRecord.co.height], [26, 14]);
+
+  // Asking for a variant of an ALREADY loaded record produces it immediately and marks the source
+  // changed, since the renderer must pick the new canvas up.
+  store.imagesUpdated();
+  const plain = store.get('plain.png');
+  last().width = 20;
+  last().height = 12;
+  last().onload();
+  store.imagesUpdated();
+  assert.strictEqual(store.hasUpdatedImages(), false);
+  store.getControlColourImage('plain.png');
+  assert.notStrictEqual(plain.co, null);
+  assert.strictEqual(store.hasUpdatedImages(), true, 'a new derived canvas is a texture change');
+
+  // resetControlColour returns the RESOLVED colour as channels and re-colourises every flagged,
+  // loaded record — a chart that changes its control colour must not keep the old canvases.
+  const previousCo = plain.co;
+  // The resolved colour is the target's hue and saturation at the REFERENCE's lightness, as channels
+  // rather than a CSS string. Light and dark mode resolve the same request differently, because the
+  // reference colour differs — so the exact channels pin which mode was used.
+  const resolved = store.resetControlColour('rgb(0, 128, 0)');
+  assert.deepStrictEqual(resolved, [0, 239, 0], 'light mode');
+  assert.deepStrictEqual(store.resetControlColour('rgb(0, 128, 0)', true), [189, 255, 189], 'dark mode');
+  assert.notStrictEqual(plain.co, previousCo, 'recolourised, not left alone');
+  assert.strictEqual(cutoutRecord.co, null, 'a record with no control colour is skipped');
+}
+
+{
+  // forEach visits the records in insertion order and the PLACEHOLDER LAST. The placeholder is
+  // included deliberately: it occupies atlas space like any other image.
+  const { store, last } = storeRig();
+  store.get('first.png');
+  store.get('second.png');
+  store.get('third.png');
+  const seen = [];
+  store.forEach(record => seen.push(record.src));
+  assert.deepStrictEqual(seen, ['first.png', 'second.png', 'third.png', '']);
+
+  // Three sources, distinct, so an off-by-one in the walk shows up as a missing or duplicated entry.
+  store.imagesUpdated();
+  assert.strictEqual(store.hasUpdatedImages(), false);
+  store.resetUpdatedImages();
+  assert.strictEqual(store.hasUpdatedImages(), true, 'a full reset marks everything changed');
+  last().onload();
+}
+
+{
+  // hasPendingImages counts loaded records against the map size, and clears its own "possibly" flag
+  // once everything has arrived. Two images in flight: the first arrival must NOT release the wait.
+  const { store, created } = storeRig();
+  let ran = 0;
+  store.invokeWhenImagesHaveLoaded(() => { ran += 1; });
+  assert.strictEqual(ran, 1, 'nothing loading, so the fast path runs it synchronously');
+
+  store.get('a.png');
+  store.get('b.png');
+  store.invokeWhenImagesHaveLoaded(() => { ran += 1; });
+  assert.strictEqual(ran, 1, 'deferred while two are in flight');
+  created[created.length - 2].onload();
+  assert.strictEqual(store.hasPendingImages(), true, 'one still pending');
+  assert.strictEqual(ran, 1);
+  created[created.length - 1].onload();
+  assert.strictEqual(ran, 2, 'released once the last one lands');
+  assert.strictEqual(store.hasPendingImages(), false);
+
+  // waitForImages is the external wait and POLLS, so a caller that arrives mid-load is not tied to
+  // the callback queue. Nothing pending means it runs synchronously and schedules no timer.
+  assert.strictEqual(timers.length, 0);
+  let waited = 0;
+  store.waitForImages(() => { waited += 1; });
+  assert.strictEqual(waited, 1);
+  assert.strictEqual(timers.length, 0, 'no timer left behind');
+
+  store.get('c.png');
+  store.waitForImages(() => { waited += 1; });
+  assert.strictEqual(waited, 1, 'polling, not waiting on the queue');
+  assert.strictEqual(timers.length, 1);
+  timers.shift()();
+  assert.strictEqual(waited, 1, 'still pending, so it re-polls');
+  assert.strictEqual(timers.length, 1, 'exactly one poll in flight at a time');
+  created[created.length - 1].onload();
+  timers.shift()();
+  assert.strictEqual(waited, 2, 'the first poll after the image lands runs the callback');
+  assert.strictEqual(timers.length, 0, 'and stops polling');
+}
+
+{
+  // An emoji record is synthesised from a canvas and marked loaded at once, so the atlas packer needs
+  // no special case. Cached by its text, and the glyph is rasterised exactly once.
+  const { store } = storeRig();
+  let renders = 0;
+  const render = text => { renders += 1; return { width: 36 + text.length, height: 22 }; };
+  const record = store.getEmojiImage('\u{1f600}', render);
+  assert.strictEqual(record.isEmoji, true);
+  assert.strictEqual(record.isLoaded, true);
+  assert.strictEqual(record.src, '\u{1f600}');
+  assert.deepStrictEqual([record.width, record.height], [38, 22]);
+  assert.strictEqual(record.im.width, 38, 'the canvas stands in for the element');
+  assert.strictEqual(store.getEmojiImage('\u{1f600}', render), record);
+  assert.strictEqual(renders, 1);
+  assert.strictEqual(store.hasUpdatedImages(), true, 'and it is a texture change');
+}
+
+{
+  // loadSvg, data-URI path. An SVG is fetched as a DOCUMENT rather than an image so its markup can be
+  // inlined and recoloured; the parsed element is kept on the record as `rawSvg` and re-served to the
+  // element as a blob URL.
+  const requestsBefore = requests.length;
+  const { store, last } = storeRig();
+  const source = 'data:image/svg+xml,<svg id="inline"></svg>';
+  const record = store.get(source);
+  // A successful parse RETURNS. Without that return the same record would also be fetched over XHR,
+  // which is a wasted request against a url that is not one.
+  assert.strictEqual(requests.length, requestsBefore, 'no XHR once the markup is in hand');
+  assert.strictEqual(record.isSVG, true);
+  assert.strictEqual(record.rawSvg instanceof globalThis.SVGElement, true);
+  // The markup is isolated by splitting on the URI's OWN declared subtype, so the split point tracks
+  // the source rather than being a fixed prefix length.
+  assert.strictEqual(
+    record.rawSvg.getAttribute('data-parsed'),
+    'image/svg+xml|<svg id="inline"></svg>',
+  );
+  const blob = blobs[blobs.length - 1];
+  assert.deepStrictEqual(blob.type, 'image/svg+xml');
+  assert.strictEqual(last().src, `blob:${blobs.indexOf(blob)}`);
+  assert.strictEqual(store.createImageLookup().getSVG(source), record.rawSvg);
+
+  // If the blob cannot be rendered, the ORIGINAL url is loaded directly — treating the SVG as an
+  // ordinary image beats failing.
+  last().onerror();
+  assert.strictEqual(last().srcHistory[last().srcHistory.length - 1], source);
+}
+
+{
+  // A data URI that does not parse as SVG falls THROUGH to the XHR path rather than returning. That
+  // fall-through is the difference between a recoverable and an unrecoverable malformed source.
+  const before = requests.length;
+  const { store } = storeRig();
+  store.get('data:image/svg+xml,<notsvg></notsvg>');
+  assert.strictEqual(requests.length, before + 1, 'the XHR path was reached');
+  requests.length = before;
+}
+
+{
+  // loadSvg, remote path: a GET for the base-prefixed url, asking for a document.
+  const before = requests.length;
+  const { store, last } = storeRig({ baseUrl: 'https://cdn/' });
+  const record = store.get('shape.svg');
+  const request = requests[before];
+  assert.strictEqual(request.method, 'GET');
+  assert.strictEqual(request.url, 'https://cdn/shape.svg');
+  assert.strictEqual(request.responseType, 'document');
+  assert.strictEqual(request.mimeType, 'image/svg+xml');
+  assert.strictEqual(request.sent, true);
+  assert.deepStrictEqual(last().srcHistory, [], 'no image request was made in parallel');
+
+  // The document's FIRST CHILD is taken, not the document itself — the response is a document node
+  // and inlining that would nest a second root.
+  const documentRoot = new StubElement('#document', null);
+  const svg = new StubElement('svg', SVG_NAMESPACE_LITERAL);
+  documentRoot.children = [svg];
+  request.finish(documentRoot);
+  assert.strictEqual(record.rawSvg, svg);
+  assert.strictEqual(last().srcHistory.length, 1, 're-served as a blob url');
+  assert.ok(last().src.startsWith('blob:'));
+  requests.length = before;
+}
+
+{
+  // A non-200, or a missing response, is not usable markup — the source is loaded as an ordinary
+  // image instead. All three conditions are ANDed, so each one alone must be enough to fall back.
+  // A 404 that nonetheless carries a parseable body — an error page, typically. Only the status test
+  // rejects it, so the response must be present or the response test would take the credit.
+  const notFound = storeRig();
+  const notFoundRecord = notFound.store.get('a.svg');
+  const notFoundRequest = requests[requests.length - 1];
+  notFoundRequest.status = 404;
+  notFoundRequest.finish({ children: [new StubElement('svg', SVG_NAMESPACE_LITERAL)] });
+  assert.strictEqual(notFoundRecord.rawSvg, undefined, 'an error page is not markup');
+  assert.deepStrictEqual(notFound.last().srcHistory, ['a.svg']);
+
+  const empty = storeRig();
+  const emptyRecord = empty.store.get('b.svg');
+  const emptyRequest = requests[requests.length - 1];
+  emptyRequest.finish(null);
+  assert.strictEqual(emptyRecord.rawSvg, undefined);
+  assert.deepStrictEqual(empty.last().srcHistory, ['b.svg']);
+
+  const stale = storeRig();
+  stale.store.get('c.svg');
+  const staleRequest = requests[requests.length - 1];
+  staleRequest.readyState = 3;
+  staleRequest.finish({ children: [new StubElement('svg', SVG_NAMESPACE_LITERAL)] });
+  assert.deepStrictEqual(stale.last().srcHistory, ['c.svg'], 'an incomplete request is not usable');
+
+  // A transport error does the same.
+  const failed = storeRig();
+  failed.store.get('d.svg');
+  requests[requests.length - 1].onerror();
+  assert.deepStrictEqual(failed.last().srcHistory, ['d.svg']);
+  requests.length = 0;
+}
+
+{
+  // The no-DOM shortcut: with no `window`, or under JSDOM, an SVG is loaded as an ordinary image
+  // because there is nothing to parse markup with. The rest of the suite runs with a window and
+  // without `isJSDOM` precisely so the parsing paths above are reachable, which leaves this branch
+  // untested unless the flag is set deliberately — and the two halves of the condition are ORed, so
+  // either one alone must take the shortcut.
+  const requestsBefore = requests.length;
+  window.isJSDOM = true;
+  const { store, last } = storeRig();
+  const record = store.get('shape.svg');
+  assert.strictEqual(record.isSVG, true);
+  assert.strictEqual(requests.length, requestsBefore, 'no markup fetch under JSDOM');
+  assert.deepStrictEqual(last().srcHistory, ['shape.svg'], 'loaded as a plain image');
+  assert.strictEqual(record.rawSvg, undefined);
+  delete window.isJSDOM;
+}
+
+{
+  // destroy drops every record and every waiting callback, so a destroyed chart cannot be called back
+  // into by a late arrival.
+  const { store, last } = storeRig();
+  store.get('a.png');
+  let ran = false;
+  store.invokeWhenImagesHaveLoaded(() => { ran = true; });
+  store.destroy();
+  assert.strictEqual(store.has('a.png'), false);
+  last().onload();
+  assert.strictEqual(ran, false);
+  assert.strictEqual(timers.length, 0, 'and nothing is left scheduled');
 }
 
 console.log('suite-export: all assertions passed');

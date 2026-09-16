@@ -15886,3 +15886,812 @@ differential sweep was needed.
 - **The `pressWasValid` polarity** is asserted in both directions as required, and the mutants that would
   change it (negating the assignment, forcing it true, dropping the threading, dropping or inverting the
   click gate, starting it false) all die. The gate was not touched.
+
+---
+
+# Mutation evidence, third batch — and a module that was "covered" without being executed
+
+**1,246 mutants across nine more modules; 1,222 killed, 24 argued equivalent, 0 unresolved.** Second wave
+now **33 of 132** modules measured.
+
+| module | run | killed | survivors |
+|---|---|---|---|
+| `canvas2dBackend.js` | 159 | 158 | 1 equivalent |
+| `arcRendering.js` | 173 | 170 | 3 equivalent |
+| `rectRendering.js` | 230 | 225 | 5 equivalent |
+| `imageStore.js` | 167 | 165 | 2 equivalent |
+| `svgShapes.js` | 77 | 76 | 1 equivalent |
+| `pdfShapes.js` | 133 | 133 | 0 |
+| `comboQueries.js` | 67 | 66 | 1 equivalent |
+| `comboPendingChanges.js` | 153 | 147 | 6 equivalent |
+| `comboLinkRouting.js` | 87 | 82 | 5 equivalent |
+
+## `imageStore.js` was counted as covered while not one line of it ran
+
+The most important finding in this batch, and it is about the *audit*, not the module.
+
+`imageStore.js` is 632 lines with two importers. `audit-suites.mjs` reported it covered by
+`suite-export.mjs`. It was not: the suite imported exactly one thing from it, the `MISSING_IMAGE_PNG`
+constant, to use as a fixture value. The mutation run found that **all 167 mutants would have survived**,
+because the module was never entered.
+
+The coverage rule — "some suite references `../src/<module>.js`" — was the right proxy while suites were one
+per module, and it stopped being a proxy for anything the moment suites were grouped by domain. A suite that
+borrows one constant from a module now claims the whole module. Nothing in the audit could tell the
+difference, and the generated 252/252 figure in `PROGRESS.md` was reporting a coverage that in this one case
+did not exist.
+
+### `npm run coverage` now measures what is actually executed
+
+Added `tests/audit-executed.mjs`, driven by V8's own coverage so there is nothing to keep in step with the
+code:
+
+```
+npm run coverage           # rm -rf /tmp/cov && NODE_V8_COVERAGE=/tmp/cov npm test, then the audit
+npm run audit:executed /tmp/cov 60    # or a directory and a threshold
+```
+
+It reports the executed-byte fraction per module. **No module is at zero** now that `imageStore` has a real
+section, and nothing is under 25%. Six modules sit under 60%, and every one of them is a partial coverage
+gap the suites had already declared in writing:
+
+| executed | module | why |
+|---|---|---|
+| 37% | `interactionController.js` | 1,512 lines; the suite drives its seams, not its frames |
+| 39% | `overlayManager.js` | widget lifecycle needs a live chart |
+| 45% | `timebarComponent.js` | declared effectively uncovered — needs a DOM element, canvas pair and `PointerInput` |
+| 47% | `comboLayoutAdapter.js` | declared partial — needs the full dispatcher harness |
+| 49% | `itemGenerator.js` | 1,971 lines; declared partial — `generate` needs a primitive emitter, view and layer stack |
+| 57% | `lens.js` | declared partial — `Lens.run` needs the graph/tensor/quadtree stack |
+
+That the list matches the declarations is the reassuring part: the suites were honest about what they did not
+reach, and the one case where a module was silently unexercised is now closed and measurable.
+
+**The audit's first version was wrong, in the flattering direction, and that is worth recording too.** It
+painted coverage straight into a per-module accumulator, so a *later* suite in the chain that imported a
+module without exercising it overwrote the coverage an earlier suite had genuinely produced. It reported
+`bezierLinkGeometry.js` at 6.3% — a module whose 128 mutants had just been run with 115 killed, which is
+impossible if six per cent of it executes. Coverage is a union across the whole run and the union has to be
+taken explicitly. Fifth instance in this project of a derived figure being wrong in the direction that
+changes what someone would do about it; the fix is in the file with the reasoning beside it.
+
+## Two more equivalence arguments were disproved by their own sweeps
+
+The `imageStore` batch wrote up two survivors as provably equivalent and then disproved both: the
+transposed `getDataUri` cache key and the cached-`null` rasterisation. Both are genuinely injective or
+idempotent **in their return values** — and both are observable in `record.uri`, which `get()` hands to
+callers. The arguments were about the function; the observability was in the record it wrote.
+
+That makes **seven** equivalence claims in this project disproved by the sweep that was run to confirm them.
+The failure has two recurring shapes, and they are worth naming separately because they need different
+checks:
+
+- **reasoning about the common path and missing the boundary** (three cases, the link batch);
+- **reasoning about the return value and missing a field the caller reads** (four cases now).
+
+The second is the more insidious, because the argument is *correct* about what it examines. The remedy that
+has actually worked is mechanical: sweep the whole observable surface, not the return value — which is what
+the combo sweeps do, comparing `pendingChange()`, every `propertyOf`, `comboOf`, `mergeListEntry`,
+`resolvedItem`, `ancestryOf`, `connectionBetween` and `existingComboLink` after every operation.
+
+## Assertions that passed against the exact mutant they were written for
+
+Three this batch, each a different mechanism, and all three read as strong assertions:
+
+- **`indexOf` returns −1 for something that never happened.** `strokeArc`'s
+  `assert.ok(context.indexOf('setLineDash') < context.indexOf('beginPath'))` was written to protect the dash
+  ordering. Deleting the `applyDash` call entirely satisfies it, because −1 is less than everything.
+- **`strictEqual(x, undefined)` cannot tell an absent key from a key assigned `undefined`.**
+  `createComboLink`'s `assert.strictEqual(link.b2, undefined, 'and an unspecified default is not invented')`
+  passed under the mutant that drops the guard and writes the key. Now joined by `'b2' in link === false`.
+- **A boundary fixture that was not on the boundary.** The rotated-cull block was labelled
+  `y2 + origin == 0 is drawn` with `y2 = -7` against an origin of 35 — which is 28. Nothing in the block
+  touched the top edge, so `<` and `<=` were indistinguishable there while the other three edges were pinned
+  to the pixel.
+
+The general lesson is narrower than "write better assertions": **an assertion whose subject can be absent
+needs to distinguish absence from the value it would take.** All three failures are that.
+
+## What the batch found in the suites, by category
+
+Fixture symmetry again dominates, in the predicted places: layer opacity was 1 in every rect, image, line and
+custom-shape fixture, making `combinedOpacity`'s two arguments interchangeable across four renderers and
+letting seven `toColorAndOpacity` sites drop their opacity — nine mutants from one symmetry. Every
+`comboQueries` fixture had exactly one intermediate combo *node*, so all three recursion mutants (force the
+flag on, force it off, push the container before its contents) produced the right ids and nothing compared
+the list as a whole. Every `defaultStyles.comboLinks` fixture specified every field it tested, with usable
+values, so all five presence guards were invisible at once.
+
+Three structural gaps are worth recording because they are the kind that a reader assumes are covered:
+
+- **`renderRect`'s dashed border** was asserted only by per-command predicates that said nothing about run
+  geometry, `isClosed`, or dash phase.
+- **`drawRect`'s rounded path** was asserted only by `arcTo` call count, so transposing its bounds and
+  dropping its resolved `fillStyle` both survived.
+- **`renderCustomShape`'s shadow path** had never been reached with a fill colour, a sub-pixel width, or a
+  missing `lineColour` — the last meaning the preserved §5 defect twin could have been silently repaired
+  without a failure.
+
+And one finding about a *fixture* rather than an assertion: `comboLinkRouting`'s `link.parentId !== null`
+test reads the **raw link object**, not the pending state, so it only bites when the two disagree — which is
+what happens when routing runs after an earlier edit in the same change. Every previous fixture had them
+agreeing, where both readings reduce to a no-op reparent.
+
+The per-batch records follow.
+
+
+# Mutation evidence — `tests/suite-rendering.mjs` (wave 2)
+
+Driver: `node tests/mutate.mjs <target> tests/suite-rendering.mjs '<mutants>' 'suite-rendering: all assertions passed'`
+
+Modules covered by this fragment: `src/canvas2dBackend.js`, `src/rectRendering.js`, `src/arcRendering.js`.
+Every `find` was checked for exactly one occurrence with a pre-flight counter before the driver was
+invoked; the eleven that matched twice or zero times are counted under "re-authored for
+non-uniqueness" and were re-run with disambiguating surrounding context. Only
+`tests/suite-rendering.mjs` was edited; `src/` is untouched.
+
+## Totals
+
+| module | authored | run | killed | equivalent | unresolved | re-authored for non-uniqueness |
+| --- | --- | --- | --- | --- | --- | --- |
+| `canvas2dBackend.js` | 159 | 159 | 158 | 1 | 0 | 6 |
+| `arcRendering.js` | 173 | 173 | 170 | 3 | 0 | 0 |
+| `rectRendering.js` | 230 | 230 | 225 | 5 | 0 | 5 |
+| **total** | **562** | **562** | **553** | **9** | **0** | **11** |
+
+A further 7 mutants were run purely as sensitivity controls for the two differential sweeps below
+(3 on `arcRendering`, 4 on `rectRendering`). All seven changed the digest. They are not counted above.
+
+First-round survivors: 4 + 6 + 3 + 8 = **21** on `canvas2dBackend`, 3 + 2 + 3 = **8** on
+`arcRendering`, 6 + 12 + 12 = **30** on `rectRendering`. Of those 59, **50 were killed** by new
+assertions and 9 were shown equivalent.
+
+---
+
+## `src/canvas2dBackend.js` — 159 run, 158 killed, 1 equivalent
+
+Batches: 33 / 32 / 47 / 47, then 21 re-runs. Coverage: `applyDash`, `resetDash`, `addGradientStop`,
+`createGradient`, `resolveStyle`, `strokeArc`, `strokeBezier`, `strokeLine`, `strokePath`,
+`drawCircle`, `drawImage`, `beginRotation`, `drawRect`, `drawRoundedRect`.
+
+Mutation classes: cap threshold strictness *and* constant, dash-pattern slot order, gradient
+coordinate and stop order, loop bounds on the stop walk, dispatch inversions, per-segment dash-phase
+arithmetic, arc angle direction and anticlockwise flags, `beginPath`/`stroke`/`closePath`/`fill`
+ordering, `moveTo`/`lineTo`/`arcTo` argument order and coordinate transposition, bezier control-point
+index shifts, the four rounded-rect corner radius indices and their tangent-offset signs, traversal
+direction, `>= 0` versus `> 0` stroke guards on three separate paths, `Math.max(1, …)` floors, and
+save/restore/translate/rotate order.
+
+`drawRect`'s two paths were mutated separately and labelled `drawRect(square)` versus
+`drawRoundedRect`, because the two carry near-identical fill-then-stroke blocks and a `find` matching
+both tests neither.
+
+### First-round survivors, all killed
+
+| survivor | disposition |
+| --- | --- |
+| `applyDash`: threshold constant `1` → `2` | **KILLED.** Fixtures used 6, 4, 8, 1 and 0.5, which pin `>` against `>=` but classify identically under a threshold of 2. Added `dash: 2` asserting butt caps. |
+| `strokeArc`: `applyDash` call dropped | **KILLED — and it exposed a vacuous assertion.** The suite tested `indexOf('setLineDash') < indexOf('beginPath')`, and `indexOf` returns `-1` for a call that never happened, so deleting the call *satisfied* the very ordering assertion written to protect it. Added a call-count assertion beside it. |
+| `strokeArc`: `dashOffset` default `0` → `1` | **KILLED.** Every dashed fixture supplied `dashOffset: 100`, so the `\|\| 0` default was unreachable. Added a dashed arc with no offset asserting `lineDashOffset === segment.offset`. |
+| `strokeBezier`: initial `dashOffset` default `0` → `5` | **KILLED.** Same gap; `strokeBezier` reads the field twice, so both defaults needed the absent-field case. |
+| `strokeBezier`: `baseOffset` default `0` → `5` | **KILLED.** Same new fixture; expected phases `[0, 9]`. |
+| `strokeBezier`: `lineWidth` assignment dropped | **KILLED.** `strokeBezier`'s line width was never asserted at all. Added `setsOf('lineWidth')` as a whole list. |
+| `strokeLine`: `lineWidth` off by one | **KILLED.** The line's sequence assertion listed `set:lineWidth` by NAME without its value. Added the value. |
+| `strokeLine`: `dashOffset` default `0` → `3` | **KILLED.** `strokeLine` had no dashed fixture whatsoever. |
+| `strokeLine`: `applyDash` dropped | **KILLED.** Same new dashed fixture; pattern and cap now pinned. |
+| `drawCircle`: fill opacity ignored | **KILLED.** Every circle fixture used opacity 1, where `fade` is the identity. Added opacity 0.25 and 0.75. |
+| `drawCircle`: `lineWidth` floored at 1 | **KILLED.** Circle widths were 1, 2 and 0 — the last skipped by the `> 0` guard — so a floor was invisible. Added a sub-pixel width of 0.4 asserting it passes through, which is the documented asymmetry with `drawRoundedRect`. |
+| `drawImage`: `imageSmoothingQuality` set after the draw | **KILLED.** The value was asserted, its position was not. Added the ordering assertion. |
+| `drawRect`: `fillStyle` not forwarded to the rounded path | **KILLED.** The rounded fixtures asserted only `callsTo('arcTo').length === 4`. Added `fillStyle` and `fill()` count. |
+| `drawRect`: rounded bounds x/y transposed | **KILLED.** Same gap. Added a `deepStrictEqual` of all four `arcTo` argument lists at distinct bounds (3, 7, 63, 47) and distinct radii. |
+| `drawRect(square)`: stroke opacity ignored | **KILLED.** All square-rect fixtures used opacity 1. |
+| `drawRect(square)`: `fillStyle` assigned after `fillRect` | **KILLED.** Replaced the selective assertions with a `deepStrictEqual` of the whole recorded sequence, values included; fill and stroke now carry different colours and different non-unit opacities. |
+| `drawRect(square)`: `fillStyle` guard dropped | **KILLED.** Added a fill-less square rect asserting `setsOf('fillStyle')` is empty — the deliberate opposite of `drawCircle`, which assigns transparent. |
+| `drawRect`: fill resolved even when absent | **KILLED.** Same assertion plus a `fillRect` count of 0. |
+| `drawRoundedRect`: `beginPath` after `moveTo` | **KILLED.** The order assertion omitted `moveTo`, so discarding the start point was invisible. Added it. |
+| `drawRoundedRect`: stroke guard `>= 0` → `> 0` | **KILLED.** Rounded fixtures used widths 0.2 and 3. Added width 0 (still strokes, floored to 1) and width -1 (skipped). |
+
+### Equivalent
+
+**`strokeArc`: trailing `if (dashing) resetDash(context);` removed.**
+Dead-code argument. `resetDash`'s entire body is wrapped in `if (DASH_RESET_ENABLED)`, and
+`DASH_RESET_ENABLED` is a module-level `const false` (GAPS.md §2 — a constant-folded capability
+probe) with no other assignment anywhere in the file. The function therefore makes no context call
+and returns `undefined` on every input, so removing a call to it removes nothing observable. The
+suite pins both halves of this independently: `resetDash(context)` is asserted to record zero calls,
+and the mutant `DASH_RESET_ENABLED = false → true` is **killed** — so the equivalence rests on a
+fact the suite tests rather than on an assumption. Killing it would require the constant to be
+flipped in `src/`, which is out of scope.
+
+---
+
+## `src/arcRendering.js` — 173 run, 170 killed, 3 equivalent
+
+Batches: 42 / 64 / 65, plus 2 follow-up controls on the ramp's per-channel rounding. Coverage:
+`pointOnCircle`, `arcGradient`, `interpolateColourRamp`, `buildArcSegments`, `renderArc`, and the
+three module constants.
+
+Mutation classes: both sweep/overlap constants, `cos`/`sin` transposition and offset signs, gradient
+axis end order and centre transposition, stop-offset indexing, the reconstructed ramp's four channel
+deltas and four channel stops (start channel dropped, wrong delta applied, wrong start channel read,
+delta sign flipped, step off by one, `floor` → `ceil` per channel, alpha floored), loop bounds, the
+`transition === 0` hard-edge branch, `(1 - t) / 2` versus `t / 2`, `blendSweep = sweep - 2 *
+solidSweep`, `Math.ceil` versus `floor`/`round` on the chunk count, the seam overlap's `1 / radius`
+conversion, the last-chunk extension, per-chunk ramp pair indices, offset accumulation by nominal
+versus overlapped length, all four culling clauses on both edges and both boundaries, `sign(offset)`
+for flow direction, and the arc-length argument to the dash solver.
+
+### First-round survivors, all killed
+
+| survivor | disposition |
+| --- | --- |
+| `interpolateColourRamp`: red channel `floor` → `ceil` | **KILLED.** Every ramp fixture used channel deltas of 20, 35 and -22.5 — the first two are integers, so `floor` and `ceil` agree on red and green at every step and only blue could ever see the difference. Added a ramp with all three deltas fractional (2.5, 6.25, 11.25), pinned whole. Two follow-up mutants (green's and blue's floors) are killed by the same block. |
+| `buildArcSegments`: hard-edge gradient angles swapped | **KILLED.** The transition-0 fixture ran 0 → π about the origin, where swapping the axis ends is a reflection through the centre and both stops land on plausible points. Moved it off-centre (7, 3) with a sweep of 0.5 → 2 and asserted the axis against `pointOnCircle` directly. |
+| `buildArcSegments`: trailing solid drops the opacity | **KILLED.** The whole-segment-list block asserted the LEADING solid's opacity only. The two `toColorAndOpacity` calls are separate sites; added the trailing one. |
+| `renderArc`: bottom cull boundary `>` → `>=` | **KILLED.** The culling block lands exactly on the left, right and top edges but only overshoots the bottom. Added a case at `centreY - reach === 150` exactly (r = 12, width = 1, y = 32, all exactly representable) plus a control one unit further down. |
+| `renderArc`: `opacity` argument to `buildArcSegments` forced to 1 | **KILLED.** Every two-colour fixture ran fully opaque, so a decomposed arc could ignore layer dimming while a single-colour one obeyed it. Added a background-layer two-colour arc asserting the opacity on both solid ends AND on both gradient stops, which fold it in at different sites. |
+
+### Equivalent
+
+All three are reachability arguments; all three are additionally backed by the sweep below.
+
+1. **`anchorScratch = new Float32Array(3)` → `Float32Array(2)`.** Containment.
+   `transformPointByAnchor` (`anchorTransforms.js:139-153`) writes `out[0]`, `out[1]` and `out[2]` and
+   never reads any of them back; `renderArc` reads `anchorScratch[0]` and `anchorScratch[1]` only —
+   it has no use for the anchor angle, unlike `rectBounds`, which does read slot 2. An out-of-range
+   integer-index write on a typed array is a silent no-op, so shortening the array drops only a write
+   nobody reads.
+2. **`pointOnCircle`: `Math.cos(angle)` → `Math.cos(-angle)`.** `cos` is even, and only the `x`
+   component was mutated, so the returned point is identical. Confirmed bit-for-bit over 30,000
+   random angles spanning ±10 rad, since IEEE-754 evenness of the library `cos` is an implementation
+   property rather than a spec guarantee.
+3. **`renderArc`: `let opacity = 1;` → `0.5`.** Dead initialiser. `opacity` is read at exactly two
+   sites, both inside the `else` (non-shadow) branch or gated on `!isShadow`: the
+   `toColorAndOpacity(shape.colour, opacity)` in that branch, which is preceded in the same branch by
+   `opacity = combined === null ? 1 : combined`, and the argument to `buildArcSegments`, guarded by
+   `!isShadow && shape.colour2`. On the shadow path the initialiser is therefore never read; on the
+   non-shadow path it is overwritten before any read.
+
+**Differential sweep.** 30,000 randomised observations, each feeding a digest with the results of
+`pointOnCircle`, `arcGradient`, `interpolateColourRamp`, `buildArcSegments` and a full `renderArc`
+command list. Inputs spanned both passes, anchored and unanchored shapes, all four line styles, five
+offset signs, absent colours, absent second colours, six transition values including 0 and 1.5,
+adaptive styling on and off, culling on and off, and both a skewed and an unbounded viewport. All
+three mutants left the digest byte-identical. Three controls in the same sweep —
+`Float32Array(1)`, negating `sin`'s angle instead of `cos`'s, and changing the NON-shadow opacity
+default — all changed it.
+
+---
+
+## `src/rectRendering.js` — 230 run, 225 killed, 5 equivalent
+
+Batches: 65 / 79 / 86, then 30 re-runs. Coverage: `rectBounds` (both representations), `renderRect`,
+`renderImage`, `renderLine`, `renderCustomShape`, and the four module constants.
+
+`rectBounds`'s two branches were mutated separately and labelled `rectBounds(rotated)` versus
+`rectBounds(unrotated)`, because they carry structurally identical four-clause culling tests that
+differ only by the `+ origin` terms; four `find`s had to be re-authored to keep them apart.
+
+Mutation classes: every inset sign on both representations, each coordinate read through the wrong
+viewport transform (`x` vs `y` vs `worldToViewDistance`) and from the wrong scratch slot, all eight
+culling clauses across both branches with both boundaries and both edge dimensions, the `+ originX` /
+`+ originY` distinction, the fade's `Math.min(height, width)` and both its constants, the opacity ramp
+and its zero floor, the `skipAdaptive` and `adaptiveStyling` gates, the fade's `isLabelBacking ||
+borderWidth > 0` disjunction, the gradient's vertical axis and stop identity, the four-conjunct
+patterned-border predicate, `mapNonZero` versus `map`, the emitted command's `stroke`/`fill`/radii
+fields, the path-pass guard and every argument to `buildRoundedRectPath`, the image inflate's scale /
+halve / cap chain and all four sides, the line's length formula and gradient stop offsets
+`(1 ∓ t) / 2`, the flow direction constant, and both preserved `&&` defects on the shadow paths of
+`renderLine` and `renderCustomShape`.
+
+### First-round survivors, all killed
+
+| survivor | disposition |
+| --- | --- |
+| `TINY_RECT_EXTENT` `5` → `6` | **KILLED.** Fade fixtures used widths 4, 5 and 7, which pin `<=` against `<` but not the constant. Added width exactly 6, which must NOT fade. |
+| `rectBounds`: cull flag → `_rendering !== undefined` | **KILLED.** `renderLine` and `renderArc` each assert the flag is read; `rectBounds` did not. Added the `canvasSkipItemsOutOfView: false` case. |
+| `rectBounds(rotated)`: right-hand cull adds `originY` | **KILLED.** The origin components are 50 and 35, but every case straddled the boundary by more than their difference. Added `x1 = 160`, the discriminating band: 210 culls, 195 does not. |
+| `rectBounds(rotated)`: top cull `<` → `<=` | **KILLED — and the existing assertion was simply wrong.** The fixture commented "y2 + origin == 0 is drawn" used `y2 = -7` with `originY = 35`, which is 28 — nowhere near the boundary. Corrected to `y2 = -35` and paired with `-36`, which culls. |
+| `renderRect` / `renderImage`: `if (!bounds) return` dropped | **KILLED.** `rectBounds` returning `undefined` was tested directly but no fixture drove either renderer through it, so both guards were dead. Added culled cases for each. |
+| `renderRect`: `textHeight` read through `viewport.y` | **KILLED.** The fixture used 0.7 world units, where `11 × 0.7 = 7.7` and `5 × 0.7 + 5 = 8.5` are both above the fade threshold, so the two transforms agreed. At 0.4 they disagree: 4.4 fades to 0.7, 7 does not fade. |
+| `renderRect`: `resolveFillAndStroke` layer opacities swapped | **KILLED.** Every rect fixture passed 1 for both. Added a background-layer rect with 0.5 / 0.25. |
+| `renderRect`: `mapNonZero` → `map` | **KILLED.** With a non-negative inset, `Math.max(0, wtvd(0 - inset))` is 0 either way. A NEGATIVE `selectionMargin` — which the inset arithmetic accepts — makes a plain `map` round a square corner. Pinned deliberately as a nonsense-input case, alongside the widened bounds that prove the inset really is negative. |
+| `renderRect`: path pass drops the `style.stroke` conjunct | **KILLED.** No fixture combined a dashed border with a zero width, which is the one state where `isPatternedBorder` holds but `resolveFillAndStroke` yields no stroke. The mutant dereferences `style.stroke.colour` on undefined. |
+| `renderRect`: `buildRoundedRectPath` given the unscaled border width | **KILLED.** |
+| `renderRect`: path command drops `isClosed` | **KILLED.** |
+| `renderRect`: path command drops `dashing` | **KILLED.** |
+| `renderRect`: path builder given shifted bounds | **KILLED.** All four by one `deepStrictEqual` of the entire run list under the skewed viewport — stroke width, dash, gap, `isClosed` and every segment coordinate. The existing dashed assertions were per-command predicates (`every(… width === 6)`) that could not see run GEOMETRY at all, and the square-corner mitre leg is `-strokeWidth / 2`, so the builder's width argument moves every coordinate. The two axes get different gaps (5 and 3) because each edge is solved to its own length. |
+| `renderImage`: shadow carries a stroke | **KILLED.** Added `'stroke' in command` and `stroke === undefined` — present-and-undefined, not absent. |
+| `renderImage`: layer opacities swapped | **KILLED.** Added a background-layer image at 0.5 / 0.25. |
+| `renderLine`: layer opacities swapped | **KILLED.** |
+| `renderLine`: gradient stop 1 drops the opacity | **KILLED.** |
+| `renderLine`: gradient stop 2 drops the opacity | **KILLED.** |
+| `renderLine`: solid style drops the opacity | **KILLED.** All four by two dimmed-line fixtures; every line fixture had run fully opaque, leaving three separate `toColorAndOpacity` call sites unpinned. |
+| `renderCustomShape`: shadow stroke floor `1` → `2` | **KILLED.** The shadow fixture used width 2, where `sw` gives 18 and every floor between 1 and 18 agrees. Added `lineWidth: 0.05`, where `sw` gives 0.45. |
+| `renderCustomShape`: shadow stroke drops the `&&` | **KILLED.** The GAPS.md §5 defect twin was never exercised. Added a shadow custom shape with no `lineColour`, asserting `rgb(undefined,undefined,undefined)` exactly as the artifact produces — so repairing it stays a deliberate change. |
+| `renderCustomShape`: shadow fill drops the `&&` | **KILLED.** No shadow fixture had a fill colour. Added one asserting the fill takes the SHADOW colour. |
+| `renderCustomShape`: default opacity `1` → `0` | **KILLED.** Only widths were asserted for an undimmed custom shape. |
+| `renderCustomShape`: `type` and geometry spread order | **KILLED.** Added a `custom` object carrying its own `type`, pinning as observed that the geometry spread wins. |
+
+### Equivalent
+
+Five mutants, in three groups. All are reachability/containment arguments; all five are additionally
+backed by the sweep below.
+
+**Group 1 — the angle guard (2 mutants).** `const angle = (shape.anchorIndex > -1 && rectScratch[2])
+|| undefined;` with `> -1` relaxed to `>= -1`, and with the anchor test removed entirely.
+`transformPointByAnchor` assigns `out[2] = 0` **unconditionally, before** its two early returns
+(`anchorTransforms.js:139-146`), so `rectScratch[2]` is freshly `0` — falsy — on every call with no
+anchor or with an unassigned slot. The `anchorIndex` conjunct can therefore only ever agree with the
+`rectScratch[2]` conjunct, and no relaxation of it can flip the result.
+
+**Group 2 — the `textHeight` sign test (1 mutant).** `shape.textHeight && shape.textHeight > 0`
+relaxed to `>= 0`. The two differ only at `textHeight === 0`, which the first conjunct short-circuits
+to falsy. Note this is NOT true of the related mutant that drops the sign test altogether: that one
+is killed, by the negative-`textHeight` fixture.
+
+**Group 3 — the patterned-border predicate (2 mutants).** `borderWidth >= 0` tightened to `> 0`, and
+the `shape.borderColour !== undefined` conjunct removed. Both change `isPatternedBorder` only in
+states where `resolveFillAndStroke` yields **no stroke** — its own `hasBorder` is `borderWidth > 0 &&
+shape.borderColour` (`shapeRendering.js:272`). `isPatternedBorder` is read at exactly three sites:
+
+* `stroke: isPatternedBorder || !style ? undefined : style.stroke` — in these states `style.stroke` is
+  `undefined`, so both branches produce `undefined`;
+* `if (isPatternedBorder && style && style.stroke)` — unreachable in these states for the same reason;
+* `if (fill || !isPatternedBorder)` — differs only when `fill` is falsy, which requires no
+  `gradientStops` and no `style.fill`; `style.fill` exists iff `hasFill`, so `!fill` implies
+  `!hasFill && !hasBorder`, hence `style === null && !hasGradient`, hence the earlier
+  `if (!style && !hasGradient) return;` has already fired.
+
+**Differential sweep.** 24,000 randomised observations, each digesting `rectBounds`, `renderRect`,
+`renderImage`, `renderLine` and `renderCustomShape` outputs. The input alphabets were built
+specifically around these five boundaries: border widths whose scaled result is exactly 0 (weighted
+3-in-9), `borderColour: undefined` at 3-in-10, `textHeight` of exactly 0 (weighted 2-in-8),
+`anchorIndex` at and below -1, anchor angles of exactly 0 (weighted 3-in-4), negative selection
+margins, empty and populated gradient stop lists, six corner-radii shapes, both passes, three
+viewports and culling on and off. All five mutants left the digest byte-identical. Four controls in
+the same sweep — reading scratch slot 1 for the angle, dropping the `textHeight` sign test, tightening
+the border width to `>= 1`, and inverting the colour test — all changed it.
+
+---
+
+## What the run showed the suite was asserting wrongly or vacuously
+
+1. **One assertion was vacuous against the exact mutant it was written for.**
+   `strokeArc`'s `assert.ok(context.indexOf('setLineDash') < context.indexOf('beginPath'))` was there
+   to prove the dash is applied before any segment is stroked. `indexOf` returns `-1` for a call that
+   never happened, and `-1` is less than every real index, so DELETING the `applyDash` call satisfied
+   it. Fixed with a call-count assertion; the pattern is worth watching for anywhere `indexOf` is
+   compared without a presence check.
+2. **One assertion's stated boundary was off by 28 pixels.** The rotated-cull block claimed
+   `y2 + origin == 0 is drawn` for `y2 = -7` against `originY = 35`. Nothing in that block landed on
+   the top boundary at all, so `< 0` and `<= 0` were indistinguishable there while the other three
+   edges were correctly pinned to the pixel. Corrected to `-35`, with `-36` as the culling control.
+3. **Value assertions that named only the names.** `strokeLine`'s recorded sequence listed
+   `set:lineWidth` without its value, and `strokeBezier` never asserted its line width at all — so an
+   off-by-one on one and a dropped assignment on the other both survived. Two mutants.
+4. **`drawRect`'s rounded path was asserted only by call COUNT.** `callsTo('arcTo').length === 4`
+   cannot see the bounds object being transposed on the way in or the resolved `fillStyle` being
+   dropped, both of which survived. `drawRoundedRect` was pinned by value directly, but only
+   `drawRect` constructs the bounds, and that construction was untested.
+5. **`renderRect`'s dashed border was asserted only by per-command predicate.**
+   `paths.every(command => command.stroke.width === 6)` and friends said nothing about the run
+   geometry, `isClosed`, or the dash phase — four mutants lived there, including one that moved every
+   square-corner mitre by handing the builder the wrong stroke width.
+6. **Layer opacity was 1 everywhere.** Every rect, image, line and custom-shape fixture passed
+   `1, 1` for the background and glyph opacities, so `combinedOpacity`'s two arguments were
+   interchangeable in four renderers and seven separate `toColorAndOpacity` sites could drop their
+   opacity argument. Nine mutants.
+7. **Three thresholds had their strictness pinned but not their constant.** `applyDash`'s `> 1`,
+   `renderRect`'s `<= TINY_RECT_EXTENT`, and `drawRoundedRect`'s `Math.max(1, …)` all had fixtures
+   straddling the boundary without touching the value on either side of it.
+8. **Two dead guards.** `renderRect` and `renderImage` both have `if (!bounds) return`, and no
+   fixture drove either through a culled `rectBounds` — the culling was only ever tested on
+   `rectBounds` itself.
+9. **Three shadow-path branches had never been reached.** `renderCustomShape`'s shadow had no fill
+   colour and no sub-pixel width in any fixture, and its `lineColour && shadowColour` defect — the
+   twin of the one pinned for `renderLine` — was undocumented by any assertion, so repairing it
+   silently passed.
+
+# Mutation evidence — `tests/suite-export.mjs`
+
+Driver: `node tests/mutate.mjs <target> tests/suite-export.mjs '<mutants>' 'suite-export: all assertions passed'`
+
+Modules covered by this fragment: `src/svgShapes.js`, `src/pdfShapes.js`, `src/imageStore.js`.
+Every `find` was checked for exactly one occurrence before running; the three that matched twice are
+listed under "re-authored for non-uniqueness" and were re-run with disambiguating context.
+
+## Totals
+
+| module | authored | run | killed | equivalent | unresolved | re-authored for non-uniqueness |
+| --- | --- | --- | --- | --- | --- | --- |
+| `svgShapes.js` | 77 | 77 | 76 | 1 | 0 | 0 |
+| `pdfShapes.js` | 133 | 133 | 133 | 0 | 0 | 0 |
+| `imageStore.js` | 167 | 167 | 165 | 2 | 0 | 3 |
+| **total** | **377** | **377** | **374** | **3** | **0** | **3** |
+
+A further 6 mutants were run purely as sensitivity controls for the three differential sweeps below
+(they are expected to change the digest, and all six did). They are not counted above.
+
+---
+
+## `src/svgShapes.js` — 77 run, 76 killed, 1 equivalent
+
+Batches: 18 / 29 / 30. Coverage: `rotationTransform`, `strokeAttributes`, `fillAttributes`,
+`outlineAttributes`, `appendArc`, `appendLine`, `appendBezier`, `appendPath`, `appendCircle`,
+`appendRectangle`. Mutation classes: inverted and off-by-one comparisons, `&&`/`||` swaps, attribute
+names and units, path command letters (`C`→`Q`, `L`→`M`), coordinate transposition, argument order,
+dropped guards, dropped spreads, and the `segments[0].strokeStyle` reconstruction.
+
+### First-round survivors, all disposed
+
+| survivor | disposition |
+| --- | --- |
+| `extraDashOffset` default `0` → `1` | **KILLED.** Every dashed call site supplied an offset explicitly, so the default was unreachable *in the fixtures* but not in the code: `appendArc` forwards `segment.offset`, which is `undefined` when a segment omits it. Added a dashed arc with an offset-less segment asserting `stroke-dashoffset === '0'`. |
+| `appendArc`: centre `x`/`y` transposed | **KILLED.** The arc fixture sat at `(0, 0)`. Moved it to `(4, 9)` with `r = 10`, so centre, radius and the two coordinates are four distinct values, and asserted both segments' `d` against `arcPath(4, 9, 10, …)`. |
+| `appendBezier`: `segments[0].strokeStyle \|\| strokeStyle` (fallback promoted to override) | **KILLED.** Both fixture segments resolved to the *same* style. Added a third segment carrying its own `BLUE` style and asserted it keeps it while the middle segment still inherits `RED`. |
+| `appendPath`: `stroke.width` → `stroke.opacity` | **KILLED.** `stroke-width` was never asserted on a path. Added `stroke-width === '2'` with the fixture's opacity deliberately `1`. |
+| `appendPath`: `fill: 'none'` → `'red'` | **KILLED.** Added the `fill` assertion. |
+| `appendCircle`: `outlineAttributes(stroke, dashing)` args transposed | **KILLED.** The only circle fixture passed `undefined` for both, so either order returned `{ stroke: 'none' }`. Added a circle with a real stroke *and* a dash pattern, asserted as a whole attribute map. |
+| `appendCircle`: `dashing` dropped from the outline call | **KILLED.** Same new fixture; `stroke-dasharray: '6 2'` is now pinned. |
+| `appendRectangle`: `attributes.y` reads `x1` | **KILLED.** `y` was unasserted and the fixture's `x1`/`y1` were `1`/`2`. Replaced the selective assertions with `deepStrictEqual` of the `<rect>`'s whole attribute map. |
+| `appendRectangle`: `...outlineAttributes(stroke)` dropped | **KILLED.** Same whole-map assertion. |
+
+### Equivalent
+
+**`appendRectangle`: spread order `{ ...attributes, ...fillAttrs, ...outline }` → `{ ...fillAttrs, ...outline, ...attributes }`.**
+Containment: `attributes` can only ever hold `transform`, `d`, `height`, `width`, `x`, `y`;
+`fillAttrs` only `fill` and `fill-opacity`; `outlineAttributes` only `stroke`, `stroke-opacity`,
+`stroke-width`, `stroke-dasharray`. The three key sets are pairwise disjoint by construction, so no
+spread can shadow a key another spread sets, and the mutant changes only the order in which
+`setAttribute` is called — which XML does not distinguish.
+
+Backed by a differential sweep (`appendRectangle` over **20,000** randomised primitives spanning
+rounded/square, rotated/unrotated, gradient/solid/absent fill and stroked/zero-width/dashed/absent
+outline; digest taken over each shape's sorted attribute *name set* and sorted name→value map).
+The mutant left the digest unchanged. Two controls in the same sweep — dropping the outline spread and
+dropping the geometry spread — both changed it, so the harness is sensitive to what it claims to test.
+
+---
+
+## `src/pdfShapes.js` — 133 run, 133 killed, 0 survivors outstanding
+
+Batches: 33 / 34 / 39 / 27. Coverage: `beginTransparencyGroup`, `endTransparencyGroup`,
+`pdfLinearGradient`, `applyStroke`, `applyFill`, `applyOutline`, `paint`, `drawArc`, `drawBezier`,
+`drawCircle`, `drawRectangle`. Mutation classes: PDF resource-dictionary keys and operator casing
+(`Do`→`do`), transparency-group subtype and isolation flags, matrix and page save/restore,
+gradient stop order/offsets/opacities and both clamps, dash phase arithmetic, cap thresholds,
+`fill`/`stroke`/`fillAndStroke` dispatch, degenerate-rectangle guard, rotation origin and units,
+state-setting order (asserted as the whole `doc.calls` sequence).
+
+The two documented defects are both pinned in both directions:
+
+* **`pdfLinearGradient`'s asymmetric clamps (preserved artifact defect).** A mutant that *repairs*
+  it — `const first = [...gradient.stops].sort(…)[0]`, i.e. reading the low clamp after the sort —
+  is **killed** by the out-of-order assertion, which requires the low clamp to be `#0000ff`. The
+  high clamp is separately pinned by mutants reading `stops[0]` and `stops[length - 2]`, both killed.
+* **`drawBezier`'s `segments[0].strokeStyle` fallback (confirmed repair).** Four mutants — `&&` for
+  `||`, fallback removed, index `1` for `0`, and operands reversed — all killed.
+
+### First-round survivors, all killed
+
+| survivor | disposition |
+| --- | --- |
+| `pdfLinearGradient`: low clamp opacity forced to `1` | **KILLED.** The ordered fixture's first stop had opacity `1`. Changed it to `0.25`, so both clamps' opacities differ from each other and from `1`. |
+| `applyStroke`: round-cap threshold `<` → `<=` | **KILLED.** Fixtures used dashes of `4` and `0.5`, which sit either side of any threshold between them. Added `dash: 1` asserting butt caps only. |
+| `applyStroke`: `ROUND_CAP_DASH_THRESHOLD` `1` → `2` | **KILLED.** Same new case. |
+| `drawArc`: centre `x`/`y` transposed | **KILLED.** Arc fixture was at `(0, 0)`; moved to `(4, 9)`. |
+| `drawArc`: per-segment `offset` dropped | **KILLED.** The arc was undashed, so the offset reached nothing. Made it dashed with per-segment phases `2` and `6`, asserted as the full `dash` call list. |
+| `drawBezier`: fallback promoted to override | **KILLED.** Added a third segment with its own distinct style. |
+| `drawBezier`: first control point transposed | **KILLED.** The fixture used `xs === ys` (`[0,1,2,3]` for both), making every coordinate pair interchangeable. Separated them (`ys` offset by 10). |
+| `drawBezier`: `.stroke()` → `.fill()` | **KILLED.** The bezier's call *sequence* was unasserted. Added `doc.names()` for all three segments. |
+| `drawCircle`: `dashing` dropped from `applyOutline` | **KILLED.** Added a dash pattern to the circle fixture. |
+| `drawRectangle`: rotation origin transposed | **KILLED.** Origin was `(5, 5)`; changed to `(5, 12)`. |
+
+Two stub changes were needed to make existing assertions load-bearing rather than vacuous:
+`createPdfDoc` now carries a **non-identity `_ctm`** (`[2, 0, 0, 3, 7, 11]`) — previously `doc._ctm`
+was `undefined`, so `deepStrictEqual(doc._ctm, group.savedMatrix)` passed for any mutant that stashed
+or restored a constant identity matrix — and the discarded group's `resources.data` is now asserted
+to be `{}`, which is what pins the `Font`/`ExtGState` emptiness guards rather than only
+`XObject`/`Pattern`.
+
+---
+
+## `src/imageStore.js` — 167 run, 165 killed, 2 equivalent
+
+**The suite was not testing this module at all.** Before this work `suite-export.mjs` imported only
+the `MISSING_IMAGE_PNG` constant from it; every one of the 167 mutants would have survived. A new
+`imageStore` section was added at the end of the file (placed last because `canvases`, `allElements`
+and `blobs` are append-only logs that the earlier sections index from the end).
+
+Batches: 32 / 39 / 30 / 65 / 1. Coverage: `urlFor`, `beginLoad`, `drainIfIdle`, `markMissing`,
+`canvasReadError`, `onLoaded`, `retryWithCors`, `makeLoadHandler`, `makeErrorHandler`,
+`useSvgMarkup`, `loadSvg`, `load`, `get`, `has`, `getMissingImage`, `hasUpdatedImages`,
+`imagesUpdated`, `resetUpdatedImages`, `hasPendingImages`, `forEach`, `isReady`, `waitForImages`,
+`invokeWhenImagesHaveLoaded`, `remove`, `getCutoutImage`, `getControlColourImage`,
+`resetControlColour`, `getEmojiImage`, `getDataUri`, `createImageLookup`, `destroy`.
+
+Mutation classes: the four-rung retry ladder short-circuited at each rung, the `>= 1.5` density
+boundary on both sides, cache-key construction, `&&`/`||` in the three-way XHR usability test,
+data-URI prefix slice lengths, blob mime types, the `records.has` liveness re-check, hi-res halving
+divisor and target, derived-canvas slots (`ci` vs `co`), and the pending/changed/deleted bookkeeping
+flags.
+
+Stub extensions (all additive; nothing earlier in the file calls them): `getImageData`,
+`putImageData`, `clearRect`, `save`, `restore`, `beginPath`, `arc`, `clip` on the canvas context,
+with a `canvasReadThrows` switch so the **canvas-taint probe can actually be provoked**; `SVGElement`
+and a `DOMParser`; `overrideMimeType` on the XHR stub; and `globalThis.Image`.
+
+### First-round survivors, all killed
+
+| survivor | disposition |
+| --- | --- |
+| `get`: cache lookup bypassed | **KILLED.** Nothing asserted that two `get`s of one source return the same record. Added the deduplication assertion plus `has`. |
+| `markMissing`: `changedSources.add` dropped | **KILLED.** Added `hasUpdatedImages()` around a terminal failure. |
+| `canvasReadError`: probe context not nulled after a failure | **KILLED.** New block counting probe canvases: one context is created on first need and reused, and a failed probe forces a fresh one. |
+| `canvasReadError`: `=== null` → `!== undefined` (cache defeated) | **KILLED.** Same block — two successful loads must share one probe canvas. |
+| `loadSvg`: no-DOM shortcut `\|\|` → `&&` | **KILLED.** The suite deliberately runs *with* a window and *without* `isJSDOM` so the parsing paths are reachable, which left the shortcut untested. Added a block that sets `window.isJSDOM` for the duration and asserts no XHR is made. |
+| `loadSvg`: successful parse falls through to XHR | **KILLED.** Asserted the request count is unchanged for a data-URI SVG. |
+| `loadSvg`: `status === 200` check dropped | **KILLED.** The 404 fixture also had a null response, so the response check took the credit. Gave the 404 a parseable body — an error page — so only the status test can reject it. |
+| `imagesUpdated`: `recordDeleted` not cleared | **KILLED.** Added the clear-after-delete assertion. |
+| `getCutoutImage`: `!record.ci` dropped | **KILLED.** Asserted a second call returns the *same* cutout canvas. |
+| `resetControlColour`: `darkMode` default `false` → `true` | **KILLED.** Only `length === 3` was asserted. Now pins the resolved channels for both modes (`[0, 239, 0]` vs `[189, 255, 189]`). |
+| `getDataUri`: cache key keyed on width alone | **KILLED.** Added a colliding pair (`30x12` and `30x40`). |
+| `getDataUri`: `x` separator dropped | **KILLED.** Added `(1, 23)` and `(12, 3)`, which concatenate identically. |
+| `getDataUri`: `Boolean(width)`/`Boolean(height)` load flags transposed | **KILLED.** Every existing call had an already-loaded record. Added a `getDataUri('fresh.png', 16)` on an unknown source under `preferHighRes`, where width-truthy/height-absent makes `wantHighRes` and `isAsset` distinguishable. |
+| `getDataUri`: cache key transposed | **KILLED — after a first equivalence argument was disproved.** See below. |
+| `getDataUri`: failed rasterisation cached | **KILLED — after a first equivalence argument was disproved.** See below. |
+
+### Two equivalence arguments that a sweep disproved
+
+I first reasoned that both of these were unobservable: a transposed cache key is an *injective
+relabelling* of `(targetWidth, targetHeight)`, and storing `null` is indistinguishable from storing
+nothing because the read guard is `if (record.uri[cacheKey])`. Both arguments are correct **about the
+return values** and both are wrong about the module, because `record.uri` is part of the record that
+`get()` hands to callers. A 20,000-request differential sweep over a deliberately colliding size
+alphabet (with one request in twenty made without a 2D context) separated both mutants from the
+baseline immediately. They are now killed by asserting the record's `uri` key set directly, plus
+`'9x4' in record.uri === false` for a failure that is never retried — the earlier fixture retried the
+failing size, which overwrote the `null` before it could be seen.
+
+Recorded here because the pattern is the one the brief warns about: the reasoning covered the common
+path (returned values) and missed the state the common path leaves behind.
+
+### Equivalent
+
+Both concern the `mayHavePending` "possibly" cache, and rest on one invariant:
+
+> `mayHavePending === false` is only ever assigned by `hasPendingImages` after a full recount found
+> `loadedCount === records.size`, and every operation that can break that equality raises the flag
+> first. The writers are exhaustive: `records.set` occurs only in `load` (which sets
+> `mayHavePending = true` before creating the record) and in `getEmojiImage` (which inserts an
+> *already loaded* record, preserving equality); `isLoaded` is set only to `true`, in `onLoaded`,
+> `markMissing` and `getEmojiImage`; `records.delete` occurs only in `remove`, and deleting a record
+> of either loadedness preserves the equality. Therefore `!mayHavePending` implies every record is
+> loaded.
+
+1. **`hasPendingImages`: `if (mayHavePending)` → `if (true)`.** By the invariant the guarded recount
+   returns `false` in exactly the states where the guard skips it, so the mutant differs only in cost.
+2. **`remove`: `mayHavePending = true` after a deletion dropped.** By the invariant a deletion cannot
+   break the equality, so raising the flag only forces one redundant recount.
+
+Backed by a differential sweep: **400 independent stores × 60 randomised operations = 24,400
+observations**, drawn from `get`, successful load, `onerror`, tainted load, `delete`, emoji insert,
+`invokeWhenImagesHaveLoaded` and `imagesUpdated`, digesting `hasPendingImages()`,
+`hasUpdatedImages()` and the deferred-callback fire count after every single step, plus
+`hasPendingImages()` after `destroy`. Neither mutant changed the digest. Two controls in the same
+sweep — `mayHavePending = true` unconditionally in `hasPendingImages`, and `load` not raising the
+flag — both changed it.
+
+---
+
+## What the run showed the suite was asserting wrongly or vacuously
+
+1. **`imageStore` was listed as covered and was not covered.** Only a base64 constant was imported.
+2. **`createPdfDoc` had no `_ctm`,** so `deepStrictEqual(doc._ctm, group.savedMatrix)` compared
+   `undefined` with `undefined` and passed for any mutant that stashed or restored a constant matrix.
+   Two mutants exploited it.
+3. **`endTransparencyGroup`'s emptiness guards were only half pinned.** The suite asserted
+   `'XObject' in resources.data === false` and the same for `Pattern`, but never looked at the
+   discarded group's dictionary, so dropping the `Font` or `ExtGState` guard was invisible.
+4. **Five fixtures were symmetric in a way that made arguments interchangeable**, and between them
+   they hid ten mutants: the SVG and PDF arcs centred at `(0, 0)`; the PDF bezier with `xs === ys`;
+   the PDF rectangle rotated about `(5, 5)`; and the SVG circle whose only outline was `undefined`.
+5. **`stroke-width` and `fill` on `appendPath`'s output, and `y` and the outline on
+   `appendRectangle`'s `<rect>`, were never asserted** — selective per-attribute assertions had grown
+   to name only the attributes already expected. Replaced with whole-map `deepStrictEqual`s.
+6. **The `<= 1` dash threshold boundary was untested in both emitters.** Both used dashes of `4` and
+   `0.5`, which cannot distinguish the comparison's strictness from the constant's value.
+7. **`resetControlColour`'s return value was asserted only for being a three-element array**, which a
+   dark-mode default satisfies just as well.
+
+# Mutation evidence — `tests/suite-combos.mjs`
+
+Driver: `node tests/mutate.mjs <target> tests/suite-combos.mjs '<mutants>' 'suite-combos: all assertions passed'`
+
+Modules covered by this fragment: `src/comboQueries.js`, `src/comboPendingChanges.js`,
+`src/comboLinkRouting.js`. The other seven modules the suite covers are not in scope here.
+
+Every `find` was counted against the target with a scripted `split`-count pass **before** any batch
+was run, so the driver never reported a `SKIP`: nothing was silently untested. No mutant needed
+re-authoring for non-uniqueness. Mutants were held under `/tmp` and passed in as
+`"$(cat /tmp/….json)"`; nothing was written into the repo and `src/` was never edited.
+
+## Totals
+
+| module | authored | run | killed | equivalent | unresolved | re-authored for non-uniqueness |
+| --- | --- | --- | --- | --- | --- | --- |
+| `comboQueries.js` | 67 | 67 | 66 | 1 | 0 | 0 |
+| `comboPendingChanges.js` | 153 | 153 | 147 | 6 | 0 | 0 |
+| `comboLinkRouting.js` | 87 | 87 | 82 | 5 | 0 | 0 |
+| **total** | **307** | **307** | **295** | **12** | **0** | **0** |
+
+First round: 268 killed, 27 survivors. Fifteen of those 27 were fixture symmetry and were killed by
+new assertions; twelve are equivalent. Every equivalence claim is either a reachability/containment
+argument or a containment argument backed by a differential sweep, sized below.
+
+---
+
+## `src/comboQueries.js` — 67 run, 66 killed, 1 equivalent
+
+Coverage: `collectDescendants` (both member halves), `comboContents`, `anyIsCombo`,
+`ITEM_TYPE_PATTERN`, `findEnclosingCombo` (both strategies and all three rejections),
+`ancestryDepth`, `leafNodeIdsOf`. Mutation classes: negated and dropped guards, `&&`/`||` swaps,
+`some`→`every`, id-prefix/type-pattern anchors, accumulator dropped, `includeCombos` forced on and
+off at the recursive call, container pushed before its contents, walk order swapped, off-by-one on
+the depth, `.nodes`↔`.links`.
+
+### First-round survivors (4), all disposed
+
+| survivor | disposition |
+| --- | --- |
+| `visitNode`: recursive call forces `includeCombos: true` | **KILLED.** `nestedFixture` has exactly one intermediate combo *node* (`outer` → `inner`), so there is no second container below for the flag to disagree about. Added `deepNodeFixture`: three levels (`d0` → `d1` → `d2`), asserted with `deepStrictEqual` on the whole node list at **both** flag settings. |
+| `visitNode`: recursive call drops `includeCombos` (passes `false`) | **KILLED** by the same fixture: `d1` is still collected by the outer frame while `d2` is lost, so the list is `['p2','p1','d1','p0']` instead of `['p2','d2','p1','d1','p0']` — the wrong *count*, and previously nothing compared the list as a whole. |
+| `visitNode`: container pushed **before** recursing | **KILLED** by the same fixture. The old assertion was `withCombos.nodes.at(-1).id === 'n2'` plus a length check, which both hold under this mutant. Two levels of container make the ordering observable twice: `['d1','d2','p2','p1','p0']` vs `['p2','d2','p1','d1','p0']` — the same five ids in a different order, which is exactly the `shapeRendering.js` failure mode. |
+| `findEnclosingCombo`: `missing = pid === null \|\| pid === undefined` → `&&` | **EQUIVALENT.** The mutation makes `missing` constantly `false`, so it is only observable on inputs where the original `missing` was `true` *and* the other two rejections would have let the id through. They cannot: under `'first'`, `isCombo` is `Boolean(parentComboId) && …`, which is `false` for a nullish parent by construction; under `'top'`, `isCombo` is `model.isTopComboId(parentComboId, 'all')`, which requires the model to hold a combo item under that id, and no item is keyed by `null`/`undefined`. So `missing ⟹ !isCombo` and the disjunction is unchanged. Backed by a differential sweep: **24,576 cases** — every 3-item model over the cross product of {combo, plain} × {node, link} × {absent, `undefined`, `null`, dangling, self, each sibling} for two items, × 4 query ids × 3 strategies (`top`, `first`, unrecognised) × single/array shape. 0 differences. |
+
+### What the run showed about the suite
+
+Nothing was asserting *wrongly* here. One assertion was asserting *weakly*: the `includeCombos`
+check on `nestedFixture` used a membership test, a length check and a last-element check where a
+whole-list comparison was needed. The combo-**link** half of `collectDescendants` was already pinned
+by a two-level fixture with a full `deepStrictEqual`; the node half was not, and the asymmetry is
+what the three survivors lived in.
+
+---
+
+## `src/comboPendingChanges.js` — 153 run, 147 killed, 6 equivalent
+
+Coverage: `reset`, `pendingChange`, `mergeListEntry`, `addToMergeList`, `dropFromMergeList`
+(tombstones, the compaction threshold and the endpoint adjacency), `propertyOf` (all three tiers),
+`resolvedItem`, `comboOf`, `forEachComboMember`, `patchFor`, `setProperty`, `patchItem`,
+`setComboField`, `markSelected`, `translateSubtree`, `ancestryOf`, `connectionBetween`,
+`existingComboLink`, `removeFirst`, `detachFromParent`, `removeItem`/`removeItems`,
+`reparent`/`reparentAll`, `addToCombo`, `addNodesToCombo`, `addLinksToCombo`, `pendingComboIds`,
+`radialDistance`. Mutation classes: the compaction threshold nudged three ways (0.9 / 0.1 / 0),
+tombstone handling replaced by `splice`, index entry kept, tombstone count not incremented and not
+reset, truncation dropped and off-by-one, tier order swapped, tier tests turned from definedness to
+truthiness, merge-list replace-vs-append, `mergeInto` direction and layer order, ancestry walk
+`unshift`→`push` and non-advancing, the divergence scan bound (`<`/`<=`) and its equality test,
+prefix-branch selection and the `at - 1` parent, adjacency indexed/cleared one-sidedly, dropped
+re-entry and removed-parent guards, `addMissing` argument order and the `changed` accumulation,
+selection marked `false`, offset sign and operand order, the `_offset` clear dropped, and the
+`radialDistance` floor.
+
+Two artifact-own defects recorded in GAPS.md were deliberately covered rather than "fixed":
+`addMissing`'s bulk path (the `changed`-accumulation and argument-order mutants both die on the
+existing duplicate-append assertion) and the `propertyOf`/`resolvedItem` disagreement over
+`_offset: undefined` (`reparent:offset-clear-dropped` and
+`reparent:existing-offset-guard-dropped` both die on the preserved-deviation assertions).
+
+### First-round survivors (12)
+
+Killed — six, all fixture symmetry:
+
+| survivor | disposition |
+| --- | --- |
+| `addToMergeList`: `item.type !== 'link'` half of the combo-link test dropped | **KILLED.** Nothing ever put a combo **node** in the merge list, so only links reached the adjacency either way. Added one: a combo node has no `id1`/`id2`, so the mutant files it under `undefined`/`undefined`, and `existingComboLink(undefined, undefined)` must still be `null`. |
+| `dropFromMergeList`: `dropped._combo` conjunct dropped from the adjacency cleanup | **KILLED.** The suite added a plain link to the merge list but never dropped one, so the cleanup never ran on an item that was not in the adjacency. Added the drop: without the conjunct it indexes `comboLinkAdj[id1]`, which is `undefined`, and throws. |
+| `resolvedItem`: `cloneDeep.dPropFilter` dropped | **KILLED.** No fixture item carried `d`, and `deepStrictEqual` cannot see the difference between a shared reference and a deep copy. Added an item with `d` and asserted **reference identity**. |
+| `forEachComboMember`: `if (combo.nodeIds)` guard dropped | **KILLED.** Every combo it was called on was a combo *node*. Added a combo **link** record, which has no `nodeIds` key at all. |
+| `addToCombo`: `if (!comboId) return;` dropped | **KILLED.** `comboOf(null)` reaches `model.getByID(null)`, which in a property-keyed model answers for an item whose id is the *string* `'null'` — so the explicit guard is not redundant. Added a model containing such a node and asserted the null destination writes nothing. `routeRawLinks` calls `addToCombo([], toTopLevel, null)` on every batch, so this is a live path. |
+| `addNodesToCombo`: membership and reparent passes swapped | **KILLED.** The link-side equivalent was already pinned by a cascade fixture; the node side was not. Built the node-side cascade: `m` is the sole member of `c`, `c`'s incident link `l` is the sole member of the destination, so reparenting first deletes the destination mid-move. Asserted `idsToRemoveMap` keys are exactly `['c','l']` and that `target` keeps `m`. |
+
+Equivalent — six. All are backed by the same differential sweep: **36,000 store-steps**
+(500 random models × 12 random operations × 6 mutants). Models vary combo nesting depth 1–3, 1–4
+leaf nodes with random ownership, 0–3 links with random parents and random `_combo`, random
+pre-existing `_offset`, and both `shape` values. Operations are drawn from all 15 public mutators.
+After **every** operation the whole observable surface is compared: `pendingChange()`, and per id
+`propertyOf` for eight properties, `comboOf`, `mergeListEntry`, `resolvedItem`, `ancestryOf`,
+`forEachComboMember`, `connectionBetween` for every link, `existingComboLink` over all ordered id
+pairs, and `pendingComboIds`. 0 differences. (Only non-combo ids are reparented in the sweep: giving
+a combo one of its own descendants as parent makes `ancestryOf` non-terminating, which is a property
+of the fixture rather than of any mutant.)
+
+| survivor | argument |
+| --- | --- |
+| `dropFromMergeList`: `total > 0 &&` dropped from the compaction test | Dead code. The line is reached only after `mergeList.list[at] = null` for a valid index `at`, so `total = mergeList.list.length ≥ 1` always. The guarded case is unreachable. |
+| `dropFromMergeList`: `mergeList.index = {}` before the compaction pass | Containment. Every id in the index is either live — and has its entry overwritten with the new write position during the pass — or was `delete`d from the index by this same function before compaction ran. There is no id whose stale entry could survive, so the reset is redundant. Sweep-backed as above, because the argument is about the index's contents rather than reachability. |
+| `translateSubtree`: `propertyOf(id, 'x', false)` → `true` | Containment. The value is consumed only by `x + dx`, and `cloneDeep` is the identity on primitives; the `clone` flag is a cost decision, not a semantic one. Sweep-backed. |
+| `connectionBetween`: `Math.min` → `Math.max` for the scan bound | Containment. The scan is `at < shortest && fromChain[at] === toChain[at]`. At the shorter chain's length the shorter side reads `undefined` while the longer side reads a defined id, so the equality fails and the scan stops there regardless of the bound; when the lengths are equal, `min` and `max` coincide. Sweep-backed. |
+| `connectionBetween`: the two prefix branches swapped | Containment. The branches are both live only when `at === fromChain.length` **and** `at === toChain.length`, which forces the chains to agree on every index below `at` and hence to be identical — in which case both branches compute the same `{id1, id2, parentId}`. The suite's self-loop assertion is the only input that reaches it, and it is the case where they agree. Sweep-backed. |
+| `pendingComboIds`: `!!comboOf(patch.id)` conjunct dropped | Containment. `comboOf` is `propertyOf(id, '_combo')`, whose first tier returns `patch['_combo']` whenever it is not `undefined`. So a truthy `patch._combo` — the first conjunct — implies a truthy `comboOf(patch.id)`; the second conjunct is implied by the first. Sweep-backed. |
+
+### What the run showed about the suite
+
+Nothing vacuous, and nothing wrong. Two gaps were structural rather than local: no fixture item
+carried a `d` property, so the whole "user data is shared by reference" contract was unasserted in
+this module; and every combo the *store* was driven over was a combo node, which left both
+record-shape guards (`combo.nodeIds &&` in `addToCombo` was covered, `if (combo.nodeIds)` in
+`forEachComboMember` was not) resting on one another.
+
+---
+
+## `src/comboLinkRouting.js` — 87 run, 82 killed, 5 equivalent
+
+Coverage: `isBeingRemoved`, `refreshComboLinkFlags`, `createComboLink`, `ensureComboLinkFor`,
+`routeRawLinks`, `routeComboLink`. Mutation classes: the arrowhead union turned into intersection,
+last-member-wins and ternary swaps, the orientation test (`.id1`→`.id2`, `===`→`!==`, and
+`resolvedItem`→`propertyOf`), the hidden intersection inverted, both loop bounds started at 1, the
+member count off by one, the underscore filter and the whole clone dropped, endpoint order swapped
+in all four places it appears, each of the five `defaultStyles.comboLinks` guards dropped, `off`,
+`parentId` and `_combo` initialisation dropped or altered, `connectionBetween(rawLink.id)` given an
+endpoint instead, the reuse test inverted, `addLinksToCombo`→`addNodesToCombo`, all four
+`routeRawLinks` case clauses individually dropped or pointed at the wrong endpoint, the two-pass
+order swapped, and `routeComboLink`'s owner expression mirrored.
+
+### First-round survivors (11)
+
+Killed — six:
+
+| survivor | disposition |
+| --- | --- |
+| `createComboLink`: `isFiniteNumber(b1)` test dropped | **KILLED.** The only `defaultStyles` fixture specified `c`, `w`, `b1` and `ls`, all usable, which makes every one of the five guards invisible. Added a fixture configuring **only** `w`, asserting `'b1' in link === false` — key presence, not value, because an unguarded assignment writes the key with `undefined`. |
+| `createComboLink`: `isFiniteNumber(b2)` test dropped | **KILLED** by the same block: `b2` was the one field the old fixture left unset, and the assertion was `link.b2 === undefined`, which passes under the mutant. |
+| `createComboLink`: `if (comboLinkDefaults.c)` guard dropped | **KILLED** by the same block. With `c` unconfigured the mutant clears the template's `'red'`; asserted `link.c === 'red'`. A second sub-fixture supplies `c: ''`, `ls: 0`, `b1: 'wide'`, `b2: null` — present but unusable — so truthiness-vs-finiteness is pinned in both directions. |
+| `createComboLink`: `if (comboLinkDefaults.ls)` guard dropped | **KILLED** by the same block (`'ls' in link === false`). |
+| `routeRawLinks`: `link.parentId !== null` → `!== undefined` | **KILLED.** The test reads the **raw link object**, not the pending state, so it only bites when the two disagree — which is what happens when routing runs after an earlier edit in the same change. Added a link with no `parentId` key that a prior `addLinksToCombo` has put into a combo; the original moves it out, the mutant leaves it. Every previous fixture had links whose object and pending state agreed, where both readings reduce to a no-op reparent. |
+| `routeComboLink`: owner expression mirrored onto the other endpoint | **KILLED.** In every existing fixture the two endpoints either shared a parent or one contained the other, and in both the containment test and the fallback select the same combo — so the whole expression could be mirrored unnoticed. Added a combo link whose endpoints sit in two *different* combos, asserting the documented rule: it goes to the **first** endpoint's parent. |
+
+Equivalent — five, all backed by a second differential sweep: **13,720 store-steps** (500 random
+models × up to 8 random routing operations × 5 mutants), each mutated routing build driven against a
+clean pending store and the same read-only model, comparing the full pending-store surface described
+above after every operation. Routing operations are drawn from `routeRawLinks` (single and random
+batch), `routeComboLink`, `ensureComboLinkFor` and `refreshComboLinkFlags` over a synthesised combo
+link with a random member list; `defaultStyles` is varied over absent, populated and empty. 0
+differences.
+
+| survivor | argument |
+| --- | --- |
+| `refreshComboLinkFlags`: `if (hasArrowAtFirst && hasArrowAtSecond) break;` dropped | Containment, algebraic. The accumulator is `x = x \|\| …`, monotone in `x`: once both flags are `true` no further iteration can change either. The `break` is an early exit, not a semantic guard. (`&&`→`\|\|` on the same line **was** killed, so the condition itself is pinned.) Sweep-backed. |
+| `refreshComboLinkFlags`: `break` after `allHidden = false` dropped | Containment, same shape: the loop's only write is the constant `false`, so repeating it is idempotent. Sweep-backed. |
+| `ensureComboLinkFor`: `existingComboLink(connection.id1, connection.id2)` arguments swapped | Containment. Both tiers of the lookup are symmetric by construction: `addToMergeList` indexes a combo link under `adj[id1][id2]` **and** `adj[id2][id1]`, `dropFromMergeList` deletes both (both one-sided variants of each were killed), and the model tier is `privateGetLinksBetween`, which matches either direction. Sweep-backed. |
+| `ensureComboLinkFor`: `if (connection.parentId !== null)` guard dropped | Containment. With `parentId === null` the unguarded call is `addLinksToCombo([id], null)`, which is two no-ops: `addToCombo([], …, null)` returns on its `!comboId` guard, and `reparentAll([id], null)` reaches `reparent(id, null)` where `current = propertyOf(id, 'parentId') \|\| null` is `null` — because `createComboLink` unconditionally writes `parentId = undefined`, which the suite pins — so the `parentId === current` early return fires. Sweep-backed. |
+| `routeRawLinks`: `pending.addToCombo([], toTopLevel, null)` dropped | Containment. `addToCombo` returns immediately on `!comboId`, so the call can have no effect for any `toTopLevel`. The guard it relies on is itself now pinned by the `'null'`-id assertion added for `comboPendingChanges`. Sweep-backed. |
+
+### What the run showed about the suite
+
+One assertion was **weaker than it looked**: `assert.strictEqual(link.b2, undefined, 'and an
+unspecified default is not invented')` reads as a presence check but cannot distinguish an absent key
+from a key assigned `undefined`, so it passed under the mutant it was written to catch. It is now
+joined by `'b2' in link === false`. Nothing was asserting wrongly, and no assertion was vacuous.
+
+---
+
+## Assertions added
+
+Six new top-level blocks and two extensions, all plain `node:assert` with load-bearing comments:
+
+- `comboQueries`: `deepNodeFixture` — three levels of combo-node nesting, full-list `deepStrictEqual`
+  at both `includeCombos` settings plus `leafNodeIdsOf`.
+- `comboPendingChanges`: dropping a plain link from the merge list; a pending combo **node** not
+  entering the endpoint adjacency; `forEachComboMember` over a combo **link** record; `resolvedItem`
+  sharing `d` by reference; a `null` destination refused before the id lookup, against a model
+  holding a node whose id is the string `'null'`; and the node-side membership-before-parentage
+  cascade.
+- `comboLinkRouting`: a partially specified `defaultStyles.comboLinks` (key-presence assertions for
+  all four unconfigured fields, plus present-but-unusable values); the raw-object `parentId` test
+  against disagreeing pending state; and `routeComboLink`'s fallback with the two endpoints' parents
+  genuinely different.
+
+The suite's final line is unchanged and it exits 0.

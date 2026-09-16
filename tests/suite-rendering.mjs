@@ -271,11 +271,14 @@ const view = createUnboundedViewport(1);
   // A gradient style becomes a real `createLinearGradient` with its stops added in order, faded by
   // each stop's own opacity.
   const context = recordingContext();
+  // The four axis coordinates are all DIFFERENT, and none is the negation or the mirror of another, so
+  // `createLinearGradient(x0, y0, x1, y1)` cannot be satisfied by any permutation of them. A start at
+  // the origin -- the obvious fixture -- leaves start.x and start.y interchangeable.
   const gradient = createGradient(context, {
-    direction: { start: { x: 0, y: 0 }, end: { x: 10, y: 20 } },
+    direction: { start: { x: 3, y: 7 }, end: { x: 10, y: 20 } },
     stops: [{ offset: 0, colour: 'rgb(255,0,0)', opacity: 1 }, { offset: 1, colour: 'rgb(0,0,255)', opacity: 0.5 }],
   });
-  assert.deepStrictEqual(context.callsTo('createLinearGradient')[0].args, [0, 0, 10, 20]);
+  assert.deepStrictEqual(context.callsTo('createLinearGradient')[0].args, [3, 7, 10, 20]);
   assert.strictEqual(gradient.stops.length, 2);
   assert.strictEqual(gradient.stops[0].offset, 0);
   assert.strictEqual(gradient.stops[0].colour, 'rgb(255,0,0)', 'opacity 1 leaves the colour alone');
@@ -335,6 +338,11 @@ const view = createUnboundedViewport(1);
   });
   assert.deepStrictEqual(context.setsOf('lineDashOffset'), [100, 107]);
   // And the dash is applied BEFORE the first beginPath, so no segment is stroked undashed.
+  // The count assertion is what makes the ordering one load-bearing: `indexOf` returns -1 for a call
+  // that never happened, and -1 is less than every real index, so dropping the `applyDash` call
+  // ENTIRELY satisfied the comparison below. Mutation found that; the ordering test alone was vacuous
+  // against the very mutant it was written for.
+  assert.strictEqual(context.callsTo('setLineDash').length, 1, 'the dash is actually applied');
   assert.ok(context.indexOf('setLineDash') < context.indexOf('beginPath'));
 }
 {
@@ -351,18 +359,25 @@ const view = createUnboundedViewport(1);
   // A BEZIER WITH ONE STYLE SPANNING BOTH HALVES is one continuous stroke: a single beginPath, a
   // single moveTo, two bezierCurveTo, one stroke. The second segment carries no `strokeStyle`, which
   // is the signal to continue the current path rather than open a new one.
+  // Every one of the sixteen coordinates is DISTINCT, and xs never equals ys at the same index. With
+  // `xs: [0,1,2,3], ys: [0,1,2,3]` -- the obvious fixture -- `moveTo(xs[0], ys[0])` is indistinguishable
+  // from `moveTo(ys[0], xs[0])`, and a wrong control-point index lands on a plausible value.
   const context = recordingContext();
   strokeBezier(context, {
     strokeWidth: 2,
     segments: [
-      { strokeStyle: { type: 'solid', colour: 'rgb(0,0,0)', opacity: 1 }, offset: 0, xs: [0, 1, 2, 3], ys: [0, 1, 2, 3] },
-      { offset: 10, xs: [3, 4, 5, 6], ys: [3, 4, 5, 6] },
+      { strokeStyle: { type: 'solid', colour: 'rgb(0,0,0)', opacity: 1 }, offset: 0, xs: [2, 11, 23, 37], ys: [5, 13, 29, 41] },
+      { offset: 10, xs: [37, 47, 53, 61], ys: [41, 59, 67, 71] },
     ],
   });
   assert.deepStrictEqual(context.orderOf(['beginPath', 'moveTo', 'bezierCurveTo', 'stroke', 'closePath']),
     ['beginPath', 'moveTo', 'bezierCurveTo', 'bezierCurveTo', 'stroke', 'closePath']);
+  // The sub-path starts at the segment's FIRST point, x then y -- not at a control point.
+  assert.deepStrictEqual(context.callsTo('moveTo')[0].args, [2, 5]);
   // `bezierCurveTo` takes control points 1..3; index 0 is the current point from `moveTo`.
-  assert.deepStrictEqual(context.callsTo('bezierCurveTo')[0].args, [1, 1, 2, 2, 3, 3]);
+  assert.deepStrictEqual(context.callsTo('bezierCurveTo')[0].args, [11, 13, 23, 29, 37, 41]);
+  // The continuing segment adds its own curve from the current point, so index 0 is skipped there too.
+  assert.deepStrictEqual(context.callsTo('bezierCurveTo')[1].args, [47, 59, 53, 67, 61, 71]);
   assertBalanced(context, 'strokeBezier one style');
 }
 {
@@ -371,10 +386,10 @@ const view = createUnboundedViewport(1);
   // would restroke the first half in the second half's colour.
   const context = recordingContext();
   strokeBezier(context, {
-    dashing: { dash: 4, gap: 2, dashOffset: 0 }, strokeWidth: 2,
+    dashing: { dash: 4, gap: 2, dashOffset: 100 }, strokeWidth: 2,
     segments: [
-      { strokeStyle: { type: 'solid', colour: 'rgb(1,0,0)', opacity: 1 }, offset: 0, xs: [0, 1, 2, 3], ys: [0, 0, 0, 0] },
-      { strokeStyle: { type: 'solid', colour: 'rgb(0,0,1)', opacity: 1 }, offset: 9, xs: [3, 4, 5, 6], ys: [0, 0, 0, 0] },
+      { strokeStyle: { type: 'solid', colour: 'rgb(1,0,0)', opacity: 1 }, offset: 0, xs: [0, 1, 2, 3], ys: [7, 8, 9, 10] },
+      { strokeStyle: { type: 'solid', colour: 'rgb(0,0,1)', opacity: 1 }, offset: 9, xs: [3, 4, 5, 6], ys: [10, 11, 12, 13] },
     ],
   });
   assert.deepStrictEqual(
@@ -382,8 +397,10 @@ const view = createUnboundedViewport(1);
     ['beginPath', 'set:strokeStyle', 'moveTo', 'bezierCurveTo',
       'stroke', 'closePath', 'beginPath', 'set:strokeStyle', 'moveTo', 'bezierCurveTo',
       'stroke', 'closePath']);
-  // The second style's dash phase is its own offset, so the pattern continues across the join.
-  assert.deepStrictEqual(context.setsOf('lineDashOffset'), [0, 9]);
+  // The second style's dash phase is its own offset PLUS the command's base offset, so the pattern
+  // continues across the join. A base offset of 0 -- the earlier fixture -- made the `+ baseOffset`
+  // term invisible, so dropping it entirely still passed.
+  assert.deepStrictEqual(context.setsOf('lineDashOffset'), [100, 109]);
 }
 {
   // COINCIDENT CONTROL POINTS -- a degenerate curve collapsed to a point -- do not throw, and the
@@ -422,17 +439,32 @@ const view = createUnboundedViewport(1);
   // `strokePath` maps its three segment types onto exactly three context calls, and an 'A' becomes
   // `arcTo(tangentX, tangentY, x, y, radius)` -- corner point first, which is the form the rounded-rect
   // path builder emits. Getting that argument order wrong bends every dashed border inside out.
+  // Every coordinate here is distinct and non-zero, and no point has x === y. A path starting at the
+  // origin with a horizontal edge -- the obvious fixture -- leaves `moveTo(x, y)` and `moveTo(y, x)`
+  // indistinguishable, and satisfies a count-and-type assertion even when 'M' and 'L' are confused.
   const context = recordingContext();
   strokePath(context, {
-    stroke: { width: 2, colour: 'rgb(0,0,0)', opacity: 1 },
+    stroke: { width: 2, colour: 'rgb(0,0,0)', opacity: 0.4 },
     isClosed: true,
     segments: [
-      { type: 'M', x: 0, y: 0 },
-      { type: 'L', x: 10, y: 0 },
-      { type: 'A', x: 10, y: 5, radius: 5, initialTangentTo: { x: 12, y: 0 } },
+      { type: 'M', x: 3, y: 7 },
+      { type: 'L', x: 11, y: 19 },
+      { type: 'A', x: 23, y: 29, radius: 5, initialTangentTo: { x: 31, y: 37 } },
     ],
   });
-  assert.deepStrictEqual(context.callsTo('arcTo')[0].args, [12, 0, 10, 5, 5]);
+  assert.deepStrictEqual(context.callsTo('arcTo')[0].args, [31, 37, 23, 29, 5]);
+  // The whole sequence, with arguments: this is what pins 'M' to `moveTo` and 'L' to `lineTo`. A
+  // per-name count cannot, because swapping the two branches leaves both counts at one.
+  assert.deepStrictEqual(context.calls.map(call => [call.name, ...call.args]), [
+    ['set:lineWidth', 2],
+    ['set:strokeStyle', 'rgba(0,0,0,0.4)'],
+    ['beginPath'],
+    ['moveTo', 3, 7],
+    ['lineTo', 11, 19],
+    ['arcTo', 31, 37, 23, 29, 5],
+    ['closePath'],
+    ['stroke'],
+  ]);
   // `closePath` before `stroke`, so the outline is shut before it is painted.
   assert.ok(context.indexOf('closePath') < context.indexOf('stroke'));
 }
@@ -457,12 +489,15 @@ const view = createUnboundedViewport(1);
   drawCircle(context, {
     fill: { colour: 'rgb(255,0,0)', opacity: 1 },
     stroke: { width: 2, colour: 'rgb(0,0,0)', opacity: 1 },
-    x: 5, y: 5, r: 10,
+    x: 5, y: 9, r: 10,
   });
   assert.deepStrictEqual(context.orderOf(['beginPath', 'arc', 'closePath', 'fill', 'stroke']),
     ['beginPath', 'arc', 'closePath', 'fill', 'stroke']);
-  // Full circle, anticlockwise flag false.
-  const [, , radius, from, to, anticlockwise] = context.callsTo('arc')[0].args;
+  // Full circle, anticlockwise flag false. Centre x and y DIFFER, so a swap of the two is caught; every
+  // other drawCircle fixture in this suite sits at the origin, where they are interchangeable.
+  const [centreX, centreY, radius, from, to, anticlockwise] = context.callsTo('arc')[0].args;
+  assert.strictEqual(centreX, 5);
+  assert.strictEqual(centreY, 9);
   assert.strictEqual(radius, 10);
   assert.strictEqual(from, 0);
   assert.ok(Math.abs(to - 2 * Math.PI) < 1e-12);
@@ -499,6 +534,23 @@ const view = createUnboundedViewport(1);
   assert.deepStrictEqual(context.callsTo('strokeRect')[0].args, [10, 20, 30, 40]);
   assert.ok(context.indexOf('fillRect') < context.indexOf('strokeRect'), 'fill before stroke');
   assert.strictEqual(context.callsTo('save').length, 0);
+}
+{
+  // BOUNDARY, and an observed asymmetry with `drawCircle`: the rect's stroke guard is `width >= 0`, so a
+  // ZERO-width border is still stroked, where `drawCircle`'s `> 0` skips it. Both branches of the same
+  // boundary are pinned -- a rect fixture with a positive border alone leaves `>= 0` and `> 0`
+  // indistinguishable.
+  const zero = recordingContext();
+  drawRect(zero, {
+    x1: 1, y1: 2, x2: 11, y2: 22,
+    stroke: { width: 0, colour: 'rgb(0,0,0)', opacity: 1 },
+  });
+  assert.strictEqual(zero.callsTo('strokeRect').length, 1, 'width 0 still strokes');
+  assert.strictEqual(zero.setsOf('lineWidth')[0], 0, 'and is NOT floored, unlike the rounded path');
+  // A negative width -- which the inset arithmetic upstream can produce -- is skipped.
+  const negative = recordingContext();
+  drawRect(negative, { x1: 1, y1: 2, x2: 11, y2: 22, stroke: { width: -1, colour: 'rgb(0,0,0)', opacity: 1 } });
+  assert.strictEqual(negative.callsTo('strokeRect').length, 0);
 }
 {
   // A ZERO-SIZE RECT is emitted with zero width and height rather than being skipped or inverted.
@@ -606,6 +658,10 @@ const view = createUnboundedViewport(1);
   });
   assert.deepStrictEqual(context.setsOf('textBaseline'), ['bottom', 'middle']);
   assert.ok(context.indexOf('set:font') < context.lastIndexOf('set:textBaseline'));
+  // And the override lands BEFORE the text is painted. The pair of values above is identical whether
+  // 'middle' is assigned before or after `fillText`, and only the former actually moves the glyphs.
+  assert.ok(context.lastIndexOf('set:textBaseline') < context.indexOf('fillText'),
+    "the 'middle' baseline must be in effect when fillText runs");
   assert.strictEqual(context.setsOf('textAlign')[0], 'center');
   assert.strictEqual(context.setsOf('fillStyle')[0], 'rgba(0,0,0,0.5)');
   assert.deepStrictEqual(context.callsTo('fillText')[0].args, ['hello', 10, 20]);
@@ -626,16 +682,54 @@ const view = createUnboundedViewport(1);
   // A triangle traces moveTo -> lineTo -> lineTo -> lineTo(back to start) -> closePath, then fills
   // before stroking. The explicit fourth point is not redundant: it mitres the join at the first
   // vertex like the other two, which `closePath` alone does not do for a stroked path.
+  // All six coordinates DIFFER and no vertex has x === y. The earlier fixture put the first vertex at the
+  // origin and the second on the x axis, which made `moveTo(x1, y1)` symmetric and let the second and
+  // third vertices be swapped without changing the recorded call count or types.
   const context = recordingContext();
   drawTriangle(context, {
-    x1: 0, y1: 0, x2: 10, y2: 0, x3: 5, y3: 10,
+    x1: 3, y1: 7, x2: 23, y2: 11, x3: 13, y3: 31,
     fill: { colour: 'rgb(255,0,0)', opacity: 1 },
     stroke: { width: 0.5, colour: 'rgb(0,0,0)', opacity: 1 },
   });
   assert.deepStrictEqual(context.orderOf(['beginPath', 'moveTo', 'lineTo', 'closePath', 'fill', 'stroke']),
     ['beginPath', 'moveTo', 'lineTo', 'lineTo', 'lineTo', 'closePath', 'fill', 'stroke']);
-  assert.deepStrictEqual(context.callsTo('lineTo')[2].args, [0, 0], 'back to the first vertex');
+  // The traversal order, pinned by value: 1 -> 2 -> 3 -> 1.
+  assert.deepStrictEqual(context.callsTo('moveTo')[0].args, [3, 7]);
+  assert.deepStrictEqual(context.callsTo('lineTo').map(call => call.args), [[23, 11], [13, 31], [3, 7]]);
   assert.strictEqual(context.setsOf('lineWidth')[0], 1, 'floored at 1 like the rounded rect');
+}
+{
+  // The extent BOUNDARY is strict: a first edge measuring exactly MIN_TRIANGLE_EXTENT (1) in both
+  // directions is NOT big enough. The earlier fixtures used 0.5 and 2, which straddle the boundary
+  // without touching it, so `>` and `>=` were indistinguishable.
+  const exact = recordingContext();
+  drawTriangle(exact, { x1: 0, y1: 0, x2: 1, y2: 1, x3: 0.5, y3: 0.9, fill: { colour: 'rgb(0,0,0)', opacity: 1 } });
+  assert.deepStrictEqual(exact.calls, [], 'exactly 1 is not > 1');
+  // And the test is on the ABSOLUTE extent, so a triangle whose second vertex lies up and to the LEFT
+  // of the first is drawn. Every other fixture here has x2 > x1 and y2 >= y1, which is what let the
+  // `Math.abs` be dropped unnoticed.
+  const leftwards = recordingContext();
+  drawTriangle(leftwards, { x1: 0, y1: 0, x2: -4, y2: -3, x3: -2, y3: 1, fill: { colour: 'rgb(0,0,0)', opacity: 1 } });
+  assert.strictEqual(leftwards.callsTo('fill').length, 1, 'a negative extent is still an extent');
+}
+{
+  // A ZERO-width triangle stroke with a colour IS stroked -- the guard is `width >= 0`, matching
+  // `drawRect` -- and the width is then floored at 1. Both halves matter: the fixtures above all use a
+  // positive width, where `>= 0` and `> 0` agree.
+  const context = recordingContext();
+  drawTriangle(context, {
+    x1: 3, y1: 7, x2: 23, y2: 11, x3: 13, y3: 31,
+    stroke: { width: 0, colour: 'rgb(0,0,0)', opacity: 1 },
+  });
+  assert.strictEqual(context.callsTo('stroke').length, 1, 'width 0 with a colour still strokes');
+  assert.strictEqual(context.setsOf('lineWidth')[0], 1, 'floored to a visible hairline');
+  // A negative width is skipped.
+  const negative = recordingContext();
+  drawTriangle(negative, {
+    x1: 3, y1: 7, x2: 23, y2: 11, x3: 13, y3: 31,
+    stroke: { width: -1, colour: 'rgb(0,0,0)', opacity: 1 },
+  });
+  assert.strictEqual(negative.callsTo('stroke').length, 0);
 }
 {
   // SUB-PIXEL TRIANGLES ARE SKIPPED. The test is on the first edge only, and it is a disjunction, so a
@@ -683,10 +777,13 @@ const view = createUnboundedViewport(1);
   // set an alpha for the whole layer. Asserted as the pair of assignments, in order.
   const context = recordingContext();
   context.globalAlpha = 0.25;
-  drawImage(context, { src: { type: 'el', el: 'IMG' }, x1: 0, y1: 0, x2: 10, y2: 20, alpha: 0.5 });
+  // The origin is OFF the canvas origin and x1 !== y1, and the width and height differ. At (0,0) the
+  // sizes `x2 - x1, y2 - y1` are numerically equal to the corners `x2, y2`, so passing corners where
+  // sizes belong -- a real and common canvas bug -- was invisible.
+  drawImage(context, { src: { type: 'el', el: 'IMG' }, x1: 3, y1: 7, x2: 13, y2: 27, alpha: 0.5 });
   assert.deepStrictEqual(context.setsOf('globalAlpha'), [0.25, 0.5, 0.25], 'restored, not reset to 1');
   // `drawImage(el, x, y, width, height)` -- the last two are sizes, not corners.
-  assert.deepStrictEqual(context.callsTo('drawImage')[0].args, ['IMG', 0, 0, 10, 20]);
+  assert.deepStrictEqual(context.callsTo('drawImage')[0].args, ['IMG', 3, 7, 10, 20]);
   assert.strictEqual(context.setsOf('imageSmoothingQuality')[0], 'high');
 }
 {
@@ -706,12 +803,182 @@ const view = createUnboundedViewport(1);
   const context = recordingContext();
   drawImage(context, {
     src: { type: 'el', el: 'IMG' }, x1: 0, y1: 0, x2: 4, y2: 4, alpha: 1,
-    rotation: { origin: { x: 2, y: 2 }, angle: 0.5 },
+    rotation: { origin: { x: 2, y: 6 }, angle: 0.5 },
   });
   assert.deepStrictEqual(context.orderOf(['save', 'translate', 'rotate', 'drawImage', 'restore']),
     ['save', 'translate', 'rotate', 'drawImage', 'restore']);
+  // The origin's x and y DIFFER, so a swapped translate is caught. A square rotation origin makes the
+  // two arguments interchangeable and this assertion vacuous.
+  assert.deepStrictEqual(context.callsTo('translate')[0].args, [2, 6]);
   assert.ok(context.lastIndexOf('set:globalAlpha') > context.indexOf('restore'));
   assertBalanced(context, 'rotated image');
+}
+
+/* ------------------------------------ canvas2dBackend: gaps found by mutation (wave 8) --------- */
+
+{
+  // THE CAP THRESHOLD'S CONSTANT, not just its strictness. The fixtures above use dashes of 6, 4, 8, 1
+  // and 0.5, which pin `> 1` against `>= 1` but leave the CONSTANT free: `dash > 2` classifies all five
+  // identically. A dash of exactly 2 is the smallest case that separates the two, and it is a real one --
+  // dash solving produces small integer patterns at low zoom.
+  const context = recordingContext();
+  applyDash(context, { dash: 2, gap: 1 });
+  assert.strictEqual(context.setsOf('lineCap')[0], 'butt', '2 is a dash, not a dot');
+}
+{
+  // A DASHED ARC WITH NO EXPLICIT `dashOffset`. Every dashed fixture above supplied one (100), so the
+  // `|| 0` default was unreachable and `baseOffset` could default to anything. Here the segment's own
+  // offset must arrive unmodified, which is what pins the default to zero rather than merely to a
+  // constant. `resolveStrokePattern` always fills in an offset, so only a direct backend call reaches
+  // this branch.
+  const context = recordingContext();
+  strokeArc(context, {
+    dashing: { dash: 4, gap: 2 }, strokeWidth: 2, x: 0, y: 0, r: 10,
+    segments: [{ offset: 9, startAngle: 0, endAngle: 1, strokeStyle: { type: 'solid', colour: 'rgb(0,0,0)', opacity: 1 } }],
+  });
+  assert.deepStrictEqual(context.setsOf('lineDashOffset'), [9], 'a missing base offset contributes 0');
+  // And the pattern and cap really are applied on this path -- see the note on the vacuous ordering
+  // assertion above.
+  assert.deepStrictEqual(context.callsTo('setLineDash')[0].args[0], [4, 2]);
+  assert.deepStrictEqual(context.setsOf('lineCap'), ['butt']);
+}
+{
+  // The same missing-`dashOffset` case for `strokeBezier`, which has TWO reads of it -- one into
+  // `baseOffset` and one straight onto the context -- so a wrong default in either is separately
+  // observable only when the field is absent. Expected: 0 up front, then the second style's own offset.
+  const context = recordingContext();
+  strokeBezier(context, {
+    dashing: { dash: 4, gap: 2 }, strokeWidth: 7,
+    segments: [
+      { strokeStyle: { type: 'solid', colour: 'rgb(1,0,0)', opacity: 1 }, offset: 0, xs: [2, 11, 23, 37], ys: [5, 13, 29, 41] },
+      { strokeStyle: { type: 'solid', colour: 'rgb(0,0,1)', opacity: 1 }, offset: 9, xs: [37, 47, 53, 61], ys: [41, 59, 67, 71] },
+    ],
+  });
+  assert.deepStrictEqual(context.setsOf('lineDashOffset'), [0, 9]);
+  // `strokeBezier`'s lineWidth was never asserted at all, so dropping the assignment survived.
+  assert.deepStrictEqual(context.setsOf('lineWidth'), [7], 'set exactly once, from the command');
+}
+{
+  // A DASHED LINE. `strokeLine` had no dashed fixture whatsoever, so its `applyDash` call and its
+  // `dashOffset` default were both unreached, and its `lineWidth` was asserted only by NAME (the
+  // sequence assertion lists `set:lineWidth` without its value), so an off-by-one on the width survived.
+  const context = recordingContext();
+  strokeLine(context, {
+    dashing: { dash: 6, gap: 3 }, strokeWidth: 5,
+    strokeStyle: { type: 'solid', colour: 'rgb(0,0,0)', opacity: 1 },
+    start: { x: 1, y: 2 }, end: { x: 3, y: 4 },
+  });
+  assert.deepStrictEqual(context.callsTo('setLineDash')[0].args[0], [6, 3]);
+  assert.deepStrictEqual(context.setsOf('lineCap'), ['butt']);
+  assert.deepStrictEqual(context.setsOf('lineDashOffset'), [0], 'no offset supplied means phase 0');
+  assert.deepStrictEqual(context.setsOf('lineWidth'), [5], "the command's width, unmodified");
+}
+{
+  // A circle's FILL OPACITY reaches `fillStyle`, and its stroke width is NOT floored. Every circle
+  // fixture above used opacity 1 -- where `fade` is the identity -- and widths of 1, 2 and 0, so
+  // dropping the opacity and adding `Math.max(1, …)` were both invisible. The floor is the documented
+  // asymmetry with `drawRoundedRect`, which does floor; asserting a sub-pixel width passing through
+  // is what keeps the two apart.
+  const context = recordingContext();
+  drawCircle(context, {
+    fill: { colour: 'rgb(10,20,30)', opacity: 0.25 },
+    stroke: { width: 0.4, colour: 'rgb(40,50,60)', opacity: 0.75 },
+    x: 5, y: 9, r: 10,
+  });
+  assert.strictEqual(context.setsOf('fillStyle')[0], 'rgba(10,20,30,0.25)');
+  assert.strictEqual(context.setsOf('strokeStyle')[0], 'rgba(40,50,60,0.75)');
+  assert.strictEqual(context.setsOf('lineWidth')[0], 0.4, 'NOT floored, unlike the rounded rect');
+}
+{
+  // `imageSmoothingQuality` must be in effect WHEN the image is drawn. Setting it afterwards changes
+  // nothing about the current draw and everything about the next one, and the existing assertion read
+  // only the value, not its position.
+  const context = recordingContext();
+  drawImage(context, { src: { type: 'el', el: 'IMG' }, x1: 3, y1: 7, x2: 13, y2: 27, alpha: 1 });
+  assert.ok(context.indexOf('set:imageSmoothingQuality') < context.indexOf('drawImage'),
+    'smoothing set before the draw it applies to');
+}
+{
+  // THE ROUNDED PATH REACHED THROUGH `drawRect`, pinned by value. The rounded fixtures above assert only
+  // that four `arcTo` calls happen, which cannot see the BOUNDS being transposed on the way in or the
+  // resolved `fillStyle` being dropped -- both survived. `drawRoundedRect` is asserted directly
+  // elsewhere, but only `drawRect` builds the bounds object, and that construction was untested.
+  //
+  // Bounds and radii are all distinct, and the box is not square, so no pair of the six numbers can be
+  // swapped and still match.
+  const context = recordingContext();
+  drawRect(context, {
+    x1: 3, y1: 7, x2: 63, y2: 47, cornerRadii: [1, 2, 3, 4],
+    fill: { type: 'solid', colour: 'rgb(9,8,7)', opacity: 0.5 },
+    stroke: { width: 2, colour: 'rgb(0,0,0)', opacity: 1 },
+  });
+  assert.deepStrictEqual(context.callsTo('moveTo')[0].args, [4, 7], 'x1 + radii[0], y1');
+  assert.deepStrictEqual(context.callsTo('arcTo').map(call => call.args), [
+    [63, 7, 63, 9, 2],
+    [63, 47, 60, 47, 3],
+    [3, 47, 3, 43, 4],
+    [3, 7, 4, 7, 1],
+  ]);
+  // The fill style resolved by `drawRect` is the one the rounded path paints with. Forwarding
+  // `undefined` instead skips `fill()` entirely and leaves the shape hollow.
+  assert.strictEqual(context.setsOf('fillStyle')[0], 'rgba(9,8,7,0.5)');
+  assert.strictEqual(context.callsTo('fill').length, 1);
+}
+{
+  // THE SQUARE PATH AS A WHOLE SEQUENCE, values included. The fixtures above assert `fillRect` and
+  // `strokeRect` arguments and their relative order, but not the STATE assignments between them, so
+  // `fillStyle` set *after* `fillRect` (which paints with the previous colour) and a stroke opacity
+  // dropped on the floor both survived. Fill and stroke carry different colours AND different
+  // opacities, neither of them 1, so no one value can stand in for another.
+  const context = recordingContext();
+  drawRect(context, {
+    x1: 10, y1: 20, x2: 40, y2: 60,
+    fill: { type: 'solid', colour: 'rgb(1,2,3)', opacity: 0.25 },
+    stroke: { width: 2, colour: 'rgb(4,5,6)', opacity: 0.4 },
+  });
+  assert.deepStrictEqual(context.calls.map(call => [call.name, ...call.args]), [
+    ['set:fillStyle', 'rgba(1,2,3,0.25)'],
+    ['fillRect', 10, 20, 30, 40],
+    ['set:lineWidth', 2],
+    ['set:strokeStyle', 'rgba(4,5,6,0.4)'],
+    ['strokeRect', 10, 20, 30, 40],
+  ]);
+}
+{
+  // A SQUARE RECT WITH NO FILL touches `fillStyle` NOT AT ALL -- the opposite of `drawCircle`, which
+  // assigns transparent defensively. Both the guard around the assignment and the guard around
+  // `resolveStyle` depend on it, and neither was asserted, so resolving a fill unconditionally (which
+  // would paint a solid box over every outline-only rect) survived.
+  const context = recordingContext();
+  drawRect(context, { x1: 1, y1: 2, x2: 11, y2: 22, stroke: { width: 3, colour: 'rgb(0,0,0)', opacity: 1 } });
+  assert.deepStrictEqual(context.setsOf('fillStyle'), [], 'no fill, no fillStyle -- unlike drawCircle');
+  assert.strictEqual(context.callsTo('fillRect').length, 0);
+  assert.strictEqual(context.callsTo('strokeRect').length, 1, 'and the outline is still drawn');
+}
+{
+  // The rounded path's `moveTo` belongs INSIDE the path, after `beginPath`. The order assertion above
+  // omitted it, and `beginPath` after `moveTo` discards the start point -- the path then begins at the
+  // first `arcTo` and the top edge is never traced.
+  const context = recordingContext();
+  drawRoundedRect(context, { cornerRadii: [1, 2, 3, 4], stroke: { width: 2, colour: 'rgb(0,0,0)', opacity: 1 } },
+    'rgb(255,0,0)', { x1: 0, y1: 0, x2: 100, y2: 50 });
+  assert.deepStrictEqual(context.orderOf(['beginPath', 'moveTo', 'arcTo', 'closePath', 'fill', 'stroke']),
+    ['beginPath', 'moveTo', 'arcTo', 'arcTo', 'arcTo', 'arcTo', 'closePath', 'fill', 'stroke']);
+}
+{
+  // The ROUNDED path's stroke guard is `>= 0` too, so a ZERO-width border still strokes -- and is then
+  // floored to 1. The rounded fixtures above used widths of 0.2 and 3, which cannot separate `>= 0`
+  // from `> 0`, and the floor was only ever observed on 0.2.
+  const context = recordingContext();
+  drawRoundedRect(context, { cornerRadii: [2, 2, 2, 2], stroke: { width: 0, colour: 'rgb(0,0,0)', opacity: 1 } },
+    undefined, { x1: 0, y1: 0, x2: 10, y2: 10 });
+  assert.strictEqual(context.callsTo('stroke').length, 1, 'width 0 still strokes, matching drawRect');
+  assert.strictEqual(context.setsOf('lineWidth')[0], 1, 'and is floored to a visible hairline');
+  // A negative width is skipped here as well.
+  const negative = recordingContext();
+  drawRoundedRect(negative, { cornerRadii: [2, 2, 2, 2], stroke: { width: -1, colour: 'rgb(0,0,0)', opacity: 1 } },
+    undefined, { x1: 0, y1: 0, x2: 10, y2: 10 });
+  assert.strictEqual(negative.callsTo('stroke').length, 0);
 }
 
 // ================================================================= canvasRenderer
@@ -2498,6 +2765,50 @@ const rectShape = (over = {}) => ({
   itemPrimitives: itemOf(), ...over,
 });
 
+/**
+ * A viewport whose every transform is DIFFERENT from every other.
+ *
+ * `createUnboundedViewport(1)` -- the `view` used everywhere above -- returns the identity for `x`, `y`,
+ * `w`, `sw`, `scale` and `worldToViewDistance` alike, and `Infinity` for the canvas size. Under it a
+ * renderer that reads a y through `viewport.x`, or a shadow width through `viewport.w`, or a distance
+ * through `viewport.x` (picking up its translation), is indistinguishable from a correct one, and no
+ * culling test can ever fire. Every multiplier and offset here is distinct and none is 1 or 0:
+ *
+ *   x   2v + 30      y   5v + 5      w   3v      sw   9v
+ *   scale  v / 2     width 400 -> right edge 200      height 300 -> bottom edge 150
+ *
+ * `worldToViewDistance` differs between the two variants on purpose: `rectView` scales by 11, which is
+ * what catches a distance read through the wrong transform or not scaled at all; `rectCullView` leaves it
+ * alone, which is what makes the culling boundaries land on exact integers below.
+ */
+const rectViewport = (worldToViewDistance) => ({
+  getZoomScale: () => 4,
+  width: () => 400,
+  height: () => 300,
+  scale: v => v / 2,
+  x: v => 2 * v + 30,
+  y: v => 5 * v + 5,
+  w: v => 3 * v,
+  sw: v => 9 * v,
+  worldToViewDistance,
+  viewToWorldDistance: v => v,
+});
+const rectView = rectViewport(v => 11 * v);
+const rectCullView = rectViewport(v => v);
+/** Turns culling on. Off by default, which is why every fixture above escaped it. */
+const cullingOn = { _rendering: { canvasSkipItemsOutOfView: true } };
+
+/**
+ * An `itemPrimitives` double carrying ONE anchor at slot 0: position `(x, y)` and rotation `angle`.
+ *
+ * Every rect fixture in this suite used `anchorIndex: -1`, so the whole rotated half of `rectBounds` --
+ * a different coordinate REPRESENTATION, not just different numbers -- was never entered.
+ */
+const anchoredItem = (x, y, angle) => ({
+  ...itemOf({ positionIndex: [0, -1, -1] }),
+  anchorBuffer: { getData: () => [x, y, angle] },
+});
+
 {
   // UNROTATED bounds are ordinary view coordinates and `rotation` is undefined -- the representation the
   // backend can pass straight to `fillRect`.
@@ -2507,6 +2818,105 @@ const rectShape = (over = {}) => ({
   // The inset shrinks all four sides, which is how a stroke is kept inside the declared extent.
   const inset = rectBounds(rectShape(), view, 2, {});
   assert.deepStrictEqual([inset.x1, inset.y1, inset.x2, inset.y2], [-8, -3, 8, 3]);
+}
+{
+  // The same unrotated path under the skewed viewport, which pins WHICH transform each coordinate goes
+  // through. x is `2v + 30` and y is `5v + 5`, so no coordinate can be read through the other's
+  // transform and still match: x1 = 2(-10 + 1) + 30 = 12, y1 = 5(-5 + 1) + 5 = -15, and so on.
+  const bounds = rectBounds(rectShape(), rectView, 1, {});
+  assert.deepStrictEqual([bounds.x1, bounds.y1, bounds.x2, bounds.y2], [12, -15, 48, 25]);
+}
+{
+  // THE ROTATED REPRESENTATION. With an anchor carrying a non-zero angle, `x1..y2` become distances in
+  // LOCAL space -- so they go through `worldToViewDistance`, not `x`/`y` -- and the anchor's view
+  // position and angle come back in `rotation`. Culling has to add the origin back, which is the whole
+  // reason for the split.
+  const shape = rectShape({ x1: -10, y1: 0, x2: 20, y2: 4, anchorIndex: 0, itemPrimitives: anchoredItem(10, 6, 0.5) });
+  const bounds = rectBounds(shape, rectView, 1, {});
+  // 11 * (-10 + 1), 11 * (0 + 1), 11 * (20 - 1), 11 * (4 - 1). All four values differ, and none is the
+  // negation of another, so no pair of them can be swapped unnoticed.
+  assert.deepStrictEqual([bounds.x1, bounds.y1, bounds.x2, bounds.y2], [-99, 11, 209, 33]);
+  // The origin goes through `x` and `y` -- it is a position, not a distance: 2*10 + 30, 5*6 + 5.
+  assert.deepStrictEqual(bounds.rotation, { origin: { x: 50, y: 35 }, angle: 0.5 });
+}
+{
+  // An anchor with a ZERO angle takes the UNROTATED path, even though `anchorIndex` is set: the branch
+  // is on the angle, not on the presence of an anchor. `transformSegmentByAnchor` then translates the
+  // corners by the anchor position, so x1 = 2(-10 + 10) + 30 = 30.
+  const shape = rectShape({ x1: -10, y1: 0, x2: 20, y2: 4, anchorIndex: 0, itemPrimitives: anchoredItem(10, 6, 0) });
+  const bounds = rectBounds(shape, rectView, 0, {});
+  assert.strictEqual(bounds.rotation, undefined, 'no angle, no rotated representation');
+  assert.deepStrictEqual([bounds.x1, bounds.y1, bounds.x2, bounds.y2], [30, 35, 90, 55]);
+}
+{
+  // CULLING, UNROTATED. Every fixture above ran with culling off (`options._rendering` absent), so the
+  // whole off-screen test was dead. Under `rectCullView` the right edge is at 200 and the bottom at 150, and
+  // they DIFFER -- with a square viewport a vertical test reading `width()` would pass.
+  const at = (x1, y1, x2, y2) => rectShape({ x1, y1, x2, y2, borderWidth: 0 });
+  // On screen: view x 10..50, y 5..15.
+  assert.ok(rectBounds(at(-10, 0, 10, 2), rectCullView, 0, cullingOn), 'visible');
+  // Off the right: x1 = 2*100 + 30 = 230 > 200.
+  assert.strictEqual(rectBounds(at(100, 0, 120, 2), rectCullView, 0, cullingOn), undefined);
+  // EXACTLY on the right edge: x1 = 200. The test is strict `>`, so this is still drawn -- a rect whose
+  // left edge touches the last column has one visible pixel.
+  assert.ok(rectBounds(at(85, 0, 100, 2), rectCullView, 0, cullingOn), 'x1 == right is not off screen');
+  // Off the left: x2 = 2*(-20) + 30 = -10 < 0.
+  assert.strictEqual(rectBounds(at(-30, 0, -20, 2), rectCullView, 0, cullingOn), undefined);
+  // EXACTLY on the left edge: x2 = 0, strict `<`, still drawn.
+  assert.ok(rectBounds(at(-30, 0, -15, 2), rectCullView, 0, cullingOn), 'x2 == 0 is not off screen');
+  // Off the bottom: y1 = 5*35 + 5 = 180 > 150. Chosen BELOW the right edge of 200, so a vertical test
+  // that reads `width()` instead of `height()` fails to cull and is caught.
+  assert.strictEqual(rectBounds(at(-10, 35, 10, 40), rectCullView, 0, cullingOn), undefined);
+  // EXACTLY on the bottom edge: y1 = 150.
+  assert.ok(rectBounds(at(-10, 29, 10, 40), rectCullView, 0, cullingOn), 'y1 == bottom is not off screen');
+  // Off the top: y2 = 5*(-10) + 5 = -45 < 0. This is the term a `y2 < 0` clause is easiest to drop.
+  assert.strictEqual(rectBounds(at(-10, -20, 10, -10), rectCullView, 0, cullingOn), undefined);
+  // EXACTLY on the top edge: y2 = 0.
+  assert.ok(rectBounds(at(-10, -20, 10, -1), rectCullView, 0, cullingOn), 'y2 == 0 is not off screen');
+  // With culling OFF the same off-screen rect is returned. Both directions matter: a renderer that culls
+  // unconditionally drops shapes from every export path, which uses an unbounded viewport.
+  assert.ok(rectBounds(at(100, 0, 120, 2), rectCullView, 0, {}), 'culling is opt-in');
+  // And the FLAG is read, not merely the presence of `_rendering`. `renderLine` and `renderArc` each
+  // assert this; `rectBounds` did not, so replacing the conjunction with `_rendering !== undefined`
+  // survived here while being caught in the two renderers that consume it.
+  assert.ok(rectBounds(at(100, 0, 120, 2), rectCullView, 0, { _rendering: { canvasSkipItemsOutOfView: false } }),
+    'the flag is read, not the container');
+}
+{
+  // CULLING, ROTATED. The local offsets are relative to the anchor, so the origin has to be ADDED BACK
+  // before testing -- the bug this branch invites is testing the local offsets alone. The anchor sits at
+  // view (50, 35), and each case below is chosen so the local coordinate ON ITS OWN would give the
+  // opposite verdict, which is what makes the `+ origin` load-bearing.
+  const rotated = (x1, y1, x2, y2) => rectShape({
+    x1, y1, x2, y2, borderWidth: 0, anchorIndex: 0, itemPrimitives: anchoredItem(10, 6, 0.5),
+  });
+  assert.ok(rectBounds(rotated(-10, 0, 20, 4), rectCullView, 0, cullingOn), 'visible');
+  // 200 + 50 > 200 culls, but 200 alone is NOT > 200.
+  assert.strictEqual(rectBounds(rotated(200, 0, 220, 4), rectCullView, 0, cullingOn), undefined);
+  // 150 + 50 == 200 exactly: strict `>`, so still drawn.
+  assert.ok(rectBounds(rotated(150, 0, 220, 4), rectCullView, 0, cullingOn), 'x1 + origin == right is drawn');
+  // -60 + 50 < 0 culls; -60 alone would too, but -50 + 50 == 0 does not, which pins the boundary.
+  assert.strictEqual(rectBounds(rotated(-100, 0, -60, 4), rectCullView, 0, cullingOn), undefined);
+  assert.ok(rectBounds(rotated(-100, 0, -50, 4), rectCullView, 0, cullingOn), 'x2 + origin == 0 is drawn');
+  // 130 + 35 = 165 > 150 culls, and is below the right edge of 200, so a width/height mix-up is caught.
+  assert.strictEqual(rectBounds(rotated(-10, 130, 20, 140), rectCullView, 0, cullingOn), undefined);
+  assert.ok(rectBounds(rotated(-10, 115, 20, 140), rectCullView, 0, cullingOn), 'y1 + origin == bottom is drawn');
+  // -40 + 35 = -5 < 0 culls. x2 + origin is 70 here, so a clause that tests x2 instead of y2 misses it.
+  assert.strictEqual(rectBounds(rotated(-10, -60, 20, -40), rectCullView, 0, cullingOn), undefined);
+  // EXACTLY on the top edge: y2 = -35, and originY = 35, so `y2 + originY === 0`. The previous fixture
+  // here used y2 = -7, which gives 28 -- comfortably inside the viewport and nowhere near the boundary
+  // its comment claimed. Mutation found it: `< 0` and `<= 0` were indistinguishable, because no case
+  // actually landed on zero. Corrected rather than removed, since the boundary is the point.
+  assert.ok(rectBounds(rotated(-10, -60, 20, -35), rectCullView, 0, cullingOn), 'y2 + origin == 0 is drawn');
+  assert.strictEqual(rectBounds(rotated(-10, -60, 20, -36), rectCullView, 0, cullingOn), undefined,
+    'and one pixel further up culls');
+  // THE RIGHT-HAND CULL ADDS `originX`, NOT `originY`. The two origin components differ (50 and 35) but
+  // every case above straddles the boundary by more than their difference, so substituting one for the
+  // other changed no verdict. x1 = 160 is the discriminating band: 160 + 50 = 210 culls, 160 + 35 = 195
+  // does not.
+  assert.strictEqual(rectBounds(rotated(160, 0, 220, 4), rectCullView, 0, cullingOn), undefined,
+    'x1 + originX exceeds the right edge even though x1 + originY would not');
+  assert.ok(rectBounds(rotated(200, 0, 220, 4), rectCullView, 0, {}), 'culling is opt-in here too');
 }
 {
   // The rect command insets by HALF THE BORDER WIDTH plus any selection margin, so the stroke sits
@@ -2532,6 +2942,9 @@ const rectShape = (over = {}) => ({
   const { fill } = emit.commands[0];
   assert.strictEqual(fill.type, 'gradient');
   assert.strictEqual(fill.direction.start.x, fill.direction.end.x, 'vertical');
+  // TOP TO BOTTOM, pinned by value. `start.x === end.x` alone is satisfied by a gradient running upwards,
+  // which reverses every gradient fill in the chart.
+  assert.deepStrictEqual(fill.direction, { start: { x: -9, y: -4 }, end: { x: -9, y: 4 } });
   assert.strictEqual(fill.stops, stops);
 }
 {
@@ -2577,6 +2990,138 @@ const rectShape = (over = {}) => ({
   assert.deepStrictEqual([emit.commands[0].x1, emit.commands[0].x2], [0, 0]);
 }
 {
+  // Under the skewed viewport: a normal border is scaled by `w` and a SHADOW's by `sw`. They are
+  // different functions and the choice is not symmetric, so the identity viewport made the two
+  // interchangeable -- and made an unscaled border width look correct as well.
+  const emit = collector();
+  renderRect(rectShape({ borderWidth: 2 }), rectView, false, 1, 1, emit, {});
+  assert.strictEqual(emit.commands[0].stroke.width, 6, 'w: 3 * 2');
+  const shadow = collector();
+  renderRect(rectShape({ borderWidth: 2, shadowColour: 'rgb(1,2,3)' }), rectView, true, 1, 1, shadow, {});
+  assert.strictEqual(shadow.commands[0].stroke.width, 18, 'sw: 9 * 2');
+  // The corner radii are a DISTANCE, so they go through `worldToViewDistance` (11x here) AFTER the inset
+  // is subtracted in world units: 11 * (6 - 1).
+  const radii = collector();
+  renderRect(rectShape({ borderWidth: 2, cornerRadii: [6, 0, 0, 0] }), rectView, false, 1, 1, radii, {});
+  assert.deepStrictEqual(radii.commands[0].cornerRadii, [55, 0, 0, 0]);
+  // And `textHeight` is a distance too. 0.7 world units is 7.7 view pixels, which is ABOVE the 5px fade
+  // threshold, so nothing fades; unscaled it would read as 0.7 and fade the rect out of existence.
+  const text = collector();
+  renderRect(rectShape({ isLabelBacking: true, textHeight: 0.7, borderWidth: 0 }), rectView, false, 1, 1, text,
+    { zoom: { adaptiveStyling: true } });
+  assert.strictEqual(text.commands.length, 1);
+  assert.strictEqual(text.commands[0].fill.opacity, 1, 'scaled to 7.7px, well clear of the fade');
+}
+{
+  // A DASHED border under the skewed viewport: the path commands carry the SCALED border width, not the
+  // shape's own. With the identity viewport those two numbers are equal, so the assertion above on
+  // `stroke.width === 2` held either way.
+  const emit = collector();
+  renderRect(rectShape({ borderStyle: 'dashed', borderWidth: 2 }), rectView, false, 1, 1, emit, {});
+  const paths = emit.commands.filter(command => command.type === 'path');
+  assert.ok(paths.length > 0);
+  assert.strictEqual(paths.every(command => command.stroke.width === 6), true, 'w: 3 * 2, not 2');
+}
+{
+  // The RADII REACH `buildRoundedRectPath`, in traversal order. Four DISTINCT radii, all comfortably
+  // above the tight-corner threshold of `strokeWidth / 2`, so each becomes one arc segment: the arc radii
+  // read TL, TR, BR, BL. Equal radii -- the usual fixture -- leave the four indices interchangeable, and
+  // a count of path commands cannot tell a rounded run from a square one at all.
+  const emit = collector();
+  renderRect(rectShape({ borderStyle: 'dashed', borderWidth: 2, cornerRadii: [11, 21, 31, 41] }),
+    view, false, 1, 1, emit, {});
+  const arcs = emit.commands
+    .filter(command => command.type === 'path')
+    .flatMap(command => command.segments)
+    .filter(segment => segment.type === 'A');
+  assert.deepStrictEqual(arcs.map(segment => segment.radius), [10, 20, 30, 40],
+    'each radius inset by 1 and kept in corner order');
+}
+{
+  // A rect with NOTHING TO DRAW emits nothing: no fill, no border colour, no gradient. This is the guard
+  // that keeps empty label backings out of the command stream, and no fixture reached it.
+  const nothing = collector();
+  renderRect(rectShape({ isFilled: false, borderColour: undefined, borderWidth: 0 }), view, false, 1, 1, nothing, {});
+  assert.strictEqual(nothing.commands.length, 0);
+  // An EMPTY gradient stop list counts as NO gradient -- the test is on the length, not the array's
+  // presence -- so this is still nothing to draw. Treating `[]` as a gradient would emit a command with
+  // an empty stop list, which paints a transparent hole rather than nothing.
+  const empty = collector();
+  renderRect(rectShape({ isFilled: false, borderColour: undefined, borderWidth: 0, gradientStops: [] }),
+    view, false, 1, 1, empty, {});
+  assert.strictEqual(empty.commands.length, 0);
+}
+{
+  // A SHADOW never takes the patterned-border path: the shadow is one solid silhouette, so a dashed
+  // border must not be decomposed into `path` runs on that pass. `!isShadow` is the first conjunct and
+  // no shadow fixture had a dashed border, so dropping it was invisible.
+  const emit = collector();
+  renderRect(rectShape({ borderStyle: 'dashed', shadowColour: 'rgb(1,2,3)' }), view, true, 1, 1, emit, {});
+  assert.strictEqual(emit.commands.length, 1, 'one rectangle, no paths');
+  assert.strictEqual(emit.commands[0].type, PrimitiveType.rectangle);
+  assert.ok(emit.commands[0].stroke, 'and the border is stroked normally');
+}
+{
+  // 'flow' joins 'solid' as a border style that is NOT drawn as paths -- a flowing border is animated by
+  // the dash offset on a single stroke, so breaking it into runs would restart the animation per edge.
+  // Only 'solid' was covered, so the second `!== 'flow'` conjunct was dead.
+  const emit = collector();
+  renderRect(rectShape({ borderStyle: 'flow' }), view, false, 1, 1, emit, {});
+  assert.strictEqual(emit.commands.length, 1);
+  assert.strictEqual(emit.commands[0].type, PrimitiveType.rectangle);
+  assert.ok(emit.commands[0].stroke, 'stroked in one call, not as runs');
+}
+{
+  // THE FADE TEST TAKES THE SMALLER OF THE TWO EXTENTS, and the boundary is INCLUSIVE at 5. Every fade
+  // fixture so far was driven by the height with a wide box, so `Math.min(height, width)` could be
+  // replaced by `height` alone, and 5 was never touched.
+  const options = { zoom: { adaptiveStyling: true } };
+  // Width 4 (a TALL, NARROW rect: height 38), so the fade is decided by the WIDTH.
+  const narrow = collector();
+  renderRect(rectShape({ x1: -3, x2: 3, y1: -20, y2: 20, borderWidth: 2 }), view, false, 1, 1, narrow, options);
+  // Note the ramp is computed from the HEIGHT even when the width triggered it: (38 - 3) / 2. Pinned as
+  // found -- it is why a tall thin rect fades to an opacity far above 1 rather than out.
+  assert.strictEqual(narrow.commands[0].fill.opacity, 17.5, 'triggered by width, scaled by height');
+  // EXACTLY 5 fades; 7 does not. This pins both the `<=` and the constant.
+  const atFive = collector();
+  renderRect(rectShape({ x1: -3.5, x2: 3.5, y1: -20, y2: 20, borderWidth: 2 }), view, false, 1, 1, atFive, options);
+  assert.strictEqual(atFive.commands[0].fill.opacity, 17.5, 'width exactly 5 still fades');
+  const above = collector();
+  renderRect(rectShape({ x1: -4.5, x2: 4.5, y1: -20, y2: 20, borderWidth: 2 }), view, false, 1, 1, above, options);
+  assert.strictEqual(above.commands[0].fill.opacity, 1, 'width 7 does not');
+}
+{
+  // A rect at or below the VANISHING extent is dropped entirely: the ramp is FLOORED AT ZERO, and
+  // `resolveFillAndStroke` treats an opacity scale of exactly 0 as nothing to draw. Without the floor the
+  // scale goes negative and the rect is emitted with a nonsense opacity instead of being skipped.
+  const emit = collector();
+  renderRect(rectShape({ isLabelBacking: true, borderWidth: 0, y1: -1, y2: 1 }), view, false, 1, 1, emit,
+    { zoom: { adaptiveStyling: true } });
+  assert.strictEqual(emit.commands.length, 0, 'height 2 is below the vanishing extent of 3');
+}
+{
+  // THE FADE NEEDS A REASON: it applies to a label backing OR to a rect with a positive border. A tiny
+  // FILLED rect with NO border is drawn at full strength -- the fade exists because a hairline border or
+  // illegible label reads as noise, not because small fills are unwanted.
+  const options = { zoom: { adaptiveStyling: true } };
+  const borderless = collector();
+  renderRect(rectShape({ y1: -2, y2: 2, borderWidth: 0 }), view, false, 1, 1, borderless, options);
+  assert.strictEqual(borderless.commands[0].fill.opacity, 1, 'height 4, but nothing to fade for');
+  // `skipAdaptive` bypasses the fade even when every other condition holds. Used by the export paths,
+  // which must not silently drop small shapes.
+  const skipped = collector();
+  renderRect(rectShape({ isLabelBacking: true, textHeight: 4, borderWidth: 0 }), view, false, 1, 1, skipped,
+    options, 1, 0, true);
+  assert.strictEqual(skipped.commands[0].fill.opacity, 1, 'skipAdaptive wins');
+  // A NEGATIVE `textHeight` is not trusted: the guard is `textHeight && textHeight > 0`, so the box
+  // height is used instead. Read as a disjunction it would pass -4 through as the height and fade the
+  // rect out of existence.
+  const negative = collector();
+  renderRect(rectShape({ isLabelBacking: true, textHeight: -4, borderWidth: 0 }), view, false, 1, 1, negative, options);
+  assert.strictEqual(negative.commands.length, 1);
+  assert.strictEqual(negative.commands[0].fill.opacity, 1, 'box height 10 is used');
+}
+{
   // A LABEL BACKING fades on the legibility of its TEXT, not on the size of its box: `textHeight`
   // replaces the box height in the fade test, so a wide backing behind 4px text still fades.
   const options = { zoom: { adaptiveStyling: true } };
@@ -2613,6 +3158,49 @@ const rectShape = (over = {}) => ({
   assert.strictEqual(emit.commands[0].x2, 9);
 }
 {
+  // The inflate is a WORLD distance scaled by `w`, then HALVED, then capped. Under the identity viewport
+  // at an inflate of 100 all three steps are hidden behind the cap, so scaling it by `sw`, not scaling it
+  // at all, or forgetting the halving were all indistinguishable. Here: w(0.5) = 1.5, halved is 0.75,
+  // which is under the 1px cap -- and 0.5/2, 1.5 and sw(0.5)/2 = 2.25 all give something else.
+  const emit = collector();
+  renderImage({
+    type: PrimitiveType.image, x1: -8, y1: -8, x2: 8, y2: 8, anchorIndex: -1,
+    url: 'a.png', imageInflate: 0.5, itemPrimitives: itemOf(),
+  }, rectView, false, 1, 1, emit, {});
+  // All FOUR sides move, and the two axes have different base coordinates under this viewport, so a
+  // missing `y1 -=` or `x2 +=` cannot hide behind a symmetric box.
+  const [command] = emit.commands;
+  assert.deepStrictEqual([command.x1, command.y1, command.x2, command.y2], [13.25, -35.75, 46.75, 45.75]);
+  // The guard is on TRUTHINESS, not on presence, so a non-numeric inflate is ignored rather than
+  // propagated. `Math.min(NaN / 2, 1)` is NaN, and a NaN bound makes the whole image vanish silently at
+  // paint time -- the one falsy value for which `!== undefined` is not an equivalent guard.
+  const broken = collector();
+  renderImage({
+    type: PrimitiveType.image, x1: -8, y1: -8, x2: 8, y2: 8, anchorIndex: -1,
+    url: 'a.png', imageInflate: NaN, itemPrimitives: itemOf(),
+  }, rectView, false, 1, 1, broken, {});
+  assert.deepStrictEqual(
+    [broken.commands[0].x1, broken.commands[0].y1, broken.commands[0].x2, broken.commands[0].y2],
+    [14, -35, 46, 45], 'bounds untouched, not NaN');
+}
+{
+  // An image on the SHADOW pass with no shadow colour draws nothing, and one WITH a colour emits exactly
+  // ONE command -- the early `return` after the shadow rectangle is what stops the image command being
+  // emitted on top of it.
+  const none = collector();
+  renderImage({
+    type: PrimitiveType.image, x1: -8, y1: -8, x2: 8, y2: 8, anchorIndex: -1,
+    url: 'a.png', itemPrimitives: itemOf(),
+  }, view, true, 1, 1, none, {});
+  assert.strictEqual(none.commands.length, 0, 'no shadow colour, no shadow');
+  const one = collector();
+  renderImage({
+    type: PrimitiveType.image, x1: -8, y1: -8, x2: 8, y2: 8, anchorIndex: -1,
+    url: 'a.png', shadowColour: 'rgb(1,2,3)', itemPrimitives: itemOf(),
+  }, view, true, 1, 1, one, {});
+  assert.strictEqual(one.commands.length, 1, 'the shadow rect replaces the image, it does not precede it');
+}
+{
   // An image's SHADOW is a solid rectangle, since the image's own transparency is not available to the
   // shadow pass -- and the emitted type changes accordingly, from image to rectangle.
   const emit = collector();
@@ -2643,6 +3231,69 @@ const lineShape = (over = {}) => ({
   assert.strictEqual(command.offset, 0);
 }
 {
+  // Under the skewed viewport: startX and endX go through `x`, startY and endY through `y`, and the width
+  // through `w` -- or `sw` on the shadow pass. The identity viewport made all five the same function.
+  const emit = collector();
+  renderLine(lineShape(), rectView, false, 1, 1, emit, {}, 1, 0, true);
+  assert.deepStrictEqual(emit.commands[0].start, { x: 30, y: 5 });
+  assert.deepStrictEqual(emit.commands[0].end, { x: 90, y: 205 });
+  assert.strictEqual(emit.commands[0].strokeWidth, 6, 'w: 3 * 2');
+  const shadow = collector();
+  renderLine(lineShape({ shadowColour: 'rgb(1,2,3)' }), rectView, true, 1, 1, shadow, {}, 1, 0, true);
+  assert.strictEqual(shadow.commands[0].strokeWidth, 18, 'sw: 9 * 2');
+}
+{
+  // CULLING a line. `isOutsideViewport` takes the resolved stroke width as a MARGIN on every side, because
+  // a stroke straddles its path. Under the unbounded viewport none of this could fire.
+  const cullingLine = (over, options) => {
+    const emit = collector();
+    renderLine(lineShape(over), rectView, false, 1, 1, emit, options, 1, 0, true);
+    return emit.commands.length;
+  };
+  assert.strictEqual(cullingLine({}, cullingOn), 1, 'on screen');
+  // Both ends clear of the right edge at 200: view x 230 and 270, less the 3px margin.
+  assert.strictEqual(cullingLine({ x1: 100, y1: 0, x2: 120, y2: 1 }, cullingOn), 0);
+  // Below the BOTTOM edge at 150 -- view y 155 and 165 -- while view x stays at 10 and 30, well inside the
+  // right edge. So a test that compares y against the width instead of the height fails to cull.
+  assert.strictEqual(cullingLine({ x1: -10, y1: 30, x2: 0, y2: 32 }, cullingOn), 0);
+  // JUST off the left, by less than the margin: view x -2 and -1 with a 3px margin, so half the stroke is
+  // still on screen and the line is KEPT. Without the margin both ends are negative and it is dropped.
+  assert.strictEqual(cullingLine({ x1: -16, y1: 0, x2: -15.5, y2: 1 }, cullingOn), 1, 'the stroke straddles the edge');
+  // The flag is read, not merely the presence of `_rendering`.
+  assert.strictEqual(cullingLine({ x1: 100, y1: 0, x2: 120, y2: 1 }, { _rendering: { canvasSkipItemsOutOfView: false } }), 1);
+}
+{
+  // The ADAPTIVE FLOOR is the zoom's detail level, which is only distinguishable from the fixed floor of 1
+  // at a scale where `detailForScale` returns something else: at 0.01 it returns 0.2. Every fixture above
+  // ran at scale 1, where the two branches agree and the whole conditional is inert.
+  const lowZoom = { ...createUnboundedViewport(1), getZoomScale: () => 0.01 };
+  const adaptive = { zoom: { adaptiveStyling: true } };
+  const faint = collector();
+  renderLine(lineShape({ width: 0.1 }), lowZoom, false, 1, 1, faint, adaptive, 1, 0);
+  assert.strictEqual(faint.commands[0].strokeWidth, 0.2, 'floored at the detail level, not at 1');
+  // Without adaptive styling the floor is 1, which is HIGHER here -- the two branches are not orderable,
+  // so neither can stand in for the other.
+  const fixed = collector();
+  renderLine(lineShape({ width: 0.1 }), lowZoom, false, 1, 1, fixed, {}, 1, 0);
+  assert.strictEqual(fixed.commands[0].strokeWidth, 1);
+  // And the floor is a FLOOR: a width above it passes through untouched.
+  const wide = collector();
+  renderLine(lineShape({ width: 3 }), lowZoom, false, 1, 1, wide, adaptive, 1, 0);
+  assert.strictEqual(wide.commands[0].strokeWidth, 3, 'not replaced by the floor');
+}
+{
+  // A FLOW line's dash offset is driven by `flowVelocity * direction`, and `renderLine` hardcodes the
+  // direction to +1 -- unlike `renderArc`, which derives it from the shape's offset. The sign is what
+  // makes the dashes travel along the link rather than against it, and no fixture used a flow style.
+  const emit = collector();
+  renderLine(lineShape({ lineStyle: 'flow', flowVelocity: 5 }), view, false, 1, 1, emit, {}, 1, 1000, true);
+  assert.deepStrictEqual(emit.commands[0].dashing, { dash: 20, gap: 10, dashOffset: -30 });
+  // Negating the velocity gives a different offset, which is what makes the sign above load-bearing.
+  const against = collector();
+  renderLine(lineShape({ lineStyle: 'flow', flowVelocity: -5 }), view, false, 1, 1, against, {}, 1, 1000, true);
+  assert.notStrictEqual(against.commands[0].dashing.dashOffset, -30);
+}
+{
   // Stroke width is FLOORED AT 1 unless `skipAdaptive`, so a hairline link does not vanish; with
   // adaptive styling the floor is the zoom's detail level instead.
   const emit = collector();
@@ -2661,6 +3312,14 @@ const lineShape = (over = {}) => ({
   assert.strictEqual(strokeStyle.type, 'gradient');
   assert.deepStrictEqual(strokeStyle.stops.map(stop => stop.offset), [0.25, 0.75]);
   assert.strictEqual((strokeStyle.stops[0].offset + strokeStyle.stops[1].offset) / 2, 0.5, 'symmetric');
+  // WHICH colour goes at WHICH end. The offsets are symmetric about the midpoint, so swapping the two
+  // colours leaves them untouched -- and reverses the direction of every two-colour link in the chart.
+  assert.strictEqual(strokeStyle.stops[0].colour, 'rgb(0,0,0)', "the shape's own colour first");
+  assert.strictEqual(strokeStyle.stops[1].colour, 'rgb(0,0,255)');
+  // The gradient axis runs from the line's start to its end, and is the SAME point objects the command
+  // carries -- so a reversed axis is caught even though both endpoints are still present.
+  assert.strictEqual(strokeStyle.direction.start, emit.commands[0].start);
+  assert.strictEqual(strokeStyle.direction.end, emit.commands[0].end);
   // A transition of 0 puts both stops at the midpoint: a hard edge, no fade at all.
   const hard = collector();
   renderLine(lineShape({ colour2: 'rgb(0,0,255)' }), view, false, 1, 1, hard, { linkStyle: { transition: 0 } }, 1, 0, true);
@@ -2708,6 +3367,28 @@ const lineShape = (over = {}) => ({
   assert.strictEqual(AreaType.smoothArea, 'smootharea');
 }
 {
+  // A custom shape's line width goes through `w`, and its shadow's through `sw`. Under the identity
+  // viewport the two are the same function, so the pair could be swapped freely.
+  const emit = collector();
+  const shape = (over = {}) => ({
+    type: AreaType.smoothArea, custom: { points: [[0, 0]] }, lineColour: 'rgb(0,0,0)', lineWidth: 2,
+    itemPrimitives: itemOf(), ...over,
+  });
+  renderCustomShape(shape(), rectView, false, 1, 1, emit);
+  assert.strictEqual(emit.commands[0].stroke.width, 6, 'w: 3 * 2');
+  const shadow = collector();
+  renderCustomShape(shape({ shadowColour: 'rgb(1,2,3)' }), rectView, true, 1, 1, shadow);
+  assert.strictEqual(shadow.commands[0].stroke.width, 18, 'sw: 9 * 2');
+  // NO fill colour means NO fill, on both passes -- an unfilled area must not pick up a solid one.
+  assert.strictEqual(emit.commands[0].fill, undefined);
+  assert.strictEqual(shadow.commands[0].fill, undefined);
+  // And a shadow pass with NO shadow colour emits nothing at all. Every shadow fixture here supplied one,
+  // so the early return was never taken and dropping it went unnoticed.
+  const noShadow = collector();
+  renderCustomShape(shape(), rectView, true, 1, 1, noShadow);
+  assert.strictEqual(noShadow.commands.length, 0);
+}
+{
   // DEFECT PINNED (GAPS.md §5): the custom shape's FILL IGNORES the layer opacity, unlike the stroke
   // beside it and unlike every other renderer. Consistent within the function, so left as found.
   const emit = collector();
@@ -2717,6 +3398,193 @@ const lineShape = (over = {}) => ({
   }, view, false, 0.5, 1, emit);
   assert.strictEqual(emit.commands[0].stroke.opacity, 0.5, 'the stroke is dimmed');
   assert.strictEqual(emit.commands[0].fill.opacity, 1, 'and the fill is not');
+}
+
+/* ----------------------------------------- rectRendering: gaps found by mutation (wave 8) ------- */
+
+{
+  // THE TINY-RECT THRESHOLD'S CONSTANT. The fade fixtures above use widths of 4, 5 and 7, which pin
+  // `<=` against `<` at 5 but leave the constant free -- a threshold of 6 classifies all three
+  // identically. Width exactly 6 must NOT fade, which is the smallest case that separates 5 from 6.
+  const options = { zoom: { adaptiveStyling: true } };
+  const six = collector();
+  renderRect(rectShape({ x1: -4, x2: 4, y1: -20, y2: 20, borderWidth: 2 }), view, false, 1, 1, six, options);
+  assert.strictEqual(six.commands[0].x2 - six.commands[0].x1, 6, 'width is 6 after the inset');
+  assert.strictEqual(six.commands[0].fill.opacity, 1, 'and 6 is above the threshold of 5');
+}
+{
+  // `textHeight` IS A DISTANCE, so it goes through `worldToViewDistance` -- not through `viewport.y`,
+  // which would pick up the translation. The existing fixture used 0.7 world units, where 11 * 0.7 = 7.7
+  // and 5 * 0.7 + 5 = 8.5 are BOTH above the fade threshold, so the two transforms gave the same verdict
+  // and the same (unfaded) opacity. At 0.4 they disagree: 4.4 fades to (4.4 - 3) / 2 = 0.7, while 7 does
+  // not fade at all.
+  const emit = collector();
+  renderRect(rectShape({ isLabelBacking: true, textHeight: 0.4, borderWidth: 0 }), rectView, false, 1, 1, emit,
+    { zoom: { adaptiveStyling: true } });
+  assert.strictEqual(emit.commands.length, 1);
+  assert.ok(Math.abs(emit.commands[0].fill.opacity - 0.7) < 1e-9,
+    'scaled to 4.4px, which fades; read as a position it would be 7 and would not');
+}
+{
+  // THE TWO LAYER OPACITIES ARE NOT INTERCHANGEABLE. Every rect fixture passed 1 for both, so
+  // `resolveFillAndStroke(shape, …, backgroundOpacity, glyphOpacity, …)` could have its last two
+  // arguments swapped without effect. This shape belongs to the BACKGROUND layer, so it must take the
+  // background opacity (0.5) and not the glyph one (0.25).
+  const emit = collector();
+  renderRect(rectShape({ itemPrimitives: itemOf({ bg: true }) }), view, false, 0.5, 0.25, emit, {});
+  assert.strictEqual(emit.commands[0].fill.opacity, 0.5, 'the background layer opacity, not the glyph one');
+  assert.strictEqual(emit.commands[0].stroke.opacity, 0.5);
+}
+{
+  // A CULLED RECT EMITS NOTHING. `rectBounds` returning `undefined` is tested directly above, but no
+  // fixture drove `renderRect` through it, so its `if (!bounds) return` guard was dead and substituting a
+  // zero-size fallback survived -- which would put a degenerate command in the stream for every
+  // off-screen shape in a large chart.
+  const emit = collector();
+  renderRect(rectShape({ x1: 100, y1: 0, x2: 120, y2: 2, borderWidth: 0 }), rectCullView, false, 1, 1, emit, cullingOn);
+  assert.strictEqual(emit.commands.length, 0);
+  // The same guard in `renderImage`, which has its own `rectBounds` call.
+  const image = collector();
+  renderImage({
+    type: PrimitiveType.image, x1: 100, y1: 0, x2: 120, y2: 2, anchorIndex: -1,
+    url: 'a.png', itemPrimitives: itemOf(),
+  }, rectCullView, false, 1, 1, image, cullingOn);
+  assert.strictEqual(image.commands.length, 0);
+}
+{
+  // `mapNonZero` LEAVES EXACT ZEROS ALONE -- it is not `map`. Under every fixture so far the inset is
+  // non-negative, so `Math.max(0, wtvd(0 - inset))` is 0 anyway and a plain `map` was indistinguishable.
+  // A NEGATIVE selection margin makes the inset negative, at which point a plain `map` turns a square
+  // corner into a rounded one. Nonsense input, pinned deliberately: the point of `mapNonZero` is that
+  // square corners stay square regardless of the arithmetic around them.
+  const emit = collector();
+  renderRect(rectShape({ selectionMargin: -3, cornerRadii: [0, 0, 1, 0] }), view, false, 1, 1, emit, {});
+  assert.deepStrictEqual(emit.commands[0].cornerRadii, [0, 0, 3, 0], 'the zeros survive a negative inset');
+  assert.deepStrictEqual(
+    [emit.commands[0].x1, emit.commands[0].y1, emit.commands[0].x2, emit.commands[0].y2],
+    [-12, -7, 12, 7], 'and the bounds grow, confirming the inset really is negative');
+}
+{
+  // A PATTERNED BORDER WITH A ZERO WIDTH: `isPatternedBorder` is true (the guard is `>= 0`) but
+  // `resolveFillAndStroke` yields NO stroke (its own guard is `> 0`), so the path pass must be skipped.
+  // The `style.stroke` conjunct is the only thing that skips it, and dropping it dereferences
+  // `style.stroke.colour` on undefined. No fixture combined a dashed border with a zero width.
+  const emit = collector();
+  renderRect(rectShape({ borderStyle: 'dashed', borderWidth: 0 }), view, false, 1, 1, emit, {});
+  assert.strictEqual(emit.commands.length, 1, 'the fill alone, no path runs');
+  assert.strictEqual(emit.commands[0].type, PrimitiveType.rectangle);
+  assert.strictEqual(emit.commands[0].stroke, undefined);
+}
+{
+  // THE DASHED BORDER'S PATH RUNS, PINNED WHOLE, UNDER THE SKEWED VIEWPORT. The existing dashed fixtures
+  // assert only per-command predicates (`every(… width === 6)`), which cannot see the run GEOMETRY. Three
+  // mutants lived there: the bounds handed to `buildRoundedRectPath` shifted, the builder given the
+  // shape's unscaled border width instead of the resolved one (which moves every square-corner mitre,
+  // since the leg is `-strokeWidth / 2`), and `isClosed` dropped from the emitted command.
+  //
+  // Bounds after the inset are 12, -15, 48, 25 -- four distinct values, and the box is not square. The two
+  // dash patterns differ per axis (gap 5 vertically, 3 horizontally) because each edge is solved to its
+  // own length, which is the whole reason a dashed border cannot be one `strokeRect`.
+  const emit = collector();
+  renderRect(rectShape({ borderStyle: 'dashed', borderWidth: 2 }), rectView, false, 1, 1, emit, {}, 1, 0);
+  const [fillCommand, ...paths] = emit.commands;
+  assert.deepStrictEqual(
+    [fillCommand.type, fillCommand.x1, fillCommand.y1, fillCommand.x2, fillCommand.y2, fillCommand.stroke],
+    [PrimitiveType.rectangle, 12, -15, 48, 25, undefined]);
+  assert.deepStrictEqual(
+    paths.map(command => [command.stroke.width, command.dashing.dash, command.dashing.gap, command.isClosed,
+      command.segments.map(segment => [segment.type, segment.x, segment.y])]),
+    [
+      [6, 12, 5, false, [['M', 12, 28], ['L', 12, -18]]],
+      [6, 12, 3, false, [['M', 9, -15], ['L', 51, -15]]],
+      [6, 12, 5, false, [['M', 48, -18], ['L', 48, 28]]],
+      [6, 12, 3, false, [['M', 51, 25], ['L', 9, 25]]],
+    ]);
+}
+{
+  // AN IMAGE'S SHADOW CARRIES NO STROKE, and the key is present-and-undefined rather than absent -- the
+  // command is built with an explicit `stroke: undefined` so the backend's `stroke &&` guard sees a field
+  // rather than relying on the spread. Never asserted, so putting a real stroke there survived.
+  const emit = collector();
+  renderImage({
+    type: PrimitiveType.image, x1: -8, y1: -8, x2: 8, y2: 8, anchorIndex: -1,
+    url: 'a.png', shadowColour: 'rgb(1,2,3)', itemPrimitives: itemOf(),
+  }, view, true, 1, 1, emit, {});
+  assert.ok('stroke' in emit.commands[0], 'the field is present');
+  assert.strictEqual(emit.commands[0].stroke, undefined, 'and it is undefined');
+}
+{
+  // AN IMAGE'S ALPHA takes the layer opacity of the layer it is IN. Both image fixtures ran at 1/1, so the
+  // two arguments to `combinedOpacity` were interchangeable.
+  const emit = collector();
+  renderImage({
+    type: PrimitiveType.image, x1: -8, y1: -8, x2: 8, y2: 8, anchorIndex: -1,
+    url: 'a.png', itemPrimitives: itemOf({ bg: true }),
+  }, view, false, 0.5, 0.25, emit, {});
+  assert.strictEqual(emit.commands[0].alpha, 0.5, 'background, not glyph');
+}
+{
+  // A LINE'S OPACITY, on both the solid and the two-colour paths, and with the two layer opacities
+  // DISTINCT. Every line fixture ran fully opaque, so three separate `toColorAndOpacity` calls -- one
+  // solid and the gradient's two stops -- could each drop their opacity argument unnoticed, and the
+  // background/glyph pair could be swapped.
+  const gradient = collector();
+  renderLine(lineShape({ colour2: 'rgb(0,0,255)', itemPrimitives: itemOf({ bg: true }) }),
+    view, false, 0.5, 0.25, gradient, { linkStyle: { transition: 0.5 } }, 1, 0, true);
+  assert.deepStrictEqual(gradient.commands[0].strokeStyle.stops.map(stop => stop.opacity), [0.5, 0.5],
+    'both stops dimmed by the BACKGROUND opacity');
+  const solid = collector();
+  renderLine(lineShape({ itemPrimitives: itemOf({ bg: true }) }), view, false, 0.5, 0.25, solid, {}, 1, 0, true);
+  assert.strictEqual(solid.commands[0].strokeStyle.opacity, 0.5);
+}
+{
+  // A CUSTOM SHAPE at full opacity: `combinedOpacity` returns null for a shape in no dimmed layer, and the
+  // `?? 1` fallback was never asserted -- only the widths were. An opacity of 0 there makes every custom
+  // area invisible.
+  const emit = collector();
+  renderCustomShape({
+    type: AreaType.smoothArea, custom: { points: [[1, 2]] }, lineColour: 'rgb(0,0,0)', lineWidth: 2,
+    fillColour: 'rgb(255,0,0)', itemPrimitives: itemOf(),
+  }, view, false, 1, 1, emit);
+  assert.strictEqual(emit.commands[0].stroke.opacity, 1);
+}
+{
+  // A CUSTOM SHAPE'S SHADOW: a SUB-PIXEL line width is floored at 1 (not 2), and the shadow's fill takes
+  // the SHADOW colour rather than the shape's own. The existing shadow fixture used width 2, where
+  // `sw` gives 18 and every floor between 1 and 18 agrees, and it had no fill at all.
+  const emit = collector();
+  renderCustomShape({
+    type: AreaType.smoothArea, custom: { points: [[1, 2]] }, lineColour: 'rgb(0,0,0)', lineWidth: 0.05,
+    fillColour: 'rgb(255,0,0)', shadowColour: 'rgb(1,2,3)', itemPrimitives: itemOf(),
+  }, rectView, true, 1, 1, emit);
+  assert.strictEqual(emit.commands[0].stroke.width, 1, 'sw(0.05) = 0.45, floored to 1 and not to 2');
+  assert.deepStrictEqual(emit.commands[0].fill, { colour: 'rgb(1,2,3)', opacity: 1 },
+    "the shadow's colour, not the shape's fill colour");
+}
+{
+  // DEFECT PINNED (GAPS.md §5), the custom-shape twin of `renderLine`'s: the shadow guard tests only
+  // `shadowColour` while the STROKE colour used is `lineColour && shadowColour`. With no line colour that
+  // is `undefined`, and the command is emitted with an unpaintable colour string. Never exercised, so
+  // repairing the `&&` -- which would change rendering -- survived.
+  const emit = collector();
+  renderCustomShape({
+    type: AreaType.smoothArea, custom: { points: [[1, 2]] }, lineColour: undefined, lineWidth: 2,
+    fillColour: 'rgb(255,0,0)', shadowColour: 'rgb(1,2,3)', itemPrimitives: itemOf(),
+  }, rectView, true, 1, 1, emit);
+  assert.strictEqual(emit.commands[0].stroke.colour, 'rgb(undefined,undefined,undefined)',
+    'exactly as the artifact produces');
+  // The FILL beside it does have its `&&` satisfied, so it resolves properly -- the two are independent.
+  assert.strictEqual(emit.commands[0].fill.colour, 'rgb(1,2,3)');
+}
+{
+  // THE CUSTOM GEOMETRY IS SPREAD AFTER `type`, so a `type` inside `shape.custom` WINS. Pinned as
+  // observed: reordering the spread would silently change which type a caller-supplied shape draws as.
+  const emit = collector();
+  renderCustomShape({
+    type: AreaType.smoothArea, custom: { type: 'overridden', points: [[1, 2]] },
+    lineColour: 'rgb(0,0,0)', lineWidth: 2, itemPrimitives: itemOf(),
+  }, view, false, 1, 1, emit);
+  assert.strictEqual(emit.commands[0].type, 'overridden', 'the geometry spread overrides the shape type');
 }
 
 // =============================================================== arcRendering
@@ -2735,6 +3603,13 @@ const lineShape = (over = {}) => ({
   assert.strictEqual(gradient.type, 'gradient');
   assert.ok(Math.abs(gradient.direction.start.x - 10) < 1e-12);
   assert.ok(Math.abs(gradient.direction.end.y - 10) < 1e-12);
+  // The same axis about an OFF-ORIGIN centre whose x and y differ, which is what catches the centre
+  // arguments being swapped on their way into `pointOnCircle`. At (0,0) they are interchangeable.
+  const offset = arcGradient(7, 3, 20, 0, Math.PI / 2, ['rgb(255,0,0)', 'rgb(0,0,255)'], 1, [0, 1]);
+  assert.ok(Math.abs(offset.direction.start.x - 27) < 1e-12, '7 + 20');
+  assert.ok(Math.abs(offset.direction.start.y - 3) < 1e-12);
+  assert.ok(Math.abs(offset.direction.end.x - 7) < 1e-12);
+  assert.ok(Math.abs(offset.direction.end.y - 23) < 1e-12, '3 + 20');
   assert.deepStrictEqual(gradient.stops.map(stop => stop.offset), [0.25, 0.75]);
   assert.strictEqual(gradient.stops[0].opacity, 0.5, 'the opacity is folded into every stop');
 }
@@ -2749,6 +3624,37 @@ const lineShape = (over = {}) => ({
   assert.strictEqual(ramp[4], 'rgba(100,200,50,1)');
   const reds = ramp.map(colour => Number(`${colour}`.match(/\d+/)[0]));
   assert.deepStrictEqual(reds, [0, 25, 50, 75, 100], 'evenly spaced, floored per channel');
+}
+{
+  // The SAME ramp with a start colour whose three channels are all DIFFERENT and all NON-ZERO, pinned
+  // whole. A start of `rgb(0,0,0)` makes `start[n] +` invisible on every channel and makes the three
+  // channels interchangeable with each other, which is how a green delta applied to blue survives.
+  // Channels: 20 -> 100 (+20/step), 60 -> 200 (+35/step), 140 -> 50 (-22.5/step, so the flooring is
+  // observable and the direction of the delta is signed).
+  assert.deepStrictEqual(interpolateColourRamp(['rgb(20,60,140)', 'rgb(100,200,50)'], 4), [
+    'rgb(20,60,140)',
+    'rgba(40,95,117,1)',
+    'rgba(60,130,95,1)',
+    'rgba(80,165,72,1)',
+    'rgba(100,200,50,1)',
+  ]);
+  // Every intermediate entry carries an alpha of exactly 1 when both inputs are 3-channel, which is what
+  // the `push(1)` defaults are for: pushing 0 instead ramps the alpha from transparent to opaque and
+  // fades the first half of every two-colour arc out.
+}
+{
+  // ALPHA IS INTERPOLATED TOO, and unlike the colour channels it is NOT floored -- flooring a fractional
+  // alpha collapses it to 0 and makes the arc invisible. Both facts need FOUR-channel inputs with
+  // DIFFERENT alphas; with two opaque colours the alpha delta is 0, which hides its sign and its rounding
+  // alike.
+  const ramp = interpolateColourRamp(['rgba(0,0,0,0.2)', 'rgba(255,255,255,1)'], 4);
+  const alphas = ramp.map(colour => Number(`${colour}`.match(/,([\d.]+)\)$/)[1]));
+  assert.strictEqual(alphas.length, 5);
+  assert.ok(Math.abs(alphas[0] - 0.2) < 1e-9, 'the start colour is kept verbatim, alpha included');
+  for (let at = 1; at < alphas.length; at++) {
+    assert.ok(Math.abs(alphas[at] - (0.2 + at * 0.2)) < 1e-9, `alpha ramps up at step ${at}`);
+  }
+  assert.ok(alphas.some(alpha => alpha % 1 !== 0), 'fractional, so not floored');
 }
 {
   // One step is the degenerate ramp: two entries, start and end. Used when the whole blend fits in a
@@ -2806,6 +3712,103 @@ const lineShape = (over = {}) => ({
   assert.deepStrictEqual(offsets, [...offsets].sort((a, b) => a - b));
 }
 {
+  // THE WHOLE SEGMENT LIST, pinned value by value, at a fixture where nothing is symmetric: the centre is
+  // off the origin with x != y, the radius is 20 (not 1, so `radius *` factors show), the arc starts at
+  // 0.5 rather than 0 (so `startAngle +` cannot be dropped), the sweep is 4.5 rad -- not a multiple of the
+  // quarter-turn cap, so the chunk count is a genuine `ceil` -- and the transition is 0.4, not 0.5, where
+  // `(1 - t) / 2` and `t / 2` happen to agree.
+  //
+  // Derivation: solidSweep = 4.5 * (1 - 0.4) / 2 = 1.35; blendSweep = 4.5 - 2 * 1.35 = 1.8; chunks =
+  // ceil(1.8 / (pi/2)) = 2; chunkSweep = 0.9; overlap = 0.25 / 20 = 0.0125; chunkLength = 20 * 0.9 = 18.
+  const close = (actual, expected, why) =>
+    assert.ok(Math.abs(actual - expected) < 1e-9, `${why}: ${actual} != ${expected}`);
+  const colours = ['rgb(20,60,140)', 'rgb(100,200,50)'];
+  const segments = buildArcSegments(7, 3, 20, 0.5, 5, colours[0], colours[1], 0.8, false, 0.4);
+
+  // Four segments: solid, chunk, chunk, solid. A count assertion is the one thing the earlier fixtures
+  // never made for a partial transition, and both `blendSweep` mutants change it.
+  assert.strictEqual(segments.length, 4);
+  assert.deepStrictEqual(segments.map(segment => segment.strokeStyle.type),
+    ['solid', 'gradient', 'gradient', 'solid']);
+
+  // The leading solid run: the first colour, from the arc's start across `solidSweep`, at offset 0.
+  close(segments[0].startAngle, 0.5, 'leading solid starts at the arc start');
+  close(segments[0].endAngle, 1.85, 'and ends solidSweep later');
+  assert.strictEqual(segments[0].strokeStyle.colour, 'rgb(20,60,140)');
+  assert.strictEqual(segments[0].strokeStyle.opacity, 0.8);
+  assert.strictEqual(segments[0].offset, 0);
+
+  // Chunk 0 starts at `startAngle + solidSweep` MINUS the overlap, and runs one nominal chunk. Its offset
+  // is the ARC LENGTH of the solid run -- radius * solidSweep = 27, not 1.35 -- which is the factor a
+  // radius of 1 would hide.
+  close(segments[1].startAngle, 1.85 - 0.0125, 'chunk 0 starts early by the seam overlap');
+  close(segments[1].endAngle, 1.85 + 0.9, 'and ends on the nominal boundary, NOT extended');
+  close(segments[1].offset, 27, 'radius * solidSweep');
+
+  // Chunk 1 is the last, so it alone is extended past its nominal end. Its offset advances by the nominal
+  // chunk length, not the overlapped one, so the offsets stay a true measure of distance.
+  close(segments[2].startAngle, 1.85 + 0.9 - 0.0125, 'chunk 1 also starts early');
+  close(segments[2].endAngle, 1.85 + 1.8 + 0.0125, 'the last chunk overshoots');
+  close(segments[2].offset, 27 + 18, 'plus one nominal chunk length');
+
+  // The trailing solid run: the second colour, ending AT the arc's end, starting `solidSweep` before it.
+  close(segments[3].startAngle, 5 - 1.35, 'trailing solid is measured back from the arc END');
+  close(segments[3].endAngle, 5, 'and finishes exactly there');
+  assert.strictEqual(segments[3].strokeStyle.colour, 'rgb(100,200,50)');
+  // The TRAILING solid's opacity was unasserted -- only the leading one's was -- so dropping the
+  // opacity argument from the second `toColorAndOpacity` call survived. The two calls are separate
+  // sites and neither covers the other.
+  assert.strictEqual(segments[3].strokeStyle.opacity, 0.8);
+  close(segments[3].offset, 27 + 18 + 18, 'two chunk lengths after the leading run');
+
+  // The chunks CHAIN through the ramp: chunk i runs from ramp entry i to entry i + 1. The ramp itself is
+  // pinned separately above, so this asserts the wiring rather than restating the interpolation.
+  // (`toColorAndOpacity` re-emits each ramp entry as `rgb(...)` with the alpha folded into `opacity`.)
+  assert.deepStrictEqual(interpolateColourRamp(colours, 2),
+    ['rgb(20,60,140)', 'rgba(60,130,95,1)', 'rgba(100,200,50,1)']);
+  assert.deepStrictEqual(segments[1].strokeStyle.stops.map(stop => stop.colour), ['rgb(20,60,140)', 'rgb(60,130,95)']);
+  assert.deepStrictEqual(segments[2].strokeStyle.stops.map(stop => stop.colour), ['rgb(60,130,95)', 'rgb(100,200,50)']);
+  // Each chunk's gradient spans its own full length: stops at 0 and 1, not inset.
+  assert.deepStrictEqual(segments[1].strokeStyle.stops.map(stop => stop.offset), [0, 1]);
+  assert.deepStrictEqual(segments[2].strokeStyle.stops.map(stop => stop.offset), [0, 1]);
+  // And each chunk's gradient axis is the chord of ITS OWN angles about the arc's centre.
+  const chord = pointOnCircle(7, 3, 20, segments[1].startAngle);
+  close(segments[1].strokeStyle.direction.start.x, chord.x, 'chunk axis starts on the chunk');
+  close(segments[1].strokeStyle.direction.start.y, chord.y, 'chunk axis starts on the chunk');
+}
+{
+  // The SOLID FRACTION is `(1 - transition) / 2` of the sweep. Every earlier fixture used transition 0.5,
+  // where that is numerically identical to `transition / 2` -- so the expression could be read either way.
+  // At 0.25 the two differ: 0.375 of the sweep versus 0.125.
+  const segments = buildArcSegments(0, 0, 10, 0, 4, 'rgb(255,0,0)', 'rgb(0,0,255)', 1, false, 0.25);
+  assert.ok(Math.abs(segments[0].endAngle - 1.5) < 1e-9, '4 * 0.75 / 2');
+}
+{
+  // The CHUNK COUNT is a `ceil`, and it takes a sweep that is not a whole number of quarter turns to show
+  // it: 2 rad over a cap of pi/2 is 1.27 chunks, so 2. Rounding down or to nearest both give 1, and a
+  // half-turn fixture -- exactly 2 -- agrees with all three.
+  const segments = buildArcSegments(0, 0, 10, 0, 2, 'rgb(255,0,0)', 'rgb(0,0,255)', 1, false, 1);
+  assert.strictEqual(segments.length, 2, 'ceil(2 / (pi/2))');
+  // The two chunks split the sweep EVENLY, so the cap is a maximum rather than a fixed size.
+  assert.ok(Math.abs(segments[1].endAngle - segments[1].startAngle - 1 - 2 * 0.025) < 1e-9);
+}
+{
+  // The seam overlap is a fixed number of PIXELS converted to radians, so it goes as 1 / radius: a wide arc
+  // overlaps by a smaller angle than a tight one. Multiplying by the radius instead is the same at radius
+  // 1 and wrong everywhere else, and both radii used above happened to make it look plausible.
+  const wide = buildArcSegments(0, 0, 100, 0, Math.PI, 'rgb(255,0,0)', 'rgb(0,0,255)', 1, false, 1);
+  assert.ok(Math.abs(wide[0].startAngle + 0.0025) < 1e-12, '0.25 / 100');
+  const tight = buildArcSegments(0, 0, 5, 0, Math.PI, 'rgb(255,0,0)', 'rgb(0,0,255)', 1, false, 1);
+  assert.ok(Math.abs(tight[0].startAngle + 0.05) < 1e-12, '0.25 / 5');
+}
+{
+  // A NEGATIVE transition is NOT the hard-edge case: the test is `=== 0`, not `<= 0`. It falls through to
+  // the general path, which is solid at both ends -- nonsense geometry for a nonsense input, but it must
+  // not be silently reinterpreted as a hard edge, which would hide the bad option value.
+  const segments = buildArcSegments(0, 0, 10, 0, Math.PI, 'rgb(255,0,0)', 'rgb(0,0,255)', 1, false, -0.5);
+  assert.strictEqual(segments[0].strokeStyle.type, 'solid', 'not the single-gradient hard edge');
+}
+{
   // `reversed` swaps the colour order, used when the link is drawn against its natural direction. The
   // geometry is untouched -- only which end is which.
   const forward = buildArcSegments(0, 0, 10, 0, Math.PI, 'rgb(255,0,0)', 'rgb(0,0,255)', 1, false, 0.5);
@@ -2849,6 +3852,150 @@ const arcShape = (over = {}) => ({
   assert.strictEqual(half.commands[0].segments.length, 2);
 }
 {
+  // Under the skewed viewport, every quantity in the command goes through a DIFFERENT transform: the centre
+  // through `x` and `y`, the radius through `worldToViewDistance`, the width through `w` -- or `sw` on the
+  // shadow pass. With `createUnboundedViewport(1)` all five are the identity and the arc's centre sat at
+  // the origin, so swapping x with y, reading the wrong scratch slot, or scaling the radius as a position
+  // were all invisible.
+  const emit = collector();
+  renderArc(arcShape({ x: 1, y: 2, r: 4, width: 3 }), rectView, false, 1, 1, emit, { linkStyle: { transition: 0.5 } }, 1, 0);
+  const [command] = emit.commands;
+  assert.strictEqual(command.x, 32, 'x: 2 * 1 + 30');
+  assert.strictEqual(command.y, 15, 'y: 5 * 2 + 5');
+  assert.strictEqual(command.r, 44, 'a DISTANCE: 11 * 4, with no translation');
+  assert.strictEqual(command.strokeWidth, 9, 'w: 3 * 3');
+  const shadow = collector();
+  renderArc(arcShape({ x: 1, y: 2, r: 4, width: 3, shadowColour: 'rgb(1,2,3)' }), rectView, true, 1, 1, shadow,
+    { linkStyle: { transition: 0.5 } }, 1, 0);
+  assert.strictEqual(shadow.commands[0].strokeWidth, 27, 'sw: 9 * 3');
+  // The same VIEW centre is what reaches `buildArcSegments`, so each sub-arc's gradient axis is a chord of
+  // the arc as drawn. Every two-colour fixture sat at the origin, where the centre's two arguments are
+  // interchangeable all the way down.
+  const split = collector();
+  renderArc(arcShape({ x: 1, y: 2, r: 4, colour2: 'rgb(0,0,255)' }), rectView, false, 1, 1, split,
+    { linkStyle: { transition: 1 } }, 1, 0);
+  const axis = split.commands[0].segments[0].strokeStyle.direction;
+  const expected = pointOnCircle(32, 15, 44, split.commands[0].segments[0].startAngle);
+  assert.ok(Math.abs(axis.start.x - expected.x) < 1e-9, 'chord about the VIEW centre, x first');
+  assert.ok(Math.abs(axis.start.y - expected.y) < 1e-9);
+}
+{
+  // The ADAPTIVE FLOOR, at a zoom where `detailForScale` is not 1. At scale 1 -- every fixture above -- both
+  // branches of the conditional give 1 and the whole thing is inert.
+  const lowZoom = { ...createUnboundedViewport(1), getZoomScale: () => 0.01 };
+  const faint = collector();
+  renderArc(arcShape({ width: 0.1 }), lowZoom, false, 1, 1, faint, { zoom: { adaptiveStyling: true }, linkStyle: { transition: 0.5 } }, 1, 0);
+  assert.strictEqual(faint.commands[0].strokeWidth, 0.2, 'floored at the detail level');
+  const fixed = collector();
+  renderArc(arcShape({ width: 0.1 }), lowZoom, false, 1, 1, fixed, { linkStyle: { transition: 0.5 } }, 1, 0);
+  assert.strictEqual(fixed.commands[0].strokeWidth, 1, 'and at 1 without adaptive styling');
+}
+{
+  // CULLING an arc. The stroke straddles the arc, so the reach is `radius + strokeWidth` -- the FULL width,
+  // not half of it -- and each side compares the NEAR edge of that reach. Under the unbounded viewport this
+  // whole block was dead: `viewport.width()` is Infinity and no comparison can fire.
+  //
+  // Under `rectCullView`: centreX = 2x + 30, centreY = 5y + 5, radius = r, strokeWidth = 3 * width. With
+  // r = 10 and width = 1 the reach is 13. The right edge is 200 and the bottom is 150, and they DIFFER.
+  const arcAt = (x, y, options) => {
+    const emit = collector();
+    renderArc(arcShape({ x, y, r: 10, width: 1 }), rectCullView, false, 1, 1, emit, { ...options, linkStyle: { transition: 0.5 } }, 1, 0);
+    return emit.commands.length;
+  };
+  assert.strictEqual(arcAt(0, 0, cullingOn), 1, 'on screen');
+  // Clear of the LEFT: centreX = -20, so even the right edge of the reach (-7) is off screen.
+  assert.strictEqual(arcAt(-25, 0, cullingOn), 0);
+  // The left test compares the NEAR edge `centreX + reach`. At centreX = 5 the far edge is at -8, which is
+  // negative -- so a test written `centreX - reach < 0` culls an arc that is plainly visible.
+  assert.strictEqual(arcAt(-12.5, 0, cullingOn), 1, 'the near edge is what decides');
+  // EXACTLY touching: centreX + reach == 0, strict `<`, so it is drawn.
+  assert.strictEqual(arcAt(-21.5, 0, cullingOn), 1, 'centreX + reach == 0 is drawn');
+  // Clear of the RIGHT: centreX = 230, near edge 217 > 200.
+  assert.strictEqual(arcAt(100, 0, cullingOn), 0);
+  // Near the right: centreX = 195, near edge 182 is inside, far edge 208 is not -- so the far-edge form
+  // culls a visible arc here too.
+  assert.strictEqual(arcAt(82.5, 0, cullingOn), 1);
+  // EXACTLY touching the right: centreX - reach == 200.
+  assert.strictEqual(arcAt(91.5, 0, cullingOn), 1, 'centreX - reach == right is drawn');
+  // Clear of the TOP: centreY = -20 while centreX stays at 30, so a vertical test that reads centreX
+  // instead fails to cull.
+  assert.strictEqual(arcAt(0, -5, cullingOn), 0);
+  // Clear of the BOTTOM: centreY = 180, near edge 167 -- past the bottom at 150 but NOT past the right at
+  // 200, so a test comparing against `width()` misses it.
+  assert.strictEqual(arcAt(0, 35, cullingOn), 0);
+  // THE STROKE WIDTH IS PART OF THE REACH. At centreX = -12 the arc alone (radius 10) is off screen, and it
+  // is the stroke that brings it back: 10 + 3 = 13 > 12. Half the stroke, or the radius alone, both cull it.
+  assert.strictEqual(arcAt(-21, 0, cullingOn), 1, 'kept by the stroke width alone');
+  // And culling is opt-in: the flag itself is read, not merely `_rendering`.
+  assert.strictEqual(arcAt(100, 0, { _rendering: { canvasSkipItemsOutOfView: false } }), 1);
+}
+{
+  // A FLOW arc's direction comes from `sign(shape.offset)`, unlike `renderLine` which hardcodes +1. Every
+  // fixture used offset 1, so both the `sign` call and its argument were unpinned.
+  const forward = collector();
+  renderArc(arcShape({ lineStyle: 'flow', flowVelocity: 5, offset: 1 }), view, false, 1, 1, forward,
+    { linkStyle: { transition: 0.5 } }, 1, 1000);
+  const backward = collector();
+  renderArc(arcShape({ lineStyle: 'flow', flowVelocity: 5, offset: -1 }), view, false, 1, 1, backward,
+    { linkStyle: { transition: 0.5 } }, 1, 1000);
+  assert.notStrictEqual(forward.commands[0].dashing.dashOffset, backward.commands[0].dashing.dashOffset,
+    'the offset sign reverses the flow');
+  // A ZERO offset gives sign 0, a third distinct phase -- so the direction is genuinely three-valued and
+  // cannot be replaced by a constant.
+  const still = collector();
+  renderArc(arcShape({ lineStyle: 'flow', flowVelocity: 5, offset: 0 }), view, false, 1, 1, still,
+    { linkStyle: { transition: 0.5 } }, 1, 1000);
+  const phases = [forward, backward, still].map(each => each.commands[0].dashing.dashOffset);
+  assert.strictEqual(new Set(phases).size, 3, 'three signs, three phases');
+  // And pinned ABSOLUTELY, not just as three distinct values: a negated sign permutes the set without
+  // changing it, so the forward phase has to be nailed down. -44.27 is the offset a velocity of +5 gives
+  // at t = 1000 for this arc length; the zero-flow phase of -29.27 is the midpoint the other two sit
+  // either side of, so the ordering is what encodes the direction.
+  assert.ok(Math.abs(phases[0] + 44.269908169872416) < 1e-9, 'forward');
+  assert.ok(Math.abs(phases[1] + 14.269908169872416) < 1e-9, 'backward');
+  assert.ok(Math.abs(phases[2] + 29.269908169872416) < 1e-9, 'still');
+}
+{
+  // WHICH END IS WHICH on a two-colour arc, and the `reversed` flag that decides it: `shape.offset < 0`.
+  // Every arc fixture had offset 1, so the flag was constant and the colour order unpinned.
+  const options = { linkStyle: { transition: 0.5 } };
+  const forward = collector();
+  renderArc(arcShape({ colour2: 'rgb(0,0,255)', offset: 1 }), view, false, 1, 1, forward, options, 1, 0);
+  assert.strictEqual(forward.commands[0].segments[0].strokeStyle.colour, 'rgb(255,0,0)', "the shape's colour first");
+  const reversed = collector();
+  renderArc(arcShape({ colour2: 'rgb(0,0,255)', offset: -1 }), view, false, 1, 1, reversed, options, 1, 0);
+  assert.strictEqual(reversed.commands[0].segments[0].strokeStyle.colour, 'rgb(0,0,255)', 'a negative offset swaps them');
+  // The boundary is STRICT: offset 0 is not reversed. An arc with no offset is drawn in its natural
+  // direction, which is the common case for a straightened link.
+  const zero = collector();
+  renderArc(arcShape({ colour2: 'rgb(0,0,255)', offset: 0 }), view, false, 1, 1, zero, options, 1, 0);
+  assert.strictEqual(zero.commands[0].segments[0].strokeStyle.colour, 'rgb(255,0,0)');
+}
+{
+  // A SHADOW is never decomposed, even for a two-colour arc: the shadow is one silhouette, and its segment
+  // list is the single solid fallback. `!isShadow` is the first conjunct and no shadow fixture had a
+  // second colour.
+  const emit = collector();
+  renderArc(arcShape({ colour2: 'rgb(0,0,255)', shadowColour: 'rgb(1,2,3)' }), view, true, 1, 1, emit,
+    { linkStyle: { transition: 0.5 } }, 1, 0);
+  assert.strictEqual(emit.commands[0].segments.length, 1);
+  assert.strictEqual(emit.commands[0].segments[0].strokeStyle.type, 'solid');
+  assert.strictEqual(emit.commands[0].segments[0].strokeStyle.colour, 'rgb(1,2,3)');
+}
+{
+  // The SINGLE-SEGMENT fallback carries the arc's own angles, in order, and a LAYER OPACITY of 1 when the
+  // shape belongs to no dimmed layer. Both were unasserted: the fallback's angles never checked at all, and
+  // `combined === null ? 1 : combined` never exercised with a real layer opacity.
+  const emit = collector();
+  renderArc(arcShape({ startAngle: 0.5, endAngle: 2.5 }), view, false, 1, 1, emit, { linkStyle: { transition: 0.5 } }, 1, 0);
+  assert.deepStrictEqual([emit.commands[0].segments[0].startAngle, emit.commands[0].segments[0].endAngle], [0.5, 2.5]);
+  assert.strictEqual(emit.commands[0].segments[0].strokeStyle.opacity, 1, 'no layer, full opacity');
+  const dimmed = collector();
+  renderArc(arcShape({ itemPrimitives: itemOf({ bg: true }) }), view, false, 0.25, 1, dimmed,
+    { linkStyle: { transition: 0.5 } }, 1, 0);
+  assert.strictEqual(dimmed.commands[0].segments[0].strokeStyle.opacity, 0.25, 'the background layer dims it');
+}
+{
   // A dashed arc's pattern is fitted to the ARC LENGTH (`r * sweep`), which is what a dash pattern has
   // to tile. Using the chord or the sweep in radians would misfit every curved link in the chart.
   const emit = collector();
@@ -2886,6 +4033,67 @@ const arcShape = (over = {}) => ({
   const emit = collector();
   assert.doesNotThrow(() => renderArc(arcShape({ startAngle: 1, endAngle: 1, lineStyle: 'dashed' }), view, false, 1, 1, emit, { linkStyle: { transition: 0.5 } }, 1, 0));
   assert.strictEqual(emit.commands.length, 1);
+}
+
+/* ------------------------------------------ arcRendering: gaps found by mutation (wave 8) ------ */
+
+{
+  // CHANNEL ROUNDING, on channels whose deltas are FRACTIONAL. Every ramp fixture above uses deltas of
+  // 20, 35 and -22.5 -- the first two are integers, so `Math.floor` and `Math.ceil` agree on red and
+  // green at every step, and only blue could see the difference. Replacing red's floor with ceil
+  // therefore survived. Here all three deltas are fractional (2.5, 6.25, 11.25), so each channel's
+  // rounding is separately observable, and the three channels stay distinct at every step.
+  assert.deepStrictEqual(interpolateColourRamp(['rgb(10,20,30)', 'rgb(20,45,75)'], 4), [
+    'rgb(10,20,30)',
+    'rgba(12,26,41,1)',
+    'rgba(15,32,52,1)',
+    'rgba(17,38,63,1)',
+    'rgba(20,45,75,1)',
+  ]);
+}
+{
+  // THE HARD-EDGE SEGMENT'S GRADIENT AXIS. The transition-0 block above asserts the stop offsets and the
+  // segment's angles, but never the axis, and the fixture ran from 0 to pi about the origin -- where
+  // swapping the two axis ends is a reflection through the centre and leaves both stops at plausible
+  // points. Off-centre with an asymmetric sweep, the swap is visible.
+  const segments = buildArcSegments(7, 3, 20, 0.5, 2, 'rgb(255,0,0)', 'rgb(0,0,255)', 1, false, 0);
+  assert.strictEqual(segments.length, 1);
+  assert.deepStrictEqual(segments[0].strokeStyle.direction, {
+    start: pointOnCircle(7, 3, 20, 0.5),
+    end: pointOnCircle(7, 3, 20, 2),
+  });
+}
+{
+  // THE BOTTOM CULL BOUNDARY, exactly. The culling block above lands on the LEFT, RIGHT and TOP edges
+  // exactly but only overshoots the bottom, so `>` and `>=` were indistinguishable there. Under
+  // `rectCullView` the bottom edge is 150; with r = 12 and width = 1 the reach is 12 + 3 = 15, so
+  // `centreY - reach === 150` needs centreY = 165, i.e. y = 32 -- chosen so every intermediate value is
+  // exactly representable and the boundary is hit rather than approached. Strict `>`, so it is drawn.
+  const emit = collector();
+  renderArc(arcShape({ x: 0, y: 32, r: 12, width: 1 }), rectCullView, false, 1, 1, emit,
+    { ...cullingOn, linkStyle: { transition: 0.5 } }, 1, 0);
+  assert.strictEqual(emit.commands.length, 1, 'centreY - reach == bottom is drawn');
+  // And one world unit further down culls, which is what keeps the assertion above from passing vacuously.
+  const past = collector();
+  renderArc(arcShape({ x: 0, y: 33, r: 12, width: 1 }), rectCullView, false, 1, 1, past,
+    { ...cullingOn, linkStyle: { transition: 0.5 } }, 1, 0);
+  assert.strictEqual(past.commands.length, 0);
+}
+{
+  // THE LAYER OPACITY REACHES A DECOMPOSED ARC. Every two-colour fixture ran at full opacity, so the
+  // `opacity` argument into `buildArcSegments` could be replaced by the constant 1 -- which would make
+  // every two-colour link ignore layer dimming while every single-colour one obeyed it. Asserted on both
+  // the solid ends and the gradient chunk, because they fold the opacity in at different sites
+  // (`toColorAndOpacity` directly, versus through `arcGradient`).
+  const emit = collector();
+  renderArc(arcShape({ colour2: 'rgb(0,0,255)', itemPrimitives: itemOf({ bg: true }) }),
+    view, false, 0.25, 1, emit, { linkStyle: { transition: 0.5 } }, 1, 0);
+  const { segments } = emit.commands[0];
+  assert.deepStrictEqual(segments.map(segment => segment.strokeStyle.type), ['solid', 'gradient', 'solid']);
+  assert.strictEqual(segments[0].strokeStyle.opacity, 0.25, 'leading solid dimmed');
+  assert.strictEqual(segments[2].strokeStyle.opacity, 0.25, 'trailing solid dimmed');
+  assert.deepStrictEqual(segments[1].strokeStyle.stops.map(stop => stop.opacity), [0.25, 0.25],
+    'and every gradient stop too');
 }
 
 // ============================================================ bezierRendering

@@ -525,6 +525,111 @@ function nestedFixture() {
   assert.strictEqual(returned, into, 'a supplied accumulator is written into and returned');
 }
 
+/**
+ * The combo-LINK branch of the walk, which the node-shaped fixture above cannot reach.
+ *
+ * `collectDescendants` has two near-identical halves, one per member kind, and every fixture that
+ * contains only combo *nodes* leaves the link half untested. A combo link carries
+ * `_combo: {linkIds}` and NO `nodeIds` at all, so it also exercises the `nodeIds = []` destructuring
+ * default -- without that default the walk throws on the first combo link it meets.
+ *
+ *   cOuter (combo node) : n1, and combo link cl
+ *     cl  (combo link)  : combo link cl2, raw link rawA
+ *       cl2             : raw link rawB
+ *
+ * Two levels of combo link are deliberate: one level cannot distinguish `includeCombos` being
+ * threaded through the recursion from it being forced on at the recursive call.
+ */
+function comboLinkFixture() {
+  return makeModel([
+    { id: 'cOuter', type: 'node', _combo: { nodeIds: ['n1'], linkIds: ['cl'] } },
+    { id: 'n1', type: 'node', parentId: 'cOuter', x: 3, y: 7 },
+    { id: 'cl', type: 'link', parentId: 'cOuter', id1: 'n1', id2: 'n1', _combo: { linkIds: ['cl2', 'rawA'] } },
+    { id: 'cl2', type: 'link', parentId: 'cl', id1: 'n1', id2: 'n1', _combo: { linkIds: ['rawB'] } },
+    { id: 'rawA', type: 'link', parentId: 'cl', id1: 'n1', id2: 'n1' },
+    { id: 'rawB', type: 'link', parentId: 'cl2', id1: 'n1', id2: 'n1' },
+  ]);
+}
+{
+  const model = comboLinkFixture();
+  const outer = model.getByID('cOuter');
+
+  // deepStrictEqual on the WHOLE list, not a membership check: the mutants that get this wrong get
+  // the right number of links in the wrong places.
+  const leaves = collectDescendants({ model }, outer);
+  assert.deepStrictEqual(leaves.links.map(l => l.id), ['rawB', 'rawA'],
+    'a combo LINK recurses into the links it stands for, deepest-first, and is not itself collected; '
+    + 'the record has no nodeIds key at all, so the destructuring default is load-bearing here');
+  assert.deepStrictEqual(leaves.nodes.map(n => n.id), ['n1'],
+    'and the node half is unaffected -- links are still visited before nodes');
+
+  const withCombos = collectDescendants({ model }, outer, null, true);
+  assert.deepStrictEqual(withCombos.links.map(l => l.id), ['rawB', 'cl2', 'rawA', 'cl'],
+    'with includeCombos each combo link joins AFTER its own contents, at every level: cl2 after '
+    + 'rawB, cl after both. Forcing the flag on at the recursive call, or dropping the flag test, '
+    + 'moves cl2 into the default walk instead');
+  assert.deepStrictEqual(withCombos.nodes.map(n => n.id), ['n1'],
+    'and no extra nodes appear: includeCombos adds containers, it does not re-walk anything');
+
+  // The shared accumulator matters most here, where the recursion is two deep: writing into a fresh
+  // object at each level would silently lose rawA and rawB rather than throwing.
+  assert.strictEqual(leaves.links.length, 2, 'both nested raw links reached the caller\'s accumulator');
+}
+{
+  // comboContents over the same fixture: the public copy must be leaves only, at every depth.
+  const model = comboLinkFixture();
+  assert.deepStrictEqual(comboContents({ model }, 'cOuter').links.map(l => l.id), ['rawB', 'rawA'],
+    'the public contents of a combo exclude the intermediate combo links, however deeply nested -- '
+    + 'comboContents passes includeCombos:false and that must reach the recursion');
+}
+
+/**
+ * THREE levels of combo NODE nesting, which the two-level `nestedFixture` cannot substitute for.
+ *
+ * With only one intermediate combo, `includeCombos` being threaded through the recursion is
+ * indistinguishable from it being forced on -- or off -- at the recursive call, because there is no
+ * second container below to disagree about. It is also the only shape in which the container's
+ * position relative to its own contents is observable more than once, so pushing the container
+ * BEFORE recursing rather than after changes the order without changing the count.
+ *
+ *   d0 (combo) : d1, p0
+ *     d1 (combo) : d2, p1
+ *       d2 (combo) : p2
+ *
+ * Every leaf sits at a distinct position so nothing can be confused for anything else.
+ */
+function deepNodeFixture() {
+  return makeModel([
+    { id: 'd0', type: 'node', _combo: { nodeIds: ['d1', 'p0'], linkIds: [] } },
+    { id: 'd1', type: 'node', parentId: 'd0', _combo: { nodeIds: ['d2', 'p1'], linkIds: [] } },
+    { id: 'd2', type: 'node', parentId: 'd1', _combo: { nodeIds: ['p2'], linkIds: [] } },
+    { id: 'p0', type: 'node', parentId: 'd0', x: 1, y: 2 },
+    { id: 'p1', type: 'node', parentId: 'd1', x: 3, y: 4 },
+    { id: 'p2', type: 'node', parentId: 'd2', x: 5, y: 6 },
+  ]);
+}
+{
+  const model = deepNodeFixture();
+  const root = model.getByID('d0');
+
+  // deepStrictEqual of the WHOLE list at both flag settings: a count check passes for every mutant
+  // that puts the right number of containers in the wrong places.
+  assert.deepStrictEqual(collectDescendants({ model }, root).nodes.map(n => n.id),
+    ['p2', 'p1', 'p0'],
+    'leaves only, deepest-first, at three levels -- forcing includeCombos on at the recursive call '
+    + 'would smuggle d2 into this list even though the caller asked for leaves');
+
+  assert.deepStrictEqual(collectDescendants({ model }, root, null, true).nodes.map(n => n.id),
+    ['p2', 'd2', 'p1', 'd1', 'p0'],
+    'with includeCombos each container joins AFTER its own contents, at EVERY level: d2 after p2, '
+    + 'd1 after both. Dropping the flag at the recursive call loses d2; pushing the container before '
+    + 'recursing gives d1, d2, p2, p1, p0 -- the same five ids in a different order');
+
+  // And the leaf ids helper reads the same walk, so it must not pick up containers either.
+  assert.deepStrictEqual(leafNodeIdsOf({ model }, root), ['p2', 'p1', 'p0'],
+    'leafNodeIdsOf is leaves only however deep the nesting');
+}
+
 // --- comboContents: a detached copy, and null for a non-combo -------------------------------------
 {
   const model = nestedFixture();
@@ -555,6 +660,32 @@ function nestedFixture() {
   assert.strictEqual(anyIsCombo({ model }, 'outer', { type: 'node' }), true);
   assert.throws(() => anyIsCombo({ model }, 'outer', { type: 'bogus' }), TypeError,
     'an unrecognised type is a caller error and throws rather than silently matching nothing');
+  // The type pattern is ANCHORED. Unanchored, a near-miss like 'nodes' would be accepted and then
+  // matched against nothing by the model, so a typo would silently answer false forever.
+  assert.throws(() => anyIsCombo({ model }, 'outer', { type: 'nodes' }), TypeError,
+    "'nodes' is not 'node': the pattern is anchored at both ends, so a superstring is rejected");
+  assert.throws(() => anyIsCombo({ model }, 'outer', { type: 'xxallxx' }), TypeError,
+    'and a type merely CONTAINING a valid one is rejected too');
+}
+{
+  // A combo LINK is a combo. Every combo in the fixture above is a combo NODE, which hides the
+  // default type entirely: with `type` defaulting to 'node' rather than 'all', every assertion above
+  // still holds and only a combo link tells the difference.
+  const model = makeModel([
+    { id: 'clink', type: 'link', id1: 'p', id2: 'q', _combo: { linkIds: [] } },
+    { id: 'cnode', type: 'node', _combo: { nodeIds: [], linkIds: [] } },
+    { id: 'p', type: 'node' },
+    { id: 'q', type: 'node' },
+  ]);
+  assert.strictEqual(anyIsCombo({ model }, 'clink'), true,
+    "the DEFAULT type is 'all', so a combo link answers true without being asked for");
+  assert.strictEqual(anyIsCombo({ model }, 'clink', { type: 'link' }), true);
+  assert.strictEqual(anyIsCombo({ model }, 'clink', { type: 'node' }), false,
+    'and the filter really does discriminate by item type');
+  assert.strictEqual(anyIsCombo({ model }, ['p', 'clink']), true,
+    'a mixed batch containing only a combo LINK still reports true under the default');
+  assert.strictEqual(anyIsCombo({ model }, ['p', 'q']), false);
+  void model.getByID('cnode');
 }
 
 // --- findEnclosingCombo: two strategies, shape follows the input ----------------------------------
@@ -584,6 +715,54 @@ function nestedFixture() {
     'and a single id does NOT come back wrapped');
   assert.throws(() => findEnclosingCombo(deps, {}), /Incorrect argument passed/,
     'anything that is not an id, a number or an array is a caller error');
+}
+
+/**
+ * The three rejections of `findEnclosingCombo`, each isolated.
+ *
+ * The nested fixture cannot separate them: in it, every parent is a combo NODE and every ancestry
+ * root really is a top-level combo, so "there is no parent", "the parent is not a combo" and "the
+ * parent is not a TOP combo" all coincide. Three deliberately asymmetric shapes:
+ *
+ *   plainParent (NOT a combo) : pc          -- a real parent that is not a combo
+ *   topCl (combo LINK, top)   : inCl        -- an enclosing combo that is not a node
+ *   orphanCombo (combo, parentId -> 'ghost' which is absent) : oc1
+ */
+{
+  const model = makeModel([
+    { id: 'plainParent', type: 'node', x: 1, y: 2 },
+    { id: 'pc', type: 'node', parentId: 'plainParent', x: 3, y: 4 },
+    { id: 'topCl', type: 'link', id1: 'pc', id2: 'plainParent', _combo: { linkIds: [] } },
+    { id: 'inCl', type: 'node', parentId: 'topCl', x: 5, y: 6 },
+    { id: 'orphanCombo', type: 'node', parentId: 'ghost', _combo: { nodeIds: ['oc1'], linkIds: [] } },
+    { id: 'oc1', type: 'node', parentId: 'orphanCombo', x: 7, y: 8 },
+  ]);
+  const deps = { model, ancestryIdsOf: ancestryIdsOfFor(model) };
+
+  // A real, present, non-combo parent: the `!isCombo` rejection is the ONLY one that fires here, so
+  // it cannot be folded into the missing-parent test with `&&`.
+  assert.strictEqual(findEnclosingCombo(deps, 'pc', { parent: 'first' }), null,
+    'a parent that exists but is not a combo encloses nothing -- the parent pointer is not enough');
+  assert.strictEqual(findEnclosingCombo(deps, 'pc'), null,
+    "and 'top' agrees: the ancestry root is a plain node");
+
+  // The enclosing combo is a combo LINK. `isTopComboId` is asked with 'all', so this resolves; asking
+  // for 'node' would silently drop every link-owned item.
+  assert.strictEqual(findEnclosingCombo(deps, 'inCl'), 'topCl',
+    "a combo LINK can enclose an item, and 'top' is queried with type 'all' so it is found");
+  assert.strictEqual(findEnclosingCombo(deps, 'inCl', { parent: 'first' }), 'topCl');
+
+  /**
+   * A combo whose own `parentId` points at an item that is not in the model. `topParentId` stops
+   * walking there and returns it, so the ancestry root has a truthy parentId -- which makes it NOT a
+   * top combo. `isTopComboId` rejects it and the answer is null; plain `isComboId` would accept it.
+   * Asserted as the artifact behaves: 'top' means top, and a dangling pointer is not top.
+   */
+  assert.strictEqual(findEnclosingCombo(deps, 'oc1'), null,
+    "'top' requires a TOP combo: a combo with a dangling parentId is not one, so null");
+  assert.strictEqual(findEnclosingCombo(deps, 'oc1', { parent: 'first' }), 'orphanCombo',
+    "whereas 'first' only asks whether the immediate parent is a combo, and it is -- the two "
+    + 'strategies genuinely disagree here, which is what pins them apart');
 }
 
 // --- ancestryDepth: the sort key both transfer traversals use -------------------------------------
@@ -660,6 +839,20 @@ function pendingFixture() {
     'a drop nulls its slot rather than splicing, so every other index stays valid');
   assert.strictEqual(pending.mergeListEntry('a'), null, 'and the index no longer resolves it');
 
+  /**
+   * Re-adding a dropped id APPENDS: the drop deletes the index entry, so the add takes the insert
+   * path and the tombstone stays where it was. Reading `mergeListEntry` alone cannot see this --
+   * a surviving index entry would resolve to the tombstone, which is also null -- so the whole list
+   * has to be compared. If the index entry were kept, the re-add would silently overwrite slot 0
+   * and leave the tombstone count claiming a hole that no longer exists.
+   */
+  pending.addToMergeList({ id: 'a', x: 9 });
+  assert.deepStrictEqual(pending.pendingChange().itemsToMergeList,
+    [null, { id: 'b' }, { id: 'a', x: 9 }],
+    'the re-added item goes on the END, in a new slot, and the tombstone is untouched');
+  assert.deepStrictEqual(pending.mergeListEntry('a'), { id: 'a', x: 9 },
+    'and the index points at the new slot, not the hole');
+
   const { pending: p2 } = pendingFixture();
   p2.addToMergeList({ id: 'a' });
   p2.addToMergeList({ id: 'b' });
@@ -670,6 +863,23 @@ function pendingFixture() {
     'past the threshold the list is compacted in one pass');
   assert.strictEqual(p2.mergeListEntry('c').id, 'c', 'and the index is rebuilt with it');
   assert.doesNotThrow(() => p2.dropFromMergeList('nosuch'), 'dropping an unknown id is a no-op');
+
+  /**
+   * The tombstone count is RESET by compaction, and the proof has to be a later drop rather than the
+   * compaction itself: `nulls` is not observable directly, and a stale count only shows up as the
+   * NEXT drop compacting when it should not. Three live entries and one drop is 1/3, under the
+   * threshold, so the tombstone must survive -- unless the count still carries the two nulls that
+   * compaction already removed, in which case 3/3 compacts and the hole disappears.
+   */
+  p2.addToMergeList({ id: 'd' });
+  p2.addToMergeList({ id: 'e' });
+  assert.deepStrictEqual(p2.pendingChange().itemsToMergeList, [{ id: 'c' }, { id: 'd' }, { id: 'e' }],
+    'the compacted list grows from its truncated length, so no holes are left behind it');
+  p2.dropFromMergeList('d');
+  assert.deepStrictEqual(p2.pendingChange().itemsToMergeList, [{ id: 'c' }, null, { id: 'e' }],
+    'one null in three is under the threshold, so this drop does NOT compact -- which it would if '
+    + 'the previous compaction had left the tombstone count unreset');
+  assert.strictEqual(p2.mergeListEntry('e').id, 'e', 'and e is still where the index says it is');
 }
 {
   // A pending combo LINK is indexed from both endpoints, which is what makes existingComboLink O(1).
@@ -681,11 +891,37 @@ function pendingFixture() {
   pending.dropFromMergeList('cl');
   assert.strictEqual(pending.existingComboLink('c1', 'c2'), null,
     'and dropping it clears both sides of the adjacency, or a dead link would be reused');
+  assert.strictEqual(pending.existingComboLink('c2', 'c1'), null,
+    'BOTH sides: the adjacency is symmetric, so clearing only the direction the link was declared '
+    + 'in would leave the reverse lookup handing back a link that is no longer in the merge list');
 
   // A plain link is not indexed: only combo links stand in for others.
   const { pending: p2 } = pendingFixture();
   p2.addToMergeList({ id: 'plain', type: 'link', id1: 'c1', id2: 'c2' });
   assert.strictEqual(p2.existingComboLink('c1', 'c2'), null);
+
+  /**
+   * Dropping a plain link again. The adjacency cleanup is guarded by `dropped._combo` as well as by
+   * the type, and a plain link never entered the adjacency at all -- so without that conjunct the
+   * cleanup indexes `comboLinkAdj[id1]`, which is undefined, and throws. Adding a plain link without
+   * ever dropping it leaves the guard untested.
+   */
+  assert.doesNotThrow(() => p2.dropFromMergeList('plain'),
+    'dropping a plain link does not touch the endpoint adjacency it was never in');
+  assert.strictEqual(p2.mergeListEntry('plain'), null, 'and it really was dropped');
+}
+{
+  /**
+   * Only LINKS enter the endpoint adjacency. A combo NODE also carries `_combo`, so the `type` half
+   * of the guard is the only thing stopping it -- and a combo node has no `id1`/`id2`, so indexing it
+   * would file it under `undefined`/`undefined` and hand it back from a lookup for those.
+   */
+  const { pending } = pendingFixture();
+  pending.addToMergeList({ id: 'cnode', type: 'node', _combo: { nodeIds: [], linkIds: [] } });
+  assert.strictEqual(pending.existingComboLink(undefined, undefined), null,
+    'a pending combo NODE is not reachable through the combo-link adjacency, which would otherwise '
+    + 'carry it under its two absent endpoints');
+  assert.strictEqual(pending.mergeListEntry('cnode').id, 'cnode', 'though it IS in the merge list');
 }
 {
   // Falling back to the model, and skipping what this change has removed.
@@ -718,6 +954,19 @@ function pendingFixture() {
   pending.setProperty('n1', 'hi', false);
   assert.strictEqual(pending.propertyOf('n1', 'hi'), false, 'so is false');
 
+  /**
+   * The same `!== undefined` rule on the ITEM tier, which the patch-tier assertions above cannot
+   * reach: a pending item carrying `x: 0` must not fall through to the model's 90. This is the tier
+   * that hides most easily, because every fixture value here is a nonzero coordinate.
+   */
+  const { pending: falsyItem } = pendingFixture();
+  falsyItem.addToMergeList({ id: 'n1', type: 'node', x: 0, hi: false });
+  assert.strictEqual(falsyItem.propertyOf('n1', 'x'), 0,
+    'a pending ITEM setting zero wins over the model, so the tier test is definedness not truthiness');
+  assert.strictEqual(falsyItem.propertyOf('n1', 'hi'), false, 'and false likewise');
+  assert.strictEqual(falsyItem.propertyOf('n1', 'y'), 100,
+    'while a property the item does not carry still falls through to the model');
+
   // The model tier is cloned so callers cannot mutate the model through a read; `clone: false` is the
   // hot-path escape hatch and returns the stored object itself.
   const combo = pending.comboOf('c1');
@@ -726,6 +975,14 @@ function pendingFixture() {
     'the model is untouched by edits to a cloned read');
   assert.strictEqual(pending.comboOf('c1', false), model.getByID('c1')._combo,
     'clone:false hands back the stored record itself');
+
+  // Cloning is the DEFAULT, asserted through propertyOf directly: every internal caller passes the
+  // flag explicitly, so nothing else pins the default, and a default of false would quietly hand the
+  // model's own objects to public callers.
+  assert.notStrictEqual(pending.propertyOf('c1', '_combo'), model.getByID('c1')._combo,
+    'propertyOf with no third argument clones, so the read cannot alias the model');
+  assert.deepStrictEqual(pending.propertyOf('c1', '_combo').nodeIds, ['n1', 'n2'],
+    'and the clone carries the same content');
 }
 {
   /**
@@ -751,6 +1008,12 @@ function pendingFixture() {
   assert.strictEqual(layered.x, 1, 'then the pending item');
   assert.strictEqual(layered.y, 2, 'then the patch');
   assert.strictEqual(layered.parentId, 'c1', 'and untouched fields survive from the model');
+
+  // The layering ORDER, which needs the two tiers to disagree about the SAME property: patching x
+  // after an item already set it must win. Distinct properties per tier cannot show this.
+  pending.setProperty('n1', 'x', 42);
+  assert.strictEqual(pending.resolvedItem('n1').x, 42,
+    'the patch is merged LAST, so it overrides the pending item, matching propertyOf tier order');
 
   pending.removeItem('n1');
   assert.strictEqual(pending.resolvedItem('n1'), null,
@@ -782,6 +1045,38 @@ function pendingFixture() {
   const visited = [];
   pending.forEachComboMember('c1', id => visited.push(id));
   assert.deepStrictEqual(visited, ['n1', 'n2', 'l12'], 'nodes in member order, then links');
+}
+{
+  /**
+   * A combo LINK as the subject. Its record has `linkIds` and NO `nodeIds` key, so the
+   * `if (combo.nodeIds)` guard is what keeps the walk from calling `forEach` on undefined. Every
+   * combo in the fixtures above is a combo node, where the guard cannot be seen.
+   */
+  const model = makeModel([
+    { id: 'cl', type: 'link', id1: 'p', id2: 'q', _combo: { linkIds: ['raw'] } },
+    { id: 'p', type: 'node', x: 1, y: 2 },
+    { id: 'q', type: 'node', x: 3, y: 4 },
+    { id: 'raw', type: 'link', parentId: 'cl', id1: 'p', id2: 'q' },
+  ]);
+  const pending = createComboPendingChanges(model, 'circle');
+  const visited = [];
+  assert.doesNotThrow(() => pending.forEachComboMember('cl', id => visited.push(id)),
+    'a combo link record has no nodeIds at all, and the shape guard absorbs that');
+  assert.deepStrictEqual(visited, ['raw'], 'and its link members are still visited');
+}
+{
+  /**
+   * `resolvedItem` clones the model item but shares `d`, the caller's own data object, BY REFERENCE:
+   * it is arbitrary, possibly huge and possibly cyclic. Reference identity is the only way to see
+   * this -- a deep copy compares equal to the original, so `deepStrictEqual` passes either way.
+   */
+  const data = { big: [1, 2, 3] };
+  const model = makeModel([{ id: 'n', type: 'node', x: 1, y: 2, d: data }]);
+  const pending = createComboPendingChanges(model, 'circle');
+  assert.strictEqual(pending.resolvedItem('n').d, data,
+    'the caller data object is carried by reference, not recursed into');
+  assert.notStrictEqual(pending.resolvedItem('n'), model.getByID('n'),
+    'while the item around it IS a copy, so the resolved view cannot be written back through');
 }
 
 // --- writes ----------------------------------------------------------------------------------------
@@ -884,6 +1179,23 @@ function pendingFixture() {
     'an ancestor connects to its immediate child on the path, and owns the link itself');
   assert.deepStrictEqual(pending.connectionBetween('ldeep_outer'), down,
     'and the answer does not depend on which end the link was declared from');
+
+  /**
+   * The boundary of the divergence scan: two IDENTICAL ancestry chains, which only a self-loop
+   * produces. Here the chains never diverge and both run out together, so `at` stops exactly at
+   * `shortest` -- the one input for which `< shortest` and `<= shortest` differ, because at that
+   * index BOTH chains read undefined and a `<=` scan would compare undefined to undefined, agree,
+   * and step past the end of both. The result below is degenerate (`id2` is undefined, the level
+   * below the deepest ancestor) but it is what the artifact produces, and pinning it is what stops
+   * the loop bound drifting.
+   */
+  const selfLoop = { id: 'lself', type: 'link', id1: 'deep', id2: 'deep' };
+  model.items.push(selfLoop);
+  model.byId.lself = selfLoop;
+  assert.deepStrictEqual(pending.connectionBetween('lself'),
+    { id1: 'deep', id2: undefined, parentId: 'deep' },
+    'identical chains take the first prefix branch at at === length, NOT the divergence branch: a '
+    + 'scan that overran would report undefined for id1 and parentId as well');
 }
 
 // --- membership: detach, remove, reparent ----------------------------------------------------------
@@ -928,8 +1240,37 @@ function pendingFixture() {
   assert.strictEqual(change.idsToRemoveMap.lcross, true, 'including one crossing to another combo');
   assert.deepStrictEqual(pending.comboOf('c1').nodeIds, ['n2'], 'and it leaves its combo');
 
+  // Removal also withdraws the item's own pending state: a patch and a merge-list entry for an item
+  // that is going away would be applied to nothing, or worse resurrect it.
+  const { pending: withState } = pendingFixture();
+  withState.setProperty('n2', 'x', 555);
+  withState.addToMergeList({ id: 'n2', type: 'node', x: 555 });
+  withState.removeItem('n2');
+  assert.strictEqual(withState.pendingChange().propertiesToSetMap.n2, undefined,
+    'the patch for a removed item is discarded');
+  assert.strictEqual(withState.mergeListEntry('n2'), null,
+    'and so is its merge-list entry, or the merge step would add back what it just deleted');
+  assert.ok(!withState.pendingChange().itemsToMergeList.some(i => i && i.id === 'n2'),
+    'checked on the list itself, not only through the index');
+
   // Re-removal is a no-op, which is what makes the mutual recursion with detachFromParent terminate.
   assert.doesNotThrow(() => pending.removeItem('n1'));
+  /**
+   * "No-op" asserted as state, not as absence of a throw. A second pass would re-run every step of
+   * the body, and the two steps that are not idempotent are the withdrawal of the item's own patch
+   * and merge-list entry -- so state recorded AFTER the removal is what shows whether the guard
+   * returned early. (Recording state for a removed id is what `comboTransfer` does when it patches
+   * ids it has already emptied.)
+   */
+  const { pending: reentry } = pendingFixture();
+  reentry.removeItem('solo');
+  reentry.setProperty('solo', 'marker', 1);
+  reentry.addToMergeList({ id: 'solo', type: 'node' });
+  reentry.removeItem('solo');
+  assert.deepStrictEqual(reentry.pendingChange().propertiesToSetMap.solo, { id: 'solo', marker: 1 },
+    'the second removeItem returns immediately, leaving state written after the first alone');
+  assert.deepStrictEqual(reentry.mergeListEntry('solo'), { id: 'solo', type: 'node' },
+    'and does not withdraw the merge-list entry a second time');
   pending.removeItems(['n2', 'nosuchid']);
   assert.strictEqual(pending.pendingChange().idsToRemoveMap.n2, true, 'removeItems is the plural form');
 }
@@ -942,6 +1283,42 @@ function pendingFixture() {
   const pending = createComboPendingChanges(model, 'circle');
   pending.removeItem('only');
   assert.deepStrictEqual(Object.keys(pending.pendingChange().idsToRemoveMap).sort(), ['c', 'only']);
+}
+{
+  /**
+   * The cycle the re-entry guard actually exists for: a link joining a combo to its own only member.
+   * Removing the member removes the link, which empties the combo, which removes the combo, whose
+   * incident links include that same link again. Without `if (removed[id]) return;` the walk goes
+   * combo -> link -> combo forever. A single-member combo with no such link cannot show this.
+   */
+  const model = makeModel([
+    { id: 'c', type: 'node', _combo: { nodeIds: ['only'], linkIds: ['lp'] } },
+    { id: 'only', type: 'node', parentId: 'c', x: 11, y: 13 },
+    { id: 'lp', type: 'link', parentId: 'c', id1: 'c', id2: 'only' },
+  ]);
+  const pending = createComboPendingChanges(model, 'circle');
+  pending.removeItem('only');
+  assert.deepStrictEqual(Object.keys(pending.pendingChange().idsToRemoveMap).sort(),
+    ['c', 'lp', 'only'],
+    'the whole cycle is removed exactly once each, and the traversal terminates');
+}
+{
+  // Detaching from a parent that is ALREADY removed does nothing at all. The combo keeps a member
+  // here, so without the removed-parent guard the detach would write a fresh _combo patch onto an
+  // item this change is deleting -- a patch the merge step would apply to nothing.
+  const model = makeModel([
+    { id: 'c', type: 'node', _combo: { nodeIds: ['a', 'b'], linkIds: [] } },
+    { id: 'a', type: 'node', parentId: 'c', x: 1, y: 2 },
+    { id: 'b', type: 'node', parentId: 'c', x: 3, y: 4 },
+  ]);
+  const pending = createComboPendingChanges(model, 'circle');
+  pending.removeItem('c');
+  pending.detachFromParent('a');
+  assert.strictEqual(pending.pendingChange().propertiesToSetMap.c, undefined,
+    'a removed combo is not patched on the way out; its member lists no longer matter');
+  pending.removeItem('a');
+  assert.strictEqual(pending.pendingChange().propertiesToSetMap.c, undefined,
+    'and removing the member itself does not patch it either');
 }
 {
   const { pending } = pendingFixture();
@@ -989,6 +1366,15 @@ function pendingFixture() {
   ]);
   const stale = createComboPendingChanges(model, 'circle');
   stale.reparent('m', null);
+  // The clear is only visible on a node that HAD an offset, and only through resolvedItem: n1 above
+  // never had one, so its undefined proves nothing about whether the clear was written.
+  assert.strictEqual('_offset' in stale.resolvedItem('m'), true,
+    'moving out writes the key explicitly...');
+  assert.strictEqual(stale.resolvedItem('m')._offset, undefined,
+    '...with the value cleared, so the merged item no longer carries an offset into nothing');
+  assert.deepStrictEqual(stale.pendingChange().propertiesToSetMap.m._offset, undefined);
+  assert.strictEqual('_offset' in stale.pendingChange().propertiesToSetMap.m, true,
+    'and the patch itself records the clear, which is what the merge step reads');
   stale.reparent('m', 'c2');
   assert.deepStrictEqual(stale.propertyOf('m', '_offset'), { x: 10, y: 0 },
     'out then back in keeps the offset relative to the OLD parent; measured against c2 it would be '
@@ -1011,6 +1397,31 @@ function pendingFixture() {
   p2.reparentAll(['n1', 'n2'], 'c2');
   assert.strictEqual(p2.pendingChange().idsToRemoveMap.c1, true,
     'a combo emptied of both nodes and links is removed');
+}
+{
+  /**
+   * `reparentAll`'s second half: an id that the reparent itself REMOVED is detached again, from the
+   * destination it was just given. The only way an id disappears mid-reparent is a cascade: `lp` is
+   * the sole member of `c`, so detaching it empties and removes `c`, and removing `c` removes its
+   * incident links -- which is `lp`. It then has to leave the destination's member list too, or the
+   * destination would keep a member that this same change deletes.
+   */
+  const model = makeModel([
+    { id: 'c', type: 'node', _combo: { nodeIds: [], linkIds: ['lp'] } },
+    { id: 'target', type: 'node', _combo: { nodeIds: [], linkIds: [] } },
+    { id: 'out', type: 'node', x: 9, y: 9 },
+    { id: 'lp', type: 'link', parentId: 'c', id1: 'c', id2: 'out' },
+  ]);
+  const pending = createComboPendingChanges(model, 'circle');
+  pending.addLinksToCombo(['lp'], 'target');
+
+  assert.strictEqual(pending.pendingChange().idsToRemoveMap.lp, true,
+    'lp is swept away by the cascade that its own detachment started');
+  assert.deepStrictEqual(pending.comboOf('target').linkIds, [],
+    'and the destination does not keep it as a member -- this is what the removed-id cleanup in '
+    + 'reparentAll is for; addToCombo had already put it there');
+  assert.strictEqual(pending.pendingChange().idsToRemoveMap.target, true,
+    'which in turn empties the destination, so it goes too');
 }
 
 // --- addToCombo and friends: membership plus selection ---------------------------------------------
@@ -1035,6 +1446,49 @@ function pendingFixture() {
   assert.doesNotThrow(() => p3.addToCombo(['n1'], [], null), 'a null destination is a no-op');
   assert.doesNotThrow(() => p3.addToCombo(['n1'], [], 'solo'), 'and so is a non-combo destination');
   assert.strictEqual(p3.pendingChange().idsToSelectMap, null, 'neither marks a selection');
+
+  // Empty batches: the `length > 0` tests are what keep `markSelected` from running at all, and
+  // markSelected([]) is NOT harmless -- it turns the selection from null ("no change") into {} ("select
+  // nothing"), which are different instructions downstream.
+  const { pending: p4 } = pendingFixture();
+  p4.addToCombo([], [], 'c1');
+  assert.strictEqual(p4.pendingChange().idsToSelectMap, null,
+    'an empty addition leaves the selection null, not an empty map');
+  assert.strictEqual(p4.pendingChange().propertiesToSetMap.c1, undefined,
+    'and writes nothing');
+  p4.addToCombo(undefined, undefined, 'c1');
+  assert.strictEqual(p4.pendingChange().idsToSelectMap, null, 'absent lists likewise');
+
+  // Nodes changed, links unchanged: `changed` must ACCUMULATE across the two halves. Assigning the
+  // link result over it would discard the node change and skip the write-back entirely.
+  const { pending: p5 } = pendingFixture();
+  p5.addToCombo(['n3'], ['l12'], 'c1');
+  assert.deepStrictEqual(p5.comboOf('c1').nodeIds, ['n1', 'n2', 'n3'],
+    'the node addition is written back even though the link addition was a duplicate');
+  assert.deepStrictEqual(p5.comboOf('c1').linkIds, ['l12'], 'and the duplicate link was not appended');
+  assert.ok(p5.pendingChange().propertiesToSetMap.c1,
+    'so the record WAS written -- one changed half is enough');
+}
+{
+  /**
+   * A combo LINK as the destination. Its record has `linkIds` and no `nodeIds` at all, so the
+   * `combo.nodeIds &&` guard is the only thing standing between a node addition and pushing onto
+   * undefined. Every combo in the fixtures above is a combo node, where the guard is invisible.
+   */
+  const model = makeModel([
+    { id: 'cl', type: 'link', id1: 'p', id2: 'q', _combo: { linkIds: [] } },
+    { id: 'p', type: 'node', x: 1, y: 1 },
+    { id: 'q', type: 'node', x: 2, y: 2 },
+    { id: 'raw', type: 'link', id1: 'p', id2: 'q' },
+  ]);
+  const pending = createComboPendingChanges(model, 'circle');
+  assert.doesNotThrow(() => pending.addToCombo(['p'], ['raw'], 'cl'),
+    'adding a node to a combo LINK does not throw, because the record-shape guard skips the node half');
+  assert.strictEqual(pending.comboOf('cl').nodeIds, undefined,
+    'no nodeIds list is invented on a combo link record');
+  assert.deepStrictEqual(pending.comboOf('cl').linkIds, ['raw'], 'while the link half proceeds');
+  assert.deepStrictEqual(pending.pendingChange().idsToSelectMap, { raw: true },
+    'and the skipped node is not selected either -- the selection sits inside the same guard');
 }
 {
   const { pending } = pendingFixture();
@@ -1049,6 +1503,55 @@ function pendingFixture() {
   assert.deepStrictEqual(p2.comboOf('c2').linkIds, ['lcross']);
   assert.strictEqual(p2.propertyOf('lcross', 'parentId'), 'c2');
 }
+{
+  /**
+   * The null destination is rejected by the EXPLICIT `!comboId` guard, not by the record lookup
+   * failing afterwards. `comboOf(null)` reaches `model.getByID(null)`, and a model keyed by object
+   * property therefore answers for an item whose id is the string `'null'` -- so a chart containing
+   * such a node would have `addToCombo(..., null)` silently write into it. `routeRawLinks` calls
+   * `addToCombo([], toTopLevel, null)` on every batch, so this is the live path.
+   */
+  const model = makeModel([
+    { id: 'null', type: 'node', _combo: { nodeIds: [], linkIds: [] } },
+    { id: 'n', type: 'node', x: 1, y: 2 },
+  ]);
+  const pending = createComboPendingChanges(model, 'circle');
+  pending.addToCombo(['n'], [], null);
+  assert.deepStrictEqual(pending.comboOf('null').nodeIds, [],
+    'a null destination is refused up front; it must not be coerced into an id lookup');
+  assert.strictEqual(pending.pendingChange().idsToSelectMap, null, 'and nothing was selected');
+  assert.deepStrictEqual(pending.pendingChange().propertiesToSetMap, {}, 'nor written');
+}
+{
+  /**
+   * Why `addNodesToCombo` registers MEMBERSHIP before setting parents, which the link-side fixture
+   * above shows for `addLinksToCombo` but the node side does not.
+   *
+   * `m` is the only member of `c`, so moving it out empties `c`; removing `c` removes its incident
+   * link `l`; and `l` is the only member of `target`, so removing `l` would empty the destination
+   * too. Registering `m` as a member of `target` FIRST is what keeps the destination populated
+   * through that cascade. Run in the other order the destination is deleted mid-move, and the
+   * membership write then lands as a patch on a removed item.
+   */
+  const model = makeModel([
+    { id: 'c', type: 'node', _combo: { nodeIds: ['m'], linkIds: [] } },
+    { id: 'target', type: 'node', _combo: { nodeIds: [], linkIds: ['l'] } },
+    { id: 'm', type: 'node', parentId: 'c', x: 7, y: 11 },
+    { id: 'out', type: 'node', x: 13, y: 17 },
+    { id: 'l', type: 'link', parentId: 'target', id1: 'c', id2: 'out' },
+  ]);
+  const pending = createComboPendingChanges(model, 'circle');
+  pending.addNodesToCombo(['m'], 'target');
+
+  const change = pending.pendingChange();
+  assert.deepStrictEqual(Object.keys(change.idsToRemoveMap).sort(), ['c', 'l'],
+    'only the emptied source combo and the link it dragged down are removed -- the DESTINATION '
+    + 'survives, because it already had m as a member by the time the cascade reached it');
+  assert.deepStrictEqual(pending.comboOf('target').nodeIds, ['m'],
+    'and m really is its member');
+  assert.strictEqual(pending.propertyOf('m', 'parentId'), 'target',
+    'with the parent pointer agreeing');
+}
 
 // --- pendingComboIds -------------------------------------------------------------------------------
 {
@@ -1058,6 +1561,30 @@ function pendingFixture() {
   pending.setProperty('n1', 'x', 1);
   assert.deepStrictEqual(pending.pendingComboIds(), ['c1'],
     'only ids whose patch touched _combo AND which are combo NODES are reported');
+
+  // A combo node patched WITHOUT touching _combo is excluded: all three conjuncts are needed, and
+  // this is the case that separates "the patch mentions _combo" from "the item is a combo".
+  pending.setProperty('c2', 'x', 400);
+  assert.deepStrictEqual(pending.pendingComboIds(), ['c1'],
+    'c2 is a combo and is patched, but its patch does not touch _combo, so it is not reported');
+}
+{
+  // A patched combo LINK is excluded by the type test: only combo NODES are resized, so reporting a
+  // combo link here would send the sizing pass an item with no nodeIds.
+  const model = makeModel([
+    { id: 'cl', type: 'link', id1: 'p', id2: 'q', _combo: { linkIds: ['raw'] } },
+    { id: 'cn', type: 'node', _combo: { nodeIds: ['p'], linkIds: [] } },
+    { id: 'p', type: 'node', parentId: 'cn', x: 1, y: 1 },
+    { id: 'q', type: 'node', x: 2, y: 2 },
+    { id: 'raw', type: 'link', id1: 'p', id2: 'q' },
+  ]);
+  const pending = createComboPendingChanges(model, 'circle');
+  pending.setComboField('cl', 'linkIds', ['raw', 'other']);
+  assert.deepStrictEqual(pending.pendingComboIds(), [],
+    'a combo LINK whose _combo was patched is still not a pending combo NODE');
+  pending.setComboField('cn', 'open', true);
+  assert.deepStrictEqual(pending.pendingComboIds(), ['cn'],
+    'and the combo node beside it is, so the type test is discriminating rather than always false');
 }
 
 // --- radialDistance: the one place shape matters ---------------------------------------------------
@@ -1314,6 +1841,12 @@ function routingFixture() {
     'underscore fields are internal bookkeeping on the source and must not be inherited');
   assert.strictEqual(link.off, 0, 'no curve offset: it is the only link between these two combos');
   assert.strictEqual(link.parentId, undefined, 'unparented -- the caller attaches it');
+  // The reset is only observable from a template that HAD a parent: `across` has none, so its
+  // undefined proves nothing. `lonely` is parented to c1, and the new link must not inherit that --
+  // it would claim membership of a combo whose member list never mentions it.
+  const fromParented = routing.createComboLink('c1', 'c2', model.getByID('lonely'));
+  assert.strictEqual(fromParented.parentId, undefined,
+    "the template's own parent is cleared, not inherited");
   assert.deepStrictEqual(link._combo, { linkIds: [] },
     'and it starts with an empty member list, which is what makes it a combo link at all');
   void pending;
@@ -1335,6 +1868,45 @@ function routingFixture() {
   assert.strictEqual(link.w, 3,
     'a non-numeric width is ignored rather than overwriting the template with nonsense');
   assert.strictEqual(link.b2, undefined, 'and an unspecified default is not invented');
+}
+{
+  /**
+   * The gaps in a partially specified `defaultStyles.comboLinks`, which the fully specified object
+   * above cannot show. Each of the five fields is applied under its own guard, and with every field
+   * present and usable those guards are all invisible -- dropping any of them still produces the same
+   * link. Here only `w` is configured, so the other four must be left ENTIRELY alone: not assigned
+   * `undefined`, which would overwrite the template and create keys the template never had.
+   *
+   * `'b1' in link` rather than `link.b1 === undefined`: an unguarded assignment writes the key with
+   * an undefined value, which is indistinguishable from absence by value alone.
+   */
+  const model = routingFixture().model;
+  const pending = createComboPendingChanges(model, 'circle');
+  const sparse = createComboLinkRouting({
+    pending, model, generateId: () => 'cl', defaultStyles: { comboLinks: { w: 5 } },
+  });
+  const link = sparse.createComboLink('c1', 'c2', model.getByID('across'));
+  assert.strictEqual(link.w, 5, 'the one configured default is applied');
+  assert.strictEqual(link.c, 'red',
+    "an unconfigured colour leaves the TEMPLATE's colour standing rather than clearing it");
+  assert.strictEqual('b1' in link, false, 'and no key is created for an unconfigured bend');
+  assert.strictEqual('b2' in link, false);
+  assert.strictEqual('ls' in link, false,
+    'nor for an unconfigured line style, which the template did not have either');
+
+  // Present but unusable: the numeric fields are tested for finiteness, not truthiness, so a
+  // non-numeric bend must be ignored exactly as an absent one is.
+  const junk = createComboLinkRouting({
+    pending,
+    model,
+    generateId: () => 'cl2',
+    defaultStyles: { comboLinks: { b1: 'wide', b2: null, c: '', ls: 0 } },
+  });
+  const fromJunk = junk.createComboLink('c1', 'c2', model.getByID('across'));
+  assert.strictEqual('b1' in fromJunk, false, 'a non-numeric bend is not applied');
+  assert.strictEqual('b2' in fromJunk, false, 'nor a null one');
+  assert.strictEqual(fromJunk.c, 'red', 'and an empty colour does not blank the template');
+  assert.strictEqual('ls' in fromJunk, false, 'nor does a falsy line style land');
 }
 
 // --- routeRawLinks: member links collapse onto a combo link ----------------------------------------
@@ -1392,6 +1964,40 @@ function routingFixture() {
     'and addToCombo with a null owner is a no-op, so nothing gained a phantom member');
 }
 {
+  /**
+   * The top-level test is `link.parentId !== null`, and it reads the RAW link object -- not the
+   * pending state. A link with no `parentId` key at all therefore still counts as "parented
+   * somewhere", and the move-out runs. That only matters when the pending state disagrees with the
+   * object, which is exactly what happens when routing runs after an earlier edit in the same change:
+   * here `lp` has been put into `c` by a previous call, so the object says undefined and the store
+   * says `c`.
+   *
+   * Testing `!== undefined` instead looks equivalent on every fixture whose links carry a real
+   * parentId, and on those whose pending state agrees with the object -- in both of those the reparent
+   * is a no-op either way.
+   */
+  const model = makeModel([
+    { id: 'c', type: 'node', _combo: { nodeIds: ['held'], linkIds: [] } },
+    { id: 'held', type: 'node', parentId: 'c', x: 1, y: 2 },
+    { id: 'f1', type: 'node', x: 20, y: 30 },
+    { id: 'f2', type: 'node', x: 40, y: 50 },
+    { id: 'lp', type: 'link', id1: 'f1', id2: 'f2' },
+  ]);
+  const pending = createComboPendingChanges(model, 'circle');
+  pending.addLinksToCombo(['lp'], 'c');
+  assert.strictEqual(pending.propertyOf('lp', 'parentId'), 'c', 'precondition: lp is inside c');
+
+  const routing = createComboLinkRouting({ pending, model, generateId: () => 'cl' });
+  routing.routeRawLinks([model.getByID('lp')]);
+  assert.strictEqual(pending.propertyOf('lp', 'parentId'), null,
+    'neither endpoint is in a combo, so the link is moved out -- the raw object having no parentId key '
+    + 'does not mean it is already at top level');
+  assert.deepStrictEqual(pending.comboOf('c').linkIds, [],
+    'and it leaves the combo that the pending state had put it in');
+  assert.strictEqual(pending.pendingChange().idsToRemoveMap.c, undefined,
+    'c keeps its node member, so it survives and the emptied link list is observable');
+}
+{
   // A link already parented where it belongs is left entirely alone: no write, no selection.
   const { pending, routing } = routingFixture();
   routing.routeRawLinks([{ id: 'inside', type: 'link', id1: 'a1', id2: 'a2', parentId: 'c1' }]);
@@ -1405,6 +2011,19 @@ function routingFixture() {
   pending.removeItem('across');
   routing.routeRawLinks([model.getByID('across')]);
   assert.strictEqual(pending.existingComboLink('c1', 'c2'), null, 'no combo link was minted for it');
+  /**
+   * "Not routed" has to be asserted as NOTHING HAPPENING, not just as the absence of a combo link.
+   * Routing a removed link does mint one, and the reparent cleanup then removes it again -- so the
+   * lookup above comes back null either way, and only the debris distinguishes them: a tombstone in
+   * the merge list, a selection entry, and an extra id in the removal map.
+   */
+  const change = pending.pendingChange();
+  assert.deepStrictEqual(change.itemsToMergeList, [],
+    'nothing was ever added to the merge list, so there is no tombstone from minting and dropping');
+  assert.strictEqual(change.idsToSelectMap, null,
+    'and nothing was selected: a link being deleted must not pull a new combo link into the selection');
+  assert.deepStrictEqual(Object.keys(change.idsToRemoveMap), ['across'],
+    'the removal map still names only the link the caller removed');
   assert.doesNotThrow(() => routing.routeRawLinks([]), 'an empty batch is fine');
 }
 {
@@ -1419,6 +2038,60 @@ function routingFixture() {
   routing.routeRawLinks([model.getByID('l')]);
   assert.deepStrictEqual(pending.comboOf('c1').linkIds, ['l'],
     'the combo owns a link to its own child rather than minting a combo link to itself');
+}
+{
+  /**
+   * The SAME containment link declared the other way round: child first, combo second. The two
+   * directions are handled by two separate clauses (`firstParent === link.id2` and
+   * `secondParent === link.id1`), so a fixture carrying only one of them leaves the other untested
+   * and the two clauses look interchangeable.
+   */
+  const model = makeModel([
+    { id: 'c1', type: 'node', _combo: { nodeIds: ['a1'], linkIds: [] } },
+    { id: 'a1', type: 'node', parentId: 'c1' },
+    { id: 'lup', type: 'link', id1: 'a1', id2: 'c1' },
+  ]);
+  const pending = createComboPendingChanges(model, 'circle');
+  const routing = createComboLinkRouting({ pending, model, generateId: () => 'cl' });
+  routing.routeRawLinks([model.getByID('lup')]);
+  assert.deepStrictEqual(pending.comboOf('c1').linkIds, ['lup'],
+    'a link from a child UP to its combo is internal to that combo, exactly as the reverse is');
+  assert.strictEqual(pending.propertyOf('lup', 'parentId'), 'c1');
+  assert.strictEqual(pending.existingComboLink('c1', 'a1'), null,
+    'and no combo link is minted -- there is no differing level to lift it to');
+  assert.deepStrictEqual(pending.pendingChange().itemsToMergeList, [],
+    'so nothing was minted at all');
+}
+{
+  /**
+   * Why membership is registered BEFORE parentage, demonstrated by a case where the reparent removes
+   * the very link being routed. `lp` is the only member of `c`, so moving it out empties `c`, which
+   * removes `c`, which removes its incident links -- `lp` among them. The combo link minted to carry
+   * `lp` is then emptied by the reparent cleanup and removed too, and removal discards its patch.
+   *
+   * Run in the other order, the membership write lands AFTER the combo link has already been removed,
+   * leaving a patch that names a deleted member on a deleted item.
+   */
+  const model = makeModel([
+    { id: 'c', type: 'node', _combo: { nodeIds: [], linkIds: ['lp'] } },
+    { id: 'target', type: 'node', _combo: { nodeIds: ['out'], linkIds: [] } },
+    { id: 'out', type: 'node', parentId: 'target', x: 5, y: 6 },
+    { id: 'lp', type: 'link', parentId: 'c', id1: 'c', id2: 'out' },
+  ]);
+  const pending = createComboPendingChanges(model, 'circle');
+  const routing = createComboLinkRouting({ pending, model, generateId: () => 'cl' });
+  routing.routeRawLinks([model.getByID('lp')]);
+
+  const change = pending.pendingChange();
+  assert.deepStrictEqual(Object.keys(change.idsToRemoveMap).sort(), ['c', 'cl', 'lp'],
+    'the cascade takes the emptied combo, the link, and the combo link minted to carry it');
+  assert.strictEqual(change.propertiesToSetMap.cl, undefined,
+    'and the combo link leaves no patch behind: its membership was written before it was removed, so '
+    + 'the removal discarded it');
+  assert.deepStrictEqual(change.idsToSelectMap, { lp: true },
+    'the raw link WAS registered as a member and selected, which only happens if the membership pass '
+    + 'ran while the combo link still existed -- run after the reparent pass, the combo link is '
+    + 'already gone, addToCombo finds no record and silently does nothing');
 }
 
 // --- ensureComboLinkFor: find, then create ----------------------------------------------------------
@@ -1482,6 +2155,83 @@ function routingFixture() {
   pending.removeItem('cl');
   assert.doesNotThrow(() => routing.routeComboLink(model.getByID('cl')),
     'a link being removed is skipped');
+  // "Skipped" as state: removing cl already took it out of outer's member list, and routing it again
+  // must not put it back. Otherwise the combo would carry a member this change deletes.
+  assert.deepStrictEqual(pending.comboOf('outer').linkIds, [],
+    'a removed combo link does not rejoin its owner when routed');
+  assert.strictEqual(pending.pendingChange().propertiesToSetMap.outer._combo.linkIds.length, 0,
+    'and the patch on its former owner records the empty list, not a restored one');
+}
+{
+  /**
+   * The removed-link skip again, in a FRESH store so the selection map is still null. Routing a
+   * removed combo link puts it back in its owner's list and then the reparent cleanup takes it out
+   * again, so the member list looks the same either way -- the selection is what survives, and
+   * selecting an item this change deletes is the visible damage.
+   */
+  const model = makeModel([
+    { id: 'outer', type: 'node', _combo: { nodeIds: ['s1', 's2'], linkIds: ['cl'] } },
+    { id: 's1', type: 'node', parentId: 'outer', _combo: { nodeIds: [], linkIds: [] } },
+    { id: 's2', type: 'node', parentId: 'outer', _combo: { nodeIds: [], linkIds: [] } },
+    { id: 'cl', type: 'link', parentId: 'outer', id1: 's1', id2: 's2', _combo: { linkIds: [] } },
+  ]);
+  const pending = createComboPendingChanges(model, 'circle');
+  const routing = createComboLinkRouting({ pending, model, generateId: () => 'x' });
+  pending.removeItem('cl');
+  routing.routeComboLink(model.getByID('cl'));
+  assert.strictEqual(pending.pendingChange().idsToSelectMap, null,
+    'a combo link being removed is not routed, and so is never marked for selection');
+  assert.deepStrictEqual(Object.keys(pending.pendingChange().idsToRemoveMap), ['cl'],
+    'and nothing else was dragged in');
+}
+{
+  /**
+   * The containment case declared child-first. `routeComboLink` reads `id1`'s parent into
+   * `firstParent` and `id2`'s into `secondParent` and only tests `secondParent === id1`, so the two
+   * endpoints are NOT interchangeable -- but a fixture whose containment link runs parent-first
+   * happens to give the same answer with the two reads swapped, because the fallback lands on the
+   * same combo. Declared the other way, the swap picks the grandparent instead.
+   */
+  const model = makeModel([
+    { id: 'outer', type: 'node', _combo: { nodeIds: ['s1'], linkIds: [] } },
+    { id: 's1', type: 'node', parentId: 'outer', _combo: { nodeIds: ['deep'], linkIds: [] } },
+    { id: 'deep', type: 'node', parentId: 's1' },
+    { id: 'clUp', type: 'link', id1: 'deep', id2: 's1', _combo: { linkIds: [] } },
+  ]);
+  const pending = createComboPendingChanges(model, 'circle');
+  const routing = createComboLinkRouting({ pending, model, generateId: () => 'x' });
+  routing.routeComboLink(model.getByID('clUp'));
+  assert.deepStrictEqual(pending.comboOf('s1').linkIds, ['clUp'],
+    "declared child-first, the link still sits with the first endpoint's parent, s1 -- reading the "
+    + 'endpoints the other way round would hand it to outer, one level too high');
+  assert.deepStrictEqual(pending.comboOf('outer').linkIds, [], 'and outer does not get it');
+  assert.strictEqual(pending.propertyOf('clUp', 'parentId'), 's1');
+}
+{
+  /**
+   * The fallback, with the two endpoints' parents genuinely DIFFERENT. Every combo link above either
+   * has both endpoints under one parent or has one endpoint containing the other, and in both of those
+   * the containment test and the fallback pick the same combo -- so the whole expression could be
+   * mirrored onto the other endpoint without any of them noticing.
+   *
+   * Here `s1` sits in `outer` and `t1` sits in `box`, neither contains the other, and the documented
+   * rule is that the link sits with the FIRST endpoint's parent.
+   */
+  const model = makeModel([
+    { id: 'outer', type: 'node', _combo: { nodeIds: ['s1'], linkIds: [] } },
+    { id: 'box', type: 'node', _combo: { nodeIds: ['t1'], linkIds: [] } },
+    { id: 's1', type: 'node', parentId: 'outer', x: 1, y: 2 },
+    { id: 't1', type: 'node', parentId: 'box', x: 3, y: 4 },
+    { id: 'cl', type: 'link', id1: 's1', id2: 't1', _combo: { linkIds: [] } },
+  ]);
+  const pending = createComboPendingChanges(model, 'circle');
+  const routing = createComboLinkRouting({ pending, model, generateId: () => 'x' });
+  routing.routeComboLink(model.getByID('cl'));
+  assert.deepStrictEqual(pending.comboOf('outer').linkIds, ['cl'],
+    "with neither endpoint containing the other the link goes to the FIRST endpoint's parent");
+  assert.deepStrictEqual(pending.comboOf('box').linkIds, [],
+    'and specifically not to the second endpoint\'s parent, which is a different combo here');
+  assert.strictEqual(pending.propertyOf('cl', 'parentId'), 'outer');
 }
 
 // --- refreshComboLinkFlags: arrowheads union, hidden intersection -----------------------------------
@@ -1492,6 +2242,9 @@ function routingFixture() {
     // `forward` runs the same way as the combo link, `backward` the opposite way.
     { id: 'forward', type: 'link', id1: 'c1', id2: 'c2', a2: true },
     { id: 'backward', type: 'link', id1: 'c2', id2: 'c1', a2: true },
+    // A member with no arrowheads at all, which is what makes the accumulation visible: it must not
+    // be able to take an arrowhead back off the combo link.
+    { id: 'plainlink', type: 'link', id1: 'c1', id2: 'c2' },
   ]);
   const pending = createComboPendingChanges(model, 'circle');
   const routing = createComboLinkRouting({ pending, model, generateId: () => 'x' });
@@ -1520,6 +2273,26 @@ function routingFixture() {
   assert.deepStrictEqual(
     [pending.propertyOf('cl', 'a1'), pending.propertyOf('cl', 'a2')], [true, true],
     'and the arrowheads are the UNION over the members');
+
+  /**
+   * Union means ACCUMULATION, not "the last member wins". Order matters for the proof: the arrowed
+   * member has to come FIRST, so that a later plain member gets the chance to clear the flag. With
+   * only one end arrowed the early exit does not fire, so the second member really is visited.
+   */
+  pending.addToMergeList({
+    id: 'cl', type: 'link', id1: 'c1', id2: 'c2', _combo: { linkIds: ['backward', 'plainlink'] },
+  });
+  routing.refreshComboLinkFlags('cl');
+  assert.deepStrictEqual(
+    [pending.propertyOf('cl', 'a1'), pending.propertyOf('cl', 'a2')], [true, false],
+    'an arrowhead contributed by an earlier member survives a later member that has none');
+  pending.addToMergeList({
+    id: 'cl', type: 'link', id1: 'c1', id2: 'c2', _combo: { linkIds: ['plainlink', 'forward'] },
+  });
+  routing.refreshComboLinkFlags('cl');
+  assert.deepStrictEqual(
+    [pending.propertyOf('cl', 'a1'), pending.propertyOf('cl', 'a2')], [false, true],
+    'and in the other order the later member still contributes -- neither position is privileged');
 }
 {
   const model = makeModel([
@@ -1540,6 +2313,13 @@ function routingFixture() {
   routing.refreshComboLinkFlags('cl');
   assert.strictEqual(pending.propertyOf('cl', 'hi'), false,
     'hidden is an INTERSECTION, so one visible member makes it visible');
+
+  // The visible member FIRST, which is the position a scan starting at index 1 would skip. With the
+  // visible member last, both a correct scan and one that misses member 0 answer false.
+  pending.addToMergeList({ id: 'cl', type: 'link', id1: 'c1', id2: 'c2', _combo: { linkIds: ['v', 'h1'] } });
+  routing.refreshComboLinkFlags('cl');
+  assert.strictEqual(pending.propertyOf('cl', 'hi'), false,
+    'the FIRST member is examined too, so a visible member at index 0 keeps the combo link visible');
 
   // Degenerate: a combo link standing for nothing. No arrows, and vacuously hidden.
   pending.addToMergeList({ id: 'cl', type: 'link', id1: 'c1', id2: 'c2', _combo: { linkIds: [] } });

@@ -55,14 +55,14 @@ list in fan-in order.
 
 | | |
 |---|---|
-| Mutation testing | **5,301** mutants across the 74 modules whose runs are tabulated below, **96.2%** killed; 202 were proved equivalent or dead code. The other 178 covered modules have **not** been mutation-tested under the current protocol: some were tested under the earlier one, which deleted the suite afterwards and left its evidence as prose in `GAPS.md`, and the rest carry a suite but no mutation evidence. Nothing here can tell those two groups apart — treat the distinction as unknown per module |
+| Mutation testing | **6,547** mutants across the 83 modules whose runs are tabulated below, **96.5%** killed; 226 were proved equivalent or dead code. The other 169 covered modules have **not** been mutation-tested under the current protocol: some were tested under the earlier one, which deleted the suite afterwards and left its evidence as prose in `GAPS.md`, and the rest carry a suite but no mutation evidence. Nothing here can tell those two groups apart — treat the distinction as unknown per module |
 | Suites in the `npm test` chain | **97** |
 | Modules in `src/` | 252 (plus the `index.js` barrel) |
 | Exports from `src/index.js` | 1,300 |
 | Reconstructed source lines | 76,186 |
 | Artifact lines | 28,823 |
-| `GAPS.md` | 15,888 lines |
-| Audit scripts | 17, plus the `mutate.mjs` driver, the `build-mapping.mjs` generator, the `rank-unmeasured.mjs` queue and this script |
+| `GAPS.md` | 16,697 lines |
+| Audit scripts | 18, plus the `mutate.mjs` driver, the `build-mapping.mjs` generator, the `rank-unmeasured.mjs` queue and this script |
 
 <!-- END GENERATED STATUS -->
 
@@ -76,7 +76,7 @@ carries risk, not by size.
 
 | # | outstanding | scale | blocked on |
 |---|---|---|---|
-| 1 | Mutation-test the remaining second-wave modules | **108 of 132** | nothing — `npm run rank-unmeasured` gives the queue |
+| 1 | Mutation-test the remaining second-wave modules | **99 of 132** | nothing — `npm run rank-unmeasured` gives the queue |
 | ~~2~~ | ~~Unresolved mutants in `crossingSweep.js`~~ | **closed** | 5 killed, 2 swept equivalent |
 | ~~3~~ | ~~Five doc comments describing behaviour the code does not have~~ | **closed** | corrected |
 | ~~4~~ | ~~Four port deviations awaiting a decision~~ | **closed** | 2 confirmed, 1 confirmed-and-strengthened, 1 reversed as a third port error |
@@ -103,16 +103,36 @@ Item 3 was the cheap one and stayed cheap: five comments corrected, no behaviour
 is faithful, and both are now pinned from both sides by mutants that die, so a reader who believes an old
 comment cannot quietly act on it.
 
-**1. Mutation evidence is the only real risk left.** 74 modules measured, 178 not. Of the unmeasured, **108** are
+**1. Mutation evidence is the only real risk left.** 83 modules measured, 169 not. Of the unmeasured, **99** are
 second-wave modules whose suite has never been mutated at all; the rest were measured under the earlier protocol
 that deleted the suite afterwards, leaving prose in `GAPS.md`. Method, expected failure modes and the banner
 argument are in `## Next` item 9 — read it before starting, it will save a batch.
 
-The twenty-four done so far cost roughly **1,200 new assertions**, and the trend across batches is the argument
-for continuing *and* the reason it gets cheaper: the first batch killed about 40% on the first pass, the latest
-packing batch killed **96%**, because its fixtures had already been built with the earlier lessons in view. The
-lessons are in `GAPS.md` at the head of the mutation sections; the one-line version is **make every quantity in
-a fixture different from every other**.
+The thirty-three done so far cost roughly **1,800 new assertions**, and the trend across batches is the argument
+for continuing *and* the reason it gets cheaper: the first batch killed about 40% on the first pass, the packing
+batch killed **96%**, because its fixtures had already been built with the earlier lessons in view. The lessons
+are in `GAPS.md` at the head of the mutation sections; the one-line version is **make every quantity in a
+fixture different from every other**.
+
+### `npm run coverage` — because "referenced by a suite" turned out not to mean "exercised"
+
+A mutation run on `imageStore.js` found that **all 167 of its mutants would have survived**: the module was
+reported covered on the strength of a single `MISSING_IMAGE_PNG` import used as a fixture value, and not one
+line of its 632 ever ran. The coverage rule — some suite references `../src/<module>.js` — was a fair proxy
+while suites were one per module and stopped being one the moment they were grouped by domain.
+
+`npm run coverage` now measures execution directly, through V8's own profile:
+
+```
+npm run coverage                      # the whole chain under NODE_V8_COVERAGE, then the audit
+npm run audit:executed /tmp/cov 60    # a directory and a threshold, to look closer
+```
+
+**Nothing is at zero now, and nothing is under 25%.** Six modules sit under 60%, and every one is a partial
+gap the suites had already declared in writing — `interactionController.js` at 37%, `overlayManager.js` 39%,
+`timebarComponent.js` 45%, `comboLayoutAdapter.js` 47%, `itemGenerator.js` 49%, `lens.js` 57%. That the list
+matches the declarations is the reassuring part. Run it after adding a suite: it is the cheapest way to catch a
+suite that imports a module without entering it, and `audit:suites` cannot see that case by construction.
 
 Two practical notes that cost a batch each to learn:
 
@@ -308,6 +328,15 @@ so that two runs never edited the same file. `npm run rank-unmeasured` derives t
 | `pointerInput.js` | 1 | `suite-input.mjs` | 191, 7 equivalent |
 | `pointerHandlers.js` | 1 | `suite-input.mjs` | 146, 1 equivalent |
 | `inputWiring.js` | 1 | `suite-input.mjs` | 91, 1 equivalent |
+| `canvas2dBackend.js` | 1 | `suite-rendering.mjs` | 159, 1 equivalent |
+| `arcRendering.js` | 2 | `suite-rendering.mjs` | 173, 3 equivalent |
+| `rectRendering.js` | 2 | `suite-rendering.mjs` | 230, 5 equivalent |
+| `imageStore.js` | 2 | `suite-export.mjs` | 167, 2 equivalent |
+| `svgShapes.js` | 2 | `suite-export.mjs` | 77, 1 equivalent |
+| `pdfShapes.js` | 2 | `suite-export.mjs` | 133, 0 survived |
+| `comboQueries.js` | 1 | `suite-combos.mjs` | 67, 1 equivalent |
+| `comboPendingChanges.js` | 1 | `suite-combos.mjs` | 153, 6 equivalent |
+| `comboLinkRouting.js` | 1 | `suite-combos.mjs` | 87, 5 equivalent |
 
 `crossingSweep.js` carried the project's only **unresolved** survivors for a while, and closing them is worth
 reading as a method note. Seven mutants in its round-scoring bookkeeping were neither killed nor provably
