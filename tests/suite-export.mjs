@@ -2851,6 +2851,8 @@ function createViewDouble(width, height, { minZoom = 0.1 } = {}) {
     setZoom: (...args) => { view.zoomSet = args; },
     worldToViewX: x => x,
     worldToViewY: y => y,
+    // Identity, so an overlay generator run against the export view can place itself.
+    scale: value => value,
     panBy: (...args) => view.pans.push(args),
     width: value => (value === undefined ? width : (width = value)),
     height: value => (value === undefined ? height : (height = value)),
@@ -4030,6 +4032,552 @@ function storeRig({ preferHighRes = false, baseUrl = '', resolveCrossOrigin } = 
   last().onload();
   assert.strictEqual(ran, false);
   assert.strictEqual(timers.length, 0, 'and nothing is left scheduled');
+}
+
+
+/* ====================================================== mutation hardening: exportView */
+
+{
+  // The extents branch: the centre it computes is only observable through the final pan, so pin the pan
+  // with an ASYMMETRIC, off-origin, differently-signed extents box. The old suite asserted the pan only
+  // for the fall-back branch, where both deltas are -0 and every axis mix-up is invisible.
+  let fixture = exportViewFixture();
+  let result = createExportView(
+    fixture.component, { extents: 'chart' }, undefined, { createView: fixture.createView },
+  );
+  fixture = exportViewFixture({ extents: { x1: 100, y1: -50, x2: 500, y2: 150 } });
+  result = createExportView(fixture.component, { extents: 'chart' }, undefined, { createView: fixture.createView });
+  // padding = min(400, 200) / 8 = 25.
+  assert.deepStrictEqual(result.exportView.args, [425, 225]);
+  // centre = (300, 50); pan = -(centre - half of the export view) on each axis, independently signed.
+  assert.deepStrictEqual(result.exportView.pans, [[-87.5, 62.5, false, true]]);
+  // The live settings are applied WITHOUT the animate flag, before the zoom and size are overwritten.
+  assert.deepStrictEqual(result.exportView.settingsApplied, [{ zoom: 1 }, false]);
+
+  // fitTo with a NON-SQUARE target, both orientations. The old fixture only ever fitted 800x600 into a
+  // square 400x400, where targetRatio is 1 and `height = width / ratio` and `height = width * ratio`
+  // give the same answer.
+  fixture = exportViewFixture();
+  result = createExportView(fixture.component, { fitTo: { width: 400, height: 200 } }, undefined, { createView: fixture.createView });
+  assert.deepStrictEqual(result.exportView.args, [1200, 600], 'wider target: the WIDTH grows');
+  assert.strictEqual(result.scale, 400 / 1200);
+  fixture = exportViewFixture();
+  result = createExportView(fixture.component, { fitTo: { width: 200, height: 400 } }, undefined, { createView: fixture.createView });
+  assert.deepStrictEqual(result.exportView.args, [800, 1600], 'taller target: the HEIGHT grows');
+  assert.strictEqual(result.scale, 0.25);
+
+  // The aspect comparison is `>`, so an EXACTLY matching aspect takes the else branch. The two branches
+  // are not float-identical: pick numbers where they differ in the last bit and pin which one ran.
+  fixture = exportViewFixture({ viewWidth: 900, viewHeight: 700 });
+  result = createExportView(fixture.component, { fitTo: { width: 9, height: 7 } }, undefined, { createView: fixture.createView });
+  assert.deepStrictEqual(result.exportView.args, [900.0000000000001, 700]);
+  // And the fitted scale is the MINIMUM of the two, which after the growth differ in the last bit too.
+  assert.strictEqual(result.scale, 0.009999999999999998);
+
+  // The 1px floor is the MAXIMUM of the two reciprocals, so one sub-pixel axis is enough. The old
+  // fixture made both axes 0.5, where max and min agree.
+  fixture = exportViewFixture({ viewWidth: 0.5, viewHeight: 4 });
+  result = createExportView(fixture.component, {}, undefined, { createView: fixture.createView });
+  assert.strictEqual(result.scale, 2);
+  assert.deepStrictEqual(result.sizeWarnings, [{
+    type: 'size', msg: 'One or both dimensions are less than 1px: image will be scaled up.',
+  }]);
+  // Landing exactly ON the floor is not below it: a 1x1 view is scale 1 with no warning.
+  fixture = exportViewFixture({ viewWidth: 1, viewHeight: 1 });
+  result = createExportView(fixture.component, {}, undefined, { createView: fixture.createView });
+  assert.strictEqual(result.scale, 1);
+  assert.deepStrictEqual(result.sizeWarnings, []);
+
+  // The page cap is the MINIMUM of the two page ratios; the old fixture used 80x60 against 800x600,
+  // where both ratios are 0.1.
+  fixture = exportViewFixture();
+  result = createExportView(
+    fixture.component, {}, { availablePage: { width: 80, height: 300 } }, { createView: fixture.createView },
+  );
+  assert.strictEqual(result.scale, 0.1);
+  // And the cap only applies when it is STRICTLY tighter: a page exactly the size of the image neither
+  // rescales nor warns.
+  fixture = exportViewFixture();
+  result = createExportView(
+    fixture.component, {}, { availablePage: { width: 800, height: 600 } }, { createView: fixture.createView },
+  );
+  assert.strictEqual(result.scale, 1);
+  assert.deepStrictEqual(result.sizeWarnings, []);
+
+  // The reported dimensions in the low-zoom warning are rounded to THREE decimals, on both axes
+  // independently.
+  fixture = exportViewFixture({ viewWidth: 800.98765, viewHeight: 600.43219, zoom: 0.0001 });
+  result = createExportView(fixture.component, {}, undefined, { createView: fixture.createView });
+  assert.ok(
+    result.sizeWarnings[0].msg.startsWith('Export dimensions (800.988px X 600.432px)'),
+    result.sizeWarnings[0].msg,
+  );
+}
+
+/* ====================================================== mutation hardening: exportOverlays */
+
+{
+  const gets = [];
+  const imageManager = {
+    get: (...args) => { gets.push(args); return { src: args[0] }; },
+    waitForImages: callback => callback(),
+  };
+
+  // The wrap decision adds BOTH paddings to the measured width. 'ab cd' measures 21 at this font size;
+  // 21 + 3 + 4 = 28 overflows a 20.5px box, while subtracting the right padding (20) would not.
+  createAttributionImage(20.5, 26, 'ab cd', imageManager, ATTRIBUTION_STYLE);
+  const tight = canvases[canvases.length - 1];
+  assert.deepStrictEqual(
+    tight.calls.filter(call => call[0] === 'fillText'),
+    [['fillText', 'ab', 3, 6.5], ['fillText', 'cd', 3, 19.5]],
+    'wrapped, because 28 > 20.5',
+  );
+  // Half a pixel wider than the padded text and it fits on a single line, so the comparison is
+  // genuinely at the boundary.
+  createAttributionImage(28.5, 26, 'ab cd', imageManager, ATTRIBUTION_STYLE);
+  const loose = canvases[canvases.length - 1];
+  assert.deepStrictEqual(
+    loose.calls,
+    [['fillRect', 0, 0, 28.5, 26], ['fillText', 'ab cd', 3, 6.5]],
+    'the whole ordered call script, not a bucket of fillTexts',
+  );
+}
+
+{
+  const imageManager = { get: src => ({ src, im: { width: 4, height: 4 } }) };
+  const context = document.createElement('canvas').getContext('2d');
+
+  // `bands?.bands` is optional-chained for a reason: a bands object with no bands array adds NO
+  // generator. The old suite generated into a target and asserted nothing at all.
+  const target = { calls: [], setLayerPath: (...a) => target.calls.push(['setLayerPath', ...a]), setLayer: (...a) => target.calls.push(['setLayer', ...a]), rect: (...a) => target.calls.push(['rect', ...a]), text: (...a) => target.calls.push(['text', ...a]) };
+  // `resolveBands` is injected, and the real one fills in defaults — so a banding generator added from
+  // an empty bands object would emit real bands. That is how the guard is observed: with a resolver that
+  // always produces a band, adding the generator is visible and not adding it is visible.
+  const bandView = {
+    width: () => 10, height: () => 20, scale: value => value, x: value => value,
+    worldToViewDistance: value => value,
+  };
+  const bundle = createBackgroundExportOverlays(imageManager, { bands: {} }, 1, {
+    overlayDependencies: { resolveBands: () => ({ top: true, bands: [{ x: 4, w: 6, c: '#eee' }] }) },
+  });
+  bundle.overlays.generate(target, context, bandView, null, true);
+  assert.deepStrictEqual(target.calls, [['setLayerPath', null]], 'no banding generator was added');
+
+  // With the bands array actually present, the same resolver DOES produce output — so the assertion
+  // above is not vacuous.
+  const live = createBackgroundExportOverlays(imageManager, { bands: { bands: [] } }, 1, {
+    overlayDependencies: { resolveBands: () => ({ top: true, bands: [{ x: 4, w: 6, c: '#eee' }] }) },
+  });
+  const liveTarget = { calls: [], setLayerPath: (...a) => liveTarget.calls.push(['setLayerPath', ...a]), setLayer: (...a) => liveTarget.calls.push(['setLayer', ...a]), rect: (...a) => liveTarget.calls.push(['rect', ...a]), text: (...a) => liveTarget.calls.push(['text', ...a]) };
+  live.overlays.generate(liveTarget, context, bandView, null, true);
+  assert.deepStrictEqual(liveTarget.calls.map(call => call[0]), ['setLayerPath', 'setLayer', 'rect']);
+
+  // Same guard in the required overlays: an empty bands object is not copied through.
+  const initCalls = [];
+  createRequiredExportOverlays(imageManager, { bands: {} }, 1, (...args) => initCalls.push(args));
+  assert.deepStrictEqual(initCalls[0][1], {});
+}
+
+/* ====================================================== mutation hardening: imageExportPlugin */
+
+{
+  // One of the two contexts missing is fatal, whichever one it is — the guard is an OR.
+  let created = 0;
+  const secondFails = () => {
+    created += 1;
+    return created === 2 ? null : { globalAlpha: 1, canvas: { width: 1, height: 1 }, drawImage() {} };
+  };
+  assert.throws(
+    () => createImageExportPlugin('png', {}, { createContext: secondFails, primitiveDrawers: {} })
+      .load({ width: 1, height: 1 }, [], () => {}),
+    { message: EXPORT_ERRORS.CANVAS },
+    'a missing BACKDROP is fatal too, not just a missing content context',
+  );
+
+  // A context whose canvas never materialised is caught by `commitBackground`'s own guard rather than
+  // reaching `drawImage`.
+  const canvasless = createImageExportPlugin('png', {}, {
+    createContext: () => ({
+      globalAlpha: 1,
+      canvas: null,
+      drawImage() { throw new Error('drawImage must not be reached'); },
+    }),
+    primitiveDrawers: {},
+  });
+  let canvaslessRenderer;
+  canvasless.load({ width: 1, height: 1, backgroundAlpha: 1 }, [], ready => { canvaslessRenderer = ready; });
+  assert.throws(() => canvaslessRenderer.commitBackground(), { message: EXPORT_ERRORS.FAILED });
+
+  // The MIME type follows the format, and the URL comes from the WINDOW-qualified URL object. Both were
+  // previously invisible: the suite asserted only that the url started with 'blob:', and window.URL and
+  // the bare URL are the same object in the stubs.
+  const realWindowUrl = globalThis.window.URL;
+  const seenMimeTypes = [];
+  globalThis.window.URL = { createObjectURL: blob => `winblob:${blob.mimeType}` };
+  const jpegPlugin = createImageExportPlugin('jpeg', {}, {
+    createContext: () => ({
+      globalAlpha: 1,
+      canvas: {
+        toBlob: (callback, mimeType) => { seenMimeTypes.push(mimeType); callback({ mimeType }); },
+      },
+      drawImage() {},
+    }),
+    primitiveDrawers: {},
+  });
+  let jpegRenderer;
+  const jpegWarnings = [{ type: 'size', msg: 'carried through' }];
+  jpegPlugin.load({ width: 2, height: 3 }, jpegWarnings, ready => { jpegRenderer = ready; });
+  let jpegResult;
+  jpegRenderer.finish(value => { jpegResult = value; });
+  assert.deepStrictEqual(seenMimeTypes, ['image/jpeg']);
+  assert.deepStrictEqual(jpegResult, { url: 'winblob:image/jpeg', warnings: jpegWarnings });
+  globalThis.window.URL = realWindowUrl;
+}
+
+/* ====================================================== mutation hardening: svgExportPlugin */
+
+{
+  // A bold-only family whose name is NOT five characters long. With 'Arial' the suffix arithmetic
+  // happens to work out under an off-by-sign mutation, because `'arial-bold'.slice(5)` is also '-bold'
+  // and `.slice(0, 5)` is also 'arial'. 'Roboto' breaks the coincidence.
+  const embedded = {};
+  embedFonts({ Roboto: [{ src: 'roboto-bold.ttf', weight: 'bold' }] }, [], embedded, () => {});
+  requests[0].finish(new Uint8Array([65]).buffer);
+  drainTimers();
+  assert.deepStrictEqual(Object.keys(embedded).sort(), ['roboto', 'roboto-bold']);
+  assert.strictEqual(embedded.roboto, embedded['roboto-bold']);
+  requests.length = 0;
+}
+
+{
+  // Per-load state really is reset, observed through behaviour rather than through absence: a family
+  // embedded by the FIRST load must be reported as a fallback by the second, and the gradient counter
+  // must restart. Asserting only "no @font-face in the second document" could not see either, because
+  // `usedFonts` is reset regardless.
+  const plugin = createSvgExportPlugin({ getSVG: () => null }, PRIMITIVE_TYPES);
+  const firstWarnings = [];
+  let first;
+  plugin.load({
+    width: 10, height: 20, backgroundAlpha: 1,
+    fonts: { Roboto: [{ src: 'data:application/font-woff;charset=utf-8;base64,QUJD' }] },
+  }, firstWarnings, ready => { first = ready; });
+  const textPrimitive = {
+    type: 'text', text: 'x', x: 0, y: 0, size: 9,
+    colour: { colour: RED, opacity: 1 }, fontFamily: 'Roboto', isBold: false, textAlign: 'left',
+  };
+  first.drawPrimitive({ ...textPrimitive });
+  first.drawPrimitive({
+    type: 'line', start: { x: 0, y: 0 }, end: { x: 1, y: 1 }, strokeWidth: 1,
+    strokeStyle: gradient([{ offset: 0, colour: RED, opacity: 1 }]),
+  });
+  first.finish(() => {});
+  assert.deepStrictEqual(firstWarnings, [], 'embedded, so not a fallback');
+  assert.ok(blobs[blobs.length - 1].parts[0].indexOf('font-family: roboto;') !== -1);
+
+  const secondWarnings = [];
+  let second;
+  plugin.load({ width: 10, height: 20, backgroundAlpha: 1 }, secondWarnings, ready => { second = ready; });
+  const secondRoot = allElements.filter(element => element.tagName === 'svg').pop();
+  second.drawPrimitive({ ...textPrimitive });
+  second.drawPrimitive({
+    type: 'line', start: { x: 0, y: 0 }, end: { x: 1, y: 1 }, strokeWidth: 1,
+    strokeStyle: gradient([{ offset: 0, colour: BLUE, opacity: 1 }]),
+  });
+  second.finish(() => {});
+  assert.deepStrictEqual(secondWarnings, [{
+    type: 'font', fontFamily: 'roboto', msg: FONT_WARNINGS.NOT_EMBEDDED,
+  }], 'embeddedFonts was cleared, so roboto now falls back');
+  const secondLine = secondRoot.childNodes.filter(child => child.tagName === 'path').pop();
+  assert.strictEqual(secondLine.getAttribute('stroke'), 'url(#gradient0)', 'the counter restarted');
+  assert.strictEqual(blobs[blobs.length - 1].parts[0].indexOf('@font-face'), -1);
+}
+
+{
+  // An embedded font that is never DRAWN with emits no rule: the loop runs over `usedFonts`, not over
+  // everything that was embedded.
+  const plugin = createSvgExportPlugin({ getSVG: () => null }, PRIMITIVE_TYPES);
+  let renderer;
+  plugin.load({
+    width: 4, height: 5, backgroundAlpha: 1,
+    fonts: { Roboto: [{ src: 'data:application/font-woff;charset=utf-8;base64,QUJD' }] },
+  }, [], ready => { renderer = ready; });
+  renderer.finish(() => {});
+  assert.strictEqual(blobs[blobs.length - 1].parts[0].indexOf('@font-face'), -1, 'embedded but unused');
+}
+
+{
+  // Each commit attaches a DISTINCT group: the backdrop is replaced, not re-attached. Two commits with
+  // the same group would append the same element twice, which a count-only assertion cannot see.
+  const plugin = createSvgExportPlugin({ getSVG: () => null }, PRIMITIVE_TYPES);
+  let renderer;
+  plugin.load({ width: 7, height: 3, backgroundAlpha: 0.5 }, [], ready => { renderer = ready; });
+  const svgRoot = allElements.filter(element => element.tagName === 'svg').pop();
+  renderer.drawToBackground();
+  renderer.commitBackground();
+  renderer.drawToBackground();
+  renderer.commitBackground();
+  const groups = svgRoot.childNodes.filter(child => child.tagName === 'g');
+  assert.strictEqual(groups.length, 2);
+  assert.notStrictEqual(groups[0], groups[1], 'a fresh <g>, not the committed one again');
+}
+
+{
+  // The diagnostic stream's font records are `{type, fontFamily, ...face}` IN THAT ORDER, which is what
+  // a consumer diffing two JSON streams compares. A spread that ran first would still deep-equal.
+  const plugin = createTestExportPlugin();
+  let renderer;
+  plugin.load({ backgroundAlpha: 1, fonts: { Arial: [{ src: 'a.woff' }] } }, [], ready => { renderer = ready; });
+  renderer.finish(() => {});
+  const stream = JSON.parse(blobs[blobs.length - 1].parts[0]);
+  assert.deepStrictEqual(Object.keys(stream[0]), ['type', 'fontFamily', 'src']);
+}
+
+/* ====================================================== mutation hardening: pdfExportPlugin */
+
+{
+  // ASYMMETRIC margins and a cursor away from the origin, so the available page cannot be computed by
+  // reading the wrong margin or the wrong axis. The old fixture used 10 on all four sides.
+  const lopsided = suppliedDocument({ x: 20, y: 30 });
+  lopsided.page = { ...lopsided.page, margins: { left: 7, right: 13, top: 5, bottom: 17 } };
+  const state = {};
+  assert.deepStrictEqual(
+    preparePdfDocument({ doc: lopsided }, state, PdfDocumentStub),
+    { availablePage: { width: 500 - 20 - 13, height: 700 - 30 - 17 } },
+  );
+
+  // Exactly zero space left is an error, not a zero-sized export: the test is `<= 0`.
+  assert.throws(
+    () => preparePdfDocument({ doc: suppliedDocument({ x: 490, y: 30 }) }, {}, PdfDocumentStub),
+    /No space available on page/,
+  );
+  assert.throws(
+    () => preparePdfDocument({ doc: suppliedDocument({ x: 20, y: 690 }) }, {}, PdfDocumentStub),
+    /No space available on page/,
+  );
+}
+
+{
+  const box = { x1: 5, y1: 9, x2: 105, y2: 89 };
+  const missing = { src: MISSING_IMAGE_PNG };
+
+  // Rotation is converted radians -> DEGREES. The old suite asserted only that `rotate` was called.
+  let doc = createPdfDoc();
+  drawImage(doc, {
+    ...box, src: { type: 'el', el: { tagName: 'img' } }, specifier: 'ci',
+    rotation: { angle: Math.PI / 2, origin: { x: 5, y: 6 } },
+  }, { getMissingImage: () => missing }, { svgToPdfAvailable: false, warnings: [] });
+  assert.deepStrictEqual(doc.find('rotate'), [['rotate', 90]]);
+  assert.deepStrictEqual(doc.find('translate'), [['translate', 5, 6]]);
+  // The clip ellipse is centred on the box, whose centre is NOT the origin here.
+  assert.deepStrictEqual(doc.find('ellipse'), [['ellipse', 55, 49, 50, 40]]);
+  // And the image is placed at (x1, y1), in that order.
+  assert.deepStrictEqual(doc.find('image'), [[
+    'image', 'data:image/png;base64,CANVAS200x160', 5, 9, { width: 100, height: 80 },
+  ]]);
+
+  // `.jpeg` also comes straight from the store — the second arm of the png/jpeg test. (Note `.jpg`
+  // does NOT: `imageTypeOf` returns the extension verbatim, so a .jpg goes down the DOM path.)
+  const uriCalls = [];
+  drawImage(createPdfDoc(), { ...box, src: { type: 'url', url: 'h.jpeg' }, specifier: 'im' }, {
+    getDataUri: (...args) => { uriCalls.push(args); return 'data:image/jpeg;base64,H'; },
+    getMissingImage: () => missing,
+  }, { svgToPdfAvailable: false, warnings: [] });
+  assert.deepStrictEqual(uriCalls, [['h.jpeg', 200, 160]]);
+
+  // Exactly at the small-image threshold the shortest side takes the NORMAL multiple, and the two
+  // formulas agree there by construction (128 / 64 === 2).
+  uriCalls.length = 0;
+  drawImage(createPdfDoc(), { x1: 0, y1: 0, x2: 128, y2: 64, src: { type: 'url', url: 'i.png' }, specifier: 'im' }, {
+    getDataUri: (...args) => { uriCalls.push(args); return 'x'; }, getMissingImage: () => missing,
+  }, { svgToPdfAvailable: false, warnings: [] });
+  assert.deepStrictEqual(uriCalls, [['i.png', 256, 128]]);
+
+  // The vector path tests the WHOLE extension, not its first two letters: `.svs` is not an SVG.
+  const svgCalls = [];
+  const markup = new StubElement('svg', SVG_NAMESPACE);
+  markup.appendChild(new StubElement('rect', SVG_NAMESPACE));
+  doc = createPdfDoc();
+  drawImage(doc, { ...box, src: { type: 'url', url: 'j.svs' }, specifier: 'im' }, {
+    getSVG: () => markup,
+    getHTMLElement: () => ({ tagName: 'img' }),
+    getMissingImage: () => missing,
+  }, { svgToPdfAvailable: true, svgToPdf: (...args) => svgCalls.push(args), warnings: [] });
+  assert.deepStrictEqual(svgCalls, [], 'svs is not svg');
+  assert.strictEqual(doc.find('image').length, 1);
+
+  // With the converter absent, an SVG rasterises with NO warning — the missing-dependency warning is
+  // raised once at load time, not per image.
+  doc = createPdfDoc();
+  const quietWarnings = [];
+  drawImage(doc, { ...box, src: { type: 'url', url: 'k.svg' }, specifier: 'im' }, {
+    getSVG: () => markup,
+    getHTMLElement: () => ({ tagName: 'img' }),
+    getMissingImage: () => missing,
+  }, { svgToPdfAvailable: false, warnings: quietWarnings });
+  assert.deepStrictEqual(quietWarnings, []);
+  assert.strictEqual(doc.find('image').length, 1);
+
+  // The clone handed to the converter is DEEP: a shallow one would drop the whole picture.
+  svgCalls.length = 0;
+  drawImage(createPdfDoc(), { ...box, src: { type: 'url', url: 'l.svg' }, specifier: 'im' }, {
+    getSVG: () => markup, getMissingImage: () => missing,
+  }, { svgToPdfAvailable: true, svgToPdf: (...args) => svgCalls.push(args), warnings: [] });
+  assert.strictEqual(svgCalls[0][1].childNodes.length, 1, 'the clone kept its children');
+  assert.notStrictEqual(svgCalls[0][1].childNodes[0], markup.childNodes[0]);
+}
+
+{
+  // The load-time script for a document we own, as an ORDERED log: heading, a moveDown, then the
+  // translate/clip pair. The old suite read `doc.find(name)` per call kind, which cannot see a missing
+  // `moveDown` or a reordering.
+  const plugin = createPdfExportPlugin({}, PRIMITIVE_TYPES, {
+    PdfDocumentClass: PdfDocumentStub,
+    svgToPdf: () => {},
+    primitiveDrawers: { circle: doc => doc.addContent('DRAW') },
+  });
+  plugin.initialize({ doc: { size: 'A4' } });
+  const doc = lastConstructed;
+  doc.calls.length = 0;
+
+  let renderer;
+  plugin.load({ width: 200, height: 100, backgroundAlpha: 0.5, heading: 'H' }, [], ready => { renderer = ready; });
+  assert.deepStrictEqual(doc.names(), ['fontSize', 'text', 'moveDown', 'translate', 'rect', 'clip']);
+
+  // Each primitive: save, DRAW, restore — in that order. A save/restore pair around nothing, with the
+  // drawer outside it, produces the same three call kinds.
+  doc.calls.length = 0;
+  renderer.drawPrimitive({ type: 'circle' });
+  assert.deepStrictEqual(doc.calls, [['save'], ['addContent', 'DRAW'], ['restore']]);
+
+  // The transparency group's BBox is the chart's box, width THEN height.
+  doc.refs.length = 0;
+  renderer.drawToBackground();
+  const bboxes = doc.refs.filter(reference => reference.data.BBox).map(reference => reference.data.BBox);
+  assert.deepStrictEqual(bboxes, [[0, 0, 200, 100]]);
+}
+
+{
+  // Fonts defer onReady: the renderer must not be handed out until the faces are registered, or the
+  // text drawers would consult an empty table.
+  const plugin = createPdfExportPlugin({}, PRIMITIVE_TYPES, {
+    PdfDocumentClass: PdfDocumentStub, svgToPdf: () => {}, primitiveDrawers: {},
+  });
+  plugin.initialize({ doc: { size: 'A4' } });
+  const doc = lastConstructed;
+  let renderer;
+  plugin.load({
+    width: 10, height: 10, backgroundAlpha: 1, fonts: { 'sans-serif': [{ src: 'body.woff' }] },
+  }, [], ready => { renderer = ready; });
+  assert.strictEqual(renderer, undefined, 'onReady waits for the fonts');
+  requests[0].finish(new Uint8Array([1, 2]).buffer);
+  drainTimers();
+  assert.ok(renderer);
+  assert.deepStrictEqual(doc.find('registerFont').map(call => call[1]), ['sans-serif']);
+  requests.length = 0;
+}
+
+/* ====================================================== mutation hardening: imageExporter */
+
+{
+  // The overlay scale is `max(exportScale, min(widthRatio, heightRatio))`, and none of its three
+  // decisions was observable before: the old fixture exported a view the same size as the live one, so
+  // every ratio and the scale were all 1. Chart extents WIDER than the view make them all differ:
+  // 1675/800 = 2.09375, 675/600 = 1.125, scale = 1.
+  //
+  // It is read back through the overlay manager the exporter builds: `deviceScale` multiplies a
+  // watermark's font size, so `getWatermarkSize` reports the scale the manager was constructed with.
+  const probeContext = document.createElement('canvas').getContext('2d');
+  let observedScale;
+  const order = [];
+  const drawnPrimitives = [];
+  const loadedRequests = [];
+
+  const makePlugin = (name, setup) => ({
+    pluginType: 'export-image',
+    name,
+    ...(setup ? { initialize: options => { order.push(`initialize:${name}`); return setup; } } : {}),
+    load(request, warnings, onReady) {
+      loadedRequests.push({ request, warnings });
+      order.push(`load:${name}`);
+      onReady({
+        drawPrimitive: primitive => drawnPrimitives.push(primitive),
+        drawToBackground: () => order.push('toBackground'),
+        drawToForeground: () => order.push('toForeground'),
+        commitBackground: () => order.push('commitBackground'),
+        finish: onComplete => { order.push('finish'); onComplete({ url: 'blob:done', warnings }); },
+      });
+    },
+  });
+
+  const chartOptions = { backgroundAlpha: 0.5, backColour: 'rgb(1,2,3)' };
+  const fixture = exportViewFixture({ extents: { x1: 0, y1: 0, x2: 1600, y2: 600 } });
+  const component = {
+    ...fixture.component,
+    imageManager: {
+      createImageLookup: () => ({ LOOKUP: true }),
+      get: src => ({ src, im: { width: 1, height: 1 } }),
+      waitForImages: callback => callback(),
+    },
+    controller: {
+      ...fixture.component.controller,
+      getWidgets: () => 'WIDGETS',
+      getInternalChartOptions: () => chartOptions,
+      getChartCanvas: () => 'CANVAS',
+      getMapApi: () => undefined,
+      initOverlays: overlays => {
+        overlays.addTextWatermark({ t: 'AB', fs: 10 });
+        observedScale = (overlays.getWatermarkSize(probeContext).height - 10) / 10;
+      },
+    },
+  };
+  const exporter = createImageExporter(component, {
+    createView: fixture.createView,
+    createMapImageStore: () => 'STORE',
+    primitiveTypes: PRIMITIVE_TYPES,
+    createRasterPlugin: format => makePlugin(format),
+    createTestPlugin: () => makePlugin('test'),
+    createSvgPlugin: () => makePlugin('svg'),
+    createPdfPlugin: () => makePlugin('pdf', { availablePage: { width: 400, height: 300 } }),
+    renderLayers: () => {},
+  });
+
+  exporter.exportImage({ type: 'png', extents: 'chart' }, () => {});
+  assert.deepStrictEqual(loadedRequests[0].request, { width: 1675, height: 675, backgroundAlpha: 0.5 });
+  assert.strictEqual(observedScale, 1.125, 'max(1, min(2.09375, 1.125))');
+
+  // The plugin's `initialize` result really is threaded into the view calculation: with `fitTo: 'page'`
+  // the reported page area decides the export size.
+  exporter.exportImage({ type: 'pdf', fitTo: 'page' }, () => {});
+  assert.deepStrictEqual(order.slice(-3), ['initialize:pdf', 'load:pdf', 'finish']);
+  // 800x600 grown to the page's 4:3 aspect is unchanged; scale = 400/800.
+  assert.deepStrictEqual(
+    [loadedRequests[1].request.width, loadedRequests[1].request.height],
+    [400, 300],
+  );
+
+  // The warnings array handed to the plugin is the SAME array the view calculation filled, so a sizing
+  // warning and a plugin warning end up in one report. Asserting `length === 0` could not see it being
+  // replaced by a fresh array.
+  const mapless = {
+    ...component,
+    controller: { ...component.controller, getFullChartExtents: () => null },
+  };
+  const warned = createImageExporter(mapless, {
+    createView: exportViewFixture().createView,
+    createMapImageStore: () => 'STORE',
+    primitiveTypes: PRIMITIVE_TYPES,
+    createRasterPlugin: format => makePlugin(format),
+    createTestPlugin: () => makePlugin('test'),
+    createSvgPlugin: () => makePlugin('svg'),
+    createPdfPlugin: () => makePlugin('pdf'),
+    renderLayers: () => {},
+  });
+  let completed;
+  warned.exportImage({ type: 'png', extents: 'chart' }, value => { completed = value; });
+  assert.deepStrictEqual(completed.warnings, [{
+    type: 'size', msg: 'Cannot use chart extents of empty chart: exporting view instead',
+  }]);
+  assert.strictEqual(loadedRequests[loadedRequests.length - 1].warnings, completed.warnings);
 }
 
 console.log('suite-export: all assertions passed');

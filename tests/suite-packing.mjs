@@ -1222,6 +1222,68 @@ const assertEvenRing = (points, why, expectedRadius) => {
   assert.deepStrictEqual(radialPlacement(ids, 6, 1.5), radialPlacement(ids, 6, 1.5));
 }
 
+{
+  // THE SHELL SIZES ARE EXACT, AND THE SHELLS PARTITION THE ID LIST AT EXACT INDICES. The block above
+  // asserts the shape of the partition without pinning where it falls, which leaves the capacity
+  // arithmetic free: `floor` could be `ceil` and thirty items would still come out as two well-formed
+  // rings, just 20/10 instead of 19/11. Capacity is floor(2 * sqrt(PI * k)) capped at what is left, so
+  // for k = 30 the outer shell takes 19 -- and the members are named, outermost first.
+  const ids = Array.from({ length: 30 }, (unused, at) => `n${at}`);
+  const { positions } = radialPlacement(ids, 5, 2);
+  const byShell = new Map();
+  ids.forEach(id => {
+    const key = norm(positions[id]).toFixed(6);
+    if (!byShell.has(key)) byShell.set(key, []);
+    byShell.get(key).push(id);
+  });
+  const ordered = [...byShell.entries()].sort((left, right) => Number(right[0]) - Number(left[0]));
+  assert.deepStrictEqual(ordered.map(entry => entry[1].length), [19, 11],
+    'thirty items are 19 outside and 11 inside, not 20 and 10');
+  assert.deepStrictEqual(ordered[0][1],
+    ['n11', 'n12', 'n13', 'n14', 'n15', 'n16', 'n17', 'n18', 'n19',
+      'n20', 'n21', 'n22', 'n23', 'n24', 'n25', 'n26', 'n27', 'n28', 'n29'],
+    'the outer shell is exactly the last nineteen ids');
+  assert.deepStrictEqual(ordered[1][1],
+    ['n0', 'n1', 'n2', 'n3', 'n4', 'n5', 'n6', 'n7', 'n8', 'n9', 'n10'],
+    'and the inner shell exactly the first eleven');
+}
+{
+  // THE ANGLE ADVANCES ANTICLOCKWISE, and it advances as the id index DESCENDS -- the shell is filled
+  // backwards from the end, so `n9` sits at the start angle and `n8` one positive step on from it. An
+  // even ring is even in either direction, so `assertEvenRing` above cannot see a sign flip on `step`;
+  // this walks the actual sequence.
+  const ids = Array.from({ length: 10 }, (unused, at) => `n${at}`);
+  const { positions } = radialPlacement(ids, 5, 2);
+  const step = 2 * Math.PI / 10;
+  close(bearing(positions.n9), 0, 'the last id is at the start angle');
+  for (let at = 9; at > 0; at--) {
+    const turn = (bearing(positions[`n${at - 1}`]) - bearing(positions[`n${at}`]) + 2 * Math.PI)
+      % (2 * Math.PI);
+    close(turn, step, `n${at - 1} is one POSITIVE step on from n${at}`);
+  }
+  // The two-item shell shows the same thing on the corrected start angle: `b` is at PI/2 and `a` is a
+  // positive step (PI) beyond it, i.e. pointing down, not a negative step back to zero.
+  const two = radialPlacement(['a', 'b'], 5, 2);
+  close(bearing(two.positions.b), Math.PI / 2, 'b takes the start angle');
+  close(two.positions.a.y / norm(two.positions.a), -1, 'and a is a positive step on, pointing down');
+}
+{
+  // A SHELL SEQUENCE THAT LANDS EXACTLY ON `highest === 0` still places the centre item. Thirteen items
+  // is the smallest such count: one shell of 12 consumes n1..n12 and reports `index` 0, so the loop
+  // condition has to be `>= 0` rather than `> 0` or n0 is silently dropped.
+  const ids = Array.from({ length: 13 }, (unused, at) => `n${at}`);
+  const { positions } = radialPlacement(ids, 5, 2);
+  assert.strictEqual(Object.keys(positions).length, 13, 'all thirteen placed, n0 included');
+  assert.deepStrictEqual(positions.n0, { x: 0, y: 0 }, 'and n0 is the centre');
+  assert.ok(ids.slice(1).every(id => norm(positions[id]) > 1e-9), 'the other twelve are on the shell');
+  assertEvenRing(ids.slice(1).map(id => positions[id]), 'the twelve-item shell of thirteen');
+  // Thirty-three items is the same situation two shells deep: 20, then 12, then the centre.
+  const many = Array.from({ length: 33 }, (unused, at) => `n${at}`);
+  const placed = radialPlacement(many, 5, 2);
+  assert.strictEqual(Object.keys(placed.positions).length, 33);
+  assert.deepStrictEqual(placed.positions.n0, { x: 0, y: 0 }, 'n0 is still the centre');
+}
+
 // --- radialPlacement: knownIds and translateArranged ----------------------------------------------
 {
   // ORDER COMES FROM `ids`, NOT `items`. Every placement in this family is order-dependent, so this is
@@ -1236,6 +1298,12 @@ const assertEvenRing = (points, why, expectedRadius) => {
   // The test is TRUTHINESS of the entry, so a falsy value is treated as absent. Pinned as found; real
   // callers store node objects.
   assert.deepStrictEqual(knownIds({ a: 0, b: {} }, ['a', 'b']), ['b'], 'a falsy entry counts as absent');
+  // `ids` IS NOT READ PAST ITS END. Ordinarily an over-run is invisible, because `items[undefined]` is
+  // itself undefined -- but a map carrying a literal `undefined` key makes the extra probe observable,
+  // and it would push `undefined` into the id list for the placers to index by.
+  const withStrayKey = { a: { id: 'a' }, undefined: { id: 'stray' } };
+  assert.deepStrictEqual(knownIds(withStrayKey, ['a']), ['a'], 'no phantom entry off the end');
+  assert.deepStrictEqual(knownIds(withStrayKey, []), [], 'and none from an empty id list');
 }
 {
   // ONLY FLAGGED ITEMS MOVE. This is what keeps the untouched part of the chart still while the
