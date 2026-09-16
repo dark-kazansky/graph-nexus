@@ -15393,3 +15393,496 @@ referenced them and they were not in the `npm test` chain, but they imported fro
 `audit-suites.mjs` counted them as coverage — a suite-shaped file that asserts nothing is worse than no file,
 because it satisfies the audit. Coverage stayed at 252/252 after deleting them, confirming they were not the
 only reference to anything.
+
+---
+
+# Mutation evidence, second batch: `textureAtlas`, packing, and the input layer
+
+**798 mutants across seven more modules; 795 killed, 24 argued equivalent, 0 unresolved.** That brings the
+second wave to **24 of 132 modules** measured, and it is also the batch where the accumulated advice about
+fixtures started paying for itself: the packing suite killed **96% on the first pass**, against roughly 40% for
+the first batch, because its fixtures had already been built with the earlier lessons in view.
+
+| module | run | killed | survivors |
+|---|---|---|---|
+| `textureAtlas.js` | 63 | 63 | 0 |
+| `binPacking.js` | 101 | 99 | 2 equivalent |
+| `rectPacking.js` | 106 | 104 | 2 equivalent |
+| `concavity.js` | 100 | 96 | 4 equivalent |
+| `pointerInput.js` | 191 | 184 | 7 equivalent |
+| `pointerHandlers.js` | 146 | 145 | 1 equivalent |
+| `inputWiring.js` | 91 | 90 | 1 equivalent |
+
+## `textureAtlas.js` was mutated because it had just been repaired, and that is the general rule
+
+This is the module whose image bank index was corrected from 0 to 4 (see the `PORT DEVIATION` adjudication
+above). A module that has just been changed is the one place a mutation run is most likely to earn its keep, so
+it went first, and the fifty mutants were chosen to include the error class that had just been fixed: a wrong
+first bank, a bank tag taken from the array length instead of the texture unit, a pad loop bounded by a count
+rather than by the sampler limit. All of those die.
+
+**Nine of the first fifty were SKIPPED as non-unique, and that is worth its own note**, because a skipped mutant
+is silently worthless — the driver reports it and moves on. `chooseAtlasSize` is a dry run of the same shelf
+walk that `packImageAtlas` performs, so the shelf-advance, shelf-reset and size-division lines are
+byte-identical in two functions. Re-authored with surrounding context and labelled `pack/` or `choose/`, which
+also produced mutants for `chooseAtlasSize`'s own ladder — a function that had been covered by assertions but
+never separately mutated. The lesson generalises to this codebase: **a probe pass and a real pass that share
+their arithmetic will silently swallow half your mutants.** Check `grep -c` before running.
+
+### The two survivors, and the fixtures that killed them
+
+Both were fixture symmetries of exactly the kind the earlier batches warned about, and both needed a fixture
+built specifically to break the symmetry.
+
+**`shelfHeight = 0` could be deleted without any test noticing.** Every existing fixture used equal heights, or
+heights *ascending* — which is what `prepareImages`' sort by `size` naturally produces. With heights ascending
+the running maximum at each shelf break already equals the closed shelf's own maximum, so carrying it over
+changes nothing. Seeing it needs three shelves of **descending** height, which in turn needs landscape sprites
+whose width ascends (so the sort keeps them in order) while their height descends. Then shelf 3 opens at
+`y = 300` if the reset happened and `y = 420` if shelf 1's tallest sprite was still being carried.
+
+**`width / imageRatio` could drop the division.** Every fixture used images small enough to keep a ratio of 1.
+Forcing a real ratio takes a detail recorded elsewhere in this file: the large-image allowance is judged on
+**height only**, a preserved artifact quirk. So two images over 264 tall consume the whole allowance at ratio 1
+and the third is squeezed, giving `340 / 264`. Its packed box is then both axes over that ratio, and a mutant
+dividing only the height leaves the width at its source value.
+
+Neither of these is subtle code. Both are places where a reader would say the assertion "obviously" covers the
+line, and it did not.
+
+## The packing batch: the suite was already strong, and the run found three real defects in it
+
+96% killed on the first pass, which is what a suite built with the fixture lessons in hand looks like. The
+interesting output is therefore not the survivors but the three assertion defects, each a different way of
+being vacuous:
+
+- **A growth check that never ran.** The 5%-bounds-growth block wrapped its assertions in
+  `if (unpacked.length > 0)`, and on its fixture — twelve equal radius-5 groups — the first attempt already
+  fits, so neither ratio was ever checked and `BOUNDS_GROWTH` was free. This is the `if` guard as silent
+  skip, and it is worse than a missing test because it reads as a covered case.
+- **A comment claiming a case it did not test.** "FOUR groups is above the threshold too" — the fixtures were
+  5 and 3, so `BINARY_SIZING_THRESHOLD = 4` survived.
+- **An argument applied to one of its two mirror cases.** The `onBoundary` reasoning holds symmetrically for
+  the largest and smallest hull vertex; only the high mark had a fixture.
+
+Two degenerate fixtures matched the brief's predictions exactly: **every** `longestSideConcavity` fixture put
+its first endpoint at the origin, where the two coordinates are interchangeable, and `offsetGroups`' `dy` sign
+was pinned while `dx` was not — because the rigid-translation check compares members against their group-mates
+and is therefore sign-blind. The `dx` kill is a good example of picking the assertion that discriminates rather
+than the one that describes: it asserts that the members' recomputed bounding box equals their group box on all
+four sides.
+
+The eight equivalences are unusually well backed, and the sweep sizes are worth recording because they show
+what it takes to make a value argument credible here: 200,000 configurations for `addRectangle`'s placement
+guard (whose branch would have fired 93.7 million times, with the original a fixpoint in every one), 247,596
+for the overhang trim order compared across the whole grid state, 2,000,000 for `paddedExtent`'s two dropped
+guards, and 39,100 triangulations with 293,138 dig-ins for `concavity`'s `fill(twin, -1)`.
+
+One equivalence is stated as a contract boundary rather than a proof, which is the honest form: `paddedExtent`'s
+`Math.max` guards can only be distinguished by a **negative** `padding.min`, which is outside the module's
+contract. Killing them would mean asserting behaviour for an input the library does not accept.
+
+## The input batch: 28 first-round survivors, nearly all fixture symmetry again
+
+Nineteen killed by sixteen new blocks, and the symmetries read like a checklist of the predicted ones: gesture
+fixtures panned **along x only**, hiding the entire y accumulator; every coordinate was **even**, hiding the
+rounding; every hit test returned a real id or an explicit `null`, so the sub-id path was unexercised; both
+touch presses landed on empty space; and only buttons 0 and 2 were ever used, which hides the difference
+between "primary means 0" and "primary means not-secondary".
+
+Three findings about the suite are worth stating separately, because each is a distinct failure mode:
+
+- **A vacuous assertion.** `createWheelEvent`'s `wheelEvent === undefined` check passed because the fixture
+  never had the property to copy in the first place. It asserted the absence of something that was never there.
+- **Structural coverage standing in for behavioural.** `wireInputHandlers` pinned only *registration order*, so
+  **eight of sixteen handlers could be rewired to a sibling** — `pointerdown` to `handlePointerUpEvent`,
+  `dragend` to `handleDragMove` — with nothing failing. The wiring was tested; what it was wired to was not.
+- **A whole listener-facing half untested.** `handleDragStart`'s requestable drag types, its `applyDefaults`
+  merge order, the legacy request translation, `payload.type` and the commit cursor's arguments were all
+  unobserved.
+
+All nine remaining survivors are argued by **reachability or containment**, none by values, so no sweep was
+needed — which is the cheaper and stronger form of the argument when it is available. The `pressWasValid` gate
+was left alone and every mutant that would change its polarity or its threading dies, which is what makes the
+corrected doc comment safe: the behaviour is now pinned from both sides, so a future reader who believes the
+old comment cannot quietly act on it.
+
+The per-batch records follow.
+
+
+# Mutation evidence — `tests/suite-packing.mjs`
+
+Three of the eight modules the suite covers.
+
+Driver: `node tests/mutate.mjs <target> tests/suite-packing.mjs "$(cat /tmp/…json)" 'suite-packing: all assertions passed'`.
+Mutant lists were written to `/tmp` and are not in the repo. `src/` was never edited; the driver
+restores the target after every mutant.
+
+## Totals
+
+| module | run | killed | survivors | re-authored for non-uniqueness |
+|---|---|---|---|---|
+| `src/binPacking.js`  | 101 | 99  | 2 | 0 |
+| `src/rectPacking.js` | 106 | 104 | 2 | 0 |
+| `src/concavity.js`   | 100 | 96  | 4 | 2 |
+| **total**            | **307** | **299** | **8** | **2** |
+
+Every survivor is dispositioned below as equivalent. None was left unresolved.
+
+Nine assertions were added to `tests/suite-packing.mjs` (the only file changed). The suite still
+exits 0 with its final line unchanged.
+
+---
+
+## `src/binPacking.js` — 101 run, 99 killed, 2 survivors
+
+Mutant families: `DynamicBins` split/splice arithmetic and the position-vs-storage-index distinction,
+occupancy accounting, `fillRange` argument order and bounds, the two axis accessors, the
+`estimateDimensions` area/aspect/floor arithmetic, the `addRectangle` scan guards and column skip,
+`tryToFit`'s span growth, budget bounds, free-cell scan, overhang trims and claim, and `solve`'s
+failure reporting.
+
+### Killed by a new assertion
+
+**`addRectangle`: `this.tolerance` → `0` at the `tryToFit` call.** Survived the first pass. The
+existing tolerance block calls `tryToFit` directly with an explicit tolerance, so it pins the span
+arithmetic but not which tolerance `addRectangle` forwards. Inside a `solve` the bins are built at
+the bounds' size, so any rectangle wide enough for the tolerance to bind is also past `lastX` and
+never reaches `tryToFit` — the suite's own comment says the tolerance "never binds" in a solve and
+that is exactly why. Killed with bounds WIDER than the grid (11x10 bounds over a 10x10 grid, a
+10.05-wide rectangle): the single column falls 0.05 short with no second column to grow into, so the
+forwarded tolerance is the entire verdict. Asserted as the boolean, since a refusal is otherwise
+indistinguishable from a legal packing that left the rectangle out. The same assertion also kills
+`tolerance → 1`.
+
+### Survivors
+
+**1. `addRectangle`: `if (row < rowCount && …)` → `if (row <= rowCount && …)` — EQUIVALENT modulo the
+module's documented non-terminating loop.**
+
+Reachability argument. The extra branch needs `row === rowCount`, which happens only after every row
+of the column has been passed — by the descent loop or by the failed-fit advance — so at that point
+`y` equals the grid's full height `H` exactly (`rowCount` is captured before entry and splits only
+happen on a successful fit, which returns immediately). The branch's own second conjunct then demands
+`needHeight <= boxes.height(bounds) - H`, which makes `noRoomBelow` false; and to have reached the
+guard at all, `columnTooFull` must also be false. Neither `x`, `y`, `row` nor `column` changes on such
+an iteration, so the ORIGINAL loop is a fixpoint — this is the zero-extent non-termination already
+pinned in prose in the suite and in GAPS.md. No terminating input can distinguish the two.
+
+Backed by a **200,000-configuration differential sweep** (`/tmp/sweep-rowcount.mjs`) over randomised
+grids, split and fill scripts, rectangle sizes and tolerances, with the bounds deliberately decoupled
+from the grid extent — which is the only way the column skip and the height guard can disagree. The
+guard was reached with `row === rowCount` 93,759,690 times; the mutant's branch would have fired on
+93,756,563 of those, and in **every one** the original loop was a fixpoint. 18,756 of the 200,000
+configurations non-terminate in the original.
+
+**2. `tryToFit`: the two overhang trims swapped (`splitRow` before `splitColumn`) — EQUIVALENT.**
+
+Value argument. Rows and columns are independent axes, so `lastRow` and `lastColumn` mean the same
+thing in either order. `splitColumn` copies its source column's `data` by `slice` and its `filled`
+wholesale; `splitRow` pushes one slot per existing column. Column-first gives the new column its slot
+via the row split's loop (which then runs over `N+1` columns); row-first gives it the same slot
+through the slice. `filled` is untouched by `splitRow` either way.
+
+Backed by a **247,596-configuration differential sweep** (`/tmp/sweep-trimorder.mjs`): identical grids
+built twice from a recorded operation script, the two trims applied in each order, and the FULL
+resulting state compared — every row and column record (position, stable index, size), every occupancy
+flag, every column's `filled`. Zero divergences.
+
+---
+
+## `src/rectPacking.js` — 106 run, 104 killed, 2 survivors
+
+Mutant families: the whole private padding pipeline (`smallestPaddedExtent`, `snapToMultiple`,
+`paddedExtent`), both module constants, `RectPacking.progress`/`run`/`initInternal`/`offsetGroups`,
+and `PinLayout.initialize`/`run`.
+
+### Killed by new assertions — and what the run showed the suite was asserting wrongly
+
+**`paddedExtent`: `extent + 2 * padding.min` → `extent + padding.min`** (plus the `min`-dropped and
+`3 * min` variants). The floor is only ever read through `Math.ceil(floor / step) * step`, so changing
+it is invisible unless it drops into a LOWER step bucket, and every existing extent sits well inside
+its bucket. Killed with extent 19 at step 20 and `min` 1: `21` ceils to 40, `20` ceils to 20, and the
+value arm gives 20 either way, so the floor arm is the whole verdict and the two readings differ by a
+full step.
+
+**`BOUNDS_GROWTH = 1.05` → `1.1`, and `scale(bounds, G, G)` → `scale(bounds, G, 1)`.** *The suite was
+asserting these under a guard that never fires.* The 5%-growth block wraps its assertions in
+`if (layout.packingResult.unpacked.length > 0)`, and on its fixture — twelve equal radius-5 groups —
+the first attempt already fits, so neither ratio was ever checked. Killed with an unconditional block:
+four unequal groups whose first run is asserted to leave `[2, 3]` unpacked, so the retry branch is
+certain rather than incidental, and at the default 1.33 aspect ratio the bounds are non-square so the
+two scale factors are separately observable. This also kills `1.051`, height-only, and the inverse.
+
+**`BINARY_SIZING_THRESHOLD = 3` → `4`.** *The suite's comment claimed a case it did not test.* It says
+"FOUR groups is above the threshold too, and THREE is not", but the two fixtures are 5 and 3 — every
+count in between was free. Killed with a four-group fixture reusing the five-group fixture's first
+four boxes, so the extents are directly comparable: with binary sizing on, 90 → 120 and 100 → 140.
+Also kills `→ 5`.
+
+**`initInternal`: `groupSpeeds.get(group) < SMALL_EPSILON` → `<=`.** Existing speeds are 0 and 1, far
+either side. Killed with a speed exactly at the epsilon (not pinned) against one just below it
+(pinned). Also kills a doubled threshold.
+
+**`initInternal`: `estimateDimensions(groupBoxes, aspectRatio)` → `1 / aspectRatio`.** Nothing read the
+SHAPE of the bounds a layout produced — convergence and no-overlap hold for any shape of the same
+area. Killed with twenty small groups (so the largest-single-box floor is not binding) at ratios 4,
+0.25 and 1.33. Also kills a nudged ratio.
+
+**`offsetGroups`: `dx` sign flipped** — and, tellingly, `dy` was already killed while `dx` was not. The
+rigid-translation check compares each member's delta against its group-mate's, so it is sign-blind,
+and `assertPacked` only inspects the group BOXES, which are legal whatever the nodes then do. Killed
+with the correspondence invariant: with no padding a group's box IS its members' bounding box, so
+after any number of runs the box recomputed from the positions must equal `groupState[g]` on all four
+sides. The fixture is asymmetric throughout — four groups of different sizes, seven node boxes none of
+them square, starting positions off the origin — and it takes a growth retry, so the offsets are
+applied more than once. Also kills `dx = 0`, `dx` reading the y axis, the axes swapped at the
+application, `cxcy` not updated, and the centre read as the top-left.
+
+**`PinLayout.run`: `<= SMALL_EPSILON` → `<`.** Existing offsets are half an epsilon and a thousand
+epsilons. Killed by pinning a NODE INDEX rather than a point — the reference is then that node's live
+position, so moving it by exactly `-SMALL_EPSILON` makes `dx` exactly `SMALL_EPSILON` in binary
+floating point, with no radius solve in between to blur the boundary. Extended with an offset of 1.5
+epsilons (kills a doubled threshold) and a pure-y offset (kills dropping the `&&` to its first
+operand, which would silently ignore every vertical pin).
+
+### Survivors
+
+**1. `paddedExtent`: `padded = Math.max(extent + 2 * clamp(…), target)` → the `Math.max` dropped —
+EQUIVALENT for non-negative padding.**
+
+Containment argument. Write `c = clamp(extent * proportion, min, max)`, so `c >= padding.min >= 0`. The
+two differ only when `target > extent + 2c`. In that case `minimum = Math.max(extent + 2 * min, target)`
+is `target`, because `extent + 2*min <= extent + 2c < target`. `snapToMultiple` then returns
+`Math.max(Math.ceil(target/step)*step, Math.round(value/step)*step)`; the source's `value` is `target`
+and `ceil >= round`, so it returns `ceil(target/step)*step`. The mutant's `value` is `extent + 2c`,
+which is smaller, so `round(value/step) <= ceil(target/step)` and it returns the same thing. The one
+place they could differ is `snapToMultiple`'s early return at `step <= SMALL_EPSILON` — but
+`paddedExtent`'s binary-sizing branch is guarded by `step > SMALL_EPSILON`, so at that step `target`
+is still `extent` and `target > extent + 2c` is impossible.
+
+**2. `paddedExtent`: `let target = extent` → `let target = 0` — EQUIVALENT for non-negative padding.**
+
+Same family. `target` is read only as the second operand of two `Math.max` calls, against
+`extent + 2 * padding.min` and `extent + 2c`, both `>= extent` when padding is non-negative — so the
+initial value is inert. Inside the binary-sizing branch `target` is overwritten without being read.
+
+Both are backed by a **2,000,000-configuration differential sweep** (`/tmp/rp-padded.mjs`) over
+character-identical local copies of `paddedExtent`/`snapToMultiple`, sweeping extents across nine
+magnitudes, steps straddling `SMALL_EPSILON` on both sides, both settings of the binary-sizing flag,
+and five `min`/`max`/`proportion` combinations. Zero divergences for either mutant.
+
+*What would be needed to kill them:* a NEGATIVE `padding.min`, which makes `c` negative and breaks the
+`>= extent` containment. That is outside the module's contract — `RECT_PACKING_DEFAULTS` sets padding
+to zeros and the field is a padding — so no assertion was added for it.
+
+---
+
+## `src/concavity.js` — 100 run, 96 killed, 4 survivors, 2 re-authored
+
+Two mutants were re-authored for non-uniqueness: both were indentation mismatches against the source
+(`edgeOfSlot`'s normalisation block and `concave`'s `if (isConcave)`), reported by the driver as
+`0 occurrences` and rewritten with the correct leading whitespace before counting.
+
+Mutant families: both concavity predicates' distance arithmetic and comparison strictness, `edgeOfSlot`'s
+wrap and normalisation, `slotsSortedByEdge`'s comparator keys, and all of `concave` — the empty guard,
+table sizes and fill, the pairing scan and its tail, the `switch (slot % 3)` slot assignment, the
+dig-in gate, the twin replacements and the emit filter.
+
+### Killed by new assertions
+
+**`longestSideConcavity`: `const ay = ys.get(a)` → `xs.get(a)`.** *A textbook degenerate fixture.* Every
+fixture in that block — including the one added specifically to exercise a slanted edge — puts the
+FIRST endpoint at `(0, 0)`, where `ax` and `ay` are both zero and therefore interchangeable. The
+slanted fixture does hit a non-origin `a` when called as `slanted(1, 0, 2)`, but the verdict comes out
+the same either way. Killed with a first endpoint at `(2, 10)`: swapping its y for its x shortens the
+edge from `sqrt(104)` to `sqrt(8)`, below the opposite vertex's distance, so the verdict flips true to
+false. The tall-and-narrow shape is the point — an endpoint with `|x| < |y|` makes the wrong read
+SHRINK the edge, and a growing edge only makes the predicate more willing to dig in, which is far
+harder to observe. A mirrored fixture covers the second endpoint. Also kills `by → xs` and `ax → ys`.
+
+**`concave`: `onBoundary[edge[0]] = 1` dropped.** *The suite argued for this case and tested only its
+mirror.* The comment reasons that edges are normalised to `[low, high]` so the LARGEST hull vertex is
+never any `edge[0]` — but the same reasoning says the SMALLEST is never any `edge[1]`, and only the
+high mark had a fixture. Killed with a five-point set found by search
+(`/tmp/find-edge0.mjs`, filtered to sets whose correct result is a single simple cycle): dropping the
+low mark digs through and emits `1-2` where the correct boundary has `2-3`. The `digAll` helper's
+degree and cycle checks pass either way, so only the pinned sequence discriminates. Also kills
+dropping both marks.
+
+**`concave`: `new Int32Array(vertexCount)` → `new Int32Array(slots.length)`.** For a real triangulation
+of a dense point set `3 * triangles >= vertexCount` always, so the mutated table is merely bigger than
+needed. Killed with SPARSE vertex numbering, which is legitimate input — `concave` is purely
+combinatorial and never reads a coordinate. A three-triangle fan `[0,1,20, 1,2,20, 2,0,20]` has nine
+slots and one interior vertex, 20; a table sized 9 drops the write and reads back `undefined`, so
+`onBoundary[opposite] === 0` is false and the dig-in never happens. The observable has to be the
+dug-in boundary, because the convex boundary is identical either way — the gate is only reached once
+there is a predicate. Also kills sizing from the triangle count.
+
+### Survivors
+
+**1. `edgeOfSlot`: `if (from > to)` → `if (from >= to)` — EQUIVALENT, dead code.**
+
+The extra case is `from === to`, and the guarded body is
+`const swapped = from; from = to; to = swapped;` — with the two equal, every assignment writes the value
+already held. The branch has no effect for any input, degenerate or not. No sweep needed: the argument
+is about the body being a no-op, not about which inputs reach it.
+
+**2. `concave`: `fill(twin, -1)` → `fill(twin, 0)` — EQUIVALENT, unreachable.**
+
+Reachability argument naming the `onBoundary[opposite] === 0` gate. The fill value is only observable
+if the dig-in reads a twin that was never paired, i.e. a sibling slot that is itself a boundary edge.
+For every case of `switch (slot % 3)`, both sibling slots' edges contain `opposite`
+(`secondSlot` is `(to, opposite)`, `thirdSlot` is `(opposite, from)`). The pairing scan marks BOTH
+endpoints of every boundary edge in `onBoundary` before the dig-in loop starts, so an unpaired sibling
+implies `onBoundary[opposite] === 1` and the gate is shut. Under the source those unread entries stay
+`-1` and would be filtered by `slot >= 0`; under the mutant they would be slot 0 — but neither is ever
+pushed.
+
+Backed by a **39,100-triangulation sweep** (`/tmp/sweep-twin.mjs`) replaying the module's own
+bookkeeping over random 3-to-27-point sets with the most permissive predicate possible (always true, so
+the gate is the only filter): 293,138 dig-ins, and an unpaired sibling at the gate **zero** times.
+
+**3. `concave`: `while (at < slots.length - 1)` → `while (at < slots.length)` — EQUIVALENT, containment.**
+
+The extra iteration can only run at `at === slots.length - 1`, which is precisely the tail block's own
+guard, and the two are mutually exclusive: the loop body advances `at` by 1 or 2, so on exit
+`at ∈ {length - 1, length}`, and the last slot is a second-of-a-pair only if the previous iteration
+already consumed it (jumping `at` to `length`). In the extra iteration `nextSlot` is `undefined`, so
+`edgeOfSlot` returns `[undefined, undefined]` and `edge[0] !== nextEdge[0]` short-circuits true — the
+body executes exactly the tail block's statements, pushing the same slot at the same array position and
+setting the same two marks, then leaves `at === length` so the tail does not also fire. Identical
+output.
+
+**4. `concave`: `if (at === slots.length - 1)` → `if (at <= slots.length - 1)` — EQUIVALENT, unreachable.**
+
+Same range argument from the other side. `slots.length` is `triangles.length`, a positive multiple of 3
+(the `triangles.length === 0` guard returns early), so the scan runs and `at` leaves it at either
+`length - 1` or `length`. `at <= length - 1` and `at === length - 1` therefore select the same
+iterations; no input reaches the widened case.
+
+# Mutation evidence — `tests/suite-input.mjs`, input layer (3 of 8 modules)
+
+Driver: `node tests/mutate.mjs <target> tests/suite-input.mjs "$(cat …)" 'suite-input: all assertions passed'`.
+Mutants were hand-authored, checked for exactly one occurrence in the target before running, and run in
+batches of 7–57. Numbers below are from a final consolidated run of every unique mutant per module
+against the finished suite.
+
+| module | mutants run | killed | survivors |
+|---|---|---|---|
+| `src/pointerInput.js` | 191 | 184 | 7 (all argued equivalent) |
+| `src/pointerHandlers.js` | 146 | 145 | 1 (argued equivalent) |
+| `src/inputWiring.js` | 91 | 90 | 1 (argued equivalent) |
+| **total** | **428** | **419** | **9** |
+
+Re-authored for non-uniqueness: **2**. `if (removed && pointer.dragging.started) this.handleDragEnd(…)`
+occurs identically in `onPointerEvent` and `onGlobalPointerEvent`; both mutants of it were SKIPPED as
+2-occurrence finds and re-authored as four mutants, each anchored on the following comment block so the
+element-side and document-side copies are hit separately. All four died.
+
+No unresolved survivors.
+
+## First-round survivors that were fixture symmetries
+
+28 mutants survived their first batch. All but 9 died once the fixtures were de-symmetrised; the pattern
+was the one the previous waves recorded — equal, zero or missing quantities in the fixture making two
+different computations agree.
+
+| survivor | the symmetry | remedy |
+|---|---|---|
+| `calculateGesture`: `dy` accumulator dropped / subtracted / overwritten | every gesture fixture panned along **x only**, so `translateY` was 0 throughout and add/subtract/replace all agree | a vertical three-frame pan with steps 10, 20, 10 |
+| `calculateGesture`: `Math.round` dropped on `dx`/`dy` | all fixture coordinates were even, so every midpoint was an integer and rounding was a no-op | fingers 5px apart on x and 9px on y, so each frame's raw delta lands on a half pixel |
+| `addPointerIfNeeded`: `pointerenter` no longer registers | the enter fixture only asserted *no dragstart*, which holds either way (untracked pointers build a fresh state each move) | assert the active set and `getTouches` after the enter, and that one state is advanced in place |
+| `startDraggingIfNeeded`: `lastDownId \|\| null` fallback dropped | every hit test returned a real id or an explicit `null` | a hit test answering `undefined`; `dragstart.id` must be `null`, which `handleDoubleClick`'s `id === null` depends on |
+| `fireContextMenuOnLongTouch`: pending timer not cleared | no fixture opened two long-press timers in a row | second finger lands during a hold; the first handle must be `_destroyed` |
+| `doPointerUp`: slide gate `lastClickId !== undefined` dropped | no fixture extended a window *before* its first release | press 1000, press 1100, release 1110, press 1500, release 1510 — no double-click |
+| `onGlobalPointerEvent`: `notPressed` `\|\|` → `&&` | every global fixture pressed first, so `!pointer.down` was never the deciding half | a `pointerenter`-registered, unpressed pointer receiving a global move and release |
+| `updateSelectionFromClick`: `id &&` dropped from `alreadySelected` | no fixture passed a falsy-but-not-null id | `updateSelectionFromClick(undefined, …)` against a selection holding `undefined` |
+| `handlePointerDown`: `touchdown` loses the sub-id | both touch fixtures pressed empty space, where the sub-id is `null` anyway | a touch press on `n1✂t` |
+| `handleClick`: `doclick` given the stripped id | every click fixture used an unsuffixed id, where raw and stripped agree | a click on `n1✂t`: `doclick` gets the raw id, the selection the stripped one |
+| `handleDoubleClick`: `isPrimary` compares to `SECONDARY_BUTTON` | only buttons 0 and 2 were used, and both agree under either reading | a **middle**-button double click |
+| `handleDragStart`: 15 survivors — requested types, `applyDefaults` order, legacy drag request, `payload.type`, commit cursor arguments, suppression ordering | the whole listener-driven half of the handler was unexercised: no fixture ever requested a drag type, supplied a legacy request, or looked at the committed cursor's arguments | six new blocks (below) |
+| `handleHoverMove`: `cursorForItem` arguments swapped | no hover fixture had a resize sub-item, and with a plain sub-item both argument orders yield the grab cursor | hover over `n1✂se-resize`, expecting `se-resize` |
+| `handleHoverMove`: `pointer.lastDownId` conjunct dropped | no fixture had a node dragger reporting a null drag id | active node dragger with `getDragIds() === [null]` and no `lastDownId` |
+| `createWheelEvent`: raw event exposed | the fixture object had **no** `wheelEvent` property, so "not exposed" was vacuously true | give the input a `wheelEvent` marker |
+| `handleWheel` / `wireInputHandlers`: 9 survivors — legacy-vs-modern ordering, and every per-type wiring | the wiring block asserted the registration *order* only, never which handler each name reached; the handlers have interchangeable signatures | one block sending each type and checking a trace only the right handler leaves; plus the fired-at-legacy-time recording trick already used for `dblclick` |
+
+## Assertions added (16 blocks, all in `tests/suite-input.mjs`)
+
+`pointerInput`: enter-registers-the-pointer; `dragstart` id normalisation; vertical incremental pan;
+rounded translation; second-finger long-press cancellation; the slide gate; the unpressed global move.
+`pointerHandlers`: no-id-is-already-selected; `touchdown` sub-id; raw id to `doclick`; middle-button
+double click; single-pointer drag start; transfer checked on the stripped id; the three requestable drag
+types; unrecognised type is not a request; listener options merged over defaults; the legacy drag
+request translation; `payload.type` from the stripped id and from map mode; commit cursor arguments;
+suppression lifted before the first forwarded move.
+`inputWiring`: resize cursor through the hover path; hover not re-pointed without a `lastDownId`; the raw
+wheel event is not exposed; legacy wheel bus consulted first; per-type wiring; `pressWasValid` starts
+true and is not consumed by a click.
+
+The suite still exits 0 with its final line unchanged, runs in ~0.1s, and leaves no timers running (every
+long-press timer opened by a new fixture is cleared in the same block).
+
+## Survivors, with dispositions
+
+All nine are **equivalent**, each by a reachability or containment argument. None rests on values, so no
+differential sweep was needed.
+
+### `src/pointerInput.js`
+
+1. **`removePointerIfNeeded` returns `true` unconditionally.** The return value only differs from
+   `Map.delete`'s when the type guard passes (a `pointerup` or `pointercancel`) but the id is absent from
+   `activePointers`. Reaching `removePointerIfNeeded` with an untracked id means `onPointerEvent`'s
+   `activePointers.get(pointerId)` missed, so the state came from the `createPointerState` branch — where
+   `validDownEvent` is `event.type === 'pointerdown'` (false here) and `dragging.started` is false. Both
+   readers of the flag are then insensitive to it: `if (!removed) startDraggingIfNeeded(pointer)` returns
+   at its own `validDownEvent` guard, and `if (removed && pointer.dragging.started)` is false either way.
+   `onGlobalPointerEvent` cannot reach the case at all — it returns early unless the pointer is in the map.
+2. **`handleGestures`: `if (!gesture) return` dropped.** `gesture` is falsy exactly when
+   `calculateGesture` saw `activePointers.size <= 1`, and `count` is read from the same live map on the
+   next line, so `count <= 1`. Both branches below require `count >= 2` and `count > 1` respectively, so
+   neither can fire. The guard is a short-circuit, not a behaviour.
+3. **`handleGestures`: `else if (count > 1)` → `>= 1`.** Reachable only with `count === 1`, which by (2)
+   implies `gesture` is falsy and the function has already returned.
+4. **`onWheelEvent`: `deltaY > 0` → `>= 0`.** The two differ only at `deltaY === 0`, and the statement sits
+   inside `if (magnitude > 0)` where `magnitude === Math.abs(deltaY)`, so `deltaY !== 0`.
+5. **`onGlobalPointerEvent`: `previousPointerCount >= MIN_GESTURE_POINTERS` → `> MIN_GESTURE_POINTERS`**, and
+   6. **the same gate dropped entirely.** The global handler never *adds* a pointer — it calls
+   `removePointerIfNeeded` and never `addPointerIfNeeded` — so `count <= previousPointerCount`. The
+   surrounding condition requires `count >= 2` and `count !== previousPointerCount`, hence
+   `previousPointerCount >= 3`, which satisfies `>= 2`, `> 2` and "unconditional" alike.
+7. **`doPointerDown`: `if (!payload.validDownEvent) return` dropped.** `firePointerEvent` routes to
+   `doPointerDown` only when `payload.pointerEvent.type === 'pointerdown'`, and `onPointerEvent` builds a
+   *fresh* `createPointerState` for every press (the state-reuse branch is `pointer && !isDown`). That
+   constructor sets `validDownEvent` from the same type test, so the flag is always true here. A dead guard,
+   in the same family as the one `updatePointerState` documents.
+
+### `src/pointerHandlers.js`
+
+8. **`handleDragStart`: `payload.dragIds = provisional.getDragIds()` instead of a copy.** The provisional
+   dragger exists only to enumerate ids; it is never assigned anywhere, never committed, and is
+   unreachable after this statement, so the payload holds the sole reference either way. Both forms present
+   identical contents to the only reader (the `drag-start` listener), and no later code re-reads the
+   provisional's array.
+
+### `src/inputWiring.js`
+
+9. **`handleHoverMove`: `item.type !== 'node' && routed` → `routed`.** `routed` comes from
+   `linkIsPathRouted(item, options())`, whose first line is `if (!item || item.type !== 'link') return
+   false`. So `routed` truthy implies `type === 'link'` implies `type !== 'node'`: the conjunct is
+   redundant for every item, exactly like the redundancy already recorded for this expression in GAPS §5.
+   Removing it would be a simplification, not a behaviour change.
+
+## Things the run showed the suite was asserting weakly
+
+- **`createWheelEvent`'s "the raw event is deliberately not exposed"** was passing vacuously: the fixture
+  it was given had no `wheelEvent` key. Now the input carries one.
+- **`wireInputHandlers`' coverage was structural, not behavioural.** Registration order and the lock gate
+  were pinned, but eight of sixteen handler bodies could be swapped for a sibling handler with no test
+  failing, including `pointerdown`→`handlePointerUpEvent` and `pointermove`→`handleHoverMove`.
+- **`handleDragStart`'s listener-facing contract was untested.** `setDragOptions` was only ever called with
+  an unrecognised type; the legacy `getLegacyDragStartRequest` path, the merge order against
+  `defaultDragOptions()`, and `payload.type` were entirely unpinned.
+- **The `pressWasValid` polarity** is asserted in both directions as required, and the mutants that would
+  change it (negating the assignment, forcing it true, dropping the threading, dropping or inverting the
+  click gate, starting it false) all die. The gate was not touched.

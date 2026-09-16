@@ -241,6 +241,26 @@ const assertEvenRing = (points, why, expectedRadius) => {
   assert.ok(!bins.isEmpty(0, 0) && !bins.isEmpty(1, 0), 'the new row is occupied too');
   bins.splitColumn(0, 30);
   assert.ok(!bins.isEmpty(0, 1) && !bins.isEmpty(1, 1), 'and so is the new column');
+  // A COLUMN SPLIT ALSO COPIES `filled`, not just the cell flags. The two are separate fields and
+  // the cell-flag assertions above cannot see the difference: `isEmpty` reads `data`, `totalFilled`
+  // reads `filled`. A new column starting at `filled: 0` would look empty to the solver's
+  // column-skip test while its cells were occupied, and the solver would descend into it. Pinned as
+  // the numeric occupied height because that is the only observable that discriminates.
+  assert.strictEqual(bins.totalFilled(0), 60, 'the original column carries its occupied height');
+  assert.strictEqual(bins.totalFilled(1), 60, 'and the new column inherits it verbatim');
+}
+{
+  // ROW AND COLUMN SPLITS DIFFER ON `filled`, and the difference is load-bearing. `splitColumn`
+  // copies the accumulated height wholesale; `splitRow` pushes a cell flag per column but leaves
+  // `filled` alone, so the accounting is NOT re-derived from the new row sizes. Asserted because a
+  // "fix" that halved or recomputed either one would change which columns the solver skips.
+  const bins = new DynamicBins(100, 60);
+  bins.fillRange(0, 0, 0, 0); // the whole 100x60 cell: filled = 60
+  assert.strictEqual(bins.totalFilled(0), 60);
+  bins.splitRow(0, 20); // rows of 40 and 20; both occupied, but `filled` is untouched
+  assert.strictEqual(bins.totalFilled(0), 60, 'a row split does not re-accumulate');
+  bins.splitColumn(0, 30);
+  assert.strictEqual(bins.totalFilled(1), 60, 'a column split copies whatever the total then was');
 }
 {
   // `totalFilled` IS AN OCCUPIED HEIGHT, not a cell count -- it accumulates each filled cell's row
@@ -287,12 +307,45 @@ const assertEvenRing = (points, why, expectedRadius) => {
     'the new column is inserted immediately to the right of the one it split');
   bins.splitRow(0, 25);
   assert.deepStrictEqual([bins.height(0), bins.height(1)], [75, 25]);
+  // A NON-SQUARE GRID separates `rows()` from `cols()`. Every other fixture here has equal counts, so
+  // the two accessors are interchangeable in them -- and `cols()` is what `tryToFit` uses as its
+  // column budget, so a grid that reported the row count would refuse or accept spans wrongly.
+  assert.strictEqual(bins.rows(), 2, 'two rows');
+  assert.strictEqual(bins.cols(), 3, 'and three columns, counted from the other axis');
   // Every one of the six cells is addressable and empty, i.e. no column lost its new row slot.
   for (let row = 0; row < 2; row++) {
     for (let column = 0; column < 3; column++) {
       assert.ok(bins.isEmpty(row, column), `cell (${row}, ${column}) exists`);
     }
   }
+}
+{
+  /*
+   * A ROW WHOSE STORAGE INDEX IS NOT ITS POSITION. `splitRow` copies occupancy from
+   * `bins[column].data[ys[row].index]` -- the STORAGE slot -- and every fixture above splits in an
+   * order that leaves position and index equal, so `ys[row].index` and `row` are interchangeable in
+   * them. Splitting an EARLIER row a second time is what separates the two: the new record is pushed
+   * with the next free index while being spliced in ahead of records that already hold higher indices.
+   *
+   * Rows here, after the two splits: position 0 -> index 0, position 1 -> index 2, position 2 -> index 1.
+   * Positions 1 and 2 therefore carry SWAPPED indices, and only one of them is occupied, so a split of
+   * position 2 copies `true` under the correct reading and `false` under the positional one.
+   *
+   * The no-overlap/inside-bounds pair cannot see this: reading the wrong slot loses occupancy, and lost
+   * occupancy is only observable as a later overlap if the solver happens to revisit that exact cell.
+   */
+  const bins = new DynamicBins(100, 100);
+  bins.splitRow(0, 20); // rows: 80, 20   -- indices 0, 1
+  bins.splitRow(0, 10); // rows: 70, 10, 20 -- indices 0, 2, 1
+  assert.deepStrictEqual([0, 1, 2].map(r => bins.height(r)), [70, 10, 20], 'the spatial order');
+  bins.fillRange(2, 2, 0, 0); // the LAST row, which holds storage index 1
+  assert.ok(bins.isEmpty(1, 0), 'the middle row is untouched');
+  assert.ok(!bins.isEmpty(2, 0), 'the last row is occupied');
+  bins.splitRow(2, 5); // rows: 70, 10, 15, 5
+  assert.strictEqual(bins.rows(), 4);
+  assert.ok(!bins.isEmpty(3, 0),
+    'the split inherited occupancy from the row it came from, addressed by storage index');
+  assert.ok(bins.isEmpty(1, 0), 'and the middle row, whose index is the position, stayed empty');
 }
 
 // --- estimateDimensions: a heuristic that under-provides on purpose -------------------------------
@@ -350,6 +403,11 @@ const assertEvenRing = (points, why, expectedRadius) => {
   assert.deepStrictEqual(corners(rectangles), [
     [0, 0, 10, 10], [0, 10, 10, 20], [10, 0, 20, 10], [10, 10, 20, 20],
   ]);
+  // THE GRID IS EXACTLY 2x2 AFTERWARDS -- no degenerate divisions. An exact fit produces a zero
+  // overhang at every step, so both trims must be skipped; a split by zero would leave extra
+  // zero-extent rows or columns that are geometrically invisible but make every later scan longer.
+  assert.strictEqual(result.bins.rows(), 2, 'two rows, not three');
+  assert.strictEqual(result.bins.cols(), 2, 'two columns, not three');
 }
 {
   // MIXED SIZES: the invariant pair holds without any coordinate being transcribed. This is the
@@ -365,6 +423,29 @@ const assertEvenRing = (points, why, expectedRadius) => {
     assert.deepStrictEqual([boxes.width(box), boxes.height(box)], sizes[at],
       `rectangle ${at} kept its size`);
   });
+  /*
+   * `totalFilled` IS EXACT AFTER A REAL SOLVE: for every column it equals the summed height of that
+   * column's occupied rows, no more and no less. Splits are where this could drift -- `splitRow`
+   * pushes an occupied cell into every column without touching `filled`, which is only correct
+   * because the source row shrank by exactly the new row's size.
+   *
+   * Asserted because the solver's column-skip test compares `totalFilled` against the bounds height,
+   * and that comparison is what guarantees a fully occupied column is skipped BEFORE the descent
+   * loop runs. If `filled` ever undercounted, the descent would walk off the end of the row list.
+   * The no-overlap/inside-bounds pair cannot see this: it is an accounting invariant, not a
+   * geometric one.
+   */
+  const bins = result.bins;
+  for (let column = 0; column < bins.cols(); column++) {
+    let occupied = 0;
+    for (let row = 0; row < bins.rows(); row++) {
+      if (!bins.isEmpty(row, column)) occupied += bins.height(row);
+    }
+    close(bins.totalFilled(column), occupied,
+      `column ${column}: totalFilled is the occupied height exactly`, 1e-9);
+    assert.ok(bins.totalFilled(column) <= boxes.height(bounds) + 1e-9,
+      `column ${column}: and never exceeds the bounds height`);
+  }
 }
 {
   // DETERMINISM. `DynamicBins` mutates shared row and column records and addresses them by a stable
@@ -419,6 +500,12 @@ const assertEvenRing = (points, why, expectedRadius) => {
   const rectangles = [rect(10, 10), rect(10, 10), rect(10, 10)];
   const result = new Solver().solve(rectangles);
   assert.ok(result.unpacked.length > 0, 'the estimate does not fit its own input');
+  // THE DEFAULT BOUNDS ARE A SQUARE: `solve` asks `estimateDimensions` for an aspect ratio of 1. The
+  // ratio has to be pinned here rather than inferred from `unpacked`, because a differently shaped
+  // estimate of the same area also fails to fit and would look identical from the outside.
+  close(boxes.width(result.bounds), boxes.height(result.bounds), 'the default estimate is square');
+  assert.deepStrictEqual(result.bounds, estimateDimensions(rectangles, 1),
+    'and it is exactly the aspect-ratio-1 estimate');
   assertPacked(rectangles.filter((unused, at) => ![...result.unpacked].includes(at)),
     result.bounds, 'whatever did fit is still legally placed');
 }
@@ -502,9 +589,46 @@ const assertEvenRing = (points, why, expectedRadius) => {
   const bins = new DynamicBins(10, 10);
   new Solver(0.1).tryToFit(bins, 0, 0, 10.05, 10, 0.1);
   assert.strictEqual(bins.cols(), 1, 'no split happened: there was no overhang to trim');
+  // AND NO ROW SPLIT EITHER. Both overhang trims are guarded by `> tolerance`, and the row guard has
+  // to be asserted separately from the column one: dropping it inserts a zero-height row, which no
+  // geometric invariant can see -- the placements stay legal, the grid just accumulates degenerate
+  // divisions on every fit, and with them a growing per-rectangle scan cost.
+  assert.strictEqual(bins.rows(), 1, 'and the row overhang guard held too');
   // The default tolerance is a small epsilon rather than zero, so exact-fit floating point survives.
   assert.strictEqual(new Solver().tolerance, SMALL_EPSILON, 'SMALL_EPSILON by default');
   assert.strictEqual(new Solver(0.5).tolerance, 0.5, 'and it is taken from the constructor');
+}
+{
+  /*
+   * `addRectangle` FORWARDS `this.tolerance` TO `tryToFit`, and that call is the only route by which
+   * the constructor argument reaches the span tests during a real placement. The block above calls
+   * `tryToFit` directly with an explicit tolerance, so it pins the span arithmetic but says nothing
+   * about WHICH tolerance `addRectangle` hands over -- passing a literal 0 there leaves every
+   * assertion above intact.
+   *
+   * A full `solve` cannot see the difference: there the bins are constructed at the bounds' size, so
+   * a rectangle wide enough for the tolerance to bind is also wider than `lastX` and never reaches
+   * `tryToFit`. It takes BOUNDS WIDER THAN THE GRID -- which only the direct `addRectangle` entry
+   * point can arrange -- for the forwarded tolerance to decide the answer.
+   *
+   * Grid 10x10, bounds 11x10, rectangle 10.05x10: the single column falls 0.05 short of spanning it,
+   * and there is no second column to grow into, so the tolerance is the whole verdict. The observable
+   * is the BOOLEAN, because a refusal here is indistinguishable from a legal packing that simply left
+   * the rectangle out -- no overlap, no escape.
+   */
+  const bounds = boxes.create(0, 11, 0, 10);
+  const bins = new DynamicBins(10, 10);
+  const box = rect(10.05, 10);
+  assert.strictEqual(new Solver(0.1).addRectangle(bounds, bins, box), true,
+    "the solver's own tolerance is what tryToFit sees");
+  assert.deepStrictEqual([box.tl.x, box.tl.y], [0, 0], 'placed at the first corner');
+  assert.ok(!bins.isEmpty(0, 0), 'and the cell was claimed');
+  // The same geometry on a zero-tolerance solver refuses. This is the pair: if `addRectangle` passed
+  // a constant instead of `this.tolerance`, one of these two calls would give the other answer.
+  const strictBins = new DynamicBins(10, 10);
+  assert.strictEqual(new Solver(0).addRectangle(bounds, strictBins, rect(10.05, 10)), false,
+    'a zero-tolerance solver cannot span the 0.05 shortfall');
+  assert.ok(strictBins.isEmpty(0, 0), 'and claims nothing');
 }
 {
   // `addRectangle` and `tryToFit` used directly, since both are public. `tryToFit` CLAIMS the cells
@@ -524,6 +648,142 @@ const assertEvenRing = (points, why, expectedRadius) => {
   const box = rect(20, 20);
   assert.strictEqual(solver.addRectangle(bounds, fresh, box), true);
   assert.strictEqual(solver.addRectangle(bounds, fresh, rect(5, 5)), false, 'the grid is full');
+}
+{
+  /*
+   * THE `columnTooFull` SKIP IS NOT MERELY A SHORTCUT. It compares the column's remaining free height
+   * against the rectangle, and it does so with NO TOLERANCE -- while `tryToFit`'s span test allows the
+   * span to fall short by up to the tolerance. So there is a band, exactly one tolerance wide, where
+   * the skip rejects a column that `tryToFit` would have accepted. Inside that band the two disagree
+   * about WHICH COLUMN the rectangle lands in, and dropping the skip changes the answer.
+   *
+   * Every other Solver fixture here runs with a tolerance of 0 or a generous grid, where the skip only
+   * saves work: a column with less free height than the rectangle needs also fails `tryToFit`, one
+   * iteration later. That makes the skip look removable, and the no-overlap/inside-bounds pair cannot
+   * tell the difference either -- both placements are legal. Only the coordinate discriminates.
+   *
+   * Grid: two 20-wide columns; rows of 9 then 11, with the 11 row occupied in column 0 only. So
+   * column 0 has 9 of free height, the rectangle wants 10, and the tolerance is 1.5.
+   */
+  const bins = new DynamicBins(40, 20);
+  bins.splitColumn(0, 20); // columns: 20, 20
+  bins.splitRow(0, 11); // rows: 9, 11
+  bins.fillRange(1, 1, 0, 0); // the tall row of column 0 only
+  assert.strictEqual(bins.totalFilled(0), 11, 'column 0 has 9 of its 20 free');
+  assert.strictEqual(bins.totalFilled(1), 0, 'column 1 is untouched');
+
+  const box = rect(20, 10);
+  assert.strictEqual(new Solver(1.5).addRectangle(rect(40, 20), bins, box), true, 'it is placed');
+  // Column 1, not column 0: the skip fired on column 0 even though the 1.5 tolerance would have let
+  // `tryToFit` squeeze a 10-tall rectangle into 9 of free height there.
+  assert.deepStrictEqual([box.tl.x, box.tl.y], [20, 0], 'placed in the second column');
+  assert.ok(bins.isEmpty(0, 0), 'and column 0 row 0 was left free');
+}
+{
+  /*
+   * A SPAN THAT GROWS ACROSS ROWS, ON A GRID WHOSE ROW HEIGHTS ARE NOTHING LIKE ITS COLUMN WIDTHS.
+   *
+   * `tryToFit` accumulates `spannedHeight += bins.height(lastRow)` and `spannedWidth +=
+   * bins.width(lastColumn)`. Every other fixture here either fits inside a single division -- so
+   * neither loop body runs -- or uses a square grid of equal divisions, where `width(i)` and
+   * `height(i)` are the same number and the two accumulators are interchangeable.
+   *
+   * Here columns are 10 and 20 while rows are 18 and 12, so no index agrees on the two axes. The
+   * rectangle is 10x25: it fits column 0 exactly and needs both rows, which makes the row loop run
+   * once with `lastRow = 1`.
+   *
+   * What discriminates is the RESULTING ROW SIZES, not the placement: a wrong accumulator overstates
+   * the span, so the trailing overhang trimmed off the last row is wrong by that much and the grid ends
+   * up with a NEGATIVE-height division. The occupied region is the same two rows either way, so no
+   * overlap or escape follows -- the damage is to the grid the next rectangle is measured against.
+   */
+  const bins = new DynamicBins(30, 30);
+  bins.splitColumn(0, 20); // columns: 10, 20
+  bins.splitRow(0, 12); // rows: 18, 12
+  assert.deepStrictEqual([bins.width(0), bins.width(1)], [10, 20]);
+  assert.deepStrictEqual([bins.height(0), bins.height(1)], [18, 12]);
+
+  assert.strictEqual(new Solver(0).tryToFit(bins, 0, 0, 10, 25, 0), true, '10x25 spans both rows');
+  assert.strictEqual(bins.rows(), 3, 'the trailing row was split to trim the overhang');
+  // 18 + 12 = 30 spanned for a 25-tall rectangle, so the trim is 5 off the second row: 18, 7, 5.
+  assert.deepStrictEqual([0, 1, 2].map(r => bins.height(r)), [18, 7, 5],
+    'the overhang trimmed is the row span minus the height, not the column span');
+  assert.ok(!bins.isEmpty(0, 0) && !bins.isEmpty(1, 0), 'rows 0 and 1 of column 0 are claimed');
+  assert.ok(bins.isEmpty(2, 0), 'and the trimmed remainder is still free');
+  assert.ok(bins.isEmpty(0, 1), 'the wider column was never touched');
+}
+{
+  /*
+   * THE TWO SPAN BUDGETS ARE READ FROM DIFFERENT AXES. `tryToFit` bounds the row walk by `bins.rows()`
+   * and the column walk by `bins.cols()`. Both existing "bigger than the whole grid" cases use a square
+   * 10x10 single-cell grid, where the two counts are both 1 and therefore interchangeable.
+   *
+   * These two grids are deliberately 3x1 and 1x3, so each budget is 3 on one axis and 1 on the other.
+   * Swapping the two lets the walk run off the end of the shorter axis, and what it reads there is
+   * `undefined`, which silently poisons the span rather than failing the test -- so the observable is
+   * that these calls REFUSE, not that they throw.
+   */
+  const tallGrid = new DynamicBins(10, 30);
+  tallGrid.splitRow(0, 10);
+  tallGrid.splitRow(0, 10); // three rows of 10, one column of 10
+  assert.strictEqual(tallGrid.rows(), 3);
+  assert.strictEqual(tallGrid.cols(), 1);
+  assert.strictEqual(new Solver(0).tryToFit(tallGrid, 0, 0, 25, 10, 0), false,
+    'too wide for a one-column grid, however many rows it has');
+  assert.ok(tallGrid.isEmpty(0, 0), 'and a refusal claims nothing');
+  assert.strictEqual(tallGrid.cols(), 1, 'nor splits anything');
+
+  const wideGrid = new DynamicBins(30, 10);
+  wideGrid.splitColumn(0, 10);
+  wideGrid.splitColumn(0, 10); // three columns of 10, one row of 10
+  assert.strictEqual(wideGrid.rows(), 1);
+  assert.strictEqual(wideGrid.cols(), 3);
+  assert.strictEqual(new Solver(0).tryToFit(wideGrid, 0, 0, 10, 25, 0), false,
+    'too tall for a one-row grid, however many columns it has');
+  assert.ok(wideGrid.isEmpty(0, 0));
+}
+{
+  /*
+   * THE OVERHANG TRIMS ARE GUARDED STRICTLY, and at ZERO TOLERANCE that is the only thing standing
+   * between an exact fit and a zero-extent division. The exact-fit solve above runs with the default
+   * `SMALL_EPSILON` tolerance, where a zero overhang is below the guard either way -- so `>` and `>=`
+   * are indistinguishable there. It takes tolerance 0 AND overhang 0 together to separate them.
+   *
+   * A zero-extent row or column is geometrically invisible: nothing overlaps, nothing escapes, and the
+   * placement is identical. It just makes every later scan of the grid longer, permanently. So the
+   * division COUNTS are what has to be pinned.
+   */
+  const bins = new DynamicBins(10, 10);
+  assert.strictEqual(new Solver(0).tryToFit(bins, 0, 0, 10, 10, 0), true, 'an exact fit at zero slack');
+  assert.strictEqual(bins.cols(), 1, 'a zero width overhang is not trimmed');
+  assert.strictEqual(bins.rows(), 1, 'and neither is a zero height one');
+}
+{
+  /*
+   * A FAILED `tryToFit` MUST ADVANCE THE SCAN PAST THE ROW IT TRIED. This is the one branch of
+   * `addRectangle` no other fixture reaches: everywhere else the first free cell either fits or the
+   * column is skipped outright, so `y += bins.height(row++)` after a refusal never runs.
+   *
+   * The grid needed is a column with a free cell TOO SMALL for the rectangle, an occupied cell below
+   * it, and a large free cell below that. Rows of 5, 5 and 20 with the middle one occupied: a 10-tall
+   * rectangle spans rows 0 and 1 from the top, which fails on the occupied row, and then fits at row 2.
+   *
+   * If the scan advanced `y` without advancing `row` it would re-test the same corner with the same
+   * result until the remaining height ran out, and report the rectangle unplaceable -- so the
+   * observable is that the placement SUCCEEDS at all, and at the lower corner rather than the upper.
+   */
+  const bins = new DynamicBins(20, 30);
+  bins.splitRow(0, 25); // rows: 5, 25
+  bins.splitRow(1, 20); // rows: 5, 5, 20
+  assert.deepStrictEqual([0, 1, 2].map(r => bins.height(r)), [5, 5, 20]);
+  bins.fillRange(1, 1, 0, 0); // the middle row blocks the span from the top
+  assert.strictEqual(bins.totalFilled(0), 5, 'the column is far from full, so it is not skipped');
+
+  const box = rect(20, 10);
+  assert.strictEqual(new Solver(0).addRectangle(rect(20, 30), bins, box), true,
+    'the scan moved past the row that refused and found room below');
+  assert.deepStrictEqual([box.tl.x, box.tl.y], [0, 10], 'at the third row, not the first');
+  assert.ok(bins.isEmpty(0, 0), 'the too-small free cell at the top was left alone');
 }
 {
   // The namespace object mirrors the bundle's `ol`, and has a null prototype so a key like
@@ -1024,6 +1284,56 @@ const assertEvenRing = (points, why, expectedRadius) => {
   // Nudge that vertex inwards and it does.
   const nudged = longestSideConcavity(coords([0, 4, 2]), coords([0, 0, 1.5]));
   assert.strictEqual(nudged(0, 1, 2), true, 'strictly closer to both ends');
+  /*
+   * STRICTNESS, ONE ENDPOINT AT A TIME. The `exact` fixture above has the opposite vertex exactly the
+   * edge length from vertex 0 AND further than the edge from vertex 1, so the second conjunct is
+   * false regardless and relaxing EITHER comparison to `<=` leaves the answer false. It therefore
+   * pins neither.
+   *
+   * These two do. Both use a 3-4-5 triple so the equal distance is exact in binary floating point,
+   * and each puts the other endpoint strictly inside -- so exactly one conjunct sits on the boundary
+   * and the verdict flips if that one comparison is relaxed.
+   */
+  // Edge 0-1 is 5 long. Vertex 2 is exactly 5 from vertex 0 and sqrt(20) from vertex 1.
+  const equalAtA = longestSideConcavity(coords([0, 5, 3]), coords([0, 0, 4]));
+  assert.strictEqual(equalAtA(0, 1, 2), false, 'equal at the FIRST endpoint does not qualify');
+  // Mirrored: exactly 5 from vertex 1, sqrt(20) from vertex 0.
+  const equalAtB = longestSideConcavity(coords([0, 5, 2]), coords([0, 0, 4]));
+  assert.strictEqual(equalAtB(0, 1, 2), false, 'nor equal at the SECOND endpoint');
+  /*
+   * A SLANTED EDGE. Every other fixture in this block puts both endpoints on the x axis, which makes
+   * `ay` and `by` interchangeable -- so the two distance formulas could draw their y term from the
+   * wrong endpoint and no horizontal fixture would notice. Vertex 0 is (0, 0), vertex 1 is (3, 4)
+   * so the edge is 5 long and the endpoints differ in BOTH coordinates.
+   *
+   * Vertex 2 at (4, 1) is sqrt(17) from vertex 0 and sqrt(10) from vertex 1: strictly inside both,
+   * so it digs in. Reading `by` where `ay` belongs makes the first distance exactly 5 and the verdict
+   * false, which is what this fixture discriminates.
+   */
+  const slanted = longestSideConcavity(coords([0, 3, 4]), coords([0, 4, 1]));
+  assert.strictEqual(slanted(0, 1, 2), true, 'a slanted edge digs in on a near vertex');
+  assert.strictEqual(slanted(1, 0, 2), true, 'and the test is symmetric in the two endpoints');
+  // A vertex beyond the far end of the same slanted edge does not.
+  const slantedFar = longestSideConcavity(coords([0, 3, 30]), coords([0, 4, 40]));
+  assert.strictEqual(slantedFar(0, 1, 2), false, 'a distant vertex on a slanted edge does not');
+  /*
+   * NOTHING AT THE ORIGIN. Every fixture above -- the slanted one included -- puts the FIRST endpoint
+   * at (0, 0), where `ax` and `ay` are both zero and therefore interchangeable. So `ys.get(a)` could
+   * be read from the x tensor and no fixture would notice; the slanted case does exercise a non-origin
+   * `a` when called as `slanted(1, 0, 2)`, but the verdict happens to come out the same either way.
+   *
+   * Here the first endpoint is (2, 10): swapping its y for its x shortens the edge from sqrt(104) to
+   * sqrt(8), which is shorter than the opposite vertex's distance to it, so the verdict flips from
+   * true to false. The tall-and-narrow shape is deliberate -- an endpoint with |x| < |y| is what makes
+   * the wrong read shrink the edge rather than grow it, and a growing edge only makes the predicate
+   * more willing to dig in, which is much harder to observe.
+   */
+  const offOrigin = longestSideConcavity(coords([2, 0, 7]), coords([10, 0, 5]));
+  assert.strictEqual(offOrigin(0, 1, 2), true,
+    'the first endpoint is read from both tensors, not the x one twice');
+  // The mirror, so the same claim covers the SECOND endpoint's y as well.
+  const offOriginMirrored = longestSideConcavity(coords([0, 2, 7]), coords([0, 10, 5]));
+  assert.strictEqual(offOriginMirrored(0, 1, 2), true, 'and so is the second endpoint');
 }
 {
   // `circleConcavity` measures the GAP BETWEEN CIRCLES, not between centres, so it hugs node geometry.
@@ -1034,6 +1344,21 @@ const assertEvenRing = (points, why, expectedRadius) => {
   assert.strictEqual(circleConcavity(xs, ys, radii, 2)(0, 1), true, 'a 3 gap exceeds a slack of 2');
   assert.strictEqual(circleConcavity(xs, ys, radii, 3)(0, 1), false, 'the comparison is strict');
   assert.strictEqual(circleConcavity(xs, ys, radii, 4)(0, 1), false, 'and a bigger slack tolerates it');
+  /*
+   * A FIXTURE WITH NOTHING AT THE ORIGIN AND NO SHARED AXIS. The pair above sits at (0, 0) and
+   * (10, 0), which makes the fixture blind twice over: with one x at zero a difference and a sum have
+   * the same magnitude, and with both y at zero the y term vanishes entirely. So `xs.get(a) - xs.get(b)`,
+   * `xs.get(a) + xs.get(b)`, and a distance that SUBTRACTS the y term are all indistinguishable there.
+   *
+   * Here vertex 0 is (3, -4) and vertex 1 is (15, 1): dx is -12, dy is -5, so the centre distance is
+   * exactly 13 and the gap over radii 3 and 4 is exactly 6. Every mutated form of that arithmetic
+   * gives a different number, and the three slacks below bracket them.
+   */
+  const offAxis = slack => circleConcavity(coords([3, 15]), coords([-4, 1]), coords([3, 4]), slack)(0, 1);
+  assert.strictEqual(offAxis(5.5), true, 'a gap of exactly 6 exceeds a slack of 5.5');
+  assert.strictEqual(offAxis(6), false, 'and equals, rather than exceeds, a slack of 6');
+  // A slack above the gap but below what a summed dx would produce: pins the sign of the difference.
+  assert.strictEqual(offAxis(7), false, 'a slack of 7 tolerates it');
   // Overlapping circles give a negative gap, which no non-negative slack can exceed.
   const overlapping = circleConcavity(coords([0, 5]), coords([0, 0]), coords([4, 4]), 0);
   assert.strictEqual(overlapping(0, 1), false, 'touching or overlapping nodes are never a concavity');
@@ -1064,6 +1389,20 @@ const assertEvenRing = (points, why, expectedRadius) => {
   hull.forEach(([low, high]) => assert.ok(low < high, `[${low}, ${high}] is normalised`));
   const asKeys = hull.map(edge => edge.join('-')).sort();
   assert.deepStrictEqual(asKeys, ['0-1', '0-3', '1-2', '2-3'], 'exactly the square perimeter');
+  /*
+   * THE EMITTED ORDER, UNSORTED. Boundary slots are collected while walking the edge-sorted slot list,
+   * so the edges come back in ascending `[low, high]` order -- and this is the one assertion that
+   * pins the SORT DIRECTION. Reversing either key of the comparator still puts the two slots of a
+   * shared edge adjacent, so the interior-edge pairing, the boundary SET, the cycle property and the
+   * contains-every-point property all survive it unchanged; only the sequence changes.
+   *
+   * It is load-bearing beyond tidiness: `boundary` is the array the dig-in loop walks, and the
+   * `onBoundary` gate makes digging in order-dependent, so the order here decides which concavities
+   * a real predicate is allowed to cut. Both keys are exercised -- `0-1` before `0-3` is the
+   * secondary key, `0-*` before `1-*` the primary.
+   */
+  assert.deepStrictEqual(hull.map(edge => edge.join('-')), ['0-1', '0-3', '1-2', '2-3'],
+    'ascending by low vertex, then by high vertex');
   // The interior point is on no boundary edge, which is the same claim from the other direction.
   assert.ok(hull.every(edge => !edge.includes(4)), 'the interior point is not on the hull');
   // The boundary is a simple CYCLE: every hull vertex has exactly two incident hull edges.
@@ -1150,6 +1489,40 @@ const assertEvenRing = (points, why, expectedRadius) => {
   triangulate(coords([0, 1]), coords([0, 1]), triangles);
   assert.deepStrictEqual(triangles, []);
   assert.deepStrictEqual(drainToArray(concave(2, triangles), edge => edge), []);
+}
+{
+  /*
+   * `vertexCount` IS THE SIZE OF THE `onBoundary` TABLE, AND IT IS INDEXED BY VERTEX. Every other
+   * fixture here feeds `concave` a real triangulation of a dense point set, where the slot count
+   * `3 * triangles` always exceeds the vertex count -- so sizing the table from the slot list instead
+   * of from `vertexCount` gives an array that is merely bigger than needed, and nothing observable
+   * changes. That is the whole reason the parameter's role went unpinned.
+   *
+   * SPARSE VERTEX NUMBERING separates them. `concave` is purely combinatorial -- it never reads a
+   * coordinate -- so a hand-built triangle fan is legitimate input, and the ids in it need not be
+   * dense. Here three triangles (nine slots) fan around vertex 20, which is the ONLY interior vertex
+   * and therefore the only one `onBoundary` is consulted for. A table sized 9 cannot hold index 20:
+   * the write is silently dropped and the read comes back `undefined`, so `onBoundary[opposite] === 0`
+   * is false and the dig-in never happens.
+   *
+   * The observable has to be the dug-in boundary, because the CONVEX boundary is identical either way
+   * -- the gate is only reached once there is a predicate.
+   */
+  const fan = [0, 1, 20, 1, 2, 20, 2, 0, 20];
+  assert.deepStrictEqual(drainToArray(concave(21, fan), edge => edge.join('-')),
+    ['0-1', '0-2', '1-2'], 'the convex boundary of a fan is its outer triangle');
+  // Vertex 20 is interior, so an always-true predicate digs into the first outer edge and reaches it.
+  assert.deepStrictEqual(drainToArray(concave(21, fan, () => true), edge => edge.join('-')),
+    ['0-2', '1-2', '1-20', '0-20'],
+    'the dig-in reaches vertex 20, so onBoundary was big enough to hold it');
+  // And the gate closed for the other two outer edges once 20 was marked: the predicate is consulted
+  // exactly once, which is what makes the emitted sequence above the full story.
+  const seen = [];
+  drainToArray(concave(21, fan, (a, b, opposite) => {
+    seen.push([a, b, opposite]);
+    return true;
+  }), edge => edge);
+  assert.deepStrictEqual(seen, [[0, 1, 20]], 'consulted once, with the interior vertex as opposite');
 }
 
 // --- concavity: digging in ------------------------------------------------------------------------
@@ -1262,6 +1635,104 @@ const assertEvenRing = (points, why, expectedRadius) => {
   );
 }
 {
+  /*
+   * THREE IRREGULAR FIVE-POINT SETS, dug in with an always-true predicate and their emitted edge
+   * sequence pinned. Each one discriminates a different piece of the dig-in bookkeeping that the
+   * lattice fixtures cannot, because a lattice is symmetric in exactly the ways these mutations are:
+   *
+   *   which of the triangle's two remaining slots is `to` and which is `opposite`. `switch (slot % 3)`
+   *     assigns `secondSlot` and `thirdSlot` per slot position, and swapping them within a case still
+   *     names the same two edges -- so the boundary stays a valid normalised edge list of the right
+   *     length. What changes is the vertex handed to the predicate as `opposite`, the vertex the
+   *     `onBoundary` gate consults, and the order the two replacements are appended in. Only pinned
+   *     coordinates and a pinned ORDER see it. Cases 0 and 2 need separate fixtures: whether a dug-in
+   *     boundary slot happens to sit at position 0, 1 or 2 of its triangle is a property of the
+   *     triangulation, not something a caller controls.
+   *
+   *   that BOTH ends of a boundary edge are marked on `onBoundary`. Edges are normalised to
+   *     `[low, high]`, so the largest hull vertex is never any edge's `edge[0]` -- dropping the
+   *     `edge[1]` mark leaves it looking un-visited and lets a later dig-in cut through to it,
+   *     breaking the simple cycle. A degree check catches that only if the extra visit lands on the
+   *     same vertex twice, which it need not.
+   */
+  const digAll = (px, py) => {
+    const xs = coords(px);
+    const ys = coords(py);
+    const triangles = [];
+    assert.strictEqual(triangulate(xs, ys, triangles), null, `${px} triangulates`);
+    const dug = drainToArray(concave(px.length, triangles, () => true), edge => edge.slice());
+    // Whatever the sequence, digging in must leave a single simple cycle over the points it reaches.
+    const degree = new Map();
+    dug.forEach(edge => edge.forEach(v => degree.set(v, (degree.get(v) || 0) + 1)));
+    assert.deepStrictEqual([...new Set(degree.values())], [2], `${px}: every vertex has degree two`);
+    assert.strictEqual(cycleOf(dug).length, degree.size, `${px}: one cycle`);
+    return dug.map(edge => edge.join('-'));
+  };
+  // Discriminates `slot % 3 === 0`: the dug-in slot here is the first of its triangle.
+  assert.deepStrictEqual(digAll([18, 7, 7, 0, 13], [12, 21, 22, 19, 13]),
+    ['0-2', '0-4', '3-4', '1-2', '1-3'], 'case 0 assigns second/third in that order');
+  // Discriminates the `default` case, `slot % 3 === 2`, where both other slots are behind it.
+  assert.deepStrictEqual(digAll([6, 16, 7, 8, 3], [14, 18, 11, 19, 19]),
+    ['1-3', '2-4', '3-4', '0-2', '0-1'], 'case 2 assigns second/third in that order');
+  // Discriminates the `onBoundary[edge[1]]` mark: vertex 4 is a hull vertex reachable only that way.
+  assert.deepStrictEqual(digAll([20, 23, 7, 5, 12], [9, 7, 19, 15, 14]),
+    ['1-3', '0-1', '0-2', '2-4', '3-4'], 'both ends of every boundary edge are marked visited');
+  /*
+   * AND THE `onBoundary[edge[0]]` MARK, WHICH IS THE MIRROR CASE THE COMMENT ABOVE ARGUES FOR BUT DOES
+   * NOT COVER. The reasoning there is about the LARGEST hull vertex never appearing as an `edge[0]`;
+   * the same reasoning says the SMALLEST never appears as an `edge[1]`, so dropping the low mark
+   * leaves vertex 0 looking un-visited. Neither of the three fixtures above notices: they all still
+   * come back as one simple cycle of five normalised edges, just a different five.
+   *
+   * On these points, dropping the low mark digs through to vertex 1 and emits `1-2` where the correct
+   * boundary has `2-3` -- so only the pinned sequence discriminates it. The degree and cycle checks in
+   * `digAll` pass either way.
+   */
+  assert.deepStrictEqual(digAll([15, 14, 17, 22, 2], [8, 25, 14, 23, 25]),
+    ['0-4', '1-3', '1-4', '0-2', '2-3'], 'the LOW end of every boundary edge is marked too');
+}
+{
+  /*
+   * THE `twin` TABLE: A DIG-IN CONTINUES IN THE NEIGHBOURING TRIANGLE, NOT THE SAME ONE.
+   *
+   * When an edge is dug into, the two replacement slots pushed onto `boundary` are the TWINS of the
+   * triangle's other two slots -- the slots describing the same two edges from the adjacent triangles'
+   * side. That matters because the dig-in loop keeps walking the array it is appending to: the slot's
+   * position decides which triangle the NEXT dig-in considers. Pushing the near-side slot instead
+   * would name the same edge and pass every structural check while sending the walk back into the
+   * triangle just abandoned.
+   *
+   * That is why none of the invariants above catch it. `edgeOfSlot` normalises both slots of a shared
+   * edge to the same `[low, high]` pair, so a self-twin yields identical EDGES at the moment it is
+   * pushed; the divergence only appears one dig-in later, and the result is still a normalised list
+   * of real triangulation edges. The lattice fixtures are too regular to expose it -- their symmetry
+   * makes both continuations reach the same set. So the coordinates are pinned here, deliberately
+   * irregular: no two x equal except by chance, no shared y column, no symmetry to hide behind.
+   *
+   * Vertices, in order: (7,12) (15,14) (4,12) (20,15) (3,8) (6,12). Six points, one long thin fan,
+   * which `longestSideConcavity` cuts into twice.
+   */
+  const xs = coords([7, 15, 4, 20, 3, 6]);
+  const ys = coords([12, 14, 12, 15, 8, 12]);
+  const triangles = [];
+  assert.strictEqual(triangulate(xs, ys, triangles), null, 'the fixture triangulates');
+  const dug = drainToArray(concave(6, triangles, longestSideConcavity(xs, ys)), edge => edge.slice());
+  // The exact sequence. Both a wrong twin and a wrong push order change it, and nothing weaker does:
+  // a self-twin still gives six normalised real edges here, just a different six.
+  assert.deepStrictEqual(dug.map(edge => edge.join('-')),
+    ['2-4', '3-4', '1-3', '2-5', '0-1', '0-5'],
+    'the concave boundary, in emission order');
+  // Still a simple cycle over all six vertices, which is the property the twin lookup protects.
+  const degree = new Map();
+  dug.forEach(edge => edge.forEach(v => degree.set(v, (degree.get(v) || 0) + 1)));
+  assert.deepStrictEqual([...new Set(degree.values())], [2], 'every vertex has degree two');
+  assert.strictEqual(degree.size, 6, 'and every input vertex is on the boundary');
+  assert.strictEqual(cycleOf(dug).length, 6, 'one cycle, not two');
+  // It really did dig in: the convex hull of these six points is strictly smaller.
+  const convexHull = drainToArray(concave(6, triangles), edge => edge.join('-'));
+  assert.ok(dug.length > convexHull.length, `${dug.length} concave edges vs ${convexHull.length} convex`);
+}
+{
   // The namespace object mirrors the bundle's `qa`.
   assert.deepStrictEqual(Object.keys(concavity).sort(),
     ['circleConcavity', 'concave', 'longestSideConcavity']);
@@ -1344,6 +1815,58 @@ const assertEvenRing = (points, why, expectedRadius) => {
   });
 }
 {
+  /*
+   * THE MEMBERS END UP INSIDE THEIR OWN BOX -- which pins the DIRECTION of the offset, not just its
+   * rigidity.
+   *
+   * The rigid-translation check above compares each member's delta against its group-mate's, so it is
+   * blind to the sign: negate `dx` and every member of a group still moves together. `assertPacked`
+   * is blind too, because it only looks at the group BOXES, which the solver placed and which are
+   * legal whatever the nodes then do. The nodes could be translated the wrong way and land anywhere.
+   *
+   * The observable that does pin it is the correspondence: with no padding, a group's box IS the
+   * bounding box of its members, so after any number of runs the box recomputed from the positions
+   * must equal `groupState[g]` exactly. Both axes are checked, and the fixture is asymmetric in every
+   * respect -- four groups of different sizes, node boxes of different widths and heights, none of them
+   * square, starting positions not at the origin -- so no coordinate stands in for another.
+   */
+  const nodeSizes = [[6, 4], [8, 12], [3, 9], [14, 5], [7, 7], [5, 13], [9, 6]];
+  const asymmetric = [[0, 0], [11, 3], [0, 0], [2, 17], [5, 5], [23, 9], [-4, 2]];
+  const memberships = [[0, 1], [2, 3], [4, 5], [6]];
+  const followProperties = {
+    [LayoutProperty.position2d]:
+      buildProperty(7, at => ({ x: asymmetric[at][0], y: asymmetric[at][1] })),
+    [LayoutProperty.boundingBox]: buildProperty(7, at => ({
+      tl: { x: -nodeSizes[at][0] / 2, y: -nodeSizes[at][1] / 2 },
+      br: { x: nodeSizes[at][0] / 2, y: nodeSizes[at][1] / 2 },
+    })),
+    [LayoutProperty.group]: groupingOf(memberships),
+  };
+  const following = createRectPacking({});
+  let followRuns = 0;
+  while (following.progress() < 1 && followRuns < 100) {
+    following.run(followProperties);
+    followRuns += 1;
+  }
+  assert.strictEqual(following.progress(), 1, `it converges (${followRuns} runs)`);
+  assert.ok(followRuns > 1, 'and it took a growth retry, so the offsets were applied more than once');
+  memberships.forEach((members, group) => {
+    let tlx = Infinity; let tly = Infinity; let brx = -Infinity; let bry = -Infinity;
+    members.forEach(node => {
+      const point = followProperties[LayoutProperty.position2d].get(node);
+      tlx = Math.min(tlx, point.x - nodeSizes[node][0] / 2);
+      tly = Math.min(tly, point.y - nodeSizes[node][1] / 2);
+      brx = Math.max(brx, point.x + nodeSizes[node][0] / 2);
+      bry = Math.max(bry, point.y + nodeSizes[node][1] / 2);
+    });
+    const box = following.groupState[group];
+    close(tlx, box.tl.x, `group ${group}: members line up with their box on the left`, 1e-9);
+    close(tly, box.tl.y, `group ${group}: and on the top`, 1e-9);
+    close(brx, box.br.x, `group ${group}: and on the right`, 1e-9);
+    close(bry, box.br.y, `group ${group}: and on the bottom`, 1e-9);
+  });
+}
+{
   // REPEATED RUNS ARE INCREMENTAL, NOT CUMULATIVE. `offsetGroups` tracks each box's last centre, so
   // running again after convergence moves nothing -- if it re-applied the whole offset the graph would
   // drift a little further every frame.
@@ -1387,6 +1910,46 @@ const assertEvenRing = (points, why, expectedRadius) => {
   assertPacked(layout.groupState, layout.bounds, 'after growth');
 }
 {
+  /*
+   * THE 5% GROWTH, ASSERTED UNCONDITIONALLY AND ON BOTH AXES.
+   *
+   * The block above wraps its growth assertions in `if (unpacked.length > 0)` -- and on that fixture,
+   * twelve equal radius-5 groups, the FIRST attempt already fits. The guard is false, so neither ratio
+   * is ever checked and the whole retry path went unasserted: the 1.05 constant and the fact that
+   * `boxes.scale` is called with the factor on BOTH axes were both free.
+   *
+   * These four groups are unequal in every extent and sized so `estimateDimensions` under-provides:
+   * the first run is asserted to leave work undone, which is what makes the retry branch certain
+   * rather than incidental. The default aspect ratio is 1.33, so the bounds are NOT square and the two
+   * factors are separately observable -- scaling one axis alone leaves the other ratio at exactly 1,
+   * which a square fixture could not distinguish from a correct call.
+   */
+  const sizes = [[13, 29], [41, 11], [23, 37], [7, 19]];
+  const properties = {
+    [LayoutProperty.position2d]: buildProperty(sizes.length, () => ({ x: 0, y: 0 })),
+    [LayoutProperty.boundingBox]: buildProperty(sizes.length, at => ({
+      tl: { x: -sizes[at][0] / 2, y: -sizes[at][1] / 2 },
+      br: { x: sizes[at][0] / 2, y: sizes[at][1] / 2 },
+    })),
+    [LayoutProperty.group]: groupingOf(sizes.map((unused, at) => [at])),
+  };
+  const layout = createRectPacking({});
+  layout.run(properties);
+  assert.deepStrictEqual([...layout.packingResult.unpacked], [2, 3],
+    'the first attempt genuinely fails, so the retry branch is reached');
+  assert.strictEqual(layout.progress(), 0, 'and progress stays 0 while it does');
+  const first = boxes.copy(layout.bounds);
+  assert.ok(Math.abs(boxes.width(first) - boxes.height(first)) > 1,
+    'the bounds are non-square, so the two scale factors are distinguishable');
+
+  layout.run(properties);
+  close(boxes.width(layout.bounds) / boxes.width(first), 1.05, 'width grew by exactly 1.05', 1e-12);
+  close(boxes.height(layout.bounds) / boxes.height(first), 1.05, 'and height by exactly 1.05', 1e-12);
+  // Growth is about the centre on both axes, so the area does not drift as it grows.
+  close(boxes.center(layout.bounds).x, boxes.center(first).x, 'centred in x', 1e-9);
+  close(boxes.center(layout.bounds).y, boxes.center(first).y, 'centred in y', 1e-9);
+}
+{
   // A PINNED GROUP IS PACKED AROUND BUT NEVER MOVED. `groupSpeed` below the epsilon marks it, and the
   // source uses the box's `filter` flag to skip it in `offsetGroups`.
   const coordinates = [[0, 0], [10, 0], [0, 0], [0, 10]];
@@ -1409,6 +1972,22 @@ const assertEvenRing = (points, why, expectedRadius) => {
   const plain = propertiesOf(coordinates, [5, 5, 5, 5], [[0, 1], [2, 3]]);
   unpinned.run(plain);
   assert.strictEqual(unpinned.groupState[0].filter, undefined, 'no groupSpeed means no pinning');
+  /*
+   * THE PIN TEST IS STRICT. Speeds of 0 and 1 above sit far either side of the epsilon, so `<` and
+   * `<=` are indistinguishable in them -- it takes a speed EXACTLY at `SMALL_EPSILON` to separate
+   * the two, and at that value the group is NOT pinned.
+   *
+   * Worth pinning because the boundary is the difference between a group that a later phase may still
+   * move and one it must not: relaxing it silently freezes groups that are barely-but-genuinely
+   * moving, and no packing invariant can see the difference -- both layouts pack legally.
+   */
+  const atThreshold = createRectPacking({});
+  atThreshold.run(propertiesOf(coordinates, [5, 5, 5, 5], [[0, 1], [2, 3]], {
+    [LayoutProperty.groupSpeed]:
+      buildProperty(2, at => (at === 0 ? SMALL_EPSILON : SMALL_EPSILON / 2)),
+  }));
+  assert.strictEqual(atThreshold.groupState[0].filter, false, 'a speed exactly at the epsilon is NOT pinned');
+  assert.strictEqual(atThreshold.groupState[1].filter, true, 'one just below it is');
 }
 {
   // AN EXPLICIT `groupOrder` DECIDES PACKING ORDER, overriding the grouping's own iteration order. The
@@ -1473,6 +2052,232 @@ const assertEvenRing = (points, why, expectedRadius) => {
   // The solver's tolerance is derived from the padding, `0.01 * padding.min`.
   close(padded.solver.tolerance, 0.04, 'tolerance follows padding.min');
   close(bare.solver.tolerance, 0, 'and is zero when there is no padding');
+}
+{
+  /*
+   * `aspectRatio` REACHES THE BOUNDS AS GIVEN, not inverted. `initInternal` hands it to
+   * `estimateDimensions`, which is width over height -- and nothing above reads the SHAPE of the
+   * bounds a layout produced. The convergence and no-overlap assertions hold for any shape of the
+   * same area, and `estimateDimensions` is only tested with an aspect ratio directly.
+   *
+   * Twenty small groups, so the largest-single-box floor is not the binding constraint (with a
+   * handful of groups the floor wins and the ratio is not honoured at all -- which is why this needs
+   * its own fixture rather than an assertion bolted onto one above). Ratios on both sides of 1, so an
+   * inverted reading is caught whichever way it leans.
+   */
+  const sizes = Array.from({ length: 20 }, (unused, at) => [3 + (at % 5), 4 + (at % 3)]);
+  const ratioOf = aspectRatio => {
+    const properties = {
+      [LayoutProperty.position2d]: buildProperty(sizes.length, () => ({ x: 0, y: 0 })),
+      [LayoutProperty.boundingBox]: buildProperty(sizes.length, at => ({
+        tl: { x: -sizes[at][0] / 2, y: -sizes[at][1] / 2 },
+        br: { x: sizes[at][0] / 2, y: sizes[at][1] / 2 },
+      })),
+      [LayoutProperty.group]: groupingOf(sizes.map((unused, at) => [at])),
+    };
+    const layout = createRectPacking({ aspectRatio, padding: { proportion: 0, min: 0, max: 0 } });
+    layout.run(properties);
+    return boxes.width(layout.bounds) / boxes.height(layout.bounds);
+  };
+  close(ratioOf(4), 4, 'a wide request gives wide bounds', 1e-9);
+  close(ratioOf(0.25), 0.25, 'and a tall request gives tall bounds', 1e-9);
+  close(ratioOf(1.33), 1.33, 'the default ratio too', 1e-9);
+}
+/*
+ * THE PADDING PIPELINE, PINNED NUMERICALLY.
+ *
+ * The block above asserts that padded boxes are all multiples of a common step. That property is
+ * SCALE-FREE: it holds for any step, so every arithmetic error inside `smallestPaddedExtent`,
+ * `snapToMultiple` and `paddedExtent` that merely changes the step passes it. It is also blind by
+ * construction, because radius-derived group boxes are SQUARE -- width and height are the same number,
+ * so `0.5 * (width + height)` is indistinguishable from `width`, from `height`, and from either one
+ * alone.
+ *
+ * The fixtures below therefore use EXPLICIT bounding boxes that are non-square, all of different
+ * sizes, with no two extents equal, and they pin the resulting extents exactly. Each one is chosen so
+ * that a different link in the chain decides the answer.
+ */
+/** One group per node, each node its own `[width, height]` bounding box centred on the origin. */
+const packBoxes = (sizes, padding) => {
+  const properties = {
+    [LayoutProperty.position2d]: buildProperty(sizes.length, () => ({ x: 0, y: 0 })),
+    [LayoutProperty.boundingBox]: buildProperty(sizes.length, at => ({
+      tl: { x: -sizes[at][0] / 2, y: -sizes[at][1] / 2 },
+      br: { x: sizes[at][0] / 2, y: sizes[at][1] / 2 },
+    })),
+    [LayoutProperty.group]: groupingOf(sizes.map((unused, at) => [at])),
+  };
+  const layout = createRectPacking({ padding });
+  layout.run(properties);
+  return layout;
+};
+{
+  /*
+   * THE STEP COMES FROM THE SMALLEST PADDED AVERAGE EXTENT, and the average is a HALF-SUM.
+   *
+   * Three groups, so power-of-two sizing is off (the threshold is more than three) and the only things
+   * deciding these numbers are `smallestPaddedExtent` and `snapToMultiple`.
+   *
+   *   averages   0.5*(40+10) = 25, 0.5*(24+60) = 42, 0.5*(14+22) = 18
+   *   padding    proportion 0.02 of each average is 0.5, 0.84, 0.36 -- all below `min`, so `clamp`
+   *              lifts every one to 1 and each padded average is its average plus 2
+   *   step       min(2*max = 80, 27, 44, 20) = 20, i.e. the SMALLEST box's padded average wins
+   *
+   * Then each of the six extents is padded by 2 and snapped UP to a multiple of 20 via the `floor`
+   * argument, which is `Math.ceil`-ed -- so 24 becomes 40 rather than the nearer 20. That asymmetry
+   * between the two arms of the `Math.max` is the whole content of `snapToMultiple` and nothing weaker
+   * than the exact extents reads it.
+   */
+  const layout = packBoxes([[40, 10], [24, 60], [14, 22]], { proportion: 0.02, min: 1, max: 40 });
+  assert.deepStrictEqual(
+    layout.groupState.map(box => [boxes.width(box), boxes.height(box)]),
+    [[60, 20], [40, 80], [20, 40]],
+    'each extent padded by 2 and snapped up to a multiple of the 20 step',
+  );
+  close(layout.solver.tolerance, 0.01, 'and the tolerance is a hundredth of padding.min');
+}
+{
+  /*
+   * THE SEED OF THE `reduce` IS `2 * padding.max`, AND IT CAN WIN. Same three boxes, but a `max` of 11
+   * makes the seed 22, which is below every box's padded average (37.5, 63, 27) -- so the step is the
+   * seed rather than any box. Without the factor of two the step would be 11 and every extent would
+   * snap to a different multiple.
+   *
+   * Here the proportional padding is what binds rather than `min`: 0.25 of each average is 6.25, 10.5
+   * and 4.5, all inside [3, 11], so `clamp` passes them through. That makes this fixture the one that
+   * reads `padding.proportion` at full strength, and the extents below are not multiples of the
+   * unpadded sizes.
+   */
+  const layout = packBoxes([[40, 10], [24, 60], [14, 22]], { proportion: 0.25, min: 3, max: 11 });
+  assert.deepStrictEqual(
+    layout.groupState.map(box => [boxes.width(box), boxes.height(box)]),
+    [[66, 22], [44, 88], [22, 44]],
+    'snapped to the 2 * padding.max step of 22',
+  );
+}
+{
+  /*
+   * A STEP OF EXACTLY `SMALL_EPSILON` IS TREATED AS NO STEP AT ALL. `snapToMultiple` guards with
+   * `step <= SMALL_EPSILON`, and the boundary is only observable when the step lands exactly on it --
+   * which takes `2 * padding.max === SMALL_EPSILON` and every box average above it, so the seed wins.
+   *
+   * Relaxing that guard to a strict `<` sends these extents through the rounding arithmetic. TWO of the
+   * four extents here are chosen because they do NOT survive that round trip: an INTEGER extent divided
+   * by 1e-6, ceiled and multiplied back is exactly itself, so an all-integer fixture cannot tell the
+   * two guards apart at all. `0.1` comes back as 0.10000099999999999 and `1.2345678` as
+   * 1.2345679999999999. The other two are integers, kept so the fixture also shows the ordinary case.
+   *
+   * The differences are at the seventh decimal place, so no tolerance-based assertion would see them:
+   * the extents are pinned as strictly equal.
+   *
+   * FIVE groups, not three, so power-of-two sizing is ALSO in play -- `paddedExtent` guards it with
+   * `step > SMALL_EPSILON`, the same boundary from the other side. Relaxing THAT to `>=` turns the
+   * binary sizing on at a step of 1e-6, where `extent / step` is in the tens of millions and rounding it
+   * up to a power of two blows every extent out to its 1.33 cap. So one fixture pins both guards, and it
+   * has to have more than three groups to pin the second one.
+   */
+  const layout = packBoxes([[0.1, 40], [24, 1.2345678], [14, 22], [7, 31], [55, 3]],
+    { proportion: 0, min: 0, max: SMALL_EPSILON / 2 });
+  assert.deepStrictEqual(
+    layout.groupState.map(box => [boxes.width(box), boxes.height(box)]),
+    [[0.1, 40], [24, 1.2345678], [14, 22], [7, 31], [55, 3]],
+    'a step at the epsilon is no step: the sizes come through untouched, bit for bit',
+  );
+}
+{
+  /*
+   * THE VALUE ARM OF `snapToMultiple` ROUNDS TO NEAREST WHILE THE FLOOR ARM ROUNDS UP. The two arms use
+   * DIFFERENT roundings, and every fixture above happens to land where nearest and up agree -- so
+   * `Math.round(value / step)` could be `Math.ceil` and nothing would notice.
+   *
+   * These three boxes are chosen so two of the six extents have a padded value just past a step
+   * boundary, where nearest rounds back DOWN and up would not:
+   *
+   *   step        seed 2*max = 20; every box's padded average (25, 27.5, 47.5) is larger, so 20 it is
+   *   extent 15   padded to 25 -- 1.25 steps, so nearest gives 20 while up would give 40
+   *   extent 42   padded to 62 -- 3.1 steps, so nearest gives 60 while up would give 80
+   *   extent 27   padded to 45 -- 2.25 steps, so nearest gives 40 while up would give 60
+   *
+   * The `floor` arm keeps those from collapsing below the padded minimum, which is why the result is
+   * still never smaller than the unpadded extent.
+   */
+  const layout = packBoxes([[15, 42], [33, 9], [6, 27]], { proportion: 1 / 3, min: 1, max: 10 });
+  assert.deepStrictEqual(
+    layout.groupState.map(box => [boxes.width(box), boxes.height(box)]),
+    [[20, 60], [60, 20], [20, 40]],
+    'the padded value is snapped to the NEAREST multiple, not up to the next one',
+  );
+}
+{
+  /*
+   * THE FLOOR ARM PADS BOTH SIDES: `Math.max(extent + 2 * padding.min, target)`, not one `min`.
+   *
+   * That factor of two is invisible in every fixture above, and not because the numbers are small --
+   * because the floor is only ever read through `Math.ceil(floor / step) * step`, so halving it
+   * changes nothing unless it drops the floor into a LOWER step bucket. With a step of 20 and a
+   * `min` of 1 that needs an extent within 1 of a step multiple, and every extent above sits well
+   * inside its bucket.
+   *
+   * Extent 19 is chosen to sit exactly there: `19 + 2*1 = 21` ceils to the SECOND bucket, 40, while
+   * `19 + 1 = 20` ceils to the first, 20. The value arm gives 20 either way (21/20 rounds to 1), so
+   * the floor arm is the whole verdict and the two readings differ by a full step.
+   *
+   * Three groups, so binary sizing is off; `proportion` 0 with `min` 1 so the proportional padding
+   * clamps up to 1 and the padded value is `extent + 2`. Box averages are 30, 30 and 48, all above
+   * the `2 * max` seed of 20, so the step is the seed -- pinned by the other extents, which land in
+   * buckets a wrong step would move.
+   */
+  const layout = packBoxes([[19, 41], [37, 23], [45, 51]], { proportion: 0, min: 1, max: 10 });
+  assert.deepStrictEqual(
+    layout.groupState.map(box => [boxes.width(box), boxes.height(box)]),
+    [[40, 60], [40, 40], [60, 60]],
+    'the floor is extent + 2 * padding.min, so 19 clears the first step bucket',
+  );
+}
+{
+  /*
+   * POWER-OF-TWO SIZING, AND ITS 1.33 CAP. Five groups crosses the `> 3` threshold, so `paddedExtent`
+   * rounds each extent up to a power-of-two multiple of the step before snapping. Padding is set to
+   * nothing but a large `max`, so the seed is 2000 and the step is the smallest box average,
+   * 0.5*(10+30) = 20 -- leaving the binary sizing as the only thing that moves these numbers.
+   *
+   *   extent 45   45/20 = 2.25 steps, rounded up to 4 steps = 80, but capped at 1.33*45 = 59.85,
+   *               which snaps up to 60. Without the cap it would be 80.
+   *   extent 100  5 steps, rounded up to 8 steps = 160, capped at 133, which snaps up to 140.
+   *   extent 200  exactly 10 steps, rounded up to 16 = 320, capped at 266, which snaps to 280.
+   *
+   * So the cap binds three times, and each time the snapped result differs from the uncapped one. The
+   * multiple-of-the-step property cannot see any of this: 60, 80, 140 and 160 are all multiples of 20.
+   */
+  const layout = packBoxes([[10, 30], [45, 61], [24, 90], [100, 33], [12, 200]],
+    { proportion: 0, min: 0, max: 1000 });
+  assert.deepStrictEqual(
+    layout.groupState.map(box => [boxes.width(box), boxes.height(box)]),
+    [[20, 40], [60, 80], [40, 120], [140, 40], [20, 280]],
+    'power-of-two multiples of the step, capped at 1.33x and snapped',
+  );
+  // FOUR groups is above the threshold too, and THREE is not -- the comparison is `>`, not `>=`. Same
+  // first three boxes either way, so the extents are directly comparable.
+  const three = packBoxes([[10, 30], [45, 61], [24, 90]], { proportion: 0, min: 0, max: 1000 });
+  assert.deepStrictEqual(
+    three.groupState.map(box => [boxes.width(box), boxes.height(box)]),
+    [[20, 40], [60, 80], [40, 100]],
+    'three groups get no power-of-two sizing: 90 snaps to 100, not 120',
+  );
+  /*
+   * FOUR groups, which the comment above claims is above the threshold but never checked -- the two
+   * fixtures are 5 and 3, and every count in between was free. So a threshold of 4 rather than 3
+   * survived: `5 > 4` and `3 > 4` give the same answers as `5 > 3` and `3 > 3`.
+   *
+   * Same first four boxes as the five-group fixture, so the extents are directly comparable to it:
+   * with binary sizing on, 90 goes to 120 and 100 to 140. With it off they would be 100 and 100.
+   */
+  const four = packBoxes([[10, 30], [45, 61], [24, 90], [100, 33]], { proportion: 0, min: 0, max: 1000 });
+  assert.deepStrictEqual(
+    four.groupState.map(box => [boxes.width(box), boxes.height(box)]),
+    [[20, 40], [60, 80], [40, 120], [140, 40]],
+    'four groups DO get power-of-two sizing: the threshold is 3, not 4',
+  );
 }
 {
   // NO GROUPS AT ALL. Nothing to pack, so the layout reports done on its first run and the bounds are
@@ -1630,6 +2435,46 @@ const assertEvenRing = (points, why, expectedRadius) => {
   second.initialize(bigger);
   second.run(bigger);
   close(positionsOf(bigger, 2)[0].x, 0.001, 'a supra-epsilon offset is');
+  /*
+   * THE THRESHOLD IS INCLUSIVE: an offset of EXACTLY `SMALL_EPSILON` is skipped, not applied. The two
+   * fixtures above straddle the boundary at half the epsilon and at a thousand times it, so `<=` and
+   * `<` behave identically in both -- it takes an offset landing exactly on the epsilon to separate
+   * them.
+   *
+   * Pinning a NODE INDEX rather than a point is what makes the offset exact: the reference is that
+   * node's live position, so moving it by exactly `-SMALL_EPSILON` makes `dx` exactly `SMALL_EPSILON`
+   * in binary floating point. Going through the bounding-circle branch instead would put a radius
+   * solve between the fixture and the comparison and blur the boundary.
+   */
+  const exact = propertiesOf([[0, 0], [7, 3]], [1, 1], [[0, 1]]);
+  const atThreshold = createPin({ pinTo: 0 });
+  atThreshold.initialize(exact);
+  assert.deepStrictEqual(atThreshold.pinPoint, { x: 0, y: 0 }, 'the snapshot');
+  exact[LayoutProperty.position2d].get(0).x = -SMALL_EPSILON;
+  atThreshold.run(exact);
+  assert.deepStrictEqual(positionsOf(exact, 2), [{ x: -SMALL_EPSILON, y: 0 }, { x: 7, y: 3 }],
+    'an offset of exactly the epsilon is not applied, on either node');
+  // JUST PAST the epsilon it IS applied, which brackets the threshold from above. 1.5 epsilons, so a
+  // threshold loosened by any factor at all lets this one through as negligible.
+  const justPast = propertiesOf([[0, 0], [7, 3]], [1, 1], [[0, 1]]);
+  const above = createPin({ pinTo: 0 });
+  above.initialize(justPast);
+  justPast[LayoutProperty.position2d].get(0).x = -1.5 * SMALL_EPSILON;
+  above.run(justPast);
+  close(positionsOf(justPast, 2)[1].x, 7 + 1.5 * SMALL_EPSILON,
+    'an offset of one and a half epsilons is applied', 1e-15);
+  /*
+   * AND THE TWO AXES ARE CONJOINED: a negligible dx does NOT excuse a large dy. Every fixture above
+   * moves along x with dy at zero, so the `&&` could be dropped to its first operand and nothing would
+   * notice -- a pure-y pin would then be silently ignored.
+   */
+  const yOnly = propertiesOf([[0, 0], [7, 3]], [1, 1], [[0, 1]]);
+  const vertical = createPin({ pinTo: 0 });
+  vertical.initialize(yOnly);
+  yOnly[LayoutProperty.position2d].get(0).y = -0.5;
+  vertical.run(yOnly);
+  assert.deepStrictEqual(positionsOf(yOnly, 2), [{ x: 0, y: 0 }, { x: 7, y: 3.5 }],
+    'a zero dx with a real dy still translates the graph');
 }
 {
   // `PinLayout` is what `createPin` builds, and `progress` latches on the first run.

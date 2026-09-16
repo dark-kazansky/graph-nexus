@@ -75,12 +75,26 @@ function make2dContext(canvas) {
 let currentGlContext = null;
 
 function makeCanvas() {
+  let width = 0;
   const canvas = {
     id: '',
-    width: 0,
     height: 0,
     style: {},
     parentNode: null,
+    // Assigning `width` on a real canvas RESETS its 2d context state — that is the whole reason
+    // `renderGlyphToCanvas` sets the font twice. The double models the reset, because otherwise the
+    // second assignment is unobservable and a "tidy-up" that deleted it would pass this suite.
+    get width() { return width; },
+    set width(value) {
+      width = value;
+      if (this._2d) {
+        // Back to the spec defaults, which is what makes the difference visible: `font` has a default
+        // nothing here would set on purpose, while `fillStyle` defaults to black — so a lost
+        // `fillStyle` write is invisible and a lost `font` write is not.
+        this._2d.font = '10px sans-serif';
+        this._2d.fillStyle = '#000000';
+      }
+    },
     getContext(kind) {
       if (kind === '2d') {
         if (!this._2d) this._2d = make2dContext(this);
@@ -93,6 +107,14 @@ function makeCanvas() {
 }
 
 const createdCanvases = [];
+/**
+ * Every node `createDebugCanvas` appends to the document body.
+ *
+ * Recorded because `show` is the only argument of that call with a visible effect, and the atlas
+ * packers pass it differently for real banks and for 1x1 padding placeholders. Without this the
+ * difference is unobservable.
+ */
+const bodyAppends = [];
 globalThis.document = {
   body: { appendChild() {}, removeChild() {} },
   createElement(tag) {
@@ -104,7 +126,9 @@ globalThis.document = {
     return { style: {}, innerText: '', className: '', offsetHeight: 200, appendChild() {} };
   },
   getElementById() { return null; },
-  getElementsByTagName() { return [{ appendChild() {}, removeChild() {} }]; },
+  getElementsByTagName() {
+    return [{ appendChild(node) { bodyAppends.push(node); }, removeChild() {} }];
+  },
 };
 globalThis.window = {
   devicePixelRatio: 1,
@@ -474,6 +498,29 @@ console.log('suite-webgl: harnesses ready');
 }
 
 {
+  // ABSOLUTE but UNANCHORED. The fixture above turns absolute positioning off, so nothing else here
+  // covers this combination — and an absolute layer holds plenty of unanchored primitives (the chart
+  // background, for one). The outcome must be the axis-aligned path: -1 is the sentinel for "no
+  // anchor", not a slot to look up.
+  //
+  // Worth knowing while reading `writeQuadPositions`: relaxing its `anchorSlot > -1` to `>= -1` is
+  // BEHAVIOURALLY EQUIVALENT, and this block cannot fail on it. `transformRectByAnchor` writes the
+  // four axis-aligned corners first and only then returns early on `slot <= -1`, so the sentinel slot
+  // produces the same eight scratch values the else-branch would; and the else-branch's own
+  // `anchorSlot > -1` test would leave `anchorOffset` at -1 regardless. The guard is a shortcut, not
+  // a correctness barrier. Asserted here for the values, not as a mutation kill.
+  const buffers = makeTriangleBuffers(2);
+  writeQuadPositions(buffers, 10, 20, 30, 40, 3, -1, makeShapeList(), true);
+  const expected = [[10, 20], [30, 20], [10, 40], [10, 40], [30, 20], [30, 40]];
+  for (let vertex = 0; vertex < 6; vertex++) {
+    const at = vertex * 4;
+    assert.deepStrictEqual([buffers.positionData[at], buffers.positionData[at + 1]],
+      expected[vertex], `vertex ${vertex} is written axis-aligned, not transformed`);
+    assert.strictEqual(buffers.positionData[at + 3], -1, 'and still reports no anchor');
+  }
+}
+
+{
   // Anchored but NOT absolute: the shader resolves the position, so the anchor's buffer offset goes
   // into every vertex and the corners stay axis-aligned. This is why panning an anchored layer needs
   // no vertex upload at all.
@@ -566,6 +613,39 @@ console.log('suite-webgl: harnesses ready');
 }
 
 {
+  // THE CIRCLE PATH'S CONSTANT TEXTURE SLOTS, on an ASYMMETRIC uv pair.
+  //
+  // Every caller of `packQuad` in src/ passes `0.5, 0.5` for the uv pair, so `halfU` and `halfV` are
+  // interchangeable throughout and a crossed argument is invisible. `packQuad` is exported and taking
+  // it directly with two different values is what separates them. The rest of the group is the
+  // circle reading `writeQuadTexture` documents: a constant uv, `0,0 -> 1,1` as the size pair so
+  // `.zw` interpolates to the corner, and `-1, -1` in the bank slots because there is no atlas.
+  const layer = makeLayer();
+  packQuad(0, 0, 5, [1, 2, 3, 255], null, 3, 0.25, 0.75, layer, makeShapeList(),
+    1, false, 2, null, null, false, -1);
+  const texture = layer.triangleBuffers.textureData;
+  const sizePairs = [[0, 0], [1, 0], [0, 1], [0, 1], [1, 0], [1, 1]];
+  for (let vertex = 0; vertex < 6; vertex++) {
+    const at = vertex * 14;
+    assert.deepStrictEqual([texture[at], texture[at + 1]], [0.25, 0.75],
+      `vertex ${vertex} carries the uv pair unswapped and constant across the quad`);
+    assert.deepStrictEqual([texture[at + 2], texture[at + 3]], sizePairs[vertex],
+      'while the size pair interpolates 0,0 -> 1,1 in the shared winding');
+    assert.deepStrictEqual([texture[at + 4], texture[at + 5]], [-1, -1],
+      'both bank slots are -1: a circle samples no atlas');
+    // Null angles fall back to 0, not to 1 — a full disc, not a hairline wedge. Nothing else here
+    // passes null angles AND reads the slots back.
+    assert.deepStrictEqual([texture[at + 7], texture[at + 8]], [0, 0], 'absent angles are zero');
+    assert.deepStrictEqual([...texture.slice(at + 9, at + 13)], [0, 0, 0, 0],
+      'and a circle has no corner radii');
+  }
+  // An absent shadow colour becomes OPAQUE_WHITE here — `packQuad` is the one site that does not fall
+  // back to TRANSPARENT_BLACK. Transcribed as found, and pinned because the two fallbacks differ.
+  assert.deepStrictEqual([...layer.triangleBuffers.shadowData.slice(0, 4)], [255, 255, 255, 0],
+    'packQuad\'s own shadow fallback is opaque white, unlike every other writer\'s');
+}
+
+{
   // No colour means a DEGENERATE quad, not a skipped one: radius and border are zeroed so the shader
   // draws nothing, while the six vertices still consume their slots. Skipping instead would shift
   // every later primitive in the buffer.
@@ -614,6 +694,17 @@ console.log('suite-webgl: harnesses ready');
   assert.strictEqual(both.triangleBuffers.positionIndex, 48, 'two quads: fill then border');
   assert.strictEqual(both.triangleBuffers.positionData[26], -2,
     'and the border quad carries a negative width, because "dashed" maps above 1');
+  // WHICH COLOUR GOES TO WHICH QUAD. The two quads' colours are the only thing distinguishing them
+  // apart from the width, and nothing above read them back — so the fill quad drawing the border
+  // colour, or either quad drawing the other's, was invisible.
+  assert.deepStrictEqual([...both.triangleBuffers.colourData.slice(0, 4)], [1, 1, 1, 255],
+    'the first quad is the FILL, and carries webglFillColour');
+  assert.deepStrictEqual([...both.triangleBuffers.colourData.slice(24, 28)], [2, 2, 2, 255],
+    'the second is the BORDER, and carries webglBorderColour');
+  // And the fill quad passes a border width of 0, not the circle's: a fill has no stroke. Read off
+  // the first quad's third position float, where `packQuad` puts the signed border.
+  assert.strictEqual(both.triangleBuffers.positionData[2], 0,
+    'the fill quad is passed a zero border width regardless of the circle\'s');
 
   const fillOnly = makeLayer();
   packCircle(true, fillOnly, {
@@ -621,6 +712,20 @@ console.log('suite-webgl: harnesses ready');
     itemPrimitives: makeShapeList(), anchorIndex: -1,
   }, 1, false, 2);
   assert.strictEqual(fillOnly.triangleBuffers.positionIndex, 24, 'no border, one quad');
+
+  // AN UNRECOGNISED BORDER STYLE IS SOLID. The dashed test reads `(LINE_TYPE[style] || 0) > 1`, and
+  // the `|| 0` is the half of it no fixture above exercises: the styled case is 'dashed' and the
+  // unstyled case has no border quad at all. A fallback above 1 would dash every plain border in the
+  // library, signalled to the shader as a negated width.
+  const plainBorder = makeLayer();
+  packCircle(true, plainBorder, {
+    isFilled: false, borderWidth: 2, borderStyle: 'nonsense', x: 0, y: 0, r: 4,
+    webglBorderColour: [2, 2, 2, 255], itemPrimitives: makeShapeList(), anchorIndex: -1,
+  }, 1, false, 2);
+  assert.strictEqual(plainBorder.triangleBuffers.positionData[2], 2,
+    'an unknown style keeps the width positive — solid, not dashed');
+  assert.strictEqual(plainBorder.triangleBuffers.positionIndex, 24,
+    'and an unfilled circle emits only its border quad');
 
   const skipped = makeLayer();
   packCircle(false, skipped, {
@@ -694,6 +799,15 @@ console.log('suite-webgl: harnesses ready');
   assert.deepStrictEqual([...defaults.colourData.slice(0, 8)],
     [145, 146, 149, 255, 145, 146, 149, 255],
     'an absent colour falls back to the palette mid grey, and the second to the first');
+  // The two halves of that sentence need separating: with BOTH colours absent, "the second defaults
+  // to the first" and "the second defaults to the mid grey" give the same eight bytes. Only a present
+  // first colour with an absent second tells them apart — and that is the common case, a single
+  // -colour arc whose gradient must collapse to flat rather than fade into the palette grey.
+  const oneColour = makeArcBuffers(1);
+  writeArcColours(oneColour.colourData, oneColour, [10, 11, 12, 200], null, 1);
+  assert.deepStrictEqual([...oneColour.colourData.slice(0, 8)],
+    [10, 11, 12, 200, 10, 11, 12, 200],
+    'an absent second colour repeats the FIRST, not the default');
 }
 
 {
@@ -713,6 +827,33 @@ console.log('suite-webgl: harnesses ready');
   assert.deepStrictEqual([...reversed.colourData.slice(0, 8)], [2, 2, 2, 255, 1, 1, 1, 255],
     'a negative offset swaps them');
   assert.strictEqual(reversed.coreData[1], -0.25, 'and negates the flow');
+
+  // ZERO OFFSET IS NOT A REVERSAL. The test is `offset < 0`, and only an offset of exactly 0 tells it
+  // from `<= 0` — an arc with no bow at all, which is a real case (a link between two nodes at the
+  // same depth). It must keep its gradient and flow running source-to-target like any other
+  // non-negative offset.
+  const flat = makeArcBuffers(1);
+  packArc(flat, 0, 0, 5, 0, 0, 1, [1, 1, 1, 255], [2, 2, 2, 255], [9, 9, 9], 2, 0.25, 1,
+    1, false, 2);
+  assert.deepStrictEqual([...flat.colourData.slice(0, 8)], [1, 1, 1, 255, 2, 2, 2, 255],
+    'offset 0 keeps the source order');
+  assert.strictEqual(flat.coreData[1], 0.25, 'and the flow direction');
+
+  // THE SHADOW CHANNELS, ON A COLOUR WHOSE CHANNELS DIFFER. `[9, 9, 9]` above is a grey, so the three
+  // arguments `packArc` unpacks into `writeArcShadow` are interchangeable — any rotation of them
+  // passes. The shadow colour is an ENCODED ITEM ID, so a rotation is a wrong hit-test answer, not a
+  // wrong tint.
+  const distinct = makeArcBuffers(1);
+  packArc(distinct, 0, 0, 5, 1, 0, 1, [1, 1, 1, 255], null, [9, 8, 7], 2, 0, 3, 1, false, 2);
+  assert.deepStrictEqual([...distinct.shadowData.slice(0, 4)], [9, 8, 7, 3],
+    'red, green, blue, then the line type — unpacked in order');
+
+  // An absent shadow colour is TRANSPARENT_BLACK here, unlike `packQuad`'s opaque white. Both
+  // fixtures above pass a colour, so the fallback was never reached at level 2.
+  const noShadow = makeArcBuffers(1);
+  packArc(noShadow, 0, 0, 5, 1, 0, 1, [1, 1, 1, 255], null, null, 2, 0, 1, 1, false, 2);
+  assert.deepStrictEqual([...noShadow.shadowData.slice(0, 3)], [0, 0, 0],
+    'an arc with no hit-test colour writes transparent, so it cannot win a hit test');
 }
 
 {
@@ -729,6 +870,15 @@ console.log('suite-webgl: harnesses ready');
   const idle = makeArcBuffers(1);
   packArc(idle, 1, 2, 3, 1, 0, 1, [1, 1, 1, 1], null, null, 1, 0, 1, 1, false, 0);
   assert.strictEqual(idle.positionIndex, 0, 'level 0 writes nothing');
+
+  // `else if`, not a second independent `if` — and FORCE AT LEVEL 1 is the input that shows it. Under
+  // two independent guards the full path and the move path both run, so the positions are written
+  // TWICE and every later arc in the buffer is displaced by one arc's worth of floats. Level 1 alone
+  // cannot see the difference, because then only one guard is true either way.
+  const forced = makeArcBuffers(2);
+  packArc(forced, 1, 2, 3, 1, 0, 1, [1, 1, 1, 255], null, [9, 8, 7], 1, 0, 1, 1, true, 1);
+  assert.strictEqual(forced.positionIndex, 144, 'a forced level-1 arc writes its positions once');
+  assert.strictEqual(forced.colourIndex, 192, 'through the full path, which force selects');
 }
 
 {
@@ -743,6 +893,17 @@ console.log('suite-webgl: harnesses ready');
   }, 1, false, 2);
   assert.strictEqual(donut.triangleBuffers.positionIndex, 24, 'a donut is one triangle-buffer quad');
   assert.strictEqual(donut.arcBuffers.positionIndex, 0, 'and touches no arc buffer');
+  // The four fixed arguments the donut path passes through to `packQuad`, none of which was read back
+  // before: the two angles IN ORDER (the fragment shader clips from start to end, so swapping them
+  // clips the complement of the ring), `isDashed: false` (a donut's width must stay positive — a
+  // negative width is the dashed signal), and anchor slot 0, not the -1 sentinel, because a donut is
+  // always positioned by its node's first anchor.
+  assert.deepStrictEqual([donut.triangleBuffers.textureData[7], donut.triangleBuffers.textureData[8]],
+    [0.5, 2.5], 'startAngle then endAngle');
+  assert.strictEqual(donut.triangleBuffers.positionData[2], 1,
+    'the ring width stays positive: a donut is never dashed');
+  assert.strictEqual(donut.triangleBuffers.positionData[3], 0,
+    'and slot 0 resolves to its anchor offset rather than the no-anchor sentinel');
 
   const link = makeLayer();
   packArcPrimitive(true, link, {
@@ -1327,6 +1488,33 @@ const joinedCubics = () => ({
 }
 
 {
+  // THE INDEX PROLOGUE STOPS AT ITS RESERVATION. Reading the first and last segments back says nothing
+  // about how far PAST the last one the loop went, and the over-run is the dangerous direction: the
+  // caller advances `elementIndexIndex` by exactly `6 * BEZIER_SEGMENTS`, so an extra segment writes
+  // over the next primitive's indices — which is a wrong triangle somewhere else in the chart, not
+  // here. Sentinels in the six slots after the reservation make the over-run visible.
+  const buffers = makeElementBuffers();
+  const firstUnreserved = 6 * BEZIER_SEGMENTS;
+  for (let at = 0; at < 6; at++) buffers.elementIndex[firstUnreserved + at] = 0xFFFF;
+  writeBezierVertices(buffers, singleCubic(), [1, 1, 1, 255], [1, 1, 1, 255], [1, 1, 1],
+    1, 0, 1, 1);
+  assert.deepStrictEqual(
+    [...buffers.elementIndex.slice(firstUnreserved, firstUnreserved + 6)],
+    [0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF],
+    'the prologue writes exactly 6 * BEZIER_SEGMENTS indices and not one more',
+  );
+
+  // An absent shadow colour is three ZERO bytes. Every fixture here passes one, and
+  // `packBezierPrimitive` always supplies `shadowColourFor`'s array, so the `|| [0, 0, 0]` fallback is
+  // otherwise dead to the suite — and a white fallback would encode a hit-test id of 255,255,255.
+  const noShadow = makeElementBuffers();
+  writeBezierVertices(noShadow, singleCubic(), [10, 20, 30, 255], [40, 50, 60, 255], null,
+    1, 0, 1, 1);
+  assert.deepStrictEqual([...noShadow.elementIntegerData.slice(52, 55)], [0, 0, 0],
+    'no hit-test colour writes transparent black, not white');
+}
+
+{
   // Two joined cubics: at the halfway mark the writer re-destructures from index 3, resets the vertex
   // index origin, flips the segment count negative and complements the join fraction. One code path,
   // both curve shapes.
@@ -1389,11 +1577,16 @@ const joinedCubics = () => ({
   const full = makeLayer();
   packBezierPrimitive(true, full, {
     bezier: singleCubic(), lineStyle: 'dotted', webglColour: [1, 1, 1, 255],
-    width: 2, flowVelocity: 0, itemPrimitives: { isHitTested: false },
+    width: 2, flowVelocity: 0.75, itemPrimitives: { isHitTested: false },
   }, 1, false, 2);
   assert.strictEqual(full.bezierBuffers.elementIndexIndex, 6 * BEZIER_SEGMENTS);
   assert.strictEqual(full.bezierBuffers.elementMappingIndex, 2 * (BEZIER_SEGMENTS + 1));
   assert.strictEqual(full.bezierBuffers.elementIntegerData[55], LINE_TYPE.dotted);
+  // Width and flow velocity are ADJACENT floats and both were 2 and 0 in the fixture below, which
+  // makes the two arguments interchangeable. Distinct non-zero values pin which is which: float 8 is
+  // the width the vertex shader expands the ribbon by, float 9 the dash-phase velocity.
+  assert.deepStrictEqual([...full.bezierBuffers.elementData.slice(8, 10)], [2, 0.75],
+    'width in float 8, flow velocity in float 9');
   assert.deepStrictEqual([...full.bezierBuffers.elementIntegerData.slice(48, 52)],
     [1, 1, 1, 255], 'an absent second colour repeats the first, collapsing the gradient to flat');
 
@@ -1415,6 +1608,17 @@ const joinedCubics = () => ({
   assert.strictEqual(idle.bezierBuffers.elementDataIndex, 0, 'level 0 writes nothing');
   assert.strictEqual(idle.bezierBuffers.elementIndexIndex, 6 * BEZIER_SEGMENTS,
     'and still reserves the slots');
+
+  // AN UNRECOGNISED STYLE IS SOLID, ENCODED AS 1 — the curve shaders' encoding, and the opposite of
+  // `packLinePrimitive`'s `|| 0`. Every bezier fixture above either names a real style or writes no
+  // appearance bytes at all, so the fallback itself was never observed.
+  const unstyled = makeLayer();
+  packBezierPrimitive(true, unstyled, {
+    bezier: singleCubic(), lineStyle: 'nonsense', webglColour: [1, 1, 1, 255],
+    width: 1, flowVelocity: 0, itemPrimitives: { isHitTested: false },
+  }, 1, false, 2);
+  assert.strictEqual(unstyled.bezierBuffers.elementIntegerData[55], 1,
+    'solid is 1 for a bezier, because the curve shaders reserve 0');
 
   // A primitive with no curve is skipped wholesale — `skip()` is the buffers' own reserve-and-move-on.
   const missing = makeLayer();
@@ -1455,6 +1659,12 @@ const atlasEntry = (overrides = {}) => ({
   assert.strictEqual(buffers.textureData[4], 5, 'the texture bank');
   assert.strictEqual(buffers.textureData[5], 1, 'and the colour-component texture');
   assert.strictEqual(buffers.textureData[6], 0, 'radius 0 — not a circular crop');
+  // The tail of the texture group, which no assertion here read: a textured quad passes zero angles,
+  // zero corner radii and zero text height. Those slots are live for rectangles and arcs, so writing
+  // anything into them from an image would round or clip the sprite — visibly, and only on a chart
+  // whose images happen to sit where a rectangle's radii are read.
+  assert.deepStrictEqual([...buffers.textureData.slice(7, 14)], [0, 0, 0, 0, 0, 0, 0],
+    'angles, four corner radii and text height are all zero for an image');
 }
 
 {
@@ -2390,8 +2600,14 @@ const {
     'the threshold itself is exclusive');
   assert.deepStrictEqual(downscaleFor(300, 2), { imageRatio: 1, largeImage: true },
     'large but under 512 with allowance left: unscaled, still counted as large');
+  assert.deepStrictEqual(downscaleFor(512, 2), { imageRatio: 1, largeImage: true },
+    'the LARGE limit is exclusive too: exactly 512 is not scaled');
+  assert.deepStrictEqual(downscaleFor(513, 2), { imageRatio: 513 / 512, largeImage: true },
+    'and one pixel over it is');
   assert.deepStrictEqual(downscaleFor(1024, 2), { imageRatio: 2, largeImage: true },
     'over 512 with allowance: scaled to 512');
+  assert.deepStrictEqual(downscaleFor(265, 0), { imageRatio: 265 / 264, largeImage: true },
+    'and the normal limit is exclusive at its own boundary as well');
   assert.deepStrictEqual(downscaleFor(300, 0), { imageRatio: 300 / 264, largeImage: true },
     'no allowance left: squeezed to 264');
   assert.deepStrictEqual(downscaleFor(1024, 0), { imageRatio: 1024 / 264, largeImage: true });
@@ -2427,6 +2643,26 @@ const storeOf = (images, missing) => ({
   const degenerate = imageEntry({ src: 'broken.svg', width: 0, height: 0 });
   prepareImages(storeOf([degenerate]));
   assert.deepStrictEqual([degenerate.width, degenerate.height], [256, 256]);
+
+  // 512x256 is a DEGENERATE fixture for this pair of statements: `scale` is exactly 0.5, and the
+  // width is written before the height is read, so `height * scale` and `width * scale` produce the
+  // same 128. A ratio that is not a power of two, on an axis pair that is not 2:1, separates them —
+  // and separates the width statement from the height one, which the 2:1 case cannot.
+  const skew = imageEntry({ src: 'skew.svg', width: 400, height: 100 });
+  prepareImages(storeOf([skew]));
+  assert.deepStrictEqual([skew.width, skew.height], [256, 64],
+    'each axis is scaled from its OWN pre-raster extent, by 256 / the longest');
+
+  // `indexOf('.svg') > -1`, not `> 0`: a src that IS the extension matches at index 0. Contrived,
+  // but it is the only input that distinguishes the two thresholds, and the wrong one silently
+  // stops rasterising a whole class of source.
+  const bare = imageEntry({ src: '.svg', width: 400, height: 100 });
+  prepareImages(storeOf([bare]));
+  assert.deepStrictEqual([bare.width, bare.height], [256, 64],
+    'a match at index 0 still counts as a match');
+  const notSvg = imageEntry({ src: 'photo.png', width: 400, height: 100 });
+  prepareImages(storeOf([notSvg]));
+  assert.deepStrictEqual([notSvg.width, notSvg.height], [400, 100], 'and a non-SVG is untouched');
 }
 
 {
@@ -2439,6 +2675,22 @@ const storeOf = (images, missing) => ({
   assert.strictEqual(first.imageRatio, 600 / 512);
   assert.strictEqual(second.imageRatio, 600 / 512);
   assert.strictEqual(third.imageRatio, 600 / 264, 'the third pays the tighter limit');
+  // The recorded `size` is the longer axis DIVIDED by the ratio — the packed extent, not the source
+  // extent. Multiplying instead is invisible on any fixture whose ratio is 1, which is every other
+  // fixture in this block.
+  assert.strictEqual(first.size, 1000 / (600 / 512), 'size is the packed width, so ratio DIVIDES');
+  assert.strictEqual(third.size, 1000 / (600 / 264));
+
+  // The allowance is spent only by images that ARE large: `&&`, not `||`. Two small images ahead of
+  // a large one must leave the allowance untouched, or the large one is squeezed to 264. Every
+  // fixture above is all-large, which cannot tell the two operators apart.
+  const smallA = imageEntry({ width: 100, height: 100 });
+  const smallB = imageEntry({ width: 100, height: 100 });
+  const large = imageEntry({ width: 1000, height: 600 });
+  prepareImages(storeOf([smallA, smallB, large]));
+  assert.strictEqual(smallA.imageRatio, 1);
+  assert.strictEqual(large.imageRatio, 600 / 512,
+    'small images must not consume the large-image allowance');
   // A wide image whose HEIGHT is small keeps ratio 1 however wide it is — the axis choice is the point.
   const wide = imageEntry({ width: 2000, height: 100 });
   prepareImages(storeOf([wide]));
@@ -2463,9 +2715,6 @@ const storeOf = (images, missing) => ({
     Array.from({ length: count }, () => imageEntry({ width: 200, height: 200 })),
   ));
   assert.strictEqual(chooseAtlasSize(fill(4)), 1024);
-  const many = fill(200);
-  const size = chooseAtlasSize(many);
-  assert.ok([2048, 4096].includes(size), 'a lot of images grows the atlas');
   assert.strictEqual(chooseAtlasSize(fill(1)), 1024);
   // The probe mutates nothing: no coordinates, no bank numbers.
   const probed = fill(4);
@@ -2473,8 +2722,115 @@ const storeOf = (images, missing) => ({
 }
 
 {
+  // THE SIZE LADDER, PINNED BY ITS TWO STEP POINTS.
+  //
+  // `chooseAtlasSize` returns one of three numbers, so asserting the return value on a handful of
+  // fixtures says almost nothing — `assert.ok([2048, 4096].includes(size))` is true for a dry run
+  // that counted banks any of a dozen wrong ways. What is falsifiable is the exact image count at
+  // which each step happens, because that single number is a function of the whole shelf walk: the
+  // starting inset, both padding terms, the row and bank comparisons, the shelf-height tracking, the
+  // ratio divisions and the two ladder thresholds. Move any one of them and a step point moves.
+  //
+  // The fixture alternates two shapes so that no axis is interchangeable with the other and no
+  // `imageRatio` is 1: a portrait 100x200 at ratio 2 (packed 50x100) and a landscape 180x135 at
+  // ratio 1.5 (packed 120x90). Descriptors are built directly rather than through `prepareImages`,
+  // because the probe reads only `width`, `height` and `imageRatio`, and the sort would otherwise
+  // group the two shapes and flatten the walk.
+  const shapes = count => Array.from({ length: count }, (unused, index) => (index % 2
+    ? { width: 180, height: 135, imageRatio: 1.5 }
+    : { width: 100, height: 200, imageRatio: 2 }));
+
+  /** The smallest image count at which the chosen size exceeds `below`. Monotone, so bisectable. */
+  const stepPoint = below => {
+    let low = 0;
+    let high = 4000;
+    assert.ok(chooseAtlasSize(shapes(high)) > below, `the ladder must reach past ${below} by 4000`);
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (chooseAtlasSize(shapes(middle)) > below) high = middle;
+      else low = middle + 1;
+    }
+    return low;
+  };
+
+  assert.strictEqual(stepPoint(1024), 272,
+    'the 1024 -> 2048 step is at exactly 272 images: the 272nd needs a fourth probe bank, and four '
+    + 'is where `banksNeeded < MAX_BANKS_BEFORE_GROWING` first fails');
+  assert.strictEqual(stepPoint(2048), 1082,
+    'and the 2048 -> 4096 step at exactly 1082: the 1082nd needs a thirteenth bank, one past '
+    + '4 * (MAX_BANKS_BEFORE_GROWING - 1)');
+  // Either side of each step, named separately so a failure says which direction moved.
+  assert.strictEqual(chooseAtlasSize(shapes(271)), 1024);
+  assert.strictEqual(chooseAtlasSize(shapes(272)), 2048);
+  assert.strictEqual(chooseAtlasSize(shapes(1081)), 2048);
+  assert.strictEqual(chooseAtlasSize(shapes(1082)), 4096);
+}
+
+{
+  // THE PROBE WALK'S OWN GEOMETRY, PINNED BY SIX BOUNDARY-TIGHT FAMILIES.
+  //
+  // One shape family gives one pair of step points, and a step point only moves when the mutation
+  // changes how many sprites a row or a bank holds FOR THAT FAMILY. So a single family leaves most of
+  // the probe's arithmetic free: its starting inset, the `>` in either comparison, the x reset after
+  // a row wrap and the shelf-height reset all survived on the family above. Each family below is
+  // dimensioned so that one of those decisions changes its row or bank capacity:
+  //
+  //  - `w120h100` and `w120h120`: 120 + IMAGE_PADDING is 128, and 8 * 128 is exactly 1024, so the
+  //    row holds eight sprites from x = 0 and only seven from x = IMAGE_PADDING. That pins both the
+  //    initial x and the x the row wrap resets to (0, not the padding).
+  //  - `w136h100`: 7 * (136 + 8) is 1008, so the seventh sprite's right edge plus its padding lands
+  //    on 1024 exactly — the one input that tells the row comparison's `>` from `>=`.
+  //  - `w400h120`: shelves start at y = 8 and step by 128, so the eighth shelf's bottom edge is 1024
+  //    exactly — the same boundary for the bank comparison.
+  //  - `w1000h1000r4`: the only family whose `imageRatio` is not 1, so the two ratio divisions are
+  //    load-bearing in the count rather than only in the pack.
+  //  - `tallHead`: three tall sprites then a run of short ones, so the first shelf is taller than
+  //    every later shelf. A uniform-height family cannot tell whether `shelfHeight` is reset per
+  //    shelf, because the maximum never falls; this one spaces every later shelf by 60 rather than
+  //    by 200 and shifts the step point from 130 to something else if the reset is dropped.
+  //
+  // Descriptors are built directly, for the same reason as the block above: the probe reads only
+  // `width`, `height` and `imageRatio`, and sorting would flatten the walk.
+  const uniform = (width, height, imageRatio = 1) => count => Array
+    .from({ length: count }, () => ({ width, height, imageRatio }));
+  const tallHead = count => Array.from({ length: count }, (unused, index) => ({
+    width: 300, height: index < 3 ? 200 : 60, imageRatio: 1,
+  }));
+
+  /** The smallest count at which the chosen size exceeds `below`. Monotone, so bisectable. */
+  const stepPoint = (shapes, below) => {
+    let low = 0;
+    let high = 20000;
+    assert.ok(chooseAtlasSize(shapes(high)) > below, `the ladder must reach past ${below}`);
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (chooseAtlasSize(shapes(middle)) > below) high = middle;
+      else low = middle + 1;
+    }
+    return low;
+  };
+
+  const families = [
+    ['w120h100', uniform(120, 100), [216, 864]],
+    ['w136h100', uniform(136, 100), [190, 757]],
+    ['w400h120', uniform(400, 120), [49, 193]],
+    ['w120h120', uniform(120, 120), [192, 768]],
+    ['w1000h1000r4', uniform(1000, 1000, 4), [28, 109]],
+    ['tallHead', tallHead, [130, 535]],
+  ];
+  for (const [name, shapes, expected] of families) {
+    assert.deepStrictEqual([stepPoint(shapes, 1024), stepPoint(shapes, 2048)], expected,
+      `${name}: both step points, exactly`);
+  }
+}
+
+{
+  // EIGHT DISTINCT COORDINATES. The placeholder used to read u1 = v1 = cu1 = cv1 = 0.9 and
+  // u2 = v2 = cu2 = cv2 = 0.95, which makes the eight copy statements below interchangeable in
+  // pairs: `entry.u1 = missingImage.v1` is indistinguishable from the real thing. Every value here
+  // is different from every other, so each statement is separately falsifiable.
   const missing = {
-    u1: 0.9, v1: 0.9, u2: 0.95, v2: 0.95, cu1: 0.9, cv1: 0.9, cu2: 0.95, cv2: 0.95,
+    u1: 0.81, v1: 0.82, u2: 0.83, v2: 0.84, cu1: 0.85, cv1: 0.86, cu2: 0.87, cv2: 0.88,
     textureBank: 6,
   };
   const images = [
@@ -2501,6 +2857,15 @@ const storeOf = (images, missing) => ({
   assert.strictEqual(banks.length, 3, 'units 4, 5 and 6');
   assert.ok(banks.every(bank => bank.alphaChannel === true && bank.rebuild === false));
   assert.strictEqual(banks[banks.length - 1].img.width, 1, 'the tail banks are 1x1');
+  // The FIRST bank's debug canvas is created with a literal `0`, not with `bankIndex`. That argument
+  // is only a DOM id suffix — it has no functional effect, which is precisely the point of the
+  // GAPS.md argument that the third `4` in the artifact's `o = 4, i = 4, r = 4` could not have been
+  // this one. Asserted through the id so the claim is checked rather than asserted in prose.
+  assert.strictEqual(banks[0].img.id, 'webglDebugImageCanvas0',
+    'bank 0\'s canvas id carries the literal 0 the artifact passes, not the texture unit');
+  // The 1x1 padding placeholders pass `show: false` unconditionally, so they are never attached to
+  // the document however the caller asked for debugging. Nothing else observes that argument.
+  assert.strictEqual(bodyAppends.length, 0, 'nothing was attached with showDebugCanvases false');
   // The tag is the texture unit, and the array index is the tag minus the first unit. That
   // relationship is what `bindTextures` relies on, and it is what a bank index of 0 would break.
   assert.ok(images.filter(image => !image.isMissing)
@@ -2558,17 +2923,269 @@ const storeOf = (images, missing) => ({
   const tall = images.find(image => image.nonSquare === 'height' && !image.isEmoji);
   assert.ok(tall.cv1 > tall.v1 && tall.cv2 < tall.v2, 'a tall image is inset vertically');
   assert.strictEqual(tall.cu1, tall.u1);
-  // A square image's centred set is just its plain set.
-  assert.strictEqual(plain.cu1, plain.u1);
-  assert.strictEqual(plain.cv2, plain.v2);
+  assert.strictEqual(tall.cu2, tall.u2, 'and not horizontally');
+  // The SAME square test as the wide case, which the inequalities above cannot make: with the inset
+  // doubled (the `/ 2` dropped) `cv1` and `cv2` collapse onto each other and both inequalities still
+  // hold. What pins the halving is that the leftover v span equals the u span.
+  const tallInset = (tall.cv1 - tall.v1) + (tall.v2 - tall.cv2);
+  assert.ok(Math.abs((tall.v2 - tall.v1) - tallInset - (tall.u2 - tall.u1)) < 1e-9,
+    'the remaining v span equals the u span, so the centred rectangle is square');
+  assert.ok(tall.cv1 < tall.cv2, 'and it has not collapsed to a line');
+  // A square image's centred set is just its plain set — all FOUR of them, since asserting two of
+  // the four leaves the other two free to be copied from the wrong source.
+  assert.deepStrictEqual([plain.cu1, plain.cv1, plain.cu2, plain.cv2],
+    [plain.u1, plain.v1, plain.u2, plain.v2]);
 
   // MISSING IMAGES ARE NOT PACKED INDIVIDUALLY: they all point at the placeholder's sprite, so one
   // packed image serves every broken image on the chart.
   for (const broken of images.filter(image => image.isMissing)) {
-    assert.strictEqual(broken.u1, missing.u1);
-    assert.strictEqual(broken.textureBank, missing.textureBank);
-    assert.strictEqual(broken.cv2, missing.cv2);
+    // All nine copied fields, each against its own source, because the placeholder's coordinates are
+    // now pairwise distinct and a crossed copy is therefore visible.
+    assert.deepStrictEqual(
+      [broken.u1, broken.v1, broken.u2, broken.v2,
+        broken.cu1, broken.cv1, broken.cu2, broken.cv2, broken.textureBank],
+      [0.81, 0.82, 0.83, 0.84, 0.85, 0.86, 0.87, 0.88, 6],
+      'a broken image takes the placeholder\'s eight coordinates and its bank, field for field',
+    );
   }
+}
+
+{
+  // THE SHELF WALK, IN EXACT PIXELS.
+  //
+  // The block above establishes that sprites land inside the bank and do not overlap. Those are the
+  // right properties, but they are satisfied by a great many wrong walks: the initial 4,4 inset can
+  // be 0,0 or 8,8, the row wrap can reset x to the padding instead of to 0, either padding term can
+  // vanish, and the shelf height can track the width instead of the height — none of it breaks
+  // containment or separation on a fixture that never fills a row. So the placements are pinned
+  // literally here, on a fixture chosen to overflow exactly once.
+  //
+  // Five landscape sprites, widths 200..240 at height 100, ratio 1. Ascending widths are also
+  // ascending `size`, so `prepareImages`' sort leaves them in this order and the sequence below is
+  // deterministic. Four fit on the first shelf; the fifth overflows it.
+  const widths = [200, 210, 220, 230, 240];
+  const row = widths.map(width => imageEntry({ width, height: 100 }));
+  const banks = packImageAtlas(storeOf(row, { u1: 0, v1: 0, u2: 0, v2: 0 }), false);
+  const atlasSize = banks[0].img.width;
+  assert.strictEqual(atlasSize, 1024, 'five small sprites need one probe bank, so the atlas is 1024');
+  const draws = banks[0].img._2d.calls.filter(call => call[0] === 'drawImage')
+    .map(([, , x, y, width, height]) => [x, y, width, height]);
+  assert.deepStrictEqual(draws, [
+    // The first sprite sits at 4,4 — HALF the padding, so it is not flush against the edge. That
+    // literal 4 is the artifact's, and it is a different number from IMAGE_PADDING and from 0.
+    [4, 4, 200, 100],
+    // x then advances by width + IMAGE_PADDING each time: 4 -> 212 -> 430 -> 658.
+    [212, 4, 210, 100],
+    [430, 4, 220, 100],
+    [658, 4, 230, 100],
+    // The fifth would need 896 + 240 + 8 = 1144 > 1024, so a new shelf opens. x resets to 0 — NOT to
+    // the padding, and not back to 4 — and y advances by the tallest sprite on the closed shelf plus
+    // one padding: 4 + 100 + 8 = 112.
+    [0, 112, 240, 100],
+  ], 'the whole walk, pixel for pixel');
+  // The uv rectangle is those same pixels over the atlas size, and nothing downstream would notice an
+  // approximation, so it is compared exactly rather than rounded.
+  assert.strictEqual(row[0].u1, 4 / 1024);
+  assert.strictEqual(row[0].v1, 4 / 1024);
+  assert.strictEqual(row[0].u2, 204 / 1024);
+  assert.strictEqual(row[0].v2, 104 / 1024);
+  assert.strictEqual(row[4].u1, 0);
+  assert.strictEqual(row[4].v1, 112 / 1024);
+  assert.strictEqual(row[4].u2, 240 / 1024);
+  assert.strictEqual(row[4].v2, 212 / 1024);
+  // One shelf overflow is not a bank overflow: all five stay on unit 4.
+  assert.ok(row.every(image => image.textureBank === 4));
+  assert.strictEqual(banks.length, 3);
+}
+
+{
+  // `shelfHeight` IS RESET WHEN A SHELF CLOSES, and that needs THREE shelves of DECREASING height to
+  // observe. Added because a mutant deleting the reset survived every other fixture in this file.
+  //
+  // Why the existing fixtures cannot see it: with equal heights, or with heights ascending — which is
+  // what `prepareImages`' sort produces from ascending `size` — the running maximum at each break is
+  // the same number as the closed shelf's own maximum, so carrying it over is invisible. The trick is
+  // landscape sprites whose WIDTH ascends (so the sort keeps them in this order) while their HEIGHT
+  // descends. Then the third shelf's y depends on which maximum was used: 80 if the reset happened,
+  // 200 if the first shelf's tallest sprite was still being carried.
+  const widths = [200, 210, 220, 230, 240, 250, 260, 262];
+  const heights = [200, 150, 100, 90, 80, 70, 60, 50];
+  const shelves = widths.map((width, at) => imageEntry({ width, height: heights[at] }));
+  const banks = packImageAtlas(storeOf(shelves, { u1: 0, v1: 0, u2: 0, v2: 0 }), false);
+  const draws = banks[0].img._2d.calls.filter(call => call[0] === 'drawImage')
+    .map(([, , x, y, width, height]) => [x, y, width, height]);
+  assert.deepStrictEqual(draws, [
+    // Shelf 1: four sprites, x advancing by width + 8 from the 4,4 inset.
+    [4, 4, 200, 200], [212, 4, 210, 150], [430, 4, 220, 100], [658, 4, 230, 90],
+    // Shelf 2 opens at y = 4 + 200 + 8 = 212, using shelf 1's TALLEST (200), not the last sprite's 90.
+    [0, 212, 240, 80], [248, 212, 250, 70], [506, 212, 260, 60],
+    // Shelf 3 opens at y = 212 + 80 + 8 = 300, using shelf 2's tallest (80). Under a mutant that never
+    // resets, shelf 2's maximum would still be 200 and this would be 420 — the whole point of the case.
+    [0, 300, 262, 50],
+  ], 'three shelves, and the y of each is the previous shelf\'s own tallest sprite');
+}
+
+{
+  // THE PACKED SIZE IS THE SOURCE SIZE OVER `imageRatio`, and a fixture of undownscaled images cannot
+  // tell that from the source size itself. Added for the same reason as the block above: a mutant
+  // dropping the division survived everything else.
+  //
+  // Forcing a ratio takes some care, because the large-image allowance is judged on HEIGHT ONLY (a
+  // preserved artifact quirk, noted at `prepareImages`). Two images over 264 tall consume the whole
+  // allowance at ratio 1; the third is squeezed to 264 tall, giving a ratio of 340/264.
+  const tall = [
+    imageEntry({ width: 300, height: 300 }),
+    imageEntry({ width: 320, height: 320 }),
+    imageEntry({ width: 400, height: 340 }),
+  ];
+  const banks = packImageAtlas(storeOf(tall, { u1: 0, v1: 0, u2: 0, v2: 0 }), false);
+  const squeezed = tall.find(image => image.height === 340);
+  assert.strictEqual(squeezed.imageRatio, 340 / 264, 'the third tall image exhausts the allowance');
+  assert.strictEqual(tall[0].imageRatio, 1, 'while the first two keep their pixels');
+  // Its packed box is BOTH axes over the ratio — 264 tall by construction, and the width scaled to
+  // match. A mutant that divides only the height leaves the width at 400 and is caught here.
+  const draws = banks[0].img._2d.calls.filter(call => call[0] === 'drawImage')
+    .map(([, , , , width, height]) => [width, height]);
+  assert.deepStrictEqual(draws.find(([, height]) => height === 264), [400 / (340 / 264), 264]);
+  // And the uv rectangle is measured from the PACKED width, not the source width: sorted by `size` the
+  // squeezed image is second, so it starts at 4 + 300 + 8 = 312.
+  assert.strictEqual(squeezed.u1, 312 / 1024);
+  assert.strictEqual(squeezed.u2, (312 + 400 / (340 / 264)) / 1024);
+}
+
+{
+  // THE ROW COMPARISON IS STRICTLY GREATER, checked at the one input that can tell `>` from `>=`:
+  // a sprite that fits the shelf to the pixel. 4 + 1012 + 8 is exactly 1024.
+  const exact = imageEntry({ width: 1012, height: 100 });
+  const next = imageEntry({ width: 1013, height: 100 });
+  const banks = packImageAtlas(storeOf([exact, next], { u1: 0, v1: 0, u2: 0, v2: 0 }), false);
+  const draws = banks[0].img._2d.calls.filter(call => call[0] === 'drawImage')
+    .map(([, , x, y]) => [x, y]);
+  assert.deepStrictEqual(draws, [[4, 4], [0, 112]],
+    'a sprite whose right edge plus padding lands exactly on the boundary stays on the shelf');
+}
+
+{
+  // THE PADDING TERM IS INSIDE THE ROW COMPARISON, not just added afterwards. Every fixture above
+  // clears or busts the boundary by more than IMAGE_PADDING, so dropping the `+ IMAGE_PADDING` from
+  // the test changes nothing there. The one input that separates them is a sprite whose right edge
+  // lands on the atlas edge EXACTLY: 4 + 1020 = 1024 fits without the padding and overflows with it.
+  // The trailing gap is what keeps texture filtering from bleeding the next shelf's first sprite in,
+  // so the padding belongs in the test and not only in the advance.
+  const edge = imageEntry({ width: 1020, height: 100 });
+  const banks = packImageAtlas(storeOf([edge], { u1: 0, v1: 0, u2: 0, v2: 0 }), false);
+  assert.strictEqual(banks[0].img.width, 1024);
+  const draws = banks[0].img._2d.calls.filter(call => call[0] === 'drawImage')
+    .map(([, , x, y]) => [x, y]);
+  // It wraps before it is ever drawn, so the very first sprite opens the second shelf: x back to 0
+  // and y = 4 + shelfHeight(0) + 8 = 12.
+  assert.deepStrictEqual(draws, [[0, 12]],
+    'the reserved trailing padding is part of the row test, so this sprite never sits on shelf one');
+  assert.strictEqual(edge.u1, 0);
+  assert.strictEqual(edge.v1, 12 / 1024);
+}
+
+{
+  // THE UV DIVISOR IS THE CHOSEN ATLAS SIZE, NOT THE PROBE SIZE. Both are 1024, and every other
+  // fixture in this block chooses the smallest atlas, so `1 / atlasSize` and `1 / PROBE_SIZE` are
+  // indistinguishable throughout — a whole class of normalisation error (uv scaled by half or by
+  // double on any chart big enough to grow its atlas) is invisible without a fixture that grows.
+  //
+  // 28 squares of 250x250 are the fewest that need a fourth probe bank, which is where the ladder
+  // steps to 2048. Ratio is 1 (250 is under the normal limit), so the packed extents are the source
+  // extents and the arithmetic below is exact.
+  const grown = Array.from({ length: 28 }, () => imageEntry({ width: 250, height: 250 }));
+  const banks = packImageAtlas(storeOf(grown, { u1: 0, v1: 0, u2: 0, v2: 0 }), false);
+  assert.strictEqual(banks[0].img.width, 2048, 'the atlas grew past the probe size');
+  // Same pixel walk as at 1024 — the first sprite still sits at the 4,4 half-padding inset — but
+  // normalised by 2048. Compared exactly: nothing downstream would notice an approximation.
+  assert.strictEqual(grown[0].u1, 4 / 2048);
+  assert.strictEqual(grown[0].v1, 4 / 2048);
+  assert.strictEqual(grown[0].u2, 254 / 2048);
+  assert.strictEqual(grown[0].v2, 254 / 2048);
+  // A larger atlas is chosen precisely so the images fit in ONE bank, which is the point of growing
+  // rather than adding banks.
+  assert.ok(grown.every(image => image.textureBank === 4));
+  assert.strictEqual(banks.length, 3);
+}
+
+{
+  // A SQUARE IMAGE'S CENTRED SET, ON A SPRITE THAT IS NOT ON THE DIAGONAL. The square case in the
+  // big fixture above is the first sprite packed, at 4,4 — so u1 === v1 and u2 === v2, and all four
+  // copy statements are interchangeable in pairs there: `cu1 = v1` is indistinguishable from
+  // `cu1 = u1`. Two squares of different sizes put the second at x = 112, y = 4, where every one of
+  // the four coordinates differs from every other and each statement is separately falsifiable.
+  const small = imageEntry({ width: 100, height: 100 });
+  const larger = imageEntry({ width: 120, height: 120 });
+  packImageAtlas(storeOf([larger, small], { u1: 0, v1: 0, u2: 0, v2: 0 }), false);
+  // Sorted smallest first, so `small` takes the 4,4 inset and `larger` follows one padding along.
+  assert.deepStrictEqual([larger.u1, larger.v1, larger.u2, larger.v2],
+    [112 / 1024, 4 / 1024, 232 / 1024, 124 / 1024], 'off-diagonal, with four distinct values');
+  assert.deepStrictEqual([larger.cu1, larger.cv1, larger.cu2, larger.cv2],
+    [larger.u1, larger.v1, larger.u2, larger.v2],
+    'a square image\'s centred set is a field-for-field copy of its plain set');
+  assert.strictEqual(larger.nonSquare, false, 'and it took the square branch to get there');
+}
+
+{
+  // THE BANK COMPARISON IS STRICTLY GREATER TOO, and this is the fixture that exercises a bank
+  // overflow at all — nothing else in this file does, which is why every piece of the bank arithmetic
+  // survived mutation. Heights of 249 put shelves at y = 4, 261, 518, 775, and 775 + 249 is exactly
+  // 1024: the fourth shelf fits to the pixel. Widths of 400 give two sprites per shelf, so seven
+  // sprites reach that fourth shelf.
+  const seven = Array.from({ length: 7 }, () => imageEntry({ width: 400, height: 249 }));
+  const banks = packImageAtlas(storeOf(seven, { u1: 0, v1: 0, u2: 0, v2: 0 }), false);
+  assert.strictEqual(banks[0].img.width, 1024);
+  assert.strictEqual(seven.filter(image => image.textureBank === 4).length, 7,
+    'the shelf that ends exactly on the boundary does NOT open a new bank');
+  const draws = banks[0].img._2d.calls.filter(call => call[0] === 'drawImage')
+    .map(([, , x, y]) => [x, y]);
+  assert.deepStrictEqual(draws, [
+    [4, 4], [412, 4],       // first shelf: 4, then 4 + 400 + 8
+    [0, 261], [408, 261],   // second: x back to 0, y advanced by 249 + 8
+    [0, 518], [408, 518],
+    [0, 775],               // the fourth shelf, whose bottom edge is the atlas edge exactly
+  ]);
+}
+
+{
+  // AND ONE THAT DOES OVERFLOW THE BANK. Eight sprites of 400x250 put the fourth shelf at y = 778,
+  // whose bottom edge is 1028 — one pixel past the atlas — so the seventh sprite opens a bank. Then:
+  // `bankIndex` steps to 5, y resets to IMAGE_PADDING (8, which is neither 0 nor the initial 4), the
+  // filled canvas is pushed, and a fresh one is created for the new bank.
+  const eight = Array.from({ length: 8 }, () => imageEntry({ width: 400, height: 250 }));
+  const banks = packImageAtlas(storeOf(eight, { u1: 0, v1: 0, u2: 0, v2: 0 }), false);
+  assert.strictEqual(eight.filter(image => image.textureBank === 4).length, 6,
+    'three shelves of two fill the first bank');
+  assert.strictEqual(eight.filter(image => image.textureBank === 5).length, 2,
+    'and the remaining two are tagged with the NEXT texture unit, 5');
+  const first = banks[0].img._2d.calls.filter(call => call[0] === 'drawImage')
+    .map(([, , x, y]) => [x, y]);
+  assert.deepStrictEqual(first, [[4, 4], [412, 4], [0, 262], [408, 262], [0, 520], [408, 520]]);
+  const second = banks[1].img._2d.calls.filter(call => call[0] === 'drawImage')
+    .map(([, , x, y]) => [x, y]);
+  assert.deepStrictEqual(second, [[0, 8], [408, 8]],
+    'the new bank restarts at y = IMAGE_PADDING, keeping the x the row wrap had already reset');
+  assert.strictEqual(eight[6].v1, 8 / 1024, 'and the uv follows the reset, not the initial inset');
+  // Two real banks plus ONE 1x1 placeholder: bankIndex ran 4, 5, then 6, and BANK_LIMIT is 7.
+  assert.strictEqual(banks.length, 3);
+  assert.strictEqual(banks[2].img.width, 1, 'unit 6 is the only one left to pad');
+  assert.strictEqual(banks[1].img.width, 1024, 'while unit 5 is a real, full-size bank');
+  assert.strictEqual(banks[1].img.id, 'webglDebugImageCanvas5',
+    'and its debug id carries the texture unit, because that call passes bankIndex');
+}
+
+{
+  // `showDebugCanvases` reaches the document, and only for real banks: the padding placeholders pass
+  // `false` unconditionally. Nothing else in the module observes that argument, so without this the
+  // whole flag is dead to the suite.
+  bodyAppends.length = 0;
+  const two = Array.from({ length: 8 }, () => imageEntry({ width: 400, height: 250 }));
+  packImageAtlas(storeOf(two, { u1: 0, v1: 0, u2: 0, v2: 0 }), true);
+  assert.strictEqual(bodyAppends.length, 2, 'both real bank canvases were attached');
+  assert.ok(bodyAppends.every(canvas => canvas.width === 1024),
+    'and no 1x1 placeholder was, whatever the caller asked for');
+  bodyAppends.length = 0;
 }
 
 {
@@ -2593,6 +3210,18 @@ const storeOf = (images, missing) => ({
   assert.strictEqual(fill[1], 'ab');
   assert.strictEqual(fill[2], (canvas.width - 20) / 2, 'the glyph is centred on its canvas');
   assert.strictEqual(fill[3], 96, 'and sits on a fixed baseline');
+  // The font at DRAW time, recorded by the fillText double, not the font left on the context
+  // afterwards. Assigning `canvas.width` clears the context (the harness models that), so the second
+  // assignment is what the glyph is actually drawn with; reading the trailing property value cannot
+  // distinguish the two assignments.
+  assert.strictEqual(fill[5], '105px sans-serif',
+    'the glyph is drawn with the font reassigned AFTER the resize cleared it');
+  // The `fillStyle = 'black'` write is on the OTHER side of the resize and is therefore dead — the
+  // glyph is drawn with the context's own default, which happens to be black too. Pinned so the
+  // asymmetry with the font is on the record: only one of the two writes is repeated, and only one
+  // needed to be.
+  assert.strictEqual(fill[4], '#000000',
+    'the pre-resize fillStyle write is lost, and the default happens to agree with it');
   assert.strictEqual(context.font, '105px sans-serif', 'the font survives the resize');
   // Width is clamped to at least 1, since a zero-width canvas throws on some platforms.
   assert.strictEqual(renderGlyphToCanvas('').width, 1);
