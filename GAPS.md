@@ -22258,3 +22258,308 @@ Read alongside the reconstruction, no discrepancy found:
   `t.slice(0, -5)`), the per-font `<style>` element, `Object.keys(o)` (used fonts) in `finish`, and the
   commit/fresh-`<g>` pair match. The artifact assigns `s = 0` (the gradient counter) *after* creating
   `<defs>`; the port does it before, which no execution can observe.
+
+## Mutation batch 12 — input wiring wave 2
+
+125 mutants over the three remaining input modules, 123 killed, 2 proved equivalent by containment, none
+`unresolved`. The starting suite left fourteen survivors (2 / 10 / 2); twelve died to suite strengthening.
+What generalises out of the fragment below:
+
+- **A new artifact divergence, reported and pinned rather than repaired.** Map-mode `pointermove` is
+  **ungated** in the bundle — `test.js` 19654-19656 is `function y(t) { Tx(t, e); }` and 19673 registers it
+  bare — where every sibling handler in `gM` opens with `l && !s()`, the zoom gate and the lock gate. The
+  reconstruction routes `pointermove` through the same adapter as everything else, so it is gated, and
+  `wireInputHandlers` additionally puts it behind `unlessLocked` (`src/inputWiring.js:254`). This was **not**
+  fixed, and the reason is the interesting part: the lock half is not reachable from inside
+  `leafletInput.js` at all, and the same handler-list reuse makes the reconstruction register
+  `gesturestart`/`gesturechange`/`gestureend` in map mode, which the artifact's `A()` never does — 19672-19688
+  lists thirteen registrations and not one gesture. Two of the three divergences are unavoidable collateral of
+  a restructuring the module's own docstring describes, so repairing only the third would leave the module
+  matching neither the artifact nor its stated design. **A deviation you cannot repair locally is still worth
+  finding, and the assertion that records it has to quote the lines it disagrees with** — the old block
+  asserted `pointermove` is gated with the bare message `'gated'`, which was true about the code in front of
+  it and silent about the bundle.
+- **Bucketed assertions, fourth batch running.** Hover's three side effects were checked in three separate
+  per-sink arrays — `busEvents.map(([name]) => name)`, `legacy`, `chart.calls` — so swapping
+  `model.setHoverState(...)` with `legacyEvents.trigger('hover', ...)` satisfied all three. The controller
+  double now records everything into one ordered `script` asserted whole, which fixes the order the code
+  actually depends on: the model first, so a listener that renders during `hover` sees the new state.
+- **An identity assertion that could never fail.** `assert.notStrictEqual(event.dragIds, dragger.getDragIds(),
+  'a copy, so a handler cannot mutate it')` passed with or without the spread, because the stub's
+  `getDragIds` was `() => ['n1']` — a fresh array every call, so the two are never the same object either way.
+  Any `notStrictEqual` against a stub that returns a literal is vacuous. Replaced with a dragger returning one
+  stable array, plus a mutation of `event.dragIds` proving the dragger's list is untouched.
+- **A re-entrancy test that re-entered at the one point where the guard is redundant.** The `stopping` latch
+  was exercised by re-entering from `endDrag`, by which time `activeDragger` is already null and the plain
+  `!dragger` guard turns the nested call away unaided; both `if (!dragger || stopping)` → `if (!dragger)` and
+  `stopping = true` → `false` survived. Re-entering from the `drag-end` **listener**, while the active dragger
+  is still set, recurses until the stack runs out. **A latch has to be re-entered from inside the window it
+  protects**, not from after it.
+- **All-false modifier fixtures hid a positional swap.** Every key press was built with all five modifier
+  flags false and asserted as `[['keydown', 65, false, false]]`, so swapping `modifierKeys.ctrl` and
+  `modifierKeys.shift` in the legacy trigger changed nothing. Same family as the axis-agreement failures in
+  batches 10 and 11: booleans that all agree are as blind as coordinates that all agree. Ctrl-only and
+  shift-only presses now separate them, and a meta press proves the third argument is `ctrl` rather than
+  `consistentCtrl`.
+- **A clean fixture made a whole filtering step invisible.** The Delete test used
+  `removable: ['n1', 'dummy1']` with an item for each, so `removableSelection(model)` and
+  `model.getSelectionPlusDummyNodes()` returned equal arrays and the assertion passed with the filter
+  bypassed entirely. `removableSelection` had a thorough block of its own; nothing checked that Delete
+  *uses* it. A ghost id and an aggregate link in the removable set fixed that.
+- **Two options left at their defaults made their whole expressions unreachable.** `hover: 0` with
+  `truncateLabels: undefined` short-circuited
+  `truncate?.showOnHover && (truncate?.maxLength ?? 0) < Number.MAX_SAFE_INTEGER` at the first term every
+  time, so the comparison could be flipped freely; and `hover: 0` also made the delay unobservable, since
+  reading a different option key gives `delay(fn, undefined)` and `coreUtils.delay` defaults that to 0.
+  **A default-valued option is a disabled branch**; assert with the option on, at a value that is not the
+  default's synonym.
+- **A guard covered only in the states where it is a no-op.** `leafletInput`'s `enabled() || wasDisabled` is
+  false in exactly one situation — the map's double-click zoom is off and the chart is not what turned it off —
+  and every existing test either had the zoom enabled or had just disabled it itself. Both "remove the guard"
+  and "never clear `wasDisabled`" survived. The new block drives an application-disabled map through
+  chart-disable and chart-re-enable, which is where a stale flag shows.
+- **A success path documented as untestable, where only its tail was.** `createNewLinkEndDragger`'s success
+  path was said to need "the model, the view, the generator and the layer stack all present and consistent";
+  what it actually needed was three model methods the mock lacked (`moveNode`, `moveAllNodesTo`, `removeItem`,
+  destructured by `createLinkDragger` at construction, so they must exist up front) and a legacy bus capable
+  of returning a refusal at all — `makeController`'s `legacyEvents.trigger` had always returned `undefined`,
+  which is why the `dragstart`-veto case that separates `activeDragger && linkId` from `||` could not be
+  written. Both equivalents in this wave sit on that path.
+# Mutation testing — `tests/suite-input.mjs`, wave 2
+
+- **Suite:** `tests/suite-input.mjs`
+- **Banner:** `suite-input: all assertions passed`
+- **Driver:**
+  ```
+  node tests/mutate.mjs <target-src-file> tests/suite-input.mjs "$(cat /tmp/in8/<module>.json)" 'suite-input: all assertions passed'
+  ```
+- Mutant sets: `/tmp/in8/keyboard.json`, `/tmp/in8/interactions.json`, `/tmp/in8/leaflet.json`.
+  Every `find` was pre-checked for exactly one occurrence with `/tmp/in8/check.mjs` before each run;
+  no mutant was SKIPped in any run.
+- Counts below come from **one final pass per module against the finished suite**.
+- `src/` untouched: `git status --porcelain src/` is empty. `npm test --silent` passes for the whole
+  chain.
+
+## Results
+
+| module | run | killed | survivors |
+|---|---|---|---|
+| src/keyboardHandlers.js (150 lines) | 32 | 32 | 0 |
+| src/interactionsController.js (185 lines) | 46 | 44 | 2 |
+| src/leafletInput.js (155 lines) | 47 | 47 | 0 |
+| **total** | **125** | **123** | **2** |
+
+Mutant density: 21/100 lines on keyboardHandlers, 25/100 on interactionsController, 30/100 on
+leafletInput.
+
+Intermediate state, for reference: the *starting* suite left 2 survivors on keyboardHandlers, 10 on
+interactionsController and 2 on leafletInput. Twelve of those fourteen were killed by strengthening
+the suite; the remaining two are argued equivalent below.
+
+## Survivors
+
+### I11 — `type: activeDragger.type` → `type: dragger.type` (EQUIVALENT, containment)
+
+`interactionsController.js`, inside `stopDrag`:
+
+```js
+const dragger = activeDragger ?? fakeDragger;   // ...
+if (activeDragger) {
+  const event = createItemEvent(lastProps, services, {
+    dragIds: [...dragIds],
+    type: activeDragger.type,      // mutated to dragger.type
+  });
+```
+
+Containment argument, no sweep needed. The mutated expression sits inside `if (activeDragger)`.
+`dragger` was bound to `activeDragger ?? fakeDragger` at the top of the same call and nothing
+between the two statements writes `activeDragger` (`stopping = true`, `let shouldCancel`,
+`dragger.getLastProps()` — the last is a foreign call, but it cannot reach `activeDragger`, which is
+a module-private closure variable written only by `setActiveDragger` and by `stopDrag` itself, and
+`stopDrag` is latched by `stopping` at that point). Therefore in every execution that evaluates the
+expression, `activeDragger` is non-null, so `activeDragger ?? fakeDragger === activeDragger`, so
+`dragger === activeDragger`. The two spellings are the same object read.
+
+The suite does cover the discriminating fixture (both draggers set, different `type` values, asserted
+as `busEvents[0][1].type === 'node'`), which is why this is a genuine equivalence rather than a
+coverage hole.
+
+### I22 — `getCursor(startX, startY)` → `getCursor(startY, startX)` (EQUIVALENT, containment)
+
+`interactionsController.js`, in `createNewLinkEndDragger`:
+
+```js
+setActiveDragger(createLinkDragger(services, placeholderLink, pointer));
+if (activeDragger && linkId) {
+  setCursor(activeDragger.getCursor(startX, startY));
+}
+```
+
+The only dragger that can ever be `activeDragger` at that point is the one just built by
+`createLinkDragger`, which is a static import, not an injected factory. That dragger's cursor
+accessor is `src/createLinkDragger.js:65`:
+
+```js
+getCursor: () => 'move',
+```
+
+It declares no parameters and ignores both arguments, so no argument order is observable. Any
+observable difference would require a different dragger to be reachable here, and none is. Note this
+is *not* a value-only argument about one fixture: it is a statement about the single reachable callee.
+
+The suite now drives this path to completion anyway (new block: the real `createLinkDragger` becomes
+the active dragger, `getCursor` is called, `'move'` reaches the cursor sink, and the drag is torn
+down), so the *call* is pinned even though the argument order cannot be.
+
+Not folded into anything else: no unexplained survivor remains. The other twelve initial survivors
+were all test weaknesses and are itemised below.
+
+## Artifact divergence found (reported, not "fixed")
+
+Map-mode `pointermove` is gated in the reconstruction and ungated in the artifact.
+
+`test.js` 19654-19656:
+
+```js
+    function y(t) {
+      Tx(t, e);
+    }
+```
+
+`test.js` 19673:
+
+```js
+        t.on("pointermove", y);
+```
+
+Every other map-mode handler in `gM` opens with `l && !s()` (the zoom gate and the lock gate);
+`pointermove` has neither. `src/leafletInput.js` routes `pointermove` through the same adapter as
+everything else, so a move during a Leaflet zoom is dropped, and `wireInputHandlers` additionally puts
+it behind `unlessLocked` (`src/inputWiring.js:254`).
+
+I did **not** edit `src/`, and the reasoning matters:
+
+1. the lock-gate half is not reachable from inside `leafletInput.js` at all — it lives in
+   `wireInputHandlers`' wrapper — so no local edit can restore the artifact's behaviour;
+2. the same reuse decision makes the reconstruction register `gesturestart`, `gesturechange` and
+   `gestureend` in map mode, which the artifact's `A()` does not: `test.js` 19672-19688 lists thirteen
+   registrations and not one gesture among them.
+
+Two of the three divergences are therefore accepted, unavoidable collateral of the restructuring the
+module docstring describes. Repairing only the third would leave the module matching neither the
+artifact nor its own stated design, so this is recorded as a deviation and the reconstruction's actual
+behaviour is pinned in the suite (comment at the zoom-gate block, quoting the artifact lines) rather
+than changed. The docstring's claims that the reuse "duplicat[es] `wireInputHandlers`' list verbatim
+apart from four differences" and that ordering is the only thing not preserved are both too strong;
+that is a documentation matter, and documentation is not what this wave is allowed to touch.
+
+The preserved `defaultPrevented`-as-validity defect named in the brief does not appear in these three
+modules; in map mode `leafletInput` delegates the context-menu/click pair to `wireInputHandlers`
+(`src/inputWiring.js:250`, `pressWasValid = handleContextMenu(...)`), where it stays as found.
+
+## What the tests were doing wrong
+
+1. **Fixtures whose axes agree hid a positional argument swap.** Every key press in the suite was
+   built with all modifiers false:
+
+   ```js
+   modifierKeys: { alt: false, meta: false, shift: false, ctrl: false, consistentCtrl: false, ...modifierKeys },
+   ```
+
+   and the only legacy assertion was `[['keydown', 65, false, false]]`. Swapping
+   `modifierKeys.ctrl, modifierKeys.shift` in the `legacyEvents.trigger` call changed nothing.
+   Fixed by pressing ctrl-only and shift-only separately, plus a meta press proving the third
+   argument is `ctrl` and not `consistentCtrl`.
+
+2. **A clean fixture made a filtering step invisible.** The Delete test used
+   `removable: ['n1', 'dummy1']` with an item for each, so `removableSelection(model)` and
+   `model.getSelectionPlusDummyNodes()` returned equal arrays and
+
+   ```js
+   assert.deepStrictEqual(chart.calls, [['removeItem', ['n1', 'dummy1']], ['render']]);
+   ```
+
+   passed with the filter bypassed entirely. `removableSelection` had its own thorough block, but
+   nothing checked that Delete *uses* it. The removable set now carries a ghost id and an aggregate
+   link.
+
+3. **A re-entrancy test that re-entered at the one point where the guard is not needed.** The
+   `stopping` latch was exercised by re-entering from `endDrag`:
+
+   ```js
+   endDrag: () => { reentered += 1; controller.stopDrag(false); },
+   ```
+
+   By the time `endDrag` runs, `activeDragger` is already null and `fakeDragger` has not been cleared
+   yet only in the fake case — the plain `!dragger` guard turns the nested call away on its own. Both
+   `if (!dragger || stopping)` → `if (!dragger)` and `stopping = true` → `stopping = false` survived.
+   The new block re-enters from the `drag-end` **listener**, while the active dragger is still set,
+   where the missing latch recurses until the stack runs out.
+
+4. **An identity assertion that could not fail.** The "drag ids are copied" check was
+
+   ```js
+   assert.notStrictEqual(event.dragIds, dragger.getDragIds(), 'a copy, so a handler cannot mutate it');
+   ```
+
+   but `stubDragger.getDragIds` is `() => ['n1']`, a fresh array per call, so the two are never the
+   same object with or without the spread. Replaced with a dragger returning one stable array, plus a
+   mutation of `event.dragIds` proving the dragger's own list is untouched.
+
+5. **A defaulted branch never driven.** No test used a dragger without `getDragIds`, so
+   `activeDragger.getDragIds ? ... : []` could return `null` (or anything) unnoticed. Added a
+   marquee-shaped dragger with the method deleted, asserting `dragIds` is `[]`.
+
+6. **A whole success path documented as untestable when only its tail was.** The old comment said
+   `createNewLinkEndDragger`'s success path "needs the model, the view, the generator and the layer
+   stack all present and consistent" and asserted only the early exit. It needs three model methods
+   the chart mock was missing (`moveNode`, `moveAllNodesTo`, `removeItem`, destructured by
+   `createLinkDragger` at construction, so they must exist on the mock up front). With those added the
+   path runs, which pins the lookup, the active-dragger assignment and the cursor. The
+   legacy-`dragstart`-veto case is what separates `activeDragger && linkId` from `||`, and it also
+   needed the mock's legacy bus to be able to return a refusal at all — `makeController`'s
+   `legacyEvents.trigger` previously always returned `undefined`.
+
+7. **An option left at its default made the whole expression unreachable.** Every hover fixture used
+
+   ```js
+   getInternalChartOptions: () => ({ hover: 0, truncateLabels: undefined }),
+   ```
+
+   so `truncate?.showOnHover && (truncate?.maxLength ?? 0) < Number.MAX_SAFE_INTEGER` short-circuited
+   at the first term, every time, and the comparison could be flipped freely. Four cases now cover
+   both terms, including `maxLength: MAX_SAFE_INTEGER` (nothing truncated, so nothing to reveal) and a
+   missing `maxLength` (defaults to 0, which is below the ceiling).
+
+8. **`hover: 0` made the delay itself unobservable.** Reading a different option key gives
+   `delay(fn, undefined)`, which `coreUtils.delay` defaults to 0 — indistinguishable from `hover: 0`.
+   Added a 40ms hover option with an early tick that must find nothing.
+
+9. **Bucketed assertions across three sinks could not see call order.** Hover's three side effects
+   were checked in three separate arrays:
+
+   ```js
+   assert.deepStrictEqual(busEvents.map(([name]) => name), ['hover']);
+   assert.deepStrictEqual(legacy, [['hover', 'n1', 1, 2, 'gl1']]);
+   assert.deepStrictEqual(chart.calls, [['setHoverState', 'n1', undefined]], ...);
+   ```
+
+   Swapping `model.setHoverState(...)` with `legacyEvents.trigger('hover', ...)` satisfied all three.
+   `makeController` now also records everything into one ordered `script`, asserted whole:
+   `[['model.setHoverState', 'n1', undefined], ['legacy', 'hover', 'n1', 3, -7, 'gl1'], ['fire', 'hover']]`
+   — the model first, so a listener that renders during `hover` sees the new state. The fixture also
+   moved off `x === y`-ish values to `x: 3, y: -7`, differently signed, so a coordinate swap in the
+   legacy call is visible.
+
+10. **A guard was covered only in the states where it is a no-op.** `leafletInput`'s
+    `enabled() || wasDisabled` is false in exactly one situation: the map's double-click zoom is off
+    and the chart is not what turned it off. Every existing test either had the zoom enabled or had
+    just disabled it itself, so both "remove the guard" and "never clear `wasDisabled`" survived. The
+    new block drives an application-disabled map (no arbitration at all, and in particular no
+    `enable()` that would switch on a gesture the application switched off), then chart-disable →
+    chart-re-enable → application-disable, which is where a stale flag shows up.
+
+11. **The suite recorded a documented behaviour without checking the artifact still said so.** The
+    zoom-gate block asserted `pointermove` is gated with the bare message `'gated'`. It is gated in
+    the reconstruction and not in the bundle; the assertion was right about the code in front of it
+    and silent about the divergence. It now quotes the artifact lines it disagrees with.

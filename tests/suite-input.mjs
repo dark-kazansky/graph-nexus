@@ -237,6 +237,11 @@ const makeChart = (over = {}) => {
       moveSelection: (dx, dy) => calls.push(['moveSelection', dx, dy]),
       setHoverState: (id, truncated) => calls.push(['setHoverState', id, truncated]),
       getSelectionPlusDummyNodes: () => over.removable || [],
+      // Needed by `createLinkDragger`, which destructures them from the model at construction time,
+      // so they cannot be patched in after the fact.
+      moveNode: (id, x, y, done) => { calls.push(['moveNode', id, x, y]); if (done) done(); },
+      moveAllNodesTo: () => calls.push(['moveAllNodesTo']),
+      removeItem: ids => calls.push(['model.removeItem', ids]),
       // Combo plumbing, reached when a node drag is built. A flat chart is its own ancestry and has
       // no combo children.
       getAncestryIds: id => [id],
@@ -2883,6 +2888,22 @@ const keyPress = (keyCode, modifierKeys = {}) => ({
   assert.deepStrictEqual(plain.calls, []);
 }
 {
+  // THE LEGACY MODIFIERS ARE POSITIONAL — `(keyCode, ctrl, shift)` — so the two must be driven
+  // separately. Every fixture above has both false, which makes a swap of the two arguments
+  // invisible; these two presses differ on exactly one axis each.
+  const ctrlOnly = makeChart();
+  handleKeyDown(keyPress(90, { ctrl: true }), ctrlOnly);
+  assert.deepStrictEqual(ctrlOnly.legacy, [['keydown', 90, true, false]], 'ctrl third, shift fourth');
+  const shiftOnly = makeChart();
+  handleKeyDown(keyPress(90, { shift: true }), shiftOnly);
+  assert.deepStrictEqual(shiftOnly.legacy, [['keydown', 90, false, true]]);
+  // `consistentCtrl` is not what the legacy bus reports: a mac cmd-press is `consistentCtrl` without
+  // `ctrl`, and the legacy listener still hears `ctrl === false`.
+  const metaOnly = makeChart();
+  handleKeyDown(keyPress(90, { meta: true, consistentCtrl: true }), metaOnly);
+  assert.deepStrictEqual(metaOnly.legacy, [['keydown', 90, false, false]]);
+}
+{
   // ESCAPE cancels any drag — CANCELLED rather than completed, so a half-finished drag leaves nothing
   // behind. It works with an empty selection too.
   const chart = makeChart();
@@ -2916,13 +2937,26 @@ const keyPress = (keyCode, modifierKeys = {}) => ({
 }
 {
   // DELETE removes the selection, announcing `prechange` first. Rendered afterwards either way.
+  // The removable set deliberately contains an id naming nothing (`ghost`) and an aggregate link, so
+  // that the ids handed to `removeItem` are `removableSelection`'s output and not the raw
+  // `getSelectionPlusDummyNodes()` list — with a clean fixture those two are the same array and the
+  // filtering step is unobservable from here.
+  const warnings = [];
+  const originalWarn = console.warn;
+  console.warn = (...parts) => warnings.push(parts.join(' '));
   const chart = makeChart({
     selection: makeSelection(['n1']),
-    removable: ['n1', 'dummy1'],
-    items: { n1: { id: 'n1' }, dummy1: { id: 'dummy1' } },
+    removable: ['n1', 'ghost', 'agg1', 'dummy1'],
+    items: { n1: { id: 'n1' }, dummy1: { id: 'dummy1' }, agg1: { id: 'agg1', _isAggregate: true } },
   });
-  handleKeyDown(keyPress(KEY.DELETE), chart);
-  assert.deepStrictEqual(chart.calls, [['removeItem', ['n1', 'dummy1']], ['render']]);
+  try {
+    handleKeyDown(keyPress(KEY.DELETE), chart);
+  } finally {
+    console.warn = originalWarn;
+  }
+  assert.deepStrictEqual(chart.calls, [['removeItem', ['n1', 'dummy1']], ['render']],
+    'the ghost and the aggregate are filtered out on the way to removeItem');
+  assert.strictEqual(warnings.length, 1, 'and the aggregate was reported');
   assert.deepStrictEqual(chart.fired[1][1], { type: 'delete' });
   assert.deepStrictEqual(chart.legacy, [
     ['keydown', 46, false, false], ['delete'], ['prechange', 'delete'],
@@ -3030,13 +3064,32 @@ const keyPress = (keyCode, modifierKeys = {}) => ({
 const makeController = (chartOver = {}) => {
   const busEvents = [];
   const legacy = [];
-  const events = { fire: (name, event) => busEvents.push([name, event]) };
-  const legacyEvents = { trigger: (name, ...args) => legacy.push([name, ...args]) };
+  /**
+   * ONE ordered log across all three sinks: the modern bus, the legacy bus and the model. The
+   * per-sink arrays below cannot see the order the three are touched in, which is exactly what a
+   * reordering of `setHoverState` and the two `hover` notifications changes.
+   */
+  const script = [];
+  const events = {
+    fire: (name, event) => { script.push(['fire', name]); busEvents.push([name, event]); },
+  };
+  const legacyEvents = {
+    trigger: (name, ...args) => {
+      script.push(['legacy', name, ...args]);
+      legacy.push([name, ...args]);
+      return chart.refusals[name];
+    },
+  };
   const controller = createInteractionsController(events, legacyEvents);
   const chart = makeChart(chartOver);
+  const { setHoverState } = chart.model;
+  chart.model.setHoverState = (id, truncated) => {
+    script.push(['model.setHoverState', id, truncated]);
+    setHoverState(id, truncated);
+  };
   chart.interactionsController = controller;
   controller.setServices(chart);
-  return { controller, chart, busEvents, legacy };
+  return { controller, chart, busEvents, legacy, script };
 };
 /** Lets a `delay(..., 0)` callback run. */
 const tick = () => new Promise(resolve => setTimeout(resolve, 5));
@@ -3153,6 +3206,61 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 5));
   // And a plain second call from outside is a no-op too.
   controller.stopDrag(false);
   assert.strictEqual(busEvents.length, 1);
+}
+{
+  // RE-ENTRY FROM THE `drag-end` HANDLER ITSELF is the case the latch actually has to survive.
+  // Re-entering from `endDrag` proves nothing: by then `activeDragger` is already null and the
+  // `!dragger` guard would turn the nested call away on its own. A listener that stops the drag from
+  // inside `drag-end` re-enters while the active dragger is still set, and without the latch that
+  // recurses until the stack runs out.
+  const busEvents = [];
+  let depth = 0;
+  let maxDepth = 0;
+  const events = {
+    fire: (name, event) => {
+      busEvents.push([name, event]);
+      depth += 1;
+      maxDepth = Math.max(maxDepth, depth);
+      reentrant.stopDrag(false);
+      depth -= 1;
+    },
+  };
+  const reentrant = createInteractionsController(events, { trigger: () => {} });
+  const chart = makeChart();
+  chart.interactionsController = reentrant;
+  reentrant.setServices(chart);
+  const dragger = stubDragger('node');
+  reentrant.setActiveDragger(dragger);
+  reentrant.stopDrag(false);
+  assert.strictEqual(busEvents.length, 1, 'exactly one drag-end even though the handler re-entered');
+  assert.strictEqual(maxDepth, 1);
+  assert.deepStrictEqual(dragger.log, [['endDrag', false, false]], 'and one teardown');
+}
+{
+  // THE DRAG IDS ARE COPIED, and the previous fixture could not see it: `stubDragger` builds a fresh
+  // `['n1']` on every `getDragIds()` call, so `notStrictEqual` against a second call passed even
+  // without the spread. This dragger returns ONE STABLE array, so identity is meaningful, and the
+  // event's copy is mutated to prove the dragger's own list is untouched.
+  const { controller, busEvents } = makeController();
+  const ids = ['n1', 'n2'];
+  controller.setActiveDragger({ ...stubDragger('node'), getDragIds: () => ids });
+  controller.stopDrag(false);
+  const event = busEvents[0][1];
+  assert.deepStrictEqual(event.dragIds, ['n1', 'n2']);
+  assert.notStrictEqual(event.dragIds, ids, 'a copy of the dragger\'s own array');
+  event.dragIds.push('n3');
+  assert.deepStrictEqual(ids, ['n1', 'n2'], 'so a handler cannot mutate the dragger through it');
+}
+{
+  // A DRAGGER WITH NO `getDragIds` reports an EMPTY list rather than nothing: the marquee and pan
+  // draggers have no ids, and `drag-end` still has to carry an array a listener can iterate.
+  const { controller, busEvents } = makeController();
+  const idless = stubDragger('marquee');
+  delete idless.getDragIds;
+  controller.setActiveDragger(idless);
+  controller.stopDrag(false);
+  assert.deepStrictEqual(busEvents[0][1].dragIds, []);
+  assert.strictEqual(busEvents[0][1].type, 'marquee');
 }
 {
   // SETTING A DRAGGER ON A LOCKED CHART immediately stops it: a listener may have locked the chart
@@ -3349,6 +3457,95 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 5));
   assert.strictEqual(bare.getActiveDragger(), null, 'and nothing was set');
 }
 {
+  // `createNewLinkEndDragger` ON THE SUCCESS PATH, driven far enough to pin the routing: the
+  // placeholder link is looked up by the id with its suffix stripped, a real `createLinkDragger`
+  // becomes the ACTIVE dragger, and the cursor is set from it.
+  const { controller, chart } = makeController({
+    items: {
+      l1: { id: 'l1', id1: 'n1', id2: 'p1', type: 'link' },
+      p1: { id: 'p1', x: 5, y: 9, type: 'node' },
+    },
+  });
+  const cursors = [];
+  controller.setCursorFn(cursor => cursors.push(cursor));
+  controller.createNewLinkEndDragger('l1', chartPointer({ dragging: { started: false, startX: 3, startY: 11 } }));
+  const dragger = controller.getActiveDragger();
+  assert.ok(dragger, 'a dragger was created');
+  assert.strictEqual(dragger.type, 'create-link');
+  assert.deepStrictEqual(cursors, ['move'], 'and the cursor came from the dragger');
+  // Torn down through the real dragger; what it does to the model on the way out is
+  // `createLinkDragger`'s business and is asserted in its own suite.
+  controller.stopDrag(true);
+  assert.strictEqual(controller.getActiveDragger(), null);
+}
+{
+  // A LEGACY `dragstart` VETO makes `createLinkDragger` return null, so there is no active dragger and
+  // NOTHING is asked for a cursor. This is the case that separates `activeDragger && linkId` from
+  // `activeDragger || linkId`: the link id is truthy either way, and only the `&&` survives a null
+  // dragger.
+  const { controller, chart } = makeController({
+    items: {
+      l1: { id: 'l1', id1: 'n1', id2: 'p1', type: 'link' },
+      p1: { id: 'p1', x: 5, y: 9, type: 'node' },
+    },
+  });
+  chart.refusals.dragstart = true;
+  const cursors = [];
+  controller.setCursorFn(cursor => cursors.push(cursor));
+  controller.createNewLinkEndDragger('l1', chartPointer({ dragging: { started: false, startX: 3, startY: 11 } }));
+  assert.strictEqual(controller.getActiveDragger(), null, 'vetoed');
+  assert.deepStrictEqual(cursors, [], 'and no cursor was read off a null dragger');
+}
+{
+  // TRUNCATED-LABEL DISPLAY ON HOVER. `setHoverState`'s second argument is the answer to "should the
+  // full label be shown while hovered", which needs BOTH `showOnHover` and a real `maxLength` — a
+  // `maxLength` of `MAX_SAFE_INTEGER` means nothing is truncated, so there is nothing to reveal.
+  // Every other hover fixture leaves `truncateLabels` undefined, which makes the whole expression
+  // unreachable.
+  const cases = [
+    [{ showOnHover: true, maxLength: 30 }, true, 'truncating and showing on hover'],
+    [{ showOnHover: true, maxLength: Number.MAX_SAFE_INTEGER }, false, 'nothing is truncated'],
+    [{ showOnHover: false, maxLength: 30 }, false, 'not shown on hover'],
+    [{ showOnHover: true }, true, 'no maxLength defaults to 0, which is below the ceiling'],
+  ];
+  for (const [truncateLabels, expected, why] of cases) {
+    const { controller, chart } = makeController({ items: { n1: { id: 'n1', type: 'node' } } });
+    chart.controller.getInternalChartOptions = () => ({ hover: 0, truncateLabels });
+    controller.deferHover({ x: 1, y: 2, id: 'n1', subItem: {} });
+    await tick();
+    assert.deepStrictEqual(chart.calls, [['setHoverState', 'n1', expected]], why);
+    controller.destroy();
+  }
+}
+{
+  // THE ORDER OF THE THREE HOVER SIDE EFFECTS is part of the contract: the model's hover state is set
+  // BEFORE either bus is told, so a listener that renders during `hover` sees the new state. The
+  // per-sink arrays used elsewhere in this section record the model, the legacy bus and the modern bus
+  // separately and cannot see the interleaving at all.
+  const { controller, script } = makeController({ items: { n1: { id: 'n1', type: 'node' } } });
+  controller.deferHover({ x: 3, y: -7, id: 'n1', subItem: { subId: 'gl1' } });
+  await tick();
+  assert.deepStrictEqual(script, [
+    ['model.setHoverState', 'n1', undefined],
+    ['legacy', 'hover', 'n1', 3, -7, 'gl1'],
+    ['fire', 'hover'],
+  ]);
+  controller.destroy();
+}
+{
+  // THE HOVER DELAY IS THE CHART'S `hover` OPTION, not a constant and not zero. Every other hover
+  // fixture uses 0ms, which makes the option unobservable — reading a different key, or none, still
+  // fires on the next turn of the loop. Here the option is 40ms, so an early tick must find nothing.
+  const { controller, chart, busEvents } = makeController({ items: { n1: { id: 'n1', type: 'node' } } });
+  chart.controller.getInternalChartOptions = () => ({ hover: 40, truncateLabels: undefined });
+  controller.deferHover({ x: 1, y: 2, id: 'n1', subItem: {} });
+  await tick();
+  assert.deepStrictEqual(busEvents, [], 'still waiting out the 40ms hover delay');
+  await new Promise(resolve => setTimeout(resolve, 60));
+  assert.deepStrictEqual(busEvents.map(([name]) => name), ['hover'], 'and then it fires');
+  controller.destroy();
+}
+{
   // `setServices` is a plain setter, and it is what everything else guards on — before it, the
   // controller is inert rather than broken.
   const bare = createInteractionsController({ fire: () => {} }, { trigger: () => {} });
@@ -3464,6 +3661,15 @@ const makeChartApi = () => {
 
   map.handlers.zoomstart();
   source.send('pointerup', chartPointer({ id: null }));
+  // DIVERGENCE FROM THE ARTIFACT, pinned as the reconstruction actually behaves rather than as the
+  // bundle does. `test.js` 19654-19656 registers map-mode `pointermove` as
+  // `function y(t) { Tx(t, e); }` — no zoom gate and no lock gate — and 19673 attaches it as
+  // `t.on("pointermove", y)`. Here `pointermove` goes through the same adapter as everything else, so
+  // a move during a zoom is dropped. This is collateral of the documented decision to reuse
+  // `wireInputHandlers`: the same decision also puts `pointermove` behind the lock, and registers
+  // `gesturestart`/`gesturechange`/`gestureend`, none of which the artifact's map-mode wiring does
+  // (19672-19688 lists thirteen registrations and no gesture among them). Recorded here, not
+  // "fixed", because only one of the three divergences is reachable from inside this module.
   source.send('pointermove', chartPointer({ id: null }));
   assert.deepStrictEqual(chart.fired, [], 'gated');
   assert.deepStrictEqual(chart.calls, []);
@@ -3569,6 +3775,36 @@ const makeChartApi = () => {
 
   // Left in the enabled state, so the blocks above and below do not depend on order.
   sourceA.send('pointerdown', chartPointer({ id: null }));
+}
+{
+  // WHAT THE ARBITRATION GUARD IS FOR. `enabled() || wasDisabled` is false in exactly one situation:
+  // the map's double-click zoom is off and the chart is not the one that turned it off — an
+  // application that passed `doubleClickZoom: false` to Leaflet. In that state the chart arbitrates
+  // nothing, and in particular never calls `enable()`, so it cannot switch on a gesture the
+  // application deliberately switched off. Reached here with the module flag clear, which is the
+  // state the block above leaves it in.
+  const map = makeMap();
+  const source = makeSource();
+  wireLeafletInput(makeChartApi(), makeChart(), map, true, () => {}, () => source);
+  map.doubleClickZoom.disable(); // the application's own call, not the chart's
+  const afterAppDisable = map.log.length;
+  source.send('pointerdown', chartPointer({ id: null }));
+  source.send('pointerdown', chartPointer({ id: '_slider' }));
+  assert.strictEqual(map.log.length, afterAppDisable, 'the guard held: no arbitration either way');
+  assert.strictEqual(map.doubleClickZoom.enabled(), false, 'the application\'s setting survived');
+  // And the flag is CLEARED again on a re-enable, which is what keeps the guard meaningful the second
+  // time round. Chart disables, chart re-enables, then the application disables: the chart must be
+  // back to hands-off, not still holding a stale "I disabled this" flag.
+  map.doubleClickZoom.enable();
+  source.send('pointerdown', chartPointer({ id: '_slider' }));
+  assert.strictEqual(map.doubleClickZoom.enabled(), false, 'the chart disabled it');
+  source.send('pointerdown', chartPointer({ id: 'n1' }));
+  assert.strictEqual(map.doubleClickZoom.enabled(), true, 'and re-enabled it, clearing the flag');
+  map.doubleClickZoom.disable();
+  const mark = map.log.length;
+  source.send('pointerdown', chartPointer({ id: 'n1' }));
+  assert.strictEqual(map.log.length, mark,
+    'the flag was cleared, so the guard holds and the application keeps its setting');
 }
 {
   // TEARDOWN. The map handler set is removed BY IDENTITY, the reference is dropped, both private

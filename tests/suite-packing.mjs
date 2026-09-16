@@ -965,6 +965,31 @@ const assertEvenRing = (points, why, expectedRadius) => {
   close(positions.a.y, 0 - 2 * (pitch / 2), 'slot 1 y, less the offset twice');
   assert.notStrictEqual(positions.a.y, distinct.a.y, 'so the duplicate is displaced');
 }
+{
+  // A FALSY ID THROWS, and it throws in the centring loop rather than in the fill. The fill guards
+  // with `if (ids[at])` and so never records a position for `''` or a hole; the centring loop does
+  // NOT guard, and dereferences `positions[ids[at]]`.
+  //
+  // Worth pinning precisely, because this throw is what makes the `x += pitch` advance outside the
+  // fill guard unobservable. That advance only changes a coordinate when an unfilled cell precedes a
+  // filled one in the SAME row -- and past the end of the list every remaining cell is unfilled, so
+  // the only way to get a mid-row hole is a falsy entry, which lands here instead of returning.
+  assert.throws(() => gridPlacement(['a', '', 'b', 'c'], 10, 4), TypeError,
+    'an empty-string id is skipped by the fill and then dereferenced by the centring loop');
+  const sparse = ['a', 'b', 'c', 'd'];
+  delete sparse[1];
+  assert.throws(() => gridPlacement(sparse, 10, 4), TypeError, 'and so is a genuine hole');
+  // Trailing unfilled cells, by contrast, are fine: five items make 2 rows x 3 columns, so the sixth
+  // cell is empty, and the result comes back normally with the row-2 items still on the 3-column
+  // pitch. Distinct radius and gap so the pitch is not a round number either.
+  const pitch5 = 2 * 10 + 24 + 4;
+  const partial = gridPlacement(['a', 'b', 'c', 'd', 'e'], 10, 4, 'absolute');
+  close(partial.d.x - partial.a.x, 0, 'd sits under a');
+  close(partial.e.x - partial.b.x, 0, 'e sits under b');
+  close(partial.d.y - partial.a.y, pitch5, 'one row down');
+  close(partial.b.x - partial.a.x, pitch5, 'and the columns keep the pitch');
+  close(partial.c.x - partial.a.x, 2 * pitch5, 'including the third, next to the empty cell');
+}
 
 // --- gridPlacement: ringPlacement -----------------------------------------------------------------
 {
@@ -2630,6 +2655,54 @@ const packBoxes = (sizes, padding) => {
   assert.strictEqual(pinned.layouts[0][0], noopLayout);
 }
 {
+  // BOTH PHASES ARE BUILT FROM THE *MERGED* SETTINGS, NOT THE CALLER'S RAW OPTIONS, and the merge is
+  // `mergeAll({}, opts, PACK_DEFAULTS)` -- a fresh target, the caller's options first, the defaults
+  // filling what is left. All three of those details are separately observable on the pin, which
+  // stores the settings object it was handed verbatim, so this is where they get pinned.
+  //
+  // `pinTo` uses distinct, opposite-signed axes: an x/y mix-up in the pin phase would be invisible
+  // against a square point.
+  const options = { packing: 'none', pinTo: { x: 3, y: -7 } };
+  const built = createPack(options);
+  const settings = built.layouts[1][0].opts;
+
+  // KEY ORDER, not just key presence. The caller's keys are copied first and the defaults land after,
+  // so `packingOptions` is LAST. Merging the defaults in first would produce the same values in a
+  // different order, and a bucketed "has the right keys" check could not see the difference.
+  assert.deepStrictEqual(Object.keys(settings), ['packing', 'pinTo', 'packingOptions'],
+    'caller keys first, defaults appended');
+  assert.deepStrictEqual(settings,
+    { packing: 'none', pinTo: { x: 3, y: -7 }, packingOptions: {} },
+    'and the defaulted packingOptions is present, so the strategy never sees undefined');
+
+  // A FRESH TARGET: the caller's object is neither reused as the settings nor written through.
+  assert.notStrictEqual(settings, options, 'the settings are a copy');
+  assert.deepStrictEqual(Object.keys(options), ['packing', 'pinTo'],
+    "createPack does not graft defaults onto the caller's object");
+  assert.deepStrictEqual(options, { packing: 'none', pinTo: { x: 3, y: -7 } });
+  assert.notStrictEqual(settings.pinTo, options.pinTo, 'nested options are cloned too');
+}
+{
+  // WHY THE DEFAULTED `packingOptions: {}` MATTERS, and it is not cosmetic. The adaptive branch is
+  // `mergeAll(opts.packingOptions, ADAPTIVE_PACKING_OVERRIDES)`, and `mergeAll` returns a non-plain
+  // target untouched -- so with `packingOptions` left undefined the overrides are silently DISCARDED
+  // and the "adaptive" pack comes back as a plain circle pack. Building the strategy from the merged
+  // settings is what stops that.
+  const adaptive = createPack({ packing: 'adaptive' }).layouts[0][0];
+  assert.ok(adaptive instanceof GroupPacking);
+  assert.strictEqual(adaptive.opts.adaptive, true, 'the overrides actually arrived');
+  assert.strictEqual(adaptive.opts.initialize, 2);
+  assert.strictEqual(adaptive.opts.speed, 0.5);
+  assert.deepStrictEqual(adaptive.opts.iterations, { min: 2, max: 60 },
+    'and the shorter schedule with it');
+  // Contrast: hand the raw shape straight to the strategy and the overrides vanish. This is the
+  // difference the assertions above are guarding, stated explicitly.
+  const dropped = createPackingStrategy({ packing: 'adaptive' });
+  assert.strictEqual(dropped.opts.adaptive, false,
+    'no packingOptions object means nothing to merge into');
+  assert.deepStrictEqual(dropped.opts.iterations, { min: 10, max: 60 });
+}
+{
   // `createPack` DRIVEN END TO END on a real graph: the rectangle strategy packs, then the pin lands
   // the result on a fixed point, and `progress` reaches 1 across both phases.
   const properties = propertiesOf([[0, 0], [10, 0], [0, 0], [0, 10]], [5, 5, 5, 5], [[0, 1], [2, 3]]);
@@ -2698,6 +2771,43 @@ const sizesOf = (radius = 10) => {
     box: () => ({ x1: -radius, y1: -radius, x2: radius, y2: radius }),
     circle: () => ({ x: 0, y: 0, r: radius }),
     bodyRadius: () => radius,
+  };
+};
+
+/**
+ * A sizes provider with a DISTINCT radius per id.
+ *
+ * `sizesOf` above is uniform, which makes the mean, the sum and the first radius all the same number
+ * -- so it cannot tell which of them `arrange` hands to a placer. Every assertion that turns on the
+ * *mean* radius uses this instead.
+ */
+const sizesPerId = (radii) => {
+  const asked = [];
+  return {
+    asked,
+    legacyRadius: (id, withLabels) => {
+      asked.push([id, withLabels]);
+      return radii[id];
+    },
+    box: id => ({ x1: -radii[id], y1: -radii[id], x2: radii[id], y2: radii[id] }),
+    circle: id => ({ x: 0, y: 0, r: radii[id] }),
+    bodyRadius: id => radii[id],
+  };
+};
+
+/**
+ * Records BOTH event buses into one ordered list.
+ *
+ * `buses()` above keeps a separate array per bus, so the relative order of the legacy `trigger` and
+ * the modern `fire` is discarded -- and `arrange` fires one of each, legacy first, as its very first
+ * action. Two arrays cannot see that swap; one interleaved log can.
+ */
+const interleavedBuses = () => {
+  const log = [];
+  return {
+    log,
+    events: { fire: (name, payload) => log.push(['modern', name, payload]) },
+    legacyEvents: { trigger: (...args) => log.push(['legacy', ...args]) },
   };
 };
 
@@ -2998,6 +3108,126 @@ const runArrange = (shape, ids, spec, options = {}, radius = 10, edges = []) => 
       [twice.completions[0][0].vertices[id].x, twice.completions[0][0].vertices[id].y],
       `${id} is deterministic`,
     );
+  });
+}
+
+{
+  // THE ARITHMETIC OF THE GAP AND THE SCALE, ASSERTED AS NUMBERS RATHER THAN AS A TREND.
+  //
+  // Everything above checks that a tighter dial gives a smaller arrangement, which is true of any
+  // monotonic function of the tightness -- so it pins the SIGN of the two inversions and nothing else.
+  // The constants themselves (`10` per step, the `5` midpoint, the `1.25` base, the `/50`) are all
+  // invisible to a monotonicity check. Here each is derived from the documented formula and compared
+  // exactly.
+  //
+  // Six ids with SIX DIFFERENT radii, so the mean radius (19) is distinct from the sum (114) and from
+  // any single item's radius -- a placer handed the wrong one of those cannot hide.
+  const radii = { a: 4, b: 10, c: 16, d: 22, e: 28, f: 34 };
+  const ids = ['a', 'b', 'c', 'd', 'e', 'f'];
+  const meanRadius = 19;
+  assert.strictEqual(ids.reduce((total, id) => total + radii[id], 0) / ids.length, meanRadius);
+  // Deliberately asymmetric, opposite-signed starting positions whose centroid is (7, -5): a fixture
+  // centred on the origin, or with x === y, would hide an axis swap in the average handler.
+  const spec = {
+    a: [0, -30], b: [12, 5], c: [-8, 40], d: [30, -12], e: [4, -3], f: [4, -30],
+  };
+  const centroid = { x: 7, y: -5 };
+  ids.forEach(() => {});
+  close(ids.reduce((total, id) => total + spec[id][0], 0) / 6, centroid.x, 'fixture centroid x');
+  close(ids.reduce((total, id) => total + spec[id][1], 0) / 6, centroid.y, 'fixture centroid y');
+
+  const runWith = (shape, tightness) => {
+    const { events, legacyEvents } = buses();
+    let out = null;
+    arrange(shape, events, legacyEvents, ids,
+      graphOf(Object.fromEntries(Object.entries(spec).map(([id, [x, y]]) => [id, [x, y]]))),
+      { tightness }, sizesPerId(radii), (produced) => { out = produced; });
+    return out.vertices;
+  };
+
+  // tightness 8 -> gap = 10 * (5 - 8) = -30. A NEGATIVE gap, which is the normal case for a tight
+  // dial and the one where a sign error is easiest to make.
+  const tightness = 8;
+  const gap = 10 * (5 - tightness);
+  assert.strictEqual(gap, -30);
+
+  // GRID. pitch = 2 * meanRadius + 24 + gap = 38 + 24 - 30 = 32. Six ids give floor(sqrt(6)) = 2 rows
+  // by ceil(6/2) = 3 columns, filled row by row, centroid-centred, then moved to the selection centre.
+  const pitch = 2 * meanRadius + 24 + gap;
+  assert.strictEqual(pitch, 32);
+  const grid = runWith('grid', tightness);
+  // The local centroid of a full 2x3 grid is (pitch, pitch / 2).
+  const expectGrid = { a: [0, 0], b: [1, 0], c: [2, 0], d: [0, 1], e: [1, 1], f: [2, 1] };
+  ids.forEach((id) => {
+    const [column, row] = expectGrid[id];
+    close(grid[id].x, column * pitch - pitch + centroid.x, `grid ${id} x`, 1e-9);
+    close(grid[id].y, row * pitch - pitch / 2 + centroid.y, `grid ${id} y`, 1e-9);
+  });
+
+  // CIRCLE. scale = 1.25 - (5 - gap) / 50 = 1.25 - 35/50 = 0.55, and the ring radius is
+  // scale * sum(r) / 4 -- the SUM, 114, not the mean. Six items so no small-ring inflation, and the
+  // start angle is the default 45 degrees.
+  const scale = 1.25 - (5 - gap) / 50;
+  close(scale, 0.55, 'the scale derived from the gap');
+  const radiusSum = 114;
+  const ringRadius = scale * radiusSum / 4;
+  close(ringRadius, 15.675, 'the ring radius');
+  const circle = runWith('circle', tightness);
+  ids.forEach((id, at) => {
+    const angle = Math.PI / 4 + at * (2 * Math.PI / 6);
+    close(circle[id].x, ringRadius * Math.cos(angle) + centroid.x, `circle ${id} x`, 1e-9);
+    close(circle[id].y, ringRadius * Math.sin(angle) + centroid.y, `circle ${id} y`, 1e-9);
+  });
+
+  // RADIAL. Uses the MEAN radius, not the sum: diameter = 38, six items in one shell of
+  // 38 * sqrt(6 / PI), no correction (capacity 6 is past the correction table), then halved against
+  // the scale. This is the assertion that separates the mean from the sum.
+  const diameter = 2 * meanRadius;
+  const shellRadius = Math.sqrt(6 * diameter / (Math.PI * diameter)) * diameter * (scale / 2);
+  const radial = runWith('radial', tightness);
+  // Filled OUTERMOST FIRST and BACKWARDS, so `f` -- the last id -- takes the start angle of 0.
+  ids.forEach((id, at) => {
+    const angle = (ids.length - 1 - at) * (2 * Math.PI / 6);
+    close(radial[id].x, shellRadius * Math.cos(angle) + centroid.x, `radial ${id} x`, 1e-9);
+    close(radial[id].y, shellRadius * Math.sin(angle) + centroid.y, `radial ${id} y`, 1e-9);
+  });
+  // And the three shapes really did produce three different radii from the same input, so none of the
+  // three assertions above was accidentally checking the same number.
+  assert.strictEqual(new Set([pitch, ringRadius, shellRadius].map(v => v.toFixed(6))).size, 3);
+}
+{
+  // THE TWO PRECHANGE EVENTS FIRE LEGACY-FIRST. Recorded on one interleaved log, because a per-bus
+  // array discards exactly the ordering this asserts.
+  const { log, events, legacyEvents } = interleavedBuses();
+  arrange('grid', events, legacyEvents, ['a', 'b'], graphOf({ a: [0, -4], b: [9, 3] }), {},
+    sizesOf(), () => {});
+  assert.deepStrictEqual(log.map(entry => `${entry[0]}:${entry[1]}`),
+    ['legacy:prechange', 'modern:prechange', 'modern:progress', 'legacy:progress'],
+    'the prechange pair is legacy-first; the completion pair is modern-first');
+  assert.deepStrictEqual(log[0], ['legacy', 'prechange', 'arrange']);
+  assert.deepStrictEqual(log[1], ['modern', 'prechange', { type: 'arrange' }]);
+  // An empty selection takes the early-return path and must keep the same interleaving.
+  const empty = interleavedBuses();
+  arrange('grid', empty.events, empty.legacyEvents, [], graphOf({ a: [0, 0] }), {}, sizesOf(),
+    () => {});
+  assert.deepStrictEqual(empty.log.map(entry => `${entry[0]}:${entry[1]}`),
+    ['legacy:prechange', 'modern:prechange', 'modern:progress', 'legacy:progress'],
+    'including on the early return');
+}
+{
+  // BOTH TRANSLATING HANDLERS ARE HANDED THE WHOLE WORKING COPY, not just the arranged set. The shift
+  // itself only touches flagged nodes either way, so the difference is invisible in the coordinates --
+  // it shows in what reaches the completion callback, which is the map `translateArranged` was given.
+  // So the unselected node has to be present in the result, and unmoved.
+  ['average', 'absolute'].forEach((position) => {
+    const { completions } = runArrange('grid', ['a', 'b'],
+      { a: [0, -4], b: [9, 3], spectator: [-40, 55] }, { position, x: 11, y: -6 });
+    const { vertices } = completions[0][0];
+    assert.deepStrictEqual(Object.keys(vertices).sort(), ['a', 'b', 'spectator'],
+      `${position} completes with the whole graph`);
+    assert.deepStrictEqual({ x: vertices.spectator.x, y: vertices.spectator.y },
+      { x: -40, y: 55 }, `${position} left the unselected node exactly where it was`);
+    assert.strictEqual(vertices.spectator.arranged, undefined);
   });
 }
 
