@@ -502,6 +502,11 @@ const completeDigraph = (n) => {
   assert.deepStrictEqual(chooseEdgesToReverse([cycle], { e1: true, e2: true }), { e1: true });
   // An already-flipped edge is simply not a candidate, so the other one is picked despite being stronger.
   assert.deepStrictEqual(chooseEdgesToReverse([cycle], { e2: true }), { e1: true });
+  // ...and the other way round. This is the case that shows the `usable.length > 0` gate rather than the
+  // fallback: with ONE edge left it must still go through the weakest-edge choice, and here that edge is not
+  // the cycle's first -- whereas the line above leaves `e1`, which is the first, so the two paths agree and
+  // the gate could just as well have been `> 1`.
+  assert.deepStrictEqual(chooseEdgesToReverse([cycle], { e1: true }), { e2: true });
 }
 {
   // Tier 1: any zero-confidence choice makes the answer ONLY the zero-confidence ones, however many
@@ -593,6 +598,198 @@ const completeDigraph = (n) => {
   makeAcyclic(loop);
   assert.strictEqual(loop[0].head, 'a');
   assert.strictEqual(loop[0].tail, 'a', 'the self-loop is still there');
+}
+
+{
+  // `Math.abs` is applied to BOTH sides of the comparison. A strongly-held NEGATIVE direction is the only
+  // fixture that shows the abs on the accumulator: without it the test reads `abs(2) < -9`, which is false,
+  // so the strong edge is kept and the weak one discarded. Every other fixture in this suite has a
+  // non-negative running best, where dropping that abs changes nothing.
+  assert.strictEqual(weakestDirectedEdge([
+    { id: 'strongNeg', netDirection: -9, directionInferred: false },
+    { id: 'mild', netDirection: 2, directionInferred: false },
+  ]).id, 'mild');
+}
+{
+  // NO cycles at all. The single-cycle shortcut must not claim this case -- it indexes `cycles[0]`
+  // unconditionally, so a gate of `<= 1` throws here rather than falling through to the empty tiers.
+  assert.deepStrictEqual(chooseEdgesToReverse([], {}), {});
+}
+{
+  // ONE cycle listing the same edge twice, which the undirected enumeration really does produce (see the
+  // `['ab', 'ab']` cycles above). The shortcut returns the weakest edge; the general path would tally that
+  // repeat as an edge shared by two cycles and return it instead. So this is the fixture that shows the
+  // `cycles.length === 1` branch is actually taken rather than being a redundant fast path.
+  const repeated = [
+    { id: 'dup', netDirection: 5, directionInferred: false },
+    { id: 'dup', netDirection: 5, directionInferred: false },
+    { id: 'weak', netDirection: 1, directionInferred: false },
+  ];
+  assert.deepStrictEqual(chooseEdgesToReverse([repeated], {}), { weak: true });
+}
+{
+  // MULTI-CYCLE with an already-reversed edge. Every other multi-cycle fixture passes an empty
+  // `alreadyReversed`, which makes the per-cycle filter, the `usable.length` gate and the choice of what
+  // goes into `usableCycles` all indistinguishable from doing nothing. Here `x` is the strongest edge in
+  // both cycles AND the only shared one, so any variant that lets it back into candidacy or into the
+  // sharing tally returns `x` instead of the two per-cycle choices.
+  const cycles = [
+    [{ id: 'x', netDirection: 9, directionInferred: false },
+      { id: 'p', netDirection: 1, directionInferred: false }],
+    [{ id: 'x', netDirection: 9, directionInferred: false },
+      { id: 'q', netDirection: 2, directionInferred: false }],
+  ];
+  assert.deepStrictEqual(chooseEdgesToReverse(cycles, { x: true }), { p: true, q: true });
+}
+{
+  // A cycle with NOTHING left to offer, alongside one that has. The `usable.length > 0` gate is what stops
+  // `weakestDirectedEdge` being handed an empty array -- its `reduce` has no seed, so that throws. The
+  // fallback is the cycle's FIRST edge, and the first is weaker here than the second, so picking the last
+  // instead is visible in the result rather than only in the ordering.
+  const spent = [
+    { id: 'a1', netDirection: 3, directionInferred: false },
+    { id: 'a2', netDirection: 4, directionInferred: false },
+  ];
+  const fresh = [
+    { id: 'b1', netDirection: 5, directionInferred: false },
+    { id: 'b2', netDirection: 6, directionInferred: false },
+  ];
+  assert.deepStrictEqual(chooseEdgesToReverse([spent, fresh], { a1: true, a2: true }),
+    { a1: true, b1: true });
+}
+{
+  // TIER 2 GENUINELY BEATS TIER 3. The existing shared-edge fixture makes the shared edge also the weakest
+  // in both cycles, so tier 2 and tier 3 return the same object and the tally is untested. Here the shared
+  // edge is the STRONGEST, so each cycle picks its own weak edge and tier 3 would return two edges; only
+  // the occurrence tally can produce the single shared one. This is the load-bearing assertion for the
+  // whole tally: the seed, the increment, the `>=` update and the `highestCount > 1` gate all feed it.
+  const cycles = [
+    [{ id: 'shared', netDirection: 5, directionInferred: false },
+      { id: 'p', netDirection: 1, directionInferred: false }],
+    [{ id: 'shared', netDirection: 5, directionInferred: false },
+      { id: 'q', netDirection: 2, directionInferred: false }],
+  ];
+  assert.deepStrictEqual(chooseEdgesToReverse(cycles, {}), { shared: true });
+}
+{
+  // A TIE at the top of the tally. Two edges both appear in both cycles, so `count >= highestCount` --
+  // rather than `>` -- means the LAST one seen wins. Pinned because it decides which edge is reversed, and
+  // note the answer is `v`, not the `u` that each cycle chose for itself: tier 2 overrides the per-cycle
+  // choice entirely.
+  const both = () => [{ id: 'u', netDirection: 1, directionInferred: false },
+    { id: 'v', netDirection: 2, directionInferred: false }];
+  assert.deepStrictEqual(chooseEdgesToReverse([both(), both()], {}), { v: true });
+}
+{
+  // Tier 1 tests `=== 0`, not "not positive". A NEGATIVE net direction is still a direction the graph
+  // argues for, so it is not free to reverse and the answer must come from a later tier. Every other
+  // fixture's chosen edges are positive, where `<= 0` and `=== 0` agree.
+  const cycles = [
+    [{ id: 'n1', netDirection: -1, directionInferred: false }],
+    [{ id: 'costly', netDirection: 3, directionInferred: false },
+      { id: 'other', netDirection: 4, directionInferred: false }],
+  ];
+  assert.deepStrictEqual(chooseEdgesToReverse(cycles, {}), { n1: true, costly: true });
+}
+{
+  // Tier 3 records the CHOSEN edge, not the cycle's first. The existing tier-3 fixture lists each cycle's
+  // weakest edge first, so the two are the same edge and the distinction is invisible; here the weakest is
+  // second in both cycles.
+  assert.deepStrictEqual(chooseEdgesToReverse([
+    [{ id: 'q', netDirection: 2, directionInferred: false },
+      { id: 'p', netDirection: 1, directionInferred: false }],
+    [{ id: 's', netDirection: 2, directionInferred: false },
+      { id: 'r', netDirection: 1, directionInferred: false }],
+  ], {}), { p: true, r: true });
+}
+{
+  // An id in `toReverse` that matches NO edge. `remaining` never reaches zero, so the loop runs to its
+  // bound and the bound had better be `< edges.length`: `<=` reads one past the end and dereferences
+  // `undefined.id`, and an `||` between the two conditions does the same. Every other call here names only
+  // edges that exist, where `remaining` hits zero and the loop leaves early regardless.
+  const only = [{ id: 'e1', id1: 'a', id2: 'b', head: 'b', tail: 'a' }];
+  assert.doesNotThrow(() => reverseEdges(only, { absent: true }));
+  assert.strictEqual(only[0].head, 'b', 'and nothing was touched');
+}
+{
+  // The early exit is REAL WORK AVOIDED, and "the walk stopped" is only observable by watching the reads.
+  // A plain assertion on the untouched edges cannot tell a loop that stopped from one that carried on and
+  // skipped everything, so the index accesses are counted directly -- otherwise `remaining` could be
+  // seeded wrong, never decremented, or guarded with `>= 0` and no assertion would notice.
+  const reads = [];
+  const backing = [
+    { id: 'e1', id1: 'a', id2: 'b', head: 'b', tail: 'a' },
+    { id: 'e2', id1: 'c', id2: 'd', head: 'd', tail: 'c' },
+    { id: 'e3', id1: 'e', id2: 'f', head: 'f', tail: 'e' },
+  ];
+  const watched = new Proxy(backing, {
+    get(target, key) {
+      if (typeof key === 'string' && /^\d+$/.test(key)) reads.push(Number(key));
+      return target[key];
+    },
+  });
+  reverseEdges(watched, { e1: true });
+  assert.deepStrictEqual(reads, [0], 'the one edge asked for was found first, so the walk stopped there');
+  assert.strictEqual(backing[0].head, 'a');
+
+  // An empty request must not walk at all -- `remaining > 0` is false before the first iteration.
+  reads.length = 0;
+  reverseEdges(watched, {});
+  assert.deepStrictEqual(reads, [], 'nothing requested, nothing looked at');
+}
+{
+  // The second assignment reads the ALREADY UPDATED `head`, which the module header spells out. On a
+  // well-formed edge `tail` is always the complement of `head`, so reading either gives the same answer --
+  // which is why every other fixture here is blind to the coupling. An edge whose head and tail are the
+  // same end is the only way to observe which of the two is consulted.
+  const malformed = { id: 'q', id1: 'a', id2: 'b', head: 'a', tail: 'a' };
+  reverseEdges([malformed], { q: true });
+  assert.deepStrictEqual(malformed, { id: 'q', id1: 'a', id2: 'b', head: 'b', tail: 'a' },
+    'tail follows from the new head, not from the old tail');
+}
+{
+  // MULTI-ROUND. `excluded` is cleared between rounds because the previous round's exclusions were about
+  // the old orientation; keeping them makes the next `findCyclicSubgraph` skip the vertices it most needs
+  // and the loop exits with a cycle still in the graph. A single-triangle fixture finishes in one round, so
+  // nothing between rounds is exercised at all. Two triangles sharing the edge `bc` need two rounds.
+  const directed = inferEdgeDirections([
+    edge('ab', 'a', 'b'), edge('ac', 'a', 'c'), edge('bc', 'b', 'c'),
+    edge('ca', 'c', 'a'), edge('cb', 'c', 'b'),
+  ]);
+  makeAcyclic(directed);
+  assert.strictEqual(findCyclicSubgraph(buildIncidence(directed, true), new Set(), false), undefined,
+    'still acyclic after a round-to-round handover');
+}
+{
+  // The REVERSED SET, asserted through the exact final orientation. Reversed edges accumulate so a later
+  // round cannot pick one again; drop either half of that bookkeeping -- the set passed in, or the
+  // recording after the fact -- and this graph settles on a different orientation. Both variants still end
+  // up acyclic, so only the orientations themselves can tell them apart. Eight arcs on four vertices, six
+  // rounds; every smaller fixture in this suite finishes before the set is ever read.
+  const directed = inferEdgeDirections([
+    edge('ad', 'a', 'd'), edge('bc', 'b', 'c'), edge('bd', 'b', 'd'), edge('cb', 'c', 'b'),
+    edge('cd', 'c', 'd'), edge('da', 'd', 'a'), edge('db', 'd', 'b'), edge('dc', 'd', 'c'),
+  ]);
+  makeAcyclic(directed);
+  assert.deepStrictEqual(directed.map(one => `${one.id}:${one.tail}->${one.head}`), [
+    'ad:a->d', 'bc:c->b', 'bd:d->b', 'cb:c->b', 'cd:d->c', 'da:a->d', 'db:d->b', 'dc:d->c',
+  ]);
+  assert.strictEqual(findCyclicSubgraph(buildIncidence(directed, true), new Set(), false), undefined);
+}
+{
+  // Cycles are enumerated over the CYCLIC SUBGRAPH, not the whole incidence. Here the cycle is `c <-> d`
+  // and `a` sits outside it entirely; run against the full graph the enumeration retires `a` and `c` as
+  // start points, runs out of vertices before reaching the loop, and returns nothing -- so no edge is
+  // chosen, nothing is reversed, and the while loop never terminates. Every other `makeAcyclic` fixture
+  // here is entirely cycle, where the subgraph and the graph are the same thing.
+  const directed = inferEdgeDirections([
+    edge('ae', 'a', 'e'), edge('ca', 'c', 'a'), edge('dc', 'd', 'c'), edge('cd', 'c', 'd'),
+  ]);
+  makeAcyclic(directed);
+  assert.strictEqual(findCyclicSubgraph(buildIncidence(directed, true), new Set(), false), undefined);
+  // The edges outside the cycle are left alone -- only the two-vertex loop needed breaking.
+  assert.strictEqual(directed.find(one => one.id === 'ae').head, 'e');
+  assert.strictEqual(directed.find(one => one.id === 'ca').head, 'a');
 }
 
 // --- layerAssignment: longest-path layering by peeling --------------------------------------------
@@ -2419,6 +2616,112 @@ function inserterFor(items, maxLevelNum = 4) {
   assert.strictEqual(ids.length, 4);
 }
 
+{
+  // THE DUMMY'S OWN FIELDS, in full. Every other assertion in this block reads `level`, `origId` and
+  // `duType` and nothing else, so the rest of the record -- the radius, both extent pairs, the component,
+  // the label class, the pinned flag -- was entirely unasserted. The source node is deliberately given
+  // extents of 3/7 and a radius nowhere near the default, so "the dummy carries the DEFAULT radius and
+  // matching extents" is distinguishable from "the dummy copies its origin"; the shared `item()` fixture
+  // uses 10 for its extents, which is also the default and therefore tells the two apart not at all.
+  const items = byId(
+    item('a', { level: 0 }),
+    item('d', {
+      level: 2,
+      c: '0',
+      lc: 42,
+      r: 99,
+      extentsAlongLevel: { before: 3, after: 7 },
+      extentsBetweenLevels: { before: 4, after: 6 },
+    }),
+  );
+  const { inserter } = inserterFor(items);
+  inserter.insertChain(items.d, items.a, { id: 'o', id1: 'a', id2: 'd', c: 0, numLinks: 1 });
+
+  const dummy = Object.values(items).find(one => one.duType !== undefined);
+  assert.deepStrictEqual(dummy, {
+    id: '_dummyd-0',
+    level: 1,
+    origId: 'd',
+    x: 0,
+    y: 0,
+    c: '0',
+    r: 10,
+    fixed: false,
+    col: undefined,
+    lc: 42,
+    duType: 'chain',
+    extentsAlongLevel: { before: 10, after: 10 },
+    extentsBetweenLevels: { before: 10, after: 10 },
+  });
+  // `fixed: false` matters on its own: a pinned node is exempted from the spacing passes, and a dummy that
+  // could not be moved would make the chain unstraightenable. `lc` is carried across because the label
+  // class decides which spacing table applies.
+  assert.strictEqual(dummy.fixed, false);
+  assert.notStrictEqual(dummy.extentsAlongLevel, items.d.extentsAlongLevel, 'a fresh pair, not shared');
+}
+{
+  // The level is stamped only when BOTH ends have one. With exactly one end levelled the `&&` is the only
+  // thing standing between the caller and `Math.max(2, undefined)`, which is NaN -- and a NaN level sorts
+  // and compares as nothing at all downstream. The existing fixture gives NEITHER end a level, where an
+  // `||`, a one-sided test and the real `&&` all agree.
+  const { inserter } = inserterFor({});
+  const fromOnly = inserter.insertEdge({ id: 'x', level: 2 }, { id: 'y' }, 0);
+  assert.ok(!('level' in fromOnly), 'a half-levelled edge gets no level rather than a NaN one');
+  const toOnly = inserter.insertEdge({ id: 'p' }, { id: 'q', level: 2 }, 0);
+  assert.ok(!('level' in toOnly), 'and the same whichever end is the levelled one');
+}
+{
+  // The component an edge is filed under comes from the EDGE, not from the nodes it joins. Every other
+  // fixture here has the edge and both nodes in the same component, which cannot tell the two apart. The
+  // dummy still goes in the node's component -- `createDummy` reads `from.c` -- so the two really are
+  // separate decisions and both are asserted.
+  const items = byId(item('a', { level: 0, c: 'nodes' }), item('d', { level: 2, c: 'nodes' }));
+  const edges = [];
+  const components = { nodes: { vertices: {}, edges: [] }, links: { vertices: {}, edges: [] } };
+  const inserter = createDummyInserter(items, edges, components, {}, 4);
+  inserter.insertChain(items.d, items.a, { id: 'o', id1: 'a', id2: 'd', c: 'links', numLinks: 5 });
+
+  edges.forEach(one => assert.strictEqual(one.c, 'links'));
+  assert.strictEqual(components.links.edges.length, 2, 'the links go in the edge\'s component');
+  assert.strictEqual(components.nodes.edges.length, 0);
+  assert.strictEqual(Object.keys(components.nodes.vertices).length, 1,
+    'while the dummy goes in the node\'s component');
+  assert.strictEqual(Object.keys(components.links.vertices).length, 0);
+}
+{
+  // The same split for a same-level detour, plus the bundle weight on each of the four synthetic links.
+  // The existing internal-link fixture passes `numLinks: 1` and then never reads it back, so an off-by-one
+  // there was invisible -- and 1 is a bad witness anyway, being both the default-ish value and its own
+  // successor's neighbour. 5 is not.
+  const items = byId(item('m', { level: 1, c: 'nodes' }), item('n', { level: 1, c: 'nodes' }));
+  const edges = [];
+  const components = { nodes: { vertices: {}, edges: [] }, links: { vertices: {}, edges: [] } };
+  const inserter = createDummyInserter(items, edges, components, {}, 4);
+  inserter.insertInternalLink(items.m, items.n, { id: 'i', c: 'links', numLinks: 5 });
+
+  assert.strictEqual(edges.length, 4);
+  edges.forEach((one) => {
+    assert.strictEqual(one.numLinks, 5, 'the bundle weight survives the detour');
+    assert.strictEqual(one.c, 'links');
+  });
+  assert.strictEqual(components.links.edges.length, 4);
+  assert.strictEqual(components.nodes.edges.length, 0);
+}
+{
+  // PINNED AS FOUND. `insertChain` stops when the new dummy lands exactly one level above the shallower
+  // end, tested with `===`. Called with the two ends on the SAME level -- which `insertDummiesForEdges`
+  // never does, it routes those through `insertInternalLink` -- the dummy starts one level above the
+  // shallower node and every recursion takes it further up, so the equality is never reached and the
+  // recursion runs until the stack gives out. A `<=` there would quietly close the chain instead, so this
+  // is the assertion that pins the exact test rather than merely a sufficient one.
+  const items = byId(item('u', { level: 1 }), item('v', { level: 1 }));
+  const { inserter } = inserterFor(items);
+  assert.throws(
+    () => inserter.insertChain(items.u, items.v, { id: 'o', id1: 'v', id2: 'u', c: 0, numLinks: 1 }),
+    RangeError,
+  );
+}
+
 // --- dummyInsertion -------------------------------------------------------------------------------
 {
   const items = byId(
@@ -2984,6 +3287,164 @@ const boxSizes = { box: () => ({ x1: -5, y1: -5, x2: 5, y2: 5 }) };
   assert.strictEqual(details.lone.root, 'lone');
 }
 
+/*
+ * THE MEDIAN SLOT WALK. Everything above hands `alignToMedianNeighbour` one or two neighbours, at most one
+ * of them grouped -- and with so few candidates the two `while` loops that walk to the median's owner never
+ * take a step, so their tests, their step directions and even their starting index are all dead. So is the
+ * arithmetic that turns a median SLOT back into an index within the chosen candidate's group.
+ *
+ * Each scene below is a target with several neighbours whose group sizes are all different, chosen so the
+ * cumulative slot offsets straddle the median and the walk has somewhere to go.
+ */
+
+/**
+ * A target `t` whose neighbours on `parents` have the given group sizes, at positions 0, 1, 2...
+ * Records what `sizeSplit` was asked for, which is the only window onto the slot arithmetic.
+ */
+function medianScene(groupSizes) {
+  const itemsById = { t: { id: 't' } };
+  const detailsById = {};
+  const ids = [];
+  groupSizes.forEach((size, n) => {
+    const id = `p${n}`;
+    ids.push(id);
+    itemsById[id] = size > 1
+      ? { id, group: { ids: Array.from({ length: size }, (_, k) => `${id}m${k}`) } }
+      : { id };
+    detailsById[id] = {
+      id, pos: n, align: id, root: `root_${id}`, sink: id, shiftData: [],
+      sizeSplit: { before: 1, after: 1 },
+    };
+  });
+  detailsById.t = {
+    id: 't', pos: 0, align: 't', root: 't', sink: 't', shiftData: [],
+    sizeSplit: { before: 1, after: 1 }, parents: ids, children: [],
+  };
+  const captured = [];
+  return {
+    itemsById,
+    details: detailsById,
+    ids,
+    captured,
+    sizeSplit: (id, groupIdx) => { captured.push([id, groupIdx]); return { before: 2, after: 2 }; },
+  };
+}
+
+{
+  // Five neighbours of sizes 3, 2, 1, 1, 1 -- so eight slots, starting at 0, 3, 5, 6, 7 -- swept RIGHTWARD.
+  // Eight slots means two medians, 3 and 4, which fall in different candidates; the walk starts at index 2
+  // and has to step back to reach the owner of slot 3. That backward step is what no earlier fixture makes,
+  // and it is the only thing standing between this and aligning with the wrong neighbour entirely.
+  const scene = medianScene([3, 2, 1, 1, 1]);
+  const lastPos = alignToMedianNeighbour(
+    scene.details.t, 'parents', -1, scene.details, false, scene.itemsById, scene.sizeSplit,
+  );
+  assert.strictEqual(lastPos, 1, 'aligned with the second neighbour');
+  assert.deepStrictEqual(scene.captured, [['p1', 1]], 'its second group member owns the median slot');
+  assert.strictEqual(scene.details.t.root, 'root_p1', 'and the target joined that neighbour\'s block');
+  assert.strictEqual(scene.details.t.align, 'root_p1');
+  // Exactly one neighbour was claimed, and it is the one the walk landed on.
+  assert.deepStrictEqual(scene.ids.map(id => scene.details[id].align), ['p0', 't', 'p2', 'p3', 'p4']);
+}
+{
+  // Sizes 1, 1, 2, 4 -- eight slots again but starting at 0, 1, 2, 4, and swept LEFTWARD, so the walk has to
+  // step FORWARD from its start index of 1 instead. Both walk directions have to be exercised or one of the
+  // two loops can be deleted outright with nothing to show it.
+  const scene = medianScene([1, 1, 2, 4]);
+  assert.strictEqual(alignToMedianNeighbour(
+    scene.details.t, 'parents', -1, scene.details, true, scene.itemsById, scene.sizeSplit,
+  ), 2);
+  assert.deepStrictEqual(scene.captured, [['p2', 1]], 'the second of that neighbour\'s two slots');
+  assert.strictEqual(scene.details.t.root, 'root_p2');
+}
+{
+  // The smallest scene where the median slot is not the first of its candidate's: sizes 1, 2, so three slots
+  // and a single median at index 1, which is the SECOND neighbour's first slot. `groupIdx` of 0 here versus
+  // 1 in the scenes above is what pins the subtraction of the slot start rather than the raw slot number.
+  const scene = medianScene([1, 2]);
+  assert.strictEqual(alignToMedianNeighbour(
+    scene.details.t, 'parents', -1, scene.details, true, scene.itemsById, scene.sizeSplit,
+  ), 1);
+  assert.deepStrictEqual(scene.captured, [['p1', 0]]);
+}
+{
+  // PINNED AS FOUND, and it is a real defect rather than a nicety. Sizes 2, 1, 1 give four slots starting at
+  // 0, 2, 3, so the lower median slot 1 belongs to the FIRST neighbour. The walk starts at index 1 and the
+  // backward test asks whether `slotStarts[at - 1]` is at or past the median -- `slotStarts[0]` is 0, which
+  // is not, so it does not step back. It therefore reports the second neighbour with a groupIdx of
+  // `1 - 2 = -1`: a NEGATIVE member index into a group that has no such member.
+  //
+  // Nothing downstream notices, because the supplied `sizeSplit` ignores `groupIdx` entirely (the deviation
+  // recorded above). Asserted rather than corrected, so a change to either the walk or to `sizeSplit`
+  // consuming its second argument shows up here instead of silently.
+  const scene = medianScene([2, 1, 1]);
+  assert.strictEqual(alignToMedianNeighbour(
+    scene.details.t, 'parents', -1, scene.details, true, scene.itemsById, scene.sizeSplit,
+  ), 1);
+  assert.deepStrictEqual(scene.captured, [['p1', -1]],
+    'the walk overshoots and reports a negative group index');
+}
+{
+  // Neighbours EXIST but every median is ruled out by `lastPos`, so the function falls out of the loop and
+  // returns the guard unchanged. The lone-node fixture above leaves through the `slotCount <= 0` gate long
+  // before this, so the fallthrough return was never reached -- and returning 0 rather than `lastPos` would
+  // reopen the crossing it exists to prevent.
+  const scene = medianScene([1, 1]);
+  assert.strictEqual(alignToMedianNeighbour(
+    scene.details.t, 'parents', 5, scene.details, true, scene.itemsById, scene.sizeSplit,
+  ), 5, 'the guard is handed straight back');
+  assert.strictEqual(scene.details.t.root, 't', 'and nothing was aligned');
+  assert.deepStrictEqual(scene.captured, []);
+}
+{
+  // BOTH medians are tried, in turn. Two neighbours means medians at slots 0 and 1, i.e. both candidates; a
+  // `lastPos` of 0 rules out the first and the second is taken instead. Without the second attempt this
+  // node would align with nothing at all -- and every other fixture here succeeds on the first try, so the
+  // loop could run once and no assertion would tell.
+  const scene = medianScene([1, 1]);
+  assert.strictEqual(alignToMedianNeighbour(
+    scene.details.t, 'parents', 0, scene.details, true, scene.itemsById, scene.sizeSplit,
+  ), 1, 'the second median was usable');
+  assert.strictEqual(scene.details.t.root, 'root_p1');
+  assert.strictEqual(scene.details.p0.align, 'p0', 'the first candidate was left alone');
+  assert.strictEqual(scene.details.p1.align, 't');
+}
+{
+  // A REAL node that happens to carry `duType: 'intra'`. The exclusion is for same-level detour DUMMIES, so
+  // it tests the id pattern as well as the field -- an ordinary node with that field set must stay in the
+  // neighbour lists. Every other fixture's `duType` sits on something with a dummy id, where dropping the
+  // pattern test changes nothing.
+  const items = byId(
+    item('p', { level: 0, orderPos: 0, children: ['plain', 'looksIntra'] }),
+    item('plain', { level: 1, orderPos: 0, parents: ['p'] }),
+    item('looksIntra', { level: 1, orderPos: 1, parents: ['p'], duType: 'intra' }),
+  );
+  const levels = [{ vertices: ['p'], edges: [] }, { vertices: ['plain', 'looksIntra'], edges: [] }];
+  const pass = alignOnePass(levels, items, true, false);
+  assert.deepStrictEqual(pass.details.p.children, ['plain', 'looksIntra'],
+    'a dummy id is required, not just the field');
+}
+{
+  // And the converse: a genuine intra dummy IS removed from its neighbours' lists, while keeping its own --
+  // `usable` filters the list being stored, so the dummy still aligns upwards itself.
+  const items = byId(
+    item('a', { level: 0, orderPos: 0, children: ['_dummyi-0', 'real'] }),
+    item('_dummyi-0', {
+      level: 1, orderPos: 0, duType: 'intra', parents: ['a'],
+      extentsAlongLevel: { before: 3, after: 8 },
+    }),
+    item('real', {
+      level: 1, orderPos: 1, parents: ['a'], extentsAlongLevel: { before: 6, after: 2 },
+    }),
+  );
+  const levels = [{ vertices: ['a'], edges: [] }, { vertices: ['_dummyi-0', 'real'], edges: [] }];
+  const pass = alignOnePass(levels, items, true, true);
+  assert.deepStrictEqual(pass.details.a.children, ['real'], 'the detour dummy is not a candidate');
+  assert.deepStrictEqual(pass.details['_dummyi-0'].parents, ['a'], 'but it keeps its own list');
+  assert.strictEqual(pass.details['_dummyi-0'].root, 'a', 'so it still joins the block above it');
+  assert.strictEqual(pass.details.real.root, 'real');
+}
+
 // --- brandesKopf: block placement -----------------------------------------------------------------
 {
   // Two singleton blocks, `b` immediately right of `a`. The gap is the sum of the facing extents plus the
@@ -3024,6 +3485,122 @@ const boxSizes = { box: () => ({ x1: -5, y1: -5, x2: 5, y2: 5 }) };
   assert.strictEqual(xs.b, 0, 'not moved here');
   assert.deepStrictEqual(details.a.shiftData, [{ vert: 'other', dist: -25 }],
     'the separation is deferred, recorded against the other class');
+}
+
+/** A block-placement record. Extents default asymmetric, since equal ones hide most of the arithmetic. */
+const placeDetail = (id, extra) => ({
+  id, pos: 0, align: id, root: id, sink: id, shiftData: [],
+  sizeSplit: { before: 10, after: 10 }, ...extra,
+});
+
+{
+  /*
+   * MULTI-MEMBER BLOCKS, which is what `placeBlock` is actually for. The two fixtures above are singletons,
+   * so the alignment cycle is one step long: the `do ... while` runs exactly once, `member = detailsById[
+   * member.align]` could read `root` instead, only one predecessor is ever seen so the `Math.max` never
+   * compares anything, and every extent is 10 so `before` and `after` are interchangeable.
+   *
+   * Here three blocks each hold two members, every `sizeSplit` differs, and each block's members have
+   * predecessors in *different* blocks -- so the running maximum has two candidates to choose between.
+   * `py`'s predecessor `qx` is itself a block ROOT while `sy`'s is not, which is what separates reading the
+   * predecessor's `root` from reading the predecessor itself.
+   */
+  const details = {
+    // block P: px (root) <-> py
+    px: placeDetail('px', { align: 'py', sizeSplit: { before: 3, after: 11 } }),
+    py: placeDetail('py', {
+      align: 'px', root: 'px', sink: 'px', predecessor: 'qx', sizeSplit: { before: 5, after: 7 },
+    }),
+    // block Q: qx (root) <-> qy, whose predecessor sits in a class of its own
+    qx: placeDetail('qx', { align: 'qy', sizeSplit: { before: 2, after: 13 } }),
+    qy: placeDetail('qy', {
+      align: 'qx', root: 'qx', sink: 'qx', predecessor: 'rx', sizeSplit: { before: 4, after: 9 },
+    }),
+    rx: placeDetail('rx', { sink: 'far', sizeSplit: { before: 6, after: 1 } }),
+    far: placeDetail('far', { sizeSplit: { before: 1, after: 1 } }),
+    // block S: BOTH members have predecessors, in different blocks, imposing different requirements
+    sx: placeDetail('sx', { align: 'sy', predecessor: 'px', sizeSplit: { before: 8, after: 2 } }),
+    sy: placeDetail('sy', {
+      align: 'sx', root: 'sx', sink: 'sx', predecessor: 'qx', sizeSplit: { before: 1, after: 15 },
+    }),
+  };
+  const xs = {};
+  ['rx', 'qx', 'px', 'sx'].forEach(id => placeBlock(details[id], details, xs, 7));
+
+  // rx at the origin; qx cleared of it by qy.before(4) + rx.after(1) + 7; px cleared of qx by
+  // py.before(5) + qx.after(13) + 7 on top of qx; sx by the LARGER of its two members' requirements --
+  // sx.before(8) + px.after(11) + 7 = 26 over px at 37, against sy.before(1) + qx.after(13) + 7 = 21 over
+  // qx at 12. 63 beats 33, so the running maximum is doing real work.
+  assert.deepStrictEqual(xs, { rx: 0, qx: 12, px: 37, sx: 63 });
+
+  // The CLASS cascades: the first predecessor encountered hands its sink down, and because rx already
+  // belonged to `far` every block that reaches it ends up there too. Members keep pointing at their own
+  // root's original sink, which is what `shiftedX` later walks.
+  assert.strictEqual(details.rx.sink, 'far');
+  assert.strictEqual(details.qx.sink, 'far', 'adopted from rx');
+  assert.strictEqual(details.px.sink, 'far', 'and on down the chain');
+  assert.strictEqual(details.sx.sink, 'far');
+  // Everything ended in one class, so nothing was deferred.
+  Object.values(details).forEach(one => assert.deepStrictEqual(one.shiftData, [],
+    `${one.id} resolved locally`));
+
+  // Placing an already-placed block is a no-op, which is what makes the depth-first recursion safe when
+  // several members reach the same predecessor.
+  placeBlock(details.sx, details, xs, 7);
+  placeBlock(details.qx, details, xs, 7);
+  assert.deepStrictEqual(xs, { rx: 0, qx: 12, px: 37, sx: 63 });
+}
+{
+  /*
+   * TWO DEFERRALS ONTO ONE SINK, with a non-zero coordinate behind them. The cross-class fixture above
+   * records a single entry, from a block sitting at x = 0 against a predecessor also at 0 -- so the recorded
+   * distance is `0 - 0 - required` and cannot tell which way round the subtraction goes, and one entry
+   * cannot tell an appended list from a list that is replaced each time.
+   *
+   * Block P's sink is pre-set to a foreign record, so the "first predecessor decides the class" step is
+   * skipped and every predecessor is cross-class. Member `px` resolves locally first, lifting the block to
+   * 23; members `py` and `pz` then defer, both onto the SAME sink, from two different distances.
+   */
+  const details = {
+    px: placeDetail('px', {
+      align: 'py', sink: 'own', predecessor: 'g1', sizeSplit: { before: 3, after: 11 },
+    }),
+    py: placeDetail('py', {
+      align: 'pz', root: 'px', sink: 'own', predecessor: 'fa', sizeSplit: { before: 5, after: 7 },
+    }),
+    pz: placeDetail('pz', {
+      align: 'px', root: 'px', sink: 'own', predecessor: 'fb', sizeSplit: { before: 4, after: 2 },
+    }),
+    own: placeDetail('own', { sizeSplit: { before: 1, after: 1 } }),
+    g1: placeDetail('g1', { sink: 'own', sizeSplit: { before: 6, after: 13 } }),
+    fa: placeDetail('fa', { sink: 'shared', sizeSplit: { before: 2, after: 9 } }),
+    fb: placeDetail('fb', { sink: 'shared', sizeSplit: { before: 8, after: 15 } }),
+    shared: placeDetail('shared', { sizeSplit: { before: 1, after: 1 } }),
+  };
+  const xs = {};
+  ['g1', 'fa', 'fb', 'px'].forEach(id => placeBlock(details[id], details, xs, 7));
+
+  // `g1` shares P's class, so that one requirement is applied: 3 + 13 + 7 = 23.
+  assert.deepStrictEqual(xs, {
+    g1: 0, fa: 0, fb: 0, px: 23,
+  });
+  // Both foreign requirements land on `shared`, in the order the block was walked, and each names P's class
+  // rather than P's root. The distances are 23 - 0 - 21 and 23 - 0 - 26: different from each other, and
+  // neither symmetric under reversing the subtraction.
+  assert.deepStrictEqual(details.shared.shiftData, [
+    { vert: 'own', dist: 2 },
+    { vert: 'own', dist: -3 },
+  ]);
+  assert.deepStrictEqual(details.own.shiftData, [], 'nothing is recorded against its own class');
+
+  // And a repeat call adds nothing: the placed guard is what stops a block being charged twice, which a
+  // no-op assertion on the coordinates alone cannot show -- the coordinate would come out the same either
+  // way while the shift list quietly doubled.
+  placeBlock(details.px, details, xs, 7);
+  assert.deepStrictEqual(details.shared.shiftData, [
+    { vert: 'own', dist: 2 },
+    { vert: 'own', dist: -3 },
+  ], 'still two entries');
 }
 
 // --- brandesKopf: one corner and the median of four -----------------------------------------------
@@ -3148,6 +3725,291 @@ const boxSizes = { box: () => ({ x1: -5, y1: -5, x2: 5, y2: 5 }) };
   assert.doesNotThrow(() => assignHorizontalCoordinates([0], { 0: [] }, {}, 5));
 }
 
+/*
+ * ASYMMETRY, which is the whole difficulty with testing this method.
+ *
+ * Every fixture above gives each node the same extents either side of its alignment point, and mostly the
+ * same extents as every other node. Under those conditions the mirror in `sizeSplitFor` is the identity, so
+ * the leftward and rightward passes measure the same distances; the four passes come out in mirror-image
+ * pairs of equal WIDTH, so whichever is picked as the reference frame makes no difference; and reading
+ * `before` where `after` belongs, or normalising a pass against the wrong end of its own extents, changes
+ * nothing at all.
+ *
+ * The two fixtures below have no two quantities alike: every node's `before` differs from its `after` and
+ * from every other node's, and they are shaped so the four passes come out four DIFFERENT widths with the
+ * narrowest not being the first one tried.
+ */
+
+/** Three levels, seven nodes, fourteen distinct extents. The four pass widths are 80, 103, 84 and 74. */
+const asymmetricLevels = () => {
+  const items = byId(
+    item('v0', {
+      level: 0, orderPos: 0, extentsAlongLevel: { before: 2, after: 15 }, children: ['v3'],
+    }),
+    item('v1', {
+      level: 0, orderPos: 1, extentsAlongLevel: { before: 3, after: 11 }, children: ['v3'],
+    }),
+    item('v2', {
+      level: 0, orderPos: 2, extentsAlongLevel: { before: 14, after: 15 }, children: ['v3'],
+    }),
+    item('v3', {
+      level: 1,
+      orderPos: 0,
+      extentsAlongLevel: { before: 1, after: 14 },
+      parents: ['v0', 'v1', 'v2'],
+      children: ['v4', 'v6'],
+    }),
+    item('v4', {
+      level: 2, orderPos: 0, extentsAlongLevel: { before: 12, after: 6 }, parents: ['v3'],
+    }),
+    item('v5', { level: 2, orderPos: 1, extentsAlongLevel: { before: 2, after: 9 } }),
+    item('v6', {
+      level: 2, orderPos: 2, extentsAlongLevel: { before: 13, after: 9 }, parents: ['v3'],
+    }),
+  );
+  return {
+    items,
+    levels: [
+      { vertices: ['v0', 'v1', 'v2'], edges: [] },
+      { vertices: ['v3'], edges: [] },
+      { vertices: ['v4', 'v5', 'v6'], edges: [] },
+    ],
+  };
+};
+
+{
+  // THE FOUR CORNERS, each on its own, with their exact coordinates and the extents they report. This is the
+  // assertion that pins `sizeSplitFor` being applied per pass, the low and high extents reading `before` and
+  // `after` respectively, the mirror-back on a rightward pass, and the extents being swapped along with it.
+  const results = {};
+  ['ul', 'ur', 'dl', 'dr'].forEach((corner) => {
+    const { items, levels } = asymmetricLevels();
+    results[corner] = assignOneCorner(levels, items, corner, 7);
+  });
+
+  assert.deepStrictEqual(results.ul, {
+    xs: {
+      v0: 0, v1: 25, v2: 57, v5: 40, v6: 69, v3: 25, v4: 25,
+    },
+    extents: { max: 78, min: -2 },
+  });
+  // A rightward pass is computed mirrored and flipped back, so its coordinates are negative and its extents
+  // are the negated, swapped pair. Note it is NOT the mirror image of `ul`: the widths differ (52 against
+  // 80), because which node each block aligns with depends on the sweep direction.
+  assert.deepStrictEqual(results.ur, {
+    xs: {
+      // -0 rather than 0: the rightward passes are computed mirrored and multiplied by -1, and the sign
+      // on zero is the trace of that multiplication actually happening.
+      v2: -0, v1: -32, v0: -57, v5: -61, v4: -76, v3: -32, v6: -32,
+    },
+    extents: { max: 15, min: -88 },
+  });
+  assert.deepStrictEqual(results.dl, {
+    xs: {
+      v4: 0, v5: 15, v6: 44, v1: 25, v2: 57, v3: 0, v0: 0,
+    },
+    extents: { max: 72, min: -12 },
+  });
+  assert.deepStrictEqual(results.dr, {
+    xs: {
+      v6: -0, v5: -29, v4: -44, v1: -32, v0: -57, v3: -0, v2: -0,
+    },
+    extents: { max: 15, min: -59 },
+  });
+
+  // FOUR DIFFERENT WIDTHS, and the narrowest is the LAST pass rather than the first. That is what makes the
+  // reference-frame choice observable: with the four widths equal, or with the narrowest happening to be
+  // `ul`, every normalisation term reduces to the coordinate itself and the whole normalisation step could
+  // be deleted.
+  const widths = ['ul', 'ur', 'dl', 'dr'].map(c => results[c].extents.max - results[c].extents.min);
+  assert.deepStrictEqual(widths, [80, 103, 84, 74]);
+  assert.strictEqual(new Set(widths).size, 4, 'no two passes agree on how wide the drawing is');
+  assert.strictEqual(widths.indexOf(Math.min(...widths)), 3, 'the narrowest is `dr`');
+
+  // The traversal ORDER differs per corner too, which is what decides each node's `pos` and therefore its
+  // predecessor. Key order in `xs` is the order blocks were placed.
+  assert.deepStrictEqual(Object.keys(results.ul.xs), ['v0', 'v1', 'v2', 'v5', 'v6', 'v3', 'v4']);
+  assert.deepStrictEqual(Object.keys(results.dl.xs), ['v4', 'v5', 'v6', 'v1', 'v2', 'v3', 'v0']);
+}
+{
+  // And the median of the four on that same fixture. Each pass is shifted onto the reference frame -- the
+  // leftward ones by their own minimum, the rightward ones by their own maximum -- and the middle two of the
+  // four candidates are averaged. With the reference being `dr`, three of the four normalisation terms are
+  // non-trivial, so a term reading the wrong extent or applying it the wrong way round moves the answer.
+  const { items, levels } = asymmetricLevels();
+  assignHorizontalCoordinates([0], { 0: levels }, items, 7);
+  assert.deepStrictEqual(Object.fromEntries(Object.keys(items).map(id => [id, items[id].x])), {
+    v0: -57, v1: -32, v2: 0, v3: -32, v4: -45.5, v5: -30.5, v6: -1.5,
+  });
+  // `v3` has three parents, so its median neighbour is the middle one -- and it lands exactly on `v1`.
+  assert.strictEqual(items.v3.x, items.v1.x, 'the single child sits under its median parent');
+}
+{
+  // A NODE WITH TWO PARENTS, reached bottom-up as well as top-down, on a fixture whose narrowest pass is
+  // `ul`. The fixture above has its reference at `dr`, which leaves the `dr` normalisation term reducing to
+  // the coordinate itself; here it is the other way round, so the two fixtures between them make all four
+  // terms non-trivial. `g`'s two parents also give the bottom-up passes a median list to sort -- with a
+  // single parent, sorting it either way is the same list.
+  const items = byId(
+    item('p', {
+      level: 0,
+      orderPos: 0,
+      children: ['c0', 'c1', 'c2'],
+      extentsAlongLevel: { before: 2, after: 14 },
+    }),
+    item('c0', {
+      level: 1,
+      orderPos: 0,
+      parents: ['p'],
+      children: ['g'],
+      extentsAlongLevel: { before: 5, after: 3 },
+    }),
+    item('c1', {
+      level: 1, orderPos: 1, parents: ['p'], extentsAlongLevel: { before: 11, after: 1 },
+    }),
+    item('c2', {
+      level: 1,
+      orderPos: 2,
+      parents: ['p'],
+      children: ['g'],
+      extentsAlongLevel: { before: 4, after: 9 },
+    }),
+    item('g', {
+      level: 2, orderPos: 0, parents: ['c0', 'c2'], extentsAlongLevel: { before: 6, after: 12 },
+    }),
+  );
+  const levels = [
+    { vertices: ['p'], edges: [] },
+    { vertices: ['c0', 'c1', 'c2'], edges: [] },
+    { vertices: ['g'], edges: [] },
+  ];
+  assignHorizontalCoordinates([0], { 0: levels }, items, 7);
+  assert.deepStrictEqual(Object.fromEntries(Object.keys(items).map(id => [id, items[id].x])), {
+    p: 19.5, c0: -1.5, c1: 19.5, c2: 31.5, g: 14,
+  });
+  // `g` lands between its two parents but not centred on them -- its own extents are asymmetric, and the
+  // four passes disagree about which parent to follow, so the median pair straddles the midpoint.
+  assert.ok(items.g.x > items.c0.x && items.g.x < items.c2.x);
+  assert.notStrictEqual(items.g.x, (items.c0.x + items.c2.x) / 2);
+}
+{
+  // A CROSS-CLASS DEFERRAL reached through the real pipeline, rather than assembled by hand. `v4` records a
+  // requirement against `v0`'s class, which only `shiftedX` can resolve -- so this is the fixture where the
+  // third stage of the method does any work at all. Everywhere else in this suite every block resolves
+  // locally, and the `xs[id] = shiftedX(...)` line could be replaced by `xs[details.root]`.
+  const items = byId(
+    item('v0', {
+      level: 0, orderPos: 0, extentsAlongLevel: { before: 1, after: 9 }, children: ['v3'],
+    }),
+    item('v1', {
+      level: 0, orderPos: 1, extentsAlongLevel: { before: 5, after: 9 }, children: ['v3'],
+    }),
+    item('v2', {
+      level: 0, orderPos: 2, extentsAlongLevel: { before: 1, after: 6 }, children: ['v3'],
+    }),
+    item('v3', {
+      level: 1,
+      orderPos: 0,
+      extentsAlongLevel: { before: 2, after: 7 },
+      parents: ['v0', 'v1', 'v2'],
+      children: ['v6'],
+    }),
+    item('v4', { level: 2, orderPos: 0, extentsAlongLevel: { before: 3, after: 9 } }),
+    item('v5', { level: 2, orderPos: 1, extentsAlongLevel: { before: 1, after: 15 } }),
+    item('v6', {
+      level: 2, orderPos: 2, extentsAlongLevel: { before: 8, after: 10 }, parents: ['v3'],
+    }),
+  );
+  const levels = [
+    { vertices: ['v0', 'v1', 'v2'], edges: [] },
+    { vertices: ['v3'], edges: [] },
+    { vertices: ['v4', 'v5', 'v6'], edges: [] },
+  ];
+
+  // First the pass on its own, so the deferral is visible before it is resolved.
+  const pass = alignOnePass(levels, items, true, true);
+  const xs = {};
+  Object.values(pass.details).forEach((details) => {
+    if (details.root === details.id) placeBlock(details, pass.details, xs, 4);
+  });
+  assert.deepStrictEqual(pass.details.v4.shiftData, [{ vert: 'v0', dist: -23 }],
+    'v4 is in a class of its own and defers to v0\'s');
+  assert.deepStrictEqual(xs, {
+    v0: 0, v1: 18, v5: 14, v4: 0, v2: 32,
+  });
+
+  // Then the same fixture through the whole thing. `v4` ends up left of `v5`, which is only true because the
+  // class shift moved it -- unresolved, the two blocks would overlap.
+  assignHorizontalCoordinates([0], { 0: levels }, items, 4);
+  assert.deepStrictEqual(Object.fromEntries(Object.keys(items).map(id => [id, items[id].x])), {
+    v0: -23, v1: -5, v2: 9, v3: 0, v4: -41, v5: -27, v6: 0,
+  });
+  assert.ok(items.v4.x < items.v5.x && items.v5.x < items.v6.x,
+    'the bottom level keeps its declared order once the class shift is resolved');
+}
+{
+  // NEIGHBOUR LISTS ARRIVE OUT OF ORDER, and the median is meaningless until they are sorted by level
+  // position. Four children, so the two medians fall in DIFFERENT candidates -- with three the middle slot
+  // is the same node whichever way the list is sorted, which is why an odd count cannot show the sort
+  // direction. Declared `c3, c1, c0, c2`; only if that becomes `c0, c1, c2, c3` do the medians land on
+  // `c1` and `c2`.
+  const items = byId(
+    item('p', {
+      level: 0,
+      orderPos: 0,
+      children: ['c3', 'c1', 'c0', 'c2'],
+      extentsAlongLevel: { before: 2, after: 14 },
+    }),
+    item('c0', {
+      level: 1, orderPos: 0, parents: ['p'], extentsAlongLevel: { before: 5, after: 3 },
+    }),
+    item('c1', {
+      level: 1, orderPos: 1, parents: ['p'], extentsAlongLevel: { before: 11, after: 1 },
+    }),
+    item('c2', {
+      level: 1, orderPos: 2, parents: ['p'], extentsAlongLevel: { before: 4, after: 9 },
+    }),
+    item('c3', {
+      level: 1, orderPos: 3, parents: ['p'], extentsAlongLevel: { before: 7, after: 13 },
+    }),
+  );
+  const levels = [{ vertices: ['p'], edges: [] }, { vertices: ['c0', 'c1', 'c2', 'c3'], edges: [] }];
+  assignHorizontalCoordinates([0], { 0: levels }, items, 7);
+  assert.deepStrictEqual(Object.fromEntries(Object.keys(items).map(id => [id, items[id].x])), {
+    p: 27, c0: 0, c1: 21, c2: 33, c3: 56,
+  });
+  // The list was sorted in place, so the caller's item now carries it in level order.
+  assert.deepStrictEqual(items.p.children, ['c0', 'c1', 'c2', 'c3']);
+  // Siblings are separated by their facing extents plus the separation, all four gaps different.
+  assert.deepStrictEqual([items.c1.x - items.c0.x, items.c2.x - items.c1.x, items.c3.x - items.c2.x],
+    [21, 12, 23]);
+}
+{
+  // A GROUPED node with asymmetric extents, so the recentring term is not zero. The group fixture above has
+  // `before === after`, which makes `(after - before) / 2` zero -- so the recentring could be reversed,
+  // undivided, subtracted, or gated the other way round and the coordinates would be identical.
+  const items = byId(
+    item('g', {
+      level: 0,
+      orderPos: 0,
+      children: ['t'],
+      group: { ids: ['m1', 'm2', 'm3'], positions: [-9, 2, 13] },
+      extentsAlongLevel: { before: 4, after: 16 },
+    }),
+    item('t', {
+      level: 1, orderPos: 0, parents: ['g'], extentsAlongLevel: { before: 7, after: 3 },
+    }),
+    item('m1'), item('m2'), item('m3'),
+  );
+  const levels = [{ vertices: ['g'], edges: [] }, { vertices: ['t'], edges: [] }];
+  assignHorizontalCoordinates([0], { 0: levels }, items, 7);
+
+  assert.strictEqual(items.g.x, 6, 'shifted by (16 - 4) / 2 off its alignment point');
+  assert.strictEqual(items.t.x, 0, 'while the ungrouped child is not recentred');
+  // Three members at three different offsets, so a dropped or negated offset is visible on each.
+  assert.deepStrictEqual([items.m1.x, items.m2.x, items.m3.x], [-3, 8, 19]);
+}
+
 // --- nodeRanking: k-cores -------------------------------------------------------------------------
 {
   // A triangle with a pendant. Each triangle member has two neighbours inside the triangle, so all three
@@ -3183,6 +4045,32 @@ const boxSizes = { box: () => ({ x1: -5, y1: -5, x2: 5, y2: 5 }) };
   assert.deepStrictEqual(kCores({ getCache: () => ({ vertices: {}, edges: [], selfAdjacency: {} }) }, {}),
     { maximumK: 0, values: {} });
 }
+{
+  // THE DEFAULTS, with nothing supplied. The fixture above passes `all: 'yes'` explicitly, so it pins the
+  // coercion but not what happens when the caller says nothing -- and `all` defaulting the other way would
+  // silently widen every coreness query to the whole chart.
+  let seen;
+  kCores({ getCache: (opts) => { seen = opts; return { vertices: {}, edges: [], selfAdjacency: {} }; } }, {});
+  assert.strictEqual(seen.all, false, 'the default is the current view, not everything');
+  assert.strictEqual(seen.combos, 'toplevel');
+}
+{
+  // SELF-LINKS ARE NOT FOLDED IN. `analysisGraphFromCache` only reads `cache.selfAdjacency` when asked to
+  // include self-links, so a cache that does not carry the map at all is proof the flag is false: with it
+  // set, `Object.keys(undefined)` throws. Asserting coreness numbers cannot show this -- a loop contributes
+  // nothing to k-core either way, so every value comes out identical whichever flag is passed, which is why
+  // the fixtures above are blind to it.
+  const withoutSelfLinks = {
+    vertices: { a: 1, b: 1, c: 1 },
+    edges: [
+      { id: 'ab', id1: 'a', id2: 'b', ids: ['ab'] },
+      { id: 'bc', id1: 'b', id2: 'c', ids: ['bc'] },
+      { id: 'ca', id1: 'c', id2: 'a', ids: ['ca'] },
+    ],
+  };
+  assert.deepStrictEqual(kCores({ getCache: () => withoutSelfLinks }, {}),
+    { maximumK: 2, values: { a: 2, b: 2, c: 2 } });
+}
 
 // --- nodeRanking: PageRank ------------------------------------------------------------------------
 /*
@@ -3192,14 +4080,24 @@ const boxSizes = { box: () => ({ x1: -5, y1: -5, x2: 5, y2: 5 }) };
  * the final renormalisation, so it holds to floating-point precision.
  */
 
-/** A model exposing just the three seams `pageRank` uses. */
+/**
+ * A model exposing just the three seams `pageRank` uses.
+ *
+ * The double RECORDS the options it is handed rather than discarding them. It previously took `_opts`
+ * and ignored it on both iterators, which made every settings decision in `pageRank` -- the defaults,
+ * the forced `combos`, the boolean coercion of `all` -- completely unobservable: the module could have
+ * passed anything at all, or nothing, and no assertion in this file would have noticed. A double that
+ * accepts an argument and throws it away is a hole in the suite regardless of what is currently asserted.
+ */
 function rankModel(nodes, links) {
   const byLinkId = {};
   links.forEach((link) => { byLinkId[link.id] = link; });
+  const calls = { eachNode: [], eachLink: [], getLinks: 0 };
   return {
-    eachNode: (_opts, visit) => nodes.forEach(visit),
-    eachLink: (_opts, visit) => links.forEach(visit),
-    getLinks: () => byLinkId,
+    calls,
+    eachNode: (opts, visit) => { calls.eachNode.push(opts); nodes.forEach(visit); },
+    eachLink: (opts, visit) => { calls.eachLink.push(opts); links.forEach(visit); },
+    getLinks: () => { calls.getLinks++; return byLinkId; },
   };
 }
 
@@ -3272,6 +4170,208 @@ function rankModel(nodes, links) {
   assert.ok(Math.abs(isolated.a - 0.5) < 1e-6);
   assert.ok(Math.abs(isolated.b - 0.5) < 1e-6);
   assert.deepStrictEqual(pageRank(rankModel([], []), {}), {});
+}
+{
+  // THE DEFAULTS, read back off the model. Called with no options at all, `pageRank` must ask for a
+  // top-level, non-`all`, DIRECTED view aggregated over underlying links. Every other call here passes the
+  // options it cares about explicitly, so the defaults themselves were never exercised -- and the two
+  // iterators are the only place a caller can see what was decided.
+  const model = rankModel([{ id: 'a' }, { id: 'b' }], [{ id: 'l', id1: 'a', id2: 'b', a2: true }]);
+  pageRank(model, {});
+  const [settings] = model.calls.eachNode;
+  assert.strictEqual(settings.all, false);
+  assert.strictEqual(settings.combos, 'toplevel');
+  assert.strictEqual(settings.directed, true, 'direction is honoured unless the caller opts out');
+  assert.strictEqual(settings.aggregateLinks, 'underlying');
+  // Both iterators see the same settings object, and the link walk happens TWICE: once to validate the
+  // weights and once to build the flows. A call count is the only way to see the validation pass at all
+  // when it has nothing to complain about.
+  assert.strictEqual(model.calls.eachLink.length, 2, 'validated, then walked');
+  assert.strictEqual(model.calls.eachLink[0], settings);
+}
+{
+  // The caller's `combos` is OVERRIDDEN and `all` is COERCED, exactly as in `kCores` and for the same
+  // reason. Asserted through what the model was handed, since `pageRank` returns only the ranks.
+  const model = rankModel([{ id: 'a' }], []);
+  pageRank(model, { combos: 'expandall', all: 'yes', directed: false });
+  const [settings] = model.calls.eachNode;
+  assert.strictEqual(settings.combos, 'toplevel', 'expandall is refused');
+  assert.strictEqual(settings.all, true, 'and the truthy string becomes a boolean');
+  assert.strictEqual(settings.directed, false, 'while an option with no such rule is left alone');
+}
+{
+  // Weights are VALIDATED before any iteration. With `direction` supplied the weight function actually
+  // resolves a number rather than NaN, so a negative data value is rejected outright -- and that rejection
+  // is the only observable trace of the validation call. Without a direction every weight comes back NaN,
+  // `NaN <= 0` is false, and the check passes vacuously, which is why no existing fixture reaches it.
+  const bad = rankModel(
+    [{ id: 'a' }, { id: 'b' }],
+    [{ id: 'l', id1: 'a', id2: 'b', a2: true, d: { w: -1 } }],
+  );
+  assert.throws(() => pageRank(bad, { direction: 'any', value: 'w' }), /Link Weight must be Positive/);
+  // A positive weight under the same options is accepted and ranked.
+  const good = rankModel(
+    [{ id: 'a' }, { id: 'b' }],
+    [{ id: 'l', id1: 'a', id2: 'b', a2: true, d: { w: 1 } }],
+  );
+  assert.doesNotThrow(() => pageRank(good, { direction: 'any', value: 'w' }));
+}
+/*
+ * EXACT CONVERGED VALUES. Everything above asserts inequalities, ties and the sum -- and the sum is
+ * algebraically invariant, so it says almost nothing. That leaves the damping factor, the teleport term,
+ * the dangling redistribution, the accumulator seeds and the two normalisation steps all unpinned: a 3-cycle
+ * gives 1/3 apiece for ANY damping factor, and a symmetric star only ever gets compared with `>`.
+ *
+ * The fixture below has no symmetry left to hide behind: five nodes, six links, six distinct weights, five
+ * distinct out-strengths (9, 3, 11, 1, 0), a back-link so it is not a DAG, and one dangling node. The values
+ * are what the module produces, reproducible to well inside the tolerance because the iteration is an affine
+ * contraction with a single fixed point -- see the note on the random seed below.
+ */
+const weightedFixture = () => rankModel(
+  [{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd' }, { id: 'e' }],
+  [{ id: 'ab', id1: 'a', id2: 'b', a2: true, d: { w: 2 } },
+    { id: 'ac', id1: 'a', id2: 'c', a2: true, d: { w: 7 } },
+    { id: 'bd', id1: 'b', id2: 'd', a2: true, d: { w: 3 } },
+    { id: 'cd', id1: 'c', id2: 'd', a2: true, d: { w: 5 } },
+    { id: 'ca', id1: 'c', id2: 'a', a2: true, d: { w: 6 } },
+    { id: 'de', id1: 'd', id2: 'e', a2: true, d: { w: 1 } }],
+);
+
+/** Asserts every rank against an expected map, to a tolerance the iteration comfortably beats. */
+function assertRanks(actual, expected, why, tolerance = 1e-9) {
+  assert.deepStrictEqual(Object.keys(actual), Object.keys(expected), `${why}: same nodes, same order`);
+  Object.keys(expected).forEach((id) => {
+    assert.ok(Math.abs(actual[id] - expected[id]) < tolerance,
+      `${why}: ${id} expected ${expected[id]}, got ${actual[id]}`);
+  });
+}
+
+{
+  assertRanks(pageRank(weightedFixture(), { value: 'w' }), {
+    a: 0.166631125306,
+    b: 0.110426182246,
+    c: 0.189113102529,
+    d: 0.245880095019,
+    e: 0.287949494899,
+  }, 'weighted, with a dangling sink');
+  // Sanity on the shape of that answer, so a future edit to the numbers cannot quietly invert the ranking:
+  // `a` sends seven ninths of its rank to `c` and two ninths to `b`, so `c` must lead `b`, and everything
+  // funnels into `e`.
+  const ranks = pageRank(weightedFixture(), { value: 'w' });
+  assert.ok(ranks.c > ranks.b, 'the heavier of the two links out of `a` carries more');
+  assert.ok(ranks.e > ranks.d, 'and the dangling sink at the end collects the most');
+}
+{
+  // ALL FOUR ARROW CONFIGURATIONS in one directed graph: an arrow at end 2, an arrow at end 1, arrows at
+  // both ends, and none. Under a directed view the last two both flow both ways -- for different reasons,
+  // one through `link.a1 || link.a2` and one through `bothWays` -- which is precisely why a fixture holding
+  // only one of them cannot tell the two tests apart. The existing unarrowed fixture is a two-node graph
+  // where "no flow at all" and "flow both ways" both come out symmetric, so it is blind to `bothWays`
+  // being dropped, inverted, or hardcoded either way.
+  const arrowNodes = [{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd' }, { id: 'e' }];
+  const arrowLinks = [
+    { id: 'a2only', id1: 'a', id2: 'b', a2: true },
+    { id: 'a1only', id1: 'b', id2: 'c', a1: true },
+    { id: 'botharrows', id1: 'c', id2: 'd', a1: true, a2: true },
+    { id: 'noarrows', id1: 'd', id2: 'e' },
+  ];
+  assertRanks(pageRank(rankModel(arrowNodes, arrowLinks), { directed: true }), {
+    a: 0.065108966473,
+    b: 0.206523332193,
+    c: 0.202521751103,
+    d: 0.323324199129,
+    e: 0.202521751103,
+  }, 'four arrow configurations, directed');
+  // `a` is the poorest: its one link points away from it and nothing points back. `b` receives from `a`
+  // AND from the a1-only link, which flows c -> b.
+  const directed = pageRank(rankModel(arrowNodes, arrowLinks), { directed: true });
+  assert.ok(directed.a < directed.b, 'the a1-only link flows towards end 1, not away from it');
+
+  // The same links with direction switched off: every one becomes two-way, so the path a-b-c-d-e is
+  // symmetric about `c` and the ends are the poorest. Asserting the undirected numbers as well is what
+  // pins the `!settings.directed` disjunct rather than merely the arrow tests.
+  assertRanks(pageRank(rankModel(arrowNodes, arrowLinks), { directed: false }), {
+    a: 0.134527029154,
+    b: 0.245945941693,
+    c: 0.239054058307,
+    d: 0.245945941693,
+    e: 0.134527029154,
+    // A symmetric graph converges more slowly than the weighted ones -- the ranks are still moving in the
+    // eleventh place at round 100 -- so this one gets a looser tolerance. Still four orders of magnitude
+    // tighter than any change to the damping factor, the teleport term or an accumulator seed would cause.
+  }, 'four arrow configurations, undirected', 1e-7);
+}
+{
+  // PARALLEL LINKS between the same ordered pair. `addFlow` is called twice for the same (from, to), so the
+  // first-time guard must record the contributor ONCE while the weight ACCUMULATES to 3 + 4 = 7. Dropping
+  // the guard lists `a` as a contributor to `b` twice and resets the running weight; overwriting instead of
+  // adding keeps only the second link. Neither is visible without two links joining one pair, and every
+  // other fixture in this file joins each pair at most once.
+  assertRanks(pageRank(rankModel(
+    [{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd' }],
+    [{ id: 'p1', id1: 'a', id2: 'b', a2: true, d: { w: 3 } },
+      { id: 'p2', id1: 'a', id2: 'b', a2: true, d: { w: 4 } },
+      { id: 'q', id1: 'a', id2: 'c', a2: true, d: { w: 2 } },
+      { id: 'r', id1: 'b', id2: 'd', a2: true, d: { w: 5 } },
+      { id: 's', id1: 'c', id2: 'd', a2: true, d: { w: 1 } }],
+  ), { value: 'w' }), {
+    a: 0.137504297009,
+    b: 0.228409915588,
+    c: 0.163477330889,
+    d: 0.470608456514,
+  }, 'parallel links accumulate into one contributor');
+}
+{
+  // `value` IS SET but one link carries no `d`. Both halves of `settings.value && link.d` are needed here:
+  // without the `link.d` half this dereferences `undefined` and throws. The bare link's weight defaults to
+  // 1 against the other's 8, so the default is not merely non-crashing but numerically pinned -- and the
+  // asymmetry is what makes a sign flip on the weighted branch visible, since a uniform sign cancels
+  // exactly in `incoming / outStrength`.
+  const model = rankModel(
+    [{ id: 'a' }, { id: 'b' }, { id: 'c' }],
+    [{ id: 'weighted', id1: 'a', id2: 'b', a2: true, d: { w: 8 } },
+      { id: 'bare', id1: 'a', id2: 'c', a2: true },
+      { id: 'back', id1: 'b', id2: 'a', a2: true, d: { w: 3 } }],
+  );
+  assertRanks(pageRank(model, { value: 'w' }), {
+    a: 0.447069879889,
+    b: 0.424246492539,
+    c: 0.128683627572,
+  }, 'a weighted link beside an unweighted one');
+}
+{
+  // The OTHER half: links carrying `d` while the caller asked for no `value`. Reading the data anyway gives
+  // `+link.d[undefined]`, which is NaN, and a single NaN poisons every rank. So every weight here must be
+  // 1 despite one link advertising 99.
+  const ranks = pageRank(rankModel(
+    [{ id: 'a' }, { id: 'b' }, { id: 'c' }],
+    [{ id: 'l1', id1: 'a', id2: 'b', a2: true, d: { w: 99 } },
+      { id: 'l2', id1: 'b', id2: 'c', a2: true, d: { w: 1 } },
+      { id: 'l3', id1: 'c', id2: 'a', a2: true, d: { w: 1 } },
+      { id: 'l4', id1: 'a', id2: 'c', a2: true, d: { w: 1 } }],
+  ), {});
+  Object.values(ranks).forEach(one => assert.ok(Number.isFinite(one), 'no NaN leaked in'));
+  assertRanks(ranks, {
+    a: 0.387789711702,
+    b: 0.214810627473,
+    c: 0.397399660825,
+  }, 'unrequested link data is ignored');
+}
+{
+  // A NEGATIVE weight, which nothing rejects when no `direction` is given -- the validation resolves NaN
+  // and lets it through, pinned above. So an out-strength can be BELOW zero rather than only at or above
+  // it, and the dangling test is `=== 0` rather than `<= 0`: `a` here has out-strength -4 + 2 = -2 and is
+  // emphatically not dangling. Every other fixture has non-negative weights, where the two agree.
+  assertRanks(pageRank(rankModel(
+    [{ id: 'a' }, { id: 'b' }, { id: 'c' }],
+    [{ id: 'n', id1: 'a', id2: 'b', a2: true, d: { w: -4 } },
+      { id: 'p', id1: 'b', id2: 'c', a2: true, d: { w: 3 } },
+      { id: 'q', id1: 'a', id2: 'c', a2: true, d: { w: 2 } }],
+  ), { value: 'w' }), {
+    a: 0.162733930024,
+    b: 0.439381611066,
+    c: 0.397884458910,
+  }, 'a negative out-strength is not a dangling node');
 }
 
 console.log('suite-layered-layout: all assertions passed');

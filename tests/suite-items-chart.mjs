@@ -769,6 +769,266 @@ const encodeSubId = (id, subId) => `${id}${ID_SUFFIX_SEPARATOR}${subId}`;
   assert.strictEqual(subscribed, 0);
 }
 
+{
+  // THE OPTION REGEXES ARE ANCHORED AND EXHAUSTIVE. The throw cases above only pass a MISSING option
+  // or a word that shares no substring with a valid one, so an unanchored pattern — or one that
+  // accepts anything — passes them all. A near-miss is the case that tells them apart.
+  const selection = createItemSelection({ privateOn() {}, privateOff() {} }, () => []);
+  assert.throws(() => selection.each({ type: 'nodes', items: 'all' }, true, () => {}), /options type property/);
+  assert.throws(() => selection.each({ type: 'xall', items: 'all' }, true, () => {}), /options type property/);
+  // A PRESENT-BUT-INVALID `items` also throws. Above, `items` was only ever absent, which the
+  // presence half of the guard rejects on its own — so the regex half was never load-bearing, and
+  // neither was the `||`.
+  assert.throws(() => selection.each({ type: 'node', items: 'allx' }, true, () => {}), /options items property/);
+  assert.throws(() => selection.each({ type: 'node', items: 'top' }, true, () => {}), TypeError);
+}
+{
+  // THE AGGREGATE SKIP IS LINKS-ONLY. An aggregate NODE (a combo's own aggregate marker) must still
+  // be enumerated; the fixture above has no such item, so a skip that ignored `item.type` looked
+  // correct.
+  const items = [
+    { id: 'l1', type: 'link', _isAggregate: true },
+    { id: 'n1', type: 'node', _isAggregate: true },
+    { id: 'n2', type: 'node' },
+  ];
+  const selection = createItemSelection({ privateOn() {}, privateOff() {} }, () => items);
+  const seen = [];
+  selection.each({ type: 'all', items: 'all' }, true, item => seen.push(item.id), true);
+  assert.deepStrictEqual(seen, ['n1', 'n2'], 'only the aggregate LINK is skipped');
+}
+{
+  // THE RAW LIST IS FETCHED ONCE AND REFETCHED AFTER `redraw`. The cache block above returns the
+  // same array object from `getRawItems` on every call, so it cannot tell a cached list from a
+  // refetched one, nor detect an invalidation that clears only the prepared view.
+  let fetches = 0;
+  let list = [{ id: 'n1', type: 'node' }];
+  let invalidate;
+  const bus = {
+    privateOn: (event, handler) => { if (event === 'redraw') invalidate = handler; },
+    privateOff() {},
+  };
+  const selection = createItemSelection(bus, () => { fetches += 1; return list; });
+  selection.each({ type: 'all', items: 'all' }, true, () => {});
+  selection.each({ type: 'all', items: 'all' }, true, () => {});
+  assert.strictEqual(fetches, 1, 'the raw list is fetched once, not per call');
+  list = [{ id: 'n1', type: 'node' }, { id: 'n2', type: 'node' }];
+  invalidate();
+  const seen = [];
+  selection.each({ type: 'all', items: 'all' }, true, item => seen.push(item.id));
+  assert.strictEqual(fetches, 2);
+  assert.deepStrictEqual(seen, ['n1', 'n2'], 'and `redraw` drops the RAW cache, not just the prepared one');
+}
+{
+  // `destroy` UNSUBSCRIBES THE SAME HANDLER FROM THE SAME EVENT. The counter-based check above only
+  // measures that some `privateOff` happened, so unsubscribing a different event would balance it.
+  const log = [];
+  const bus = {
+    privateOn: (event, handler) => log.push(['on', event, handler]),
+    privateOff: (event, handler) => log.push(['off', event, handler]),
+  };
+  createItemSelection(bus, () => []).destroy();
+  assert.deepStrictEqual(log.map(([kind, event]) => `${kind}:${event}`), ['on:redraw', 'off:redraw']);
+  assert.strictEqual(log[0][2], log[1][2], 'and it is the same function object, or the bus keeps it');
+}
+/**
+ * A pick fixture with the asymmetries the block above lacks: a combo parent (so `underlying` and
+ * `toplevel` differ), a child link (so a scope-limited id list differs), an aggregate link, a link
+ * to an id that is not a node at all, and a picked node with no links.
+ */
+function pickRig() {
+  const items = [
+    { id: 'lab', type: 'link', id1: 'a', id2: 'b', hi: true },
+    { id: 'laz', type: 'link', id1: 'a', id2: 'z', pick: true },
+    { id: 'lza', type: 'link', id1: 'z', id2: 'a', parentId: 'C' },
+    { id: 'lgh', type: 'link', id1: 'a', id2: 'ghost', pick: true },
+    { id: 'agg', type: 'link', id1: 'a', id2: 'b', _isAggregate: true },
+    { id: 'C', type: 'node', _combo: {} },
+    { id: 'a', type: 'node', parentId: 'C', pick: true },
+    { id: 'b', type: 'node', parentId: 'C', pick: true },
+    { id: 'z', type: 'node' },
+    { id: 'isop', type: 'node', pick: true },
+  ];
+  const selection = createItemSelection({ privateOn() {}, privateOff() {} }, () => items);
+  return (type, hideSingletons, underlying, property = 'hi') => {
+    const result = selection.pickItems(
+      item => item.pick === true, property, 'same', 'different', type, hideSingletons, underlying,
+    );
+    return { same: result.same, different: result.different };
+  };
+}
+
+{
+  // THE SCOPE FLAG CHOOSES WHICH ITEMS ARE CANDIDATES AT ALL: `underlying` means non-combo items, so
+  // the combo's children are picked; `toplevel` means parentless items, so the combo itself is the
+  // candidate and its children are invisible to the predicate. The block above has no combo, which
+  // makes the two scopes indistinguishable.
+  const pick = pickRig();
+  assert.deepStrictEqual(pick('node', false, true), {
+    same: { nodes: ['z'], links: ['lab', 'laz', 'lza', 'lgh'] },
+    different: { nodes: ['a', 'b', 'isop'], links: ['agg'] },
+  });
+  assert.deepStrictEqual(pick('node', false, false), {
+    same: { nodes: ['C', 'z'], links: ['laz', 'lgh', 'agg'] },
+    different: { nodes: ['isop'], links: ['lab'] },
+  });
+}
+{
+  // A LINK PICK SELECTS NODES TWO DIFFERENT WAYS. With `hideSingletons` the selection is narrowed to
+  // the ENDPOINTS of the selected links; without it every node comes along. The difference is only
+  // visible on a node that is not an endpoint of anything selected — `isop`.
+  // An AGGREGATE LINK IS ALWAYS SELECTED, predicate or not, because it stands in for its children.
+  const pick = pickRig();
+  assert.deepStrictEqual(pick('link', true, true), {
+    same: { nodes: ['isop'], links: ['lza'] },
+    different: { nodes: ['a', 'b', 'z'], links: ['lab', 'laz', 'lgh', 'agg'] },
+  });
+  assert.deepStrictEqual(pick('link', false, true), {
+    same: { nodes: [], links: ['lza'] },
+    different: { nodes: ['a', 'b', 'z', 'isop'], links: ['lab', 'laz', 'lgh', 'agg'] },
+  });
+}
+{
+  // FOR `type: 'all'` A LINK MUST AGREE WITH ITS OWN ENDS — unless the property is `bg`, where a
+  // background link is allowed to differ from its nodes. `lgh` points at an id that is not a node at
+  // all, so under the AND it cannot stay selected; under `bg` it does. This is the one property with
+  // a special case, and asserting only the non-`bg` path leaves the branch untested.
+  const pick = pickRig();
+  assert.deepStrictEqual(pick('all', false, true, 'hi'), {
+    same: { nodes: ['z'], links: ['laz', 'lza', 'lgh'] },
+    different: { nodes: ['a', 'b', 'isop'], links: ['lab', 'agg'] },
+  });
+  assert.deepStrictEqual(pick('all', false, true, 'bg'), {
+    same: { nodes: ['z'], links: ['lab', 'lza'] },
+    different: { nodes: ['a', 'b', 'isop'], links: ['laz', 'lgh', 'agg'] },
+  });
+}
+{
+  // SINGLETON HIDING DESELECTS A NODE WITH NO SELECTED LINK, and connectivity is judged per END: a
+  // node counts as connected only when the link AND THE NODE AT THE OTHER END are selected. Reading
+  // the near end instead would make every endpoint of a selected link self-connected.
+  // `bg` is the property here because it skips the both-ends AND, which is what allows a selected
+  // link to have an unselected end — the only configuration in which any of this is observable.
+  const items = [
+    { id: 'L12', type: 'link', id1: 'p1', id2: 'p2', pick: true },
+    { id: 'L1x', type: 'link', id1: 'p1', id2: 'u5', pick: true },
+    { id: 'Lu1', type: 'link', id1: 'u1', id2: 'p1', pick: true },
+    { id: 'L3u', type: 'link', id1: 'p3', id2: 'u3', pick: true },
+    { id: 'L4', type: 'link', id1: 'u4', id2: 'p4', pick: true },
+    { id: 'L56', type: 'link', id1: 'p5', id2: 'p6' },
+    { id: 'p1', type: 'node', pick: true },
+    { id: 'p2', type: 'node', pick: true },
+    { id: 'p3', type: 'node', pick: true },
+    { id: 'p4', type: 'node', pick: true },
+    { id: 'p5', type: 'node', pick: true },
+    { id: 'p6', type: 'node', pick: true },
+    { id: 's1', type: 'node', pick: true },
+    { id: 'u1', type: 'node' },
+    { id: 'u3', type: 'node' },
+    { id: 'u4', type: 'node' },
+    { id: 'u5', type: 'node' },
+  ];
+  const selection = createItemSelection({ privateOn() {}, privateOff() {} }, () => items);
+  const pick = hide => {
+    const r = selection.pickItems(
+      item => item.pick === true, 'bg', 'same', 'different', 'all', hide, true,
+    );
+    return { same: r.same, different: r.different };
+  };
+  // p1/p2 keep each other; p3 and p4 hang off an UNSELECTED end (one as id1, one as id2) and go;
+  // p5/p6 are joined by an unselected link and go; s1 has no link at all and goes. u1 is connected
+  // but unselected, so connectivity alone must not select it. CONNECTIVITY ACCUMULATES: `p1` is the
+  // near end of `L1x` too, which is half-selected, so an assigning `connected[...] =` in place of
+  // `||=` would let the later link cancel what `L12` established.
+  assert.deepStrictEqual(pick(true), {
+    same: { nodes: ['p3', 'p4', 'p5', 'p6', 's1', 'u1', 'u3', 'u4', 'u5'], links: ['L56'] },
+    different: { nodes: ['p1', 'p2'], links: ['L12', 'L1x', 'Lu1', 'L3u', 'L4'] },
+  });
+  // WITHOUT the flag, none of that pruning happens — the same fixture keeps every picked node.
+  assert.deepStrictEqual(pick(false), {
+    same: { nodes: ['u1', 'u3', 'u4', 'u5'], links: ['L56'] },
+    different: {
+      nodes: ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 's1'],
+      links: ['L12', 'L1x', 'Lu1', 'L3u', 'L4'],
+    },
+  });
+}
+{
+  // BUCKETING COMPARES TRUTHINESS, NOT VALUES. Item flags reach the model as anything truthy, while
+  // the selection map holds real booleans, so a `===` between them would misbucket every item whose
+  // flag is `1` — and dropping the flag from the comparison entirely would still agree with a
+  // fixture in which selected and flagged coincide.
+  const items = [
+    { id: 'n', type: 'node', pick: true, hi: 1 },
+    { id: 'm', type: 'node' },
+    { id: 'p', type: 'node', pick: true },
+  ];
+  const selection = createItemSelection({ privateOn() {}, privateOff() {} }, () => items);
+  const result = selection.pickItems(
+    item => item.pick === true, 'hi', 'same', 'different', 'node', false, false,
+  );
+  assert.deepStrictEqual(result.same.nodes, ['n', 'm'], 'selected+truthy, and unselected+absent');
+  assert.deepStrictEqual(result.different.nodes, ['p'], 'selected but not flagged');
+}
+{
+  // FULL PICK SURFACE: all 24 option combinations (3 types x hideSingletons x scope x bg-or-not)
+  // over the same fixture, as one table. The blocks above name the six interesting rows; this pins
+  // the rest so that no reachable branch of `pickItems` is unobserved. It is also the differential
+  // evidence for the one path that no option combination reaches: the "half-link" block, which is
+  // guarded by `!allIds.includes(link.id)` while `allIds` is collected over the SAME raw list with
+  // `{type: 'all', items: 'all'}` — so it holds every id, and the guard is never true.
+  const pick = pickRig();
+  const rows = [];
+  for (const type of ['node', 'link', 'all']) {
+    for (const hide of [true, false]) {
+      for (const underlying of [true, false]) {
+        for (const property of ['hi', 'bg']) {
+          const r = pick(type, hide, underlying, property);
+          rows.push(`${type}/${hide ? 'hide' : 'keep'}/${underlying ? 'under' : 'top'}/${property} `
+            + `s=${r.same.nodes.join(',')}|${r.same.links.join(',')} `
+            + `d=${r.different.nodes.join(',')}|${r.different.links.join(',')}`);
+        }
+      }
+    }
+  }
+  assert.deepStrictEqual(rows, [
+    'node/hide/under/hi s=z,isop|lab,laz,lza,lgh d=a,b|agg',
+    'node/hide/under/bg s=z,isop|laz,lza,lgh d=a,b|lab,agg',
+    'node/hide/top/hi s=C,z,isop|laz,lgh,agg d=|lab',
+    'node/hide/top/bg s=C,z,isop|lab,laz,lgh,agg d=|',
+    'node/keep/under/hi s=z|lab,laz,lza,lgh d=a,b,isop|agg',
+    'node/keep/under/bg s=z|laz,lza,lgh d=a,b,isop|lab,agg',
+    'node/keep/top/hi s=C,z|laz,lgh,agg d=isop|lab',
+    'node/keep/top/bg s=C,z|lab,laz,lgh,agg d=isop|',
+    'link/hide/under/hi s=isop|lza d=a,b,z|lab,laz,lgh,agg',
+    'link/hide/under/bg s=isop|lab,lza d=a,b,z|laz,lgh,agg',
+    'link/hide/top/hi s=C,isop| d=z|lab,laz,lgh,agg',
+    'link/hide/top/bg s=C,isop|lab d=z|laz,lgh,agg',
+    'link/keep/under/hi s=|lza d=a,b,z,isop|lab,laz,lgh,agg',
+    'link/keep/under/bg s=|lab,lza d=a,b,z,isop|laz,lgh,agg',
+    'link/keep/top/hi s=| d=C,z,isop|lab,laz,lgh,agg',
+    'link/keep/top/bg s=|lab d=C,z,isop|laz,lgh,agg',
+    'all/hide/under/hi s=z,isop|laz,lza,lgh d=a,b|lab,agg',
+    'all/hide/under/bg s=z,isop|lab,lza d=a,b|laz,lgh,agg',
+    'all/hide/top/hi s=C,z,isop|laz,lgh,agg d=|lab',
+    'all/hide/top/bg s=C,z,isop|lab d=|laz,lgh,agg',
+    'all/keep/under/hi s=z|laz,lza,lgh d=a,b,isop|lab,agg',
+    'all/keep/under/bg s=z|lab,lza d=a,b,isop|laz,lgh,agg',
+    'all/keep/top/hi s=C,z|laz,lgh,agg d=isop|lab',
+    'all/keep/top/bg s=C,z|lab d=isop|laz,lgh,agg',
+  ]);
+}
+{
+  // PICKING WORKS ON THE RAW ITEMS. `prepareItems` builds the non-raw view for external callers; if
+  // the pick path enumerated THAT, the ids it reports would be the prepared ones. Every other pick
+  // fixture uses the identity `prepareItems`, which cannot show the difference.
+  const items = [{ id: 'n1', type: 'node' }];
+  const selection = createItemSelection({ privateOn() {}, privateOff() {} }, () => items, {
+    prepareItems: raw => raw.map(item => ({ ...item, id: `prepared-${item.id}` })),
+  });
+  const result = selection.pickItems(() => true, 'hi', 'same', 'different', 'node', false, false);
+  assert.deepStrictEqual(result.different.nodes, ['n1'], 'raw ids, not prepared ones');
+}
+
 /* ===================================================== selectionAnimation ===================================================== */
 /** A selection subsystem over a recording model. `shown`/`ghosted` decide what may be selected. */
 function selectionRig({ shown = ['a', 'b', 'c'], ghosted = [] } = {}) {
@@ -969,6 +1229,311 @@ function selectionRig({ shown = ['a', 'b', 'c'], ghosted = [] } = {}) {
   widgetStates.length = 0;
   subsystem.refreshWidgets(['a', 'b']);
   assert.deepStrictEqual(widgetStates, [['a', true, false], ['b', false, false]]);
+}
+
+{
+  // EVERY MEMBERSHIP CHANGE REDRAWS THE COMBO THE ITEM SITS IN, and pushes the item's new widget
+  // state. The rig collects both, but nothing above asserted `combosRedrawn` at all, and widget
+  // state was only checked for hover — so dropping either call from `add`/`remove` went unnoticed.
+  // ORDER IS PART OF IT: `add` redraws the combo BEFORE inserting, `clear` refreshes BEFORE redrawing.
+  const { subsystem, combosRedrawn, widgetStates, dirtied } = selectionRig();
+  subsystem.selection.add('a');
+  assert.deepStrictEqual(combosRedrawn, ['a'], 'the combo containing `a` is repainted');
+  assert.deepStrictEqual(widgetStates, [['a', true, false]], 'and the widget learns it is selected');
+  assert.deepStrictEqual(dirtied, ['a']);
+  combosRedrawn.length = 0;
+  widgetStates.length = 0;
+  dirtied.length = 0;
+  assert.strictEqual(subsystem.selection.remove('a'), true);
+  assert.deepStrictEqual(combosRedrawn, ['a'], 'and again on the way out');
+  assert.deepStrictEqual(widgetStates, [['a', false, false]], 'now reported deselected');
+  assert.deepStrictEqual(dirtied, ['a']);
+}
+{
+  // A FALSY ID IS DROPPED BEFORE THE MODEL IS CONSULTED. Asserting only that the selection stayed
+  // empty cannot tell "filtered out" from "asked about and rejected", so the rig records the lookups.
+  const asked = [];
+  const subsystem = createSelectionAnimation({
+    model: {
+      isItemShown: id => { asked.push(id); return true; },
+      hasProp: () => false,
+      setDirty() {},
+      redrawAllItemsInCombo() {},
+      getByID: () => undefined,
+    },
+    updateWidgetState() {},
+    events: { fire() {}, privateFire() {} },
+    legacyEvents: { trigger() {} },
+  });
+  // A numeric 0 is NOT dropped: canonicalisation stringifies it first, and '0' is a usable id.
+  subsystem.selection.add(['', null, undefined, 0, 'real']);
+  assert.deepStrictEqual(asked, ['0', 'real'], 'only usable ids reach the model');
+  assert.deepStrictEqual(subsystem.selection.get(), ['0', 'real']);
+}
+{
+  // `remove` CANONICALISES ITS ARGUMENT, so deselecting via a sub-item (a label, a glyph) removes the
+  // item. Every removal above used the same plain id it was added with, which cannot show this.
+  const { subsystem, events } = selectionRig();
+  subsystem.selection.add('a');
+  events.length = 0;
+  assert.strictEqual(subsystem.selection.remove(encodeSubId('a', 't')), true);
+  assert.deepStrictEqual(subsystem.selection.get(), []);
+  assert.deepStrictEqual(events, ['trigger:selectionchange', 'fire:selection-change']);
+  // AND IT CAN BE SILENCED. `set` relies on the suppressed form; a `remove` that fired anyway would
+  // give every batched replacement a burst of per-item events.
+  subsystem.selection.add('b');
+  events.length = 0;
+  assert.strictEqual(subsystem.selection.remove('b', true), true);
+  assert.deepStrictEqual(events, []);
+}
+{
+  // A SELECTION OF ONE IS STILL A CHANGE WORTH REPORTING, and still not empty. The blocks above clear
+  // two items and test `isEmpty` at zero and two, so a size threshold off by one held everywhere.
+  const { subsystem, events } = selectionRig();
+  subsystem.selection.add('a');
+  assert.strictEqual(subsystem.selection.isEmpty(), false, 'one item is not empty');
+  events.length = 0;
+  subsystem.selection.clear();
+  assert.deepStrictEqual(events, ['trigger:selectionchange', 'fire:selection-change']);
+}
+{
+  // `set` RETURNS WHAT WAS ACTUALLY SELECTED, not what it was asked for: unselectable ids are gone
+  // and suffixed ones are canonicalised. Returning the argument would look right for any list that
+  // happens to be entirely selectable, which is what the block above passes.
+  const { subsystem } = selectionRig({ shown: ['a', 'b'] });
+  const after = subsystem.selection.set(['b', encodeSubId('a', 't'), 'not-shown']);
+  assert.deepStrictEqual(after, ['b', 'a']);
+}
+/** An animation subsystem over items that already have values, so a start value is observable. */
+function animationRig(items) {
+  return createSelectionAnimation({
+    model: {
+      isItemShown: () => true,
+      hasProp: () => false,
+      setDirty() {},
+      redrawAllItemsInCombo() {},
+      getByID: id => items[id],
+    },
+    updateWidgetState() {},
+    events: { fire() {}, privateFire() {} },
+    legacyEvents: { trigger() {} },
+  });
+}
+
+{
+  // AN ANIMATION STARTS FROM THE ITEM'S CURRENT VALUE. The animation fixtures above animate an item
+  // that has no value for the property at all, so the start value and the property default coincide
+  // and nothing distinguishes reading one from the other — or from reading the TARGET value.
+  const subsystem = animationRig({ a: { id: 'a', fs: 10 } });
+  const seen = [];
+  const step = subsystem.animateProperties(
+    { fs: 0 }, [{ id: 'a', fs: 20 }], { time: 100, easing: 'linear' },
+    (updates, hint, raw) => seen.push([updates[0].fs, raw]),
+  );
+  step(0, true);
+  step(50, false);
+  step(50, false);
+  assert.deepStrictEqual(seen, [[10, 0], [15, 0.5], [20, 1]], 'the whole ramp, not just its ends');
+  // A FALSY CURRENT VALUE FALLS BACK TO THE DEFAULT — `item[property] || default`, so an explicit 0
+  // animates from the default (14 for `fs`) rather than from 0. Surprising, and depended upon.
+  const zeroSeen = [];
+  const zeroStep = animationRig({ a: { id: 'a', fs: 0 } }).animateProperties(
+    { fs: 0 }, [{ id: 'a', fs: 100 }], { time: 100, easing: 'linear' },
+    updates => zeroSeen.push(updates[0].fs),
+  );
+  zeroStep(0, true);
+  assert.strictEqual(zeroSeen[0], 14);
+}
+{
+  // THE FIRST FRAME'S ELAPSED TIME IS NOT SPENT. It is the frame that captures the endpoints, so the
+  // clock starts after it — otherwise a slow first frame would skip part of the animation. Calling
+  // the first frame with elapsed 0, as above, cannot tell.
+  const seen = [];
+  const step = animationRig({ a: { id: 'a', fs: 10 } }).animateProperties(
+    { fs: 0 }, [{ id: 'a', fs: 20 }], { time: 100, easing: 'linear' },
+    (updates, hint, raw) => seen.push([updates[0].fs, raw]),
+  );
+  step(50, true);
+  assert.deepStrictEqual(seen, [[10, 0]], 'still at the start value');
+}
+{
+  // EASING IS APPLIED, AND `cubic` IS NOT LINEAR. Both curves share their endpoints, so an animation
+  // asserted only at 0 and 1 — as above — cannot tell them apart, nor tell either from no easing.
+  const frames = easing => {
+    const seen = [];
+    const step = animationRig({ a: { id: 'a', fs: 1 } }).animateProperties(
+      { fs: 0 }, [{ id: 'a', fs: 100 }], { time: 100, easing },
+      updates => seen.push(Math.round(updates[0].fs * 100) / 100),
+    );
+    [[0, true], [25, false], [25, false], [25, false], [25, false]].forEach(([e, f]) => step(e, f));
+    return seen;
+  };
+  assert.deepStrictEqual(frames('linear'), [1, 25.75, 50.5, 75.25, 100], 'even steps');
+  const cubic = frames('cubic');
+  assert.deepStrictEqual([cubic[0], cubic.at(-1)], [1, 100], 'same endpoints');
+  assert.ok(cubic[1] > 38 && cubic[1] < 39, `cubic accelerates away from linear: ${cubic[1]}`);
+  assert.ok(cubic[3] > 95 && cubic[3] < 96, `and decelerates into the target: ${cubic[3]}`);
+  assert.ok(cubic.every((value, index) => index === 0 || value > cubic[index - 1]), 'monotone');
+}
+{
+  // A ZERO-DURATION ANIMATION REPORTS RAW PROGRESS 1, not NaN. The `duration > 0` guard is what
+  // avoids the 0/0; the block above checks the value and the return flag, both of which survive a
+  // NaN, so the guard itself was untested.
+  const raws = [];
+  const step = animationRig({ a: { id: 'a', fs: 1 } }).animateProperties(
+    { fs: 0 }, [{ id: 'a', fs: 12 }], { time: 0, easing: 'linear' },
+    (updates, hint, raw) => raws.push(raw),
+  );
+  assert.strictEqual(step(0, true), false);
+  assert.deepStrictEqual(raws, [1]);
+}
+{
+  // A TARGET VALUE OF `undefined` IS FILLED IN WITH THE PROPERTY DEFAULT, so the animation has an end
+  // to reach. Without the fill the property is dropped from the update entirely — which an
+  // `undefined` comparison could not distinguish from an end value of `undefined`.
+  const seen = [];
+  const step = animationRig({ a: { id: 'a', fs: 10 } }).animateProperties(
+    { fs: 0 }, [{ id: 'a', fs: undefined }], { time: 100, easing: 'linear' },
+    updates => seen.push(updates[0]),
+  );
+  step(0, true);
+  step(100, false);
+  assert.ok('fs' in seen[1], 'the property is still animated');
+  assert.strictEqual(seen[1].fs, 14, 'and it lands on the default');
+}
+{
+  // SEVERAL TARGETS ANIMATE INDEPENDENTLY AND STAY INDEX-ALIGNED even when one is skipped: the
+  // single-target fixtures above pair the only start with the only end no matter how the two arrays
+  // are built. `b` moves DOWNWARDS, which a shared or transposed pairing would get wrong.
+  const subsystem = animationRig({ a: { id: 'a', fs: 0 }, b: { id: 'b', fs: 60 } });
+  const seen = [];
+  const step = subsystem.animateProperties(
+    { fs: 0 },
+    [{ id: 'a', fs: 100 }, { id: 'gone', fs: 5 }, { id: 'b', fs: 0 }],
+    { time: 100, easing: 'linear' },
+    updates => seen.push(updates.map(update => [update.id, update.fs])),
+  );
+  step(0, true);
+  step(50, false);
+  assert.deepStrictEqual(seen[0], [['a', 14], ['b', 60]], 'the missing target is absent, not null');
+  assert.deepStrictEqual(seen[1], [['a', 57], ['b', 30]]);
+}
+{
+  // A COMPOUND PROPERTY (`oc`) USES ITS OWN INTERPOLATOR AND IS SNAPSHOT AGAINST THE FULL DEFAULT,
+  // with the item's own values layered ON TOP. Merging the other way round would start the animation
+  // from the default colour, and every fixture above animates a plain scalar, so neither the
+  // interpolator table nor the merge order was exercised at all.
+  const subsystem = animationRig({ a: { id: 'a', oc: { c: 'rgb(0,0,0)' } } });
+  const seen = [];
+  const step = subsystem.animateProperties(
+    { oc: 0 }, [{ id: 'a', oc: { c: 'rgb(200,200,200)' } }], { time: 100, easing: 'linear' },
+    updates => seen.push(updates[0].oc),
+  );
+  step(0, true);
+  step(50, false);
+  step(50, false);
+  assert.strictEqual(seen[0].c, 'rgba(0,0,0,1)', "the item's own outline colour is the start");
+  assert.strictEqual(seen[1].c, 'rgba(100,100,100,1)', 'and it is interpolated, not switched');
+  assert.strictEqual(seen[2].c, 'rgba(200,200,200,1)');
+  // The unspecified fields come from the default and stay put, which is what makes the record whole.
+  assert.strictEqual(seen[1].b, 'grey');
+  assert.strictEqual(seen[1].bw, 1);
+  assert.deepStrictEqual(seen[1].borderRadius, [0, 0, 0, 0]);
+}
+{
+  // COLOURS ARE PREPARED BEFORE THE FIRST INTERPOLATION, in both directions: the start and end
+  // strings are normalised to a comparable form, and interpolating between raw `rgb()` strings
+  // without that step does not produce a colour at all.
+  const seen = [];
+  const step = animationRig({ a: { id: 'a', c: 'rgb(0,0,0)' } }).animateProperties(
+    { c: 0 }, [{ id: 'a', c: 'rgb(100,100,100)' }], { time: 100, easing: 'linear' },
+    updates => seen.push(updates[0].c),
+  );
+  step(0, true);
+  step(50, false);
+  step(50, false);
+  assert.deepStrictEqual(seen, ['rgba(0,0,0,1)', 'rgba(50,50,50,1)', 'rgba(100,100,100,1)']);
+}
+
+{
+  // THE FIRST FRAME, AND ONLY THE FIRST, CARRIES `_noHalos: false`. It is the flag that makes the
+  // renderer rebuild halos once at the start of an animation; setting it every frame would rebuild
+  // them 60 times a second, and setting it `true` would suppress them. Nothing above looked at it.
+  const seen = [];
+  const step = animationRig({ a: { id: 'a', fs: 10 } }).animateProperties(
+    { fs: 0 }, [{ id: 'a', fs: 20 }], { time: 100, easing: 'linear' },
+    updates => seen.push(updates[0]),
+  );
+  step(0, true);
+  step(50, false);
+  assert.strictEqual(seen[0]._noHalos, false);
+  assert.ok(!('_noHalos' in seen[1]), 'and it is absent afterwards, not merely falsy');
+}
+{
+  // A PROPERTY WITH NO TARGET VALUE IS NOT ANIMATED. `properties` lists what may be animated; the
+  // target says what actually is. Interpolating towards a missing end would emit a value for a
+  // property the caller never asked to change.
+  const seen = [];
+  const step = animationRig({ a: { id: 'a', fs: 10, c: 'rgb(0,0,0)' } }).animateProperties(
+    { fs: 0, c: 0 }, [{ id: 'a', fs: 20 }], { time: 100, easing: 'linear' },
+    updates => seen.push(updates[0]),
+  );
+  step(0, true);
+  step(50, false);
+  assert.deepStrictEqual(seen[1], { id: 'a', fs: 15 }, 'no `c` key at all');
+}
+{
+  // THE REBUILD HINT IS FORWARDED UNCHANGED ON EVERY FRAME, and the progress the caller receives is
+  // the RAW fraction of elapsed time, not the eased one — the renderer uses it to decide how much of
+  // the animation is left, which easing would distort. Every fixture above animates with linear
+  // easing, where the two are equal, and passes no hint at all.
+  const calls = [];
+  const hint = { rebuild: 'buffers' };
+  const step = animationRig({ a: { id: 'a', fs: 10 } }).animateProperties(
+    { fs: 0 }, [{ id: 'a', fs: 20 }], { time: 100, easing: 'cubic' },
+    (updates, rebuildHint, raw) => calls.push([rebuildHint, raw, updates[0].fs]), hint,
+  );
+  [[0, true], [25, false], [25, false], [25, false], [25, false]].forEach(([e, f]) => step(e, f));
+  assert.deepStrictEqual(calls.map(([h]) => h), [hint, hint, hint, hint, hint]);
+  assert.strictEqual(calls[0][0], hint, 'the same object, not a copy');
+  assert.deepStrictEqual(calls.map(([, raw]) => raw), [0, 0.25, 0.5, 0.75, 1], 'linear in TIME');
+  // The eased value at a quarter of the time is well ahead of the linear 12.5.
+  assert.ok(calls[1][2] > 13.8 && calls[1][2] < 13.81, `while the value is eased: ${calls[1][2]}`);
+}
+{
+  // PROGRESS OUTSIDE [0,1] PRODUCES NO VALUE OUTSIDE [start, end], under either easing. Both a
+  // negative frame and a large overshoot are reported honestly as raw progress, and both clamp to an
+  // endpoint. This is the whole observable surface of the clamp: the eased progress is only ever read
+  // by the interpolator, and the interpolator does NOT clamp on its own.
+  for (const easing of ['linear', 'cubic']) {
+    const seen = [];
+    const step = animationRig({ a: { id: 'a', fs: 10 } }).animateProperties(
+      { fs: 0 }, [{ id: 'a', fs: 20 }], { time: 100, easing },
+      (updates, unusedHint, raw) => seen.push([updates[0].fs, raw]),
+    );
+    assert.strictEqual(step(0, true), true);
+    assert.strictEqual(step(-50, false), true, 'a negative frame does not finish the animation');
+    assert.strictEqual(step(500, false), false);
+    assert.deepStrictEqual(seen, [[10, 0], [10, -0.5], [20, 4.5]], `${easing}: pinned to the ends`);
+  }
+}
+{
+  // TERMINATION IS DECIDED BY TIME, NOT BY THE EASED VALUE, and the two agree only because the eased
+  // curve reaches its target exactly at the end. A 100-frame sweep — the same animation stepped one
+  // time unit at a time under `cubic` — is the evidence: the value never reaches the target before
+  // the final frame, and the step keeps asking for another frame until then.
+  const seen = [];
+  const step = animationRig({ a: { id: 'a', fs: 10 } }).animateProperties(
+    { fs: 0 }, [{ id: 'a', fs: 20 }], { time: 100, easing: 'cubic' },
+    (updates, unusedHint, raw) => seen.push([updates[0].fs, raw]),
+  );
+  const flags = [step(0, true)];
+  for (let frame = 0; frame < 100; frame += 1) flags.push(step(1, false));
+  assert.strictEqual(seen.length, 101, 'one observation per frame');
+  assert.ok(seen.slice(0, -1).every(([value]) => value < 20), 'the target is reached only at the end');
+  assert.ok(flags.slice(0, -1).every(Boolean), 'and every earlier frame asked to continue');
+  assert.deepStrictEqual(seen.at(-1), [20, 1]);
+  assert.strictEqual(flags.at(-1), false);
 }
 
 /* ==================================================== chartFadeAnimations ==================================================== */
@@ -1592,6 +2157,71 @@ function optionsRig({ maxOverview = 100 } = {}) {
   assert.ok(store.getImage('k.png'));
   store.clear();
   assert.strictEqual(store.getImage('k.png'), undefined);
+}
+
+{
+  // THE BOUNDS ARE ±50 AS LITERAL VALUES. The clamp assertions above compare the result against
+  // `NUDGE_LIMITS.MIN`/`MAX` — the same constants the code clamps with — so they hold for any pair
+  // of bounds. These pin the numbers, and the negative case exercises the LOWER clamp on `dx`,
+  // which the ±-symmetric fixture above never did (it only pushed `dy` negative).
+  assert.strictEqual(NUDGE_LIMITS.MIN, -50);
+  assert.strictEqual(NUDGE_LIMITS.MAX, 50);
+  const store = createIconAlignmentStore();
+  store.updateAlignmentRecords({ 'lo.png': { dx: -9999, dy: -9999 } });
+  assert.deepStrictEqual(store.getImage('lo.png'), { e: 1, dx: -50, dy: -50 });
+  // AN IN-RANGE NUDGE PASSES THROUGH UNCHANGED, in both signs. Every fixture nudge above is out of
+  // range, so a clamp that collapsed to a constant bound would satisfy all of them.
+  store.updateAlignmentRecords({ 'in.png': { dx: -7, dy: 7 } });
+  assert.deepStrictEqual(store.getImage('in.png'), { e: 1, dx: -7, dy: 7 });
+}
+{
+  // NON-RECORD INPUT: the block above passes `undefined`, a bare `Date` and an array, but none of
+  // those can tell "rejected" from "accepted and found nothing to do".
+  const store = createIconAlignmentStore();
+  // `typeof null === 'object'`, so without the null test this reaches `Object.keys(null)` and throws.
+  assert.doesNotThrow(() => store.updateAlignmentRecords(null));
+  // `Object.keys(new Date())` is empty, so a bare Date is indistinguishable from a rejected one.
+  // A Date carrying an own enumerable key is not.
+  const dated = new Date();
+  dated['d.png'] = { dx: 3 };
+  store.updateAlignmentRecords(dated);
+  assert.strictEqual(store.getImage('d.png'), undefined, 'a Date is rejected, not enumerated');
+  // An array's index '0' PARSES AS A CHARACTER CODE, so an accepted array would be keyed '\u0000',
+  // not '0' — asserting on '0' cannot detect it.
+  const asArray = [{ dx: 4 }];
+  store.updateAlignmentRecords(asArray);
+  assert.strictEqual(store.getImage('\u0000'), undefined, 'an array is rejected before keying');
+  assert.deepStrictEqual(asArray[0], { dx: 4 }, 'and its element was not rewritten in place');
+}
+{
+  // SCALE AND NUDGE MUST BE ACTUAL FINITE NUMBERS. `entry.e > 0` alone accepts a numeric string and
+  // Infinity, either of which reaches the renderer as a non-number scale; and the accepted range is
+  // `> 0`, not `> 1`, so a legitimate shrink survives.
+  const store = createIconAlignmentStore();
+  const table = {
+    's.png': { e: '3' },
+    'i.png': { e: Infinity },
+    'h.png': { e: 0.5 },
+    'ny.png': { dy: 'up' },
+    'oy.png': { dy: 5 },
+    'Mixed.PNG': { dx: 2 },
+    'extra.png': { dx: 1, junk: 9 },
+  };
+  store.updateAlignmentRecords(table);
+  assert.strictEqual(store.getImage('s.png').e, 1, 'a numeric string is not a number');
+  assert.strictEqual(store.getImage('i.png').e, 1, 'Infinity is not finite');
+  assert.strictEqual(store.getImage('h.png').e, 0.5, 'shrinking is a legitimate correction');
+  assert.strictEqual(store.getImage('ny.png').dy, 0, 'a non-numeric dy is 0, not NaN');
+  // `dy` WITHOUT `dx`: every other fixture entry supplies dx, or neither, so a guard reading the
+  // wrong key would still land on `undefined` and behave correctly by accident.
+  assert.strictEqual(store.getImage('oy.png').dy, 5);
+  // KEYS ARE USED VERBATIM. All other fixture keys are lower case, so a store that folded case
+  // would look identical.
+  assert.ok(store.getImage('Mixed.PNG'), 'the exact key is the key');
+  assert.strictEqual(store.getImage('mixed.png'), undefined);
+  // THE STORED RECORD IS EXACTLY `{e, dx, dy}` — a normalisation that merged into the caller's entry
+  // would carry unrelated keys into the store.
+  assert.deepStrictEqual(store.getImage('extra.png'), { e: 1, dx: 1, dy: 0 });
 }
 
 /* ====================================================== brandingStrings ====================================================== */
@@ -2756,6 +3386,650 @@ function imageRig({ preferHighRes = false, baseUrl = '', resolveCrossOrigin } = 
   assert.deepStrictEqual(model.getRawItems(), []);
   model.load({ n2: { id: 'n2', type: 'node' } }, {});
   assert.strictEqual(model.getByID('n2').id, 'n2');
+}
+
+{
+  // ID NORMALISATION APPLIES TO LINKS TOO, and `getByID` PREFERS A NODE. A node and a link may share
+  // an id — the dictionaries are separate — and the node wins, which is what every caller that reads
+  // `.x`/`.y` off the result depends on. `hidden` returns a real boolean, not the raw property.
+  const model = createItemModel();
+  model.load({ shared: { id: 'shared', type: 'node' } }, {
+    l1: { id: 'l1', type: 'link', id1: 'a', id2: 'b' },
+    shared: { id: 'shared', type: 'link', id1: 'a', id2: 'b' },
+  });
+  assert.strictEqual(model.getLinkByID(encodeSubId('l1', 't')).id, 'l1');
+  assert.strictEqual(model.getByID('shared').type, 'node', 'the node, not the link');
+  assert.strictEqual(model.getByIdAndType('shared', 'link').type, 'link', 'unless asked for a link');
+  assert.strictEqual(model.hidden('l1'), false, 'a boolean, not undefined');
+  // `isSelfLink` ACCEPTS A LINK OBJECT as well as an id, which is how the render path calls it.
+  assert.strictEqual(model.isSelfLink({ id: 'x', id1: 'a', id2: 'a' }), true);
+  assert.strictEqual(model.isSelfLink({ id: 'x', id1: 'a', id2: 'b' }), false);
+}
+{
+  // MERGING KEEPS WHAT IS ALREADY THERE and lets the incoming values win, returns the STORED items
+  // (not the arguments), and clears `_noHalos` so halos are rebuilt. None of the three merge entry
+  // points was exercised at all before.
+  const model = createItemModel();
+  model.load({ n1: { id: 'n1', type: 'node', c: 'red', _noHalos: true } }, {});
+  const stored = model.getNodeByID('n1');
+  const incoming = { id: 'n1', type: 'node', b: 'blue' };
+  const merged = model.mergeNodes([incoming, { id: 'n2', type: 'node' }]);
+  assert.deepStrictEqual(merged[0], { id: 'n1', type: 'node', c: 'red', _noHalos: false, b: 'blue' });
+  assert.strictEqual(merged[0], model.getNodeByID('n1'), 'the stored item, so callers can mutate it');
+  // THE MERGE TARGET IS THE ITEM ALREADY IN THE MODEL, not the incoming object: references to the
+  // stored item are held by the renderer and the layout, and swapping the object out from under them
+  // would leave them updating a detached copy. Same contents either way, so identity is the only tell.
+  assert.strictEqual(merged[0], stored, 'the stored object survives the merge');
+  assert.notStrictEqual(merged[0], incoming, 'and the argument is not adopted');
+  assert.strictEqual(merged[1].id, 'n2', 'and an unknown id is created');
+  assert.strictEqual(model.getNodeByID('n2')._noHalos, false);
+  // `mergeLinks` REPORTS THE LINKS THAT STILL HAVE NO OFFSET, so the caller can lay them out. An
+  // explicit offset of 0 is an offset: a truthiness test here would re-layout a deliberately
+  // centred link on every merge.
+  const withoutOffsets = model.mergeLinks([
+    { id: 'l1', type: 'link', id1: 'n1', id2: 'n2' },
+    { id: 'l2', type: 'link', id1: 'n1', id2: 'n2', off: 0 },
+    { id: 'l3', type: 'link', id1: 'n1', id2: 'n2', off: 5 },
+  ]);
+  assert.deepStrictEqual(Object.keys(withoutOffsets), ['l1']);
+  // `mergeItemProps` PATCHES IN PLACE and returns the item, or null when there is nothing to patch —
+  // and it must not create one.
+  const patched = model.mergeItemProps({ id: 'n1', c: 'green' });
+  assert.strictEqual(patched, model.getNodeByID('n1'));
+  assert.strictEqual(patched.c, 'green', 'the incoming value wins');
+  assert.strictEqual(patched.b, 'blue', 'and the untouched one survives');
+  assert.strictEqual(model.mergeItemProps({ id: 'nope', c: 'green' }), null);
+  assert.strictEqual(model.getByID('nope'), null, 'nothing was created for it');
+}
+{
+  // THE REMOVAL CASCADE LOOKS AT BOTH ENDS, DELETES THE NODE, and reports links as links. Cascading
+  // on `id1` alone, or forgetting the `delete`, both leave a model that still answers for the item.
+  // The aggregate callback fires for AGGREGATE links only — it is how the combo layer learns that a
+  // summary link went away, and calling it for ordinary links would double-count.
+  const model = createItemModel();
+  const aggregatesRemoved = [];
+  model.load(
+    { a: { id: 'a', type: 'node' }, b: { id: 'b', type: 'node' } },
+    {
+      plain: { id: 'plain', type: 'link', id1: 'a', id2: 'b' },
+      agg: { id: 'agg', type: 'link', id1: 'a', id2: 'b', _isAggregate: true },
+      other: { id: 'other', type: 'link', id1: 'x', id2: 'y' },
+    },
+  );
+  const removed = model.removeItems(['b'], id => aggregatesRemoved.push(id));
+  assert.deepStrictEqual(Object.keys(removed.deletedNodes), ['b'], 'matched as id2');
+  assert.deepStrictEqual(Object.keys(removed.deletedLinks), ['plain', 'agg']);
+  assert.deepStrictEqual(aggregatesRemoved, ['agg'], 'only the aggregate is announced');
+  assert.strictEqual(model.getNodeByID('b'), null, 'and the node is really gone');
+  assert.strictEqual(model.getLinkByID('other').id, 'other', 'an unrelated link stays');
+  // A REMOVED LINK IS NOT REPORTED AS A NODE. Both sets are read by id, so a link id in
+  // `deletedNodes` would make the caller fire node-removal events for it.
+  const linkOnly = createItemModel();
+  linkOnly.load({ a: { id: 'a', type: 'node' } }, { l: { id: 'l', type: 'link', id1: 'a', id2: 'a' } });
+  const linkRemoved = linkOnly.removeItems(['l']);
+  assert.deepStrictEqual(Object.keys(linkRemoved.deletedNodes), []);
+  assert.deepStrictEqual(Object.keys(linkRemoved.deletedLinks), ['l']);
+}
+{
+  // `load` AND `destroy` BOTH DROP THE REVEALED-LINK SET. It is keyed by id, so carrying it across a
+  // reload would silently reveal whatever new link reused an old id.
+  const model = createItemModel();
+  const links = { l1: { id: 'l1', type: 'link', id1: 'a', id2: 'b' } };
+  model.load({}, links);
+  model.addRevealedLinks({ l1: true });
+  assert.strictEqual(model.isRevealedLink('l1'), true);
+  model.load({}, links);
+  assert.strictEqual(model.isRevealedLink('l1'), false, 'reload clears it');
+  model.addRevealedLinks({ l1: true });
+  model.destroy();
+  assert.strictEqual(model.getRevealedLinks().size, 0, 'and so does destroy');
+}
+{
+  // `idsToLinksDict` OMITS UNKNOWN IDS ENTIRELY rather than mapping them to `undefined`, because
+  // callers iterate its keys.
+  const model = createItemModel();
+  model.load({ n: { id: 'n', type: 'node' } }, { l: { id: 'l', type: 'link', id1: 'n', id2: 'n' } });
+  const dict = model.idsToLinksDict(['l', 'nope', 'n']);
+  assert.deepStrictEqual(Object.keys(dict), ['l'], 'no phantom keys');
+}
+/** A three-deep combo hierarchy whose middle level is a hidden, open combo. */
+function hierarchyModel() {
+  const model = createItemModel();
+  model.load({
+    g: { id: 'g', type: 'node', _combo: { open: false, nodeIds: ['p'], linkIds: [] } },
+    p: {
+      id: 'p', type: 'node', parentId: 'g', hi: true,
+      _combo: { open: true, nodeIds: ['c'], linkIds: [] },
+    },
+    c: { id: 'c', type: 'node', parentId: 'p' },
+    lone: { id: 'lone', type: 'node' },
+    loop: { id: 'loop', type: 'node', parentId: 'loop' },
+  }, {});
+  return model;
+}
+
+{
+  // ANCESTRY IS ROOT-FIRST AND INCLUDES THE ITEM, `parentItems` drops the item, and `topParentId`
+  // walks all the way up — through more than one level, which a two-level fixture cannot show. A
+  // SELF-REFERENTIAL parentId terminates instead of spinning forever; that guard is the only thing
+  // standing between a corrupt model and a hung frame.
+  const model = hierarchyModel();
+  assert.deepStrictEqual(model.getAncestryIds('c'), ['g', 'p', 'c']);
+  assert.strictEqual(model.topParentId('c'), 'g');
+  assert.strictEqual(model.topParentId('loop'), 'loop', 'a self-parent stops the walk');
+  assert.deepStrictEqual(model.getAncestryIds('nope'), ['nope'], 'an unknown id is its own ancestry');
+  assert.deepStrictEqual(model.getAncestryIds(''), [''], 'and so is a falsy one — the loop runs once');
+}
+{
+  // THE SYNTHETIC COMBO LINK IS OMITTED ONLY WHEN ASKED, AND ONLY AT DEPTH 1 — the item's immediate
+  // parent. It is an internal join that no caller should see in an ancestry it means to display, and
+  // the default is to keep it, so a flipped default would hide a real parent from every caller.
+  const model = createItemModel();
+  model.load({
+    top: { id: 'top', type: 'node', _combo: { open: true, nodeIds: [], linkIds: ['j_combolink'] } },
+    leaf: { id: 'leaf', type: 'node', parentId: 'j_combolink' },
+  }, { j_combolink: { id: 'j_combolink', type: 'link', id1: 'a', id2: 'b', parentId: 'top' } });
+  assert.deepStrictEqual(model.getAncestryIds('leaf'), ['top', 'j_combolink', 'leaf']);
+  assert.deepStrictEqual(model.getAncestryIds('leaf', true), ['top', 'leaf'], 'depth 1 dropped');
+  assert.deepStrictEqual(
+    model.getAncestryIds('j_combolink', true), ['top', 'j_combolink'],
+    'but not at depth 0 — the item itself is never dropped',
+  );
+}
+{
+  // ALL PARENTS MEANS ALL OF THEM: one closed combo anywhere up the chain is enough to close the
+  // item, and `includeVisibility` additionally requires every ancestor to be unhidden. The default is
+  // NOT to check visibility, which is what lets a hidden-but-open combo still count as open.
+  const model = hierarchyModel();
+  assert.strictEqual(model.allParentsOpen('c'), false, 'the grandparent is closed');
+  assert.strictEqual(model.allParentsOpen('lone'), true, 'no parents, nothing to check');
+  assert.strictEqual(model.allParentsVisible('c'), false, 'the middle combo is hidden');
+  assert.strictEqual(model.allParentsVisible('lone'), true);
+  assert.strictEqual(model.allParentsVisible('nope'), false, 'an item that does not exist is not visible');
+  const open = createItemModel();
+  open.load({
+    g: { id: 'g', type: 'node', hi: true, _combo: { open: true, nodeIds: ['c'], linkIds: [] } },
+    c: { id: 'c', type: 'node', parentId: 'g' },
+  }, {});
+  assert.strictEqual(open.allParentsOpen('c'), true, 'hidden but open — open by default');
+  assert.strictEqual(open.allParentsOpen('c', true), false, 'and closed once visibility counts');
+}
+{
+  // COMBO PREDICATES: `isComboId` asks only whether the item HAS a combo, `isTopComboId` additionally
+  // that it has no parent. A nested combo satisfies the first and not the second — with a single
+  // top-level combo in the fixture the two are indistinguishable.
+  const model = hierarchyModel();
+  assert.strictEqual(model.isComboId('p'), true);
+  assert.strictEqual(model.isTopComboId('p'), false, 'nested, so not a top combo');
+  assert.strictEqual(model.isTopComboId('g'), true);
+  assert.strictEqual(model.isComboId('c'), false, 'a plain child of a combo is not one');
+}
+{
+  // `firstVisibleItemInAncestry` ANSWERS "WHAT IS DRAWN IN THIS ITEM'S PLACE". A hidden item has no
+  // stand-in at all, and neither does an item under a hidden ancestor — returning the hidden ancestor
+  // would draw a selection ring around something invisible.
+  const model = hierarchyModel();
+  assert.strictEqual(model.firstVisibleItemInAncestry('p'), null, 'the item itself is hidden');
+  assert.strictEqual(model.firstVisibleItemInAncestry('c').id, 'g', 'the closed grandparent stands in');
+  const visible = createItemModel();
+  visible.load({
+    g: { id: 'g', type: 'node', hi: true, _combo: { open: true, nodeIds: ['c'], linkIds: [] } },
+    c: { id: 'c', type: 'node', parentId: 'g' },
+  }, {});
+  assert.strictEqual(visible.firstVisibleItemInAncestry('c'), null, 'a hidden ancestor hides the chain');
+}
+/** A combo closed over two of its nodes, plus links of every relevant shape. */
+function linkVisibilityModel() {
+  const model = createItemModel();
+  model.load({
+    a: { id: 'a', type: 'node' },
+    a2: { id: 'a2', type: 'node' },
+    bgNode: { id: 'bgNode', type: 'node', bg: true },
+    combo: {
+      id: 'combo', type: 'node',
+      _combo: { open: false, nodeIds: ['ca', 'cb'], linkIds: ['inner', 'self', 'cross'] },
+    },
+    ca: { id: 'ca', type: 'node', parentId: 'combo' },
+    cb: { id: 'cb', type: 'node', parentId: 'combo' },
+    // A hidden OUTER combo, open, containing an open inner combo that owns a link. `allParentsVisible`
+    // looks at an item's ancestors and not at the item itself, so the hidden level has to be one step
+    // further up for the check to bite.
+    hiddenOuter: {
+      id: 'hiddenOuter', type: 'node', hi: true,
+      _combo: { open: true, nodeIds: ['innerCombo'], linkIds: [] },
+    },
+    innerCombo: {
+      id: 'innerCombo', type: 'node', parentId: 'hiddenOuter',
+      _combo: { open: true, nodeIds: [], linkIds: ['fromHidden'] },
+    },
+  }, {
+    plain: { id: 'plain', type: 'link', id1: 'a', id2: 'bgNode' },
+    foreground: { id: 'foreground', type: 'link', id1: 'a', id2: 'a2' },
+    hiddenLink: { id: 'hiddenLink', type: 'link', id1: 'a', id2: 'a2', hi: true },
+    inner: { id: 'inner', type: 'link', id1: 'ca', id2: 'cb', parentId: 'combo' },
+    self: { id: 'self', type: 'link', id1: 'ca', id2: 'ca', parentId: 'combo' },
+    cross: { id: 'cross', type: 'link', id1: 'ca', id2: 'a', parentId: 'combo' },
+    fromHidden: { id: 'fromHidden', type: 'link', id1: 'a', id2: 'a2', parentId: 'innerCombo' },
+  });
+  return model;
+}
+
+{
+  // "BOTH ENDS SHOWN" IS ABOUT WHAT THE ENDS RESOLVE TO, NOT WHETHER THEY EXIST. A link between two
+  // nodes of the same CLOSED combo has both ends collapsed onto that combo, so drawing it would be a
+  // line from a box to itself — that is the case the `first.id !== second.id` test exists for, and it
+  // is exactly the case a fixture of parentless links cannot produce.
+  const model = linkVisibilityModel();
+  assert.strictEqual(model.bothEndsShown('plain'), true, 'parentless: nothing to check');
+  assert.strictEqual(model.bothEndsShown('hiddenLink'), false, 'a hidden link is never shown');
+  assert.strictEqual(model.bothEndsShown('inner'), false, 'both ends collapse to the same combo');
+  assert.strictEqual(model.bothEndsShown('cross'), true, 'one end collapses, the other does not');
+  assert.strictEqual(model.bothEndsShown('self'), true, 'a self link is allowed to be its own pair');
+  assert.strictEqual(model.bothEndsShown('fromHidden'), false, "its parent's own parent is hidden");
+  // FOREGROUND MEANS NEITHER END IS A BACKGROUND NODE. One background end is enough to disqualify it,
+  // and a link between two ordinary nodes qualifies.
+  assert.strictEqual(model.bothEndsForeground('foreground'), true);
+  assert.strictEqual(model.bothEndsForeground('plain'), false, 'id2 is a background node');
+  assert.strictEqual(model.bothEndsForeground('nope'), false, 'and a missing link is not foreground');
+}
+{
+  // THE SHOWN CACHE IS AN OBJECT THAT IS REUSED UNTIL SOMETHING INVALIDATES IT, and it counts the
+  // shown NODES. Revealing a link switches that link from "is my combo open?" to "are both my ends
+  // shown?", which is the whole point of revealing: it makes a link inside a closed combo visible.
+  const model = linkVisibilityModel();
+  const nodesCache = model.getShownNodes();
+  assert.strictEqual(model.getShownNodes(), nodesCache, 'reused, not rebuilt per call');
+  assert.deepStrictEqual(Object.keys(nodesCache), ['a', 'a2', 'bgNode', 'combo']);
+  assert.strictEqual(model.ensureShownItemsCached(), 4, 'the count tracks the dictionary');
+  assert.deepStrictEqual(model.getShownLinkIds(), ['plain', 'foreground'], 'children of a closed combo are not');
+  assert.strictEqual(model.isItemShown('combo'), true, 'nodes count as shown items too');
+  // A NO-OP REMOVAL DOES NOT INVALIDATE. `removeRevealedLink` returns nothing, so the only evidence
+  // that it distinguished "was revealed" from "was not" is the cache it did or did not throw away.
+  const linksCache = model.getShownLinks();
+  model.removeRevealedLink('never-revealed');
+  assert.strictEqual(model.getShownLinks(), linksCache, 'nothing was revealed, nothing to rebuild');
+  // A REVEAL DOES, and only ids flagged `true` are revealed.
+  const added = model.addRevealedLinks({ cross: true, inner: false });
+  assert.deepStrictEqual(added.map(link => link.id), ['cross']);
+  assert.strictEqual(model.isRevealedLink('inner'), false, 'a false flag reveals nothing');
+  assert.notStrictEqual(model.getShownLinks(), linksCache, 'and the shown cache was dropped');
+  assert.deepStrictEqual(model.getShownLinkIds(), ['plain', 'foreground', 'cross']);
+  model.removeRevealedLink('cross');
+  assert.deepStrictEqual(model.getShownLinkIds(), ['plain', 'foreground'], 'and back again');
+}
+{
+  // AN AGGREGATE LINK IS REVEALED BY ANY ONE OF ITS CHILDREN. It stands for all of them, so requiring
+  // all of them to be revealed would leave the aggregate hidden while its parts are on show.
+  const model = createItemModel();
+  model.load({
+    combo: { id: 'combo', type: 'node', _combo: { open: false, nodeIds: ['ca'], linkIds: ['c1', 'c2'] } },
+    ca: { id: 'ca', type: 'node', parentId: 'combo' },
+    a: { id: 'a', type: 'node' },
+  }, {
+    c1: { id: 'c1', type: 'link', id1: 'ca', id2: 'a', parentId: 'combo' },
+    c2: { id: 'c2', type: 'link', id1: 'ca', id2: 'a', parentId: 'combo' },
+    agg: {
+      id: 'agg', type: 'link', id1: 'ca', id2: 'a', parentId: 'combo',
+      _aggregateChildren: ['c1', 'c2'],
+    },
+  });
+  assert.deepStrictEqual(model.getShownLinkIds(), [], 'the combo is closed');
+  model.addRevealedLinks({ c1: true });
+  assert.deepStrictEqual(model.getShownLinkIds(), ['c1', 'agg'], 'one revealed child shows the aggregate');
+}
+{
+  // THE SHOWN SET IGNORES HIDDEN ITEMS AND RESPECTS ANCESTOR VISIBILITY, not just ancestor open-ness.
+  // A node inside an open but HIDDEN combo is not drawn, which is why the cache asks with the
+  // visibility flag set.
+  const model = createItemModel();
+  model.load({
+    hiddenCombo: { id: 'hiddenCombo', type: 'node', hi: true, _combo: { open: true, nodeIds: ['c'], linkIds: [] } },
+    c: { id: 'c', type: 'node', parentId: 'hiddenCombo' },
+    hiddenNode: { id: 'hiddenNode', type: 'node', hi: true },
+    plain: { id: 'plain', type: 'node' },
+  }, { hiddenLink: { id: 'hiddenLink', type: 'link', id1: 'plain', id2: 'plain', hi: true } });
+  assert.deepStrictEqual(Object.keys(model.getShownNodes()), ['plain']);
+  assert.strictEqual(model.ensureShownItemsCached(), 1);
+  assert.deepStrictEqual(model.getShownLinkIds(), [], 'a hidden link is not a shown link');
+  assert.strictEqual(model.isItemShown('c'), false);
+}
+{
+  // A REVEALED LINK IS DRAWN IN ITS OWN RIGHT, so it is its own first visible item — but only while
+  // both its ends are shown. A revealed link whose ends have collapsed onto one combo falls back to
+  // that combo, exactly like an unrevealed one.
+  const model = linkVisibilityModel();
+  model.addRevealedLinks({ cross: true, inner: true });
+  assert.strictEqual(model.firstVisibleItemInAncestry('cross').id, 'cross', 'drawn as itself');
+  assert.strictEqual(
+    model.firstVisibleItemInAncestry('inner').id, 'combo',
+    'revealed, but its ends collapse — the combo stands in',
+  );
+}
+{
+  // OFFSET ORDER IS DETERMINISTIC: links sort by their CURRENT offset, a link with no offset sorts
+  // last (1e6, not 0), reversed endpoints negate the sort key, and equal offsets fall back to the id.
+  // Without that tie-break the layout would depend on dictionary order.
+  const model = createItemModel();
+  model.load({}, {
+    p1: { id: 'p1', type: 'link', id1: 'n1', id2: 'n2', off: 10 },
+    p2: { id: 'p2', type: 'link', id1: 'n1', id2: 'n2' },
+    p3: { id: 'p3', type: 'link', id1: 'n1', id2: 'n2', off: 10 },
+    r1: { id: 'r1', type: 'link', id1: 'n9', id2: 'n1' },
+    r2: { id: 'r2', type: 'link', id1: 'n9', id2: 'n1' },
+    r3: { id: 'r3', type: 'link', id1: 'n9', id2: 'n1', off: 10 },
+    r4: { id: 'r4', type: 'link', id1: 'n9', id2: 'n1', off: -10 },
+    zz: { id: 'zz', type: 'link', id1: 'n1', id2: 'n2', off: 7 },
+    yy: { id: 'yy', type: 'link', id1: 'n1', id2: 'n2', off: 7 },
+    s1: { id: 's1', type: 'link', id1: 'n1', id2: 'n1' },
+    s2: { id: 's2', type: 'link', id1: 'n1', id2: 'n1' },
+  });
+  const run = (groups, selectedGroups, includeGhosted, mapper) => {
+    const applied = [];
+    model.processOffsets(groups, selectedGroups, includeGhosted, mapper,
+      (link, offset) => applied.push([link.id, offset]));
+    return applied;
+  };
+  assert.deepStrictEqual(run({ 0: ['p1', 'p2', 'p3'] }, null, true, null),
+    [['p1', -40], ['p3', 0], ['p2', 40]], 'offsetless last, ties by id');
+  // TWO SELF LINKS SIT AT 0 AND 20: the spacing is 20, not 40, and the run starts at 0 rather than
+  // being centred. A single self link cannot show either.
+  assert.deepStrictEqual(run({ 0: ['s1', 's2'] }, null, true, null), [['s1', 0], ['s2', 20]]);
+  // REVERSED ENDPOINTS MIRROR THE WHOLE RUN, so the same pair of nodes gets the same geometry
+  // whichever way round its links are stored.
+  assert.deepStrictEqual(run({ 0: ['r1', 'r2'] }, null, true, null), [['r1', 20], ['r2', -20]]);
+  // THE SORT KEY IS MIRRORED TOO, so a reversed pair is ordered by the offset it will actually be
+  // drawn at. `r3` sits at +10 and `r4` at -10, which the negated key puts in that order; comparing
+  // the raw offsets would swap them. The two offsetless reversed links above tie, so they cannot show it.
+  assert.deepStrictEqual(run({ 0: ['r3', 'r4'] }, null, true, null), [['r3', 20], ['r4', -20]]);
+  // THE ID TIE-BREAK IS WHAT MAKES EQUAL OFFSETS STABLE ACROSS RELOADS: `zz` is stored before `yy`,
+  // so dictionary order alone would keep it first. Sorting by id does not.
+  assert.deepStrictEqual(run({ 0: ['zz', 'yy'] }, null, true, null), [['yy', -20], ['zz', 20]]);
+  // AND THE MIRRORED ZERO IS NORMALISED: an odd-sized reversed run would otherwise hand the renderer
+  // -0, which formats and compares differently from 0.
+  const single = run({ 0: ['r1'] }, null, true, null);
+  assert.ok(Object.is(single[0][1], 0), `plain zero, not -0: ${single[0][1]}`);
+  // AN ENDPOINT MAPPER REPLACES THE ENDS USED FOR ORDERING — the combo layer passes aggregate ends.
+  assert.deepStrictEqual(
+    run({ 0: ['r1', 'r2'] }, null, true, link => ({ id1: link.id2, id2: link.id1 })),
+    [['r1', -20], ['r2', 20]], 'mapped ends are no longer reversed',
+  );
+  // ONLY THE SELECTED GROUPS ARE PROCESSED, and an empty group is skipped rather than indexed into.
+  assert.deepStrictEqual(run({ 0: ['p1'], 1: ['p2'] }, { 1: true }, true, null), [['p2', 0]]);
+  assert.deepStrictEqual(run({ 0: [] }, null, true, null), []);
+  // `setLinkOffset` REPORTS WHETHER IT FOUND THE LINK.
+  assert.strictEqual(model.setLinkOffset('p1', 3), true);
+  assert.strictEqual(model.getLinkByID('p1').off, 3);
+  assert.strictEqual(model.setLinkOffset('nope', 3), false);
+}
+{
+  // MOVING A PLAIN NODE REPORTS THAT ONE ID, and moving an unknown id does nothing at all — the
+  // callback must not be invoked for an item that was never there.
+  const model = createItemModel();
+  model.load({ n1: { id: 'n1', type: 'node', x: 0, y: 0 } }, {});
+  const moved = [];
+  model.moveNode('n1', 4, 5, id => moved.push(id));
+  assert.deepStrictEqual(moved, ['n1']);
+  assert.deepStrictEqual([model.getNodeByID('n1').x, model.getNodeByID('n1').y], [4, 5]);
+  model.moveNode('nope', 1, 1, id => moved.push(id));
+  assert.deepStrictEqual(moved, ['n1'], 'no callback for a missing node');
+}
+{
+  // COMBO ENUMERATION IS RECURSIVE AND INCLUDES CHILD LINKS. Both are needed by the code that tears a
+  // combo down: a missed nested child stays in the model with a parent that no longer exists.
+  const model = createItemModel();
+  model.load({
+    top: { id: 'top', type: 'node', _combo: { open: true, nodeIds: ['inner', 'leaf'], linkIds: ['tl'] } },
+    inner: { id: 'inner', type: 'node', parentId: 'top', _combo: { open: true, nodeIds: ['deep'], linkIds: ['il'] } },
+    deep: { id: 'deep', type: 'node', parentId: 'inner' },
+    leaf: { id: 'leaf', type: 'node', parentId: 'top' },
+  }, {
+    tl: { id: 'tl', type: 'link', id1: 'leaf', id2: 'deep', parentId: 'top' },
+    il: { id: 'il', type: 'link', id1: 'deep', id2: 'deep', parentId: 'inner' },
+  });
+  const into = [];
+  model.findAllComboChildren(into, 'top');
+  assert.deepStrictEqual(into, ['deep', 'il', 'inner', 'leaf', 'tl'], 'depth first, links included');
+  const visited = [];
+  model.visitNodeAndAllChildNodes('top', node => visited.push(node.id));
+  assert.deepStrictEqual(visited, ['top', 'inner', 'leaf', 'deep'], 'breadth first, nodes only');
+}
+{
+  // `setProp` HANDS THE CONSISTENCY SEAM THE WHOLE MODEL, in a fixed argument order, together with
+  // the ids it changed — and it invalidates the shown cache for `hi` ONLY. Invalidating for every
+  // property would rebuild the visibility maps on every colour change.
+  const consistencyCalls = [];
+  const model = createItemModel({
+    ensureConsistency: (nodes, links, prop, changed) =>
+      consistencyCalls.push([Object.keys(nodes), Object.keys(links), prop, [...changed]]),
+  });
+  model.load({ a: { id: 'a', type: 'node' } }, { l: { id: 'l', type: 'link', id1: 'a', id2: 'a' } });
+  const cache = model.getShownNodes();
+  model.setProp(['a', 'nope'], 'c', 'red');
+  assert.deepStrictEqual(consistencyCalls, [[['a'], ['l'], 'c', ['a']]], 'nodes first, then links');
+  assert.strictEqual(model.getShownNodes(), cache, 'a colour change keeps the visibility cache');
+  model.setProp(['a'], 'hi', true);
+  assert.notStrictEqual(model.getShownNodes(), cache, 'and `hi` drops it');
+}
+{
+  // `updateAttachedLinks` CLEARS A FLAG FROM LINKS WHOSE NODES NO LONGER CARRY IT, and only for links
+  // touching a node that actually changed. Its aggregate-parent report is limited to parents that are
+  // LINKS, because that is what the aggregate layer indexes; a combo NODE parent must not appear.
+  const attachedCalls = [];
+  const model = createItemModel({
+    updateAttachedLinks: (aggregateParents, prop, links, callback) =>
+      attachedCalls.push([Object.keys(aggregateParents), prop, typeof callback]),
+  });
+  model.load({
+    a: { id: 'a', type: 'node' },
+    b: { id: 'b', type: 'node' },
+    c: { id: 'c', type: 'node', hi: true },
+    d: { id: 'd', type: 'node' },
+    combo: { id: 'combo', type: 'node', _combo: { open: true, nodeIds: [], linkIds: ['inCombo'] } },
+  }, {
+    ab: { id: 'ab', type: 'link', id1: 'a', id2: 'b', hi: true, parentId: 'aggLink' },
+    cd: { id: 'cd', type: 'link', id1: 'c', id2: 'd', hi: true },
+    untouched: { id: 'untouched', type: 'link', id1: 'b', id2: 'd', hi: true },
+    inCombo: { id: 'inCombo', type: 'link', id1: 'a', id2: 'd', hi: true, parentId: 'combo' },
+    aggLink: { id: 'aggLink', type: 'link', id1: 'a', id2: 'b' },
+  });
+  const callback = () => {};
+  model.updateAttachedLinks({ a: true, c: true }, 'hi', callback);
+  assert.strictEqual(model.getLinkByID('ab').hi, false, 'both its nodes are visible now');
+  assert.strictEqual(model.getLinkByID('inCombo').hi, false);
+  assert.strictEqual(model.getLinkByID('cd').hi, true, 'node `c` is still hidden, so the link stays');
+  assert.strictEqual(model.getLinkByID('untouched').hi, true, 'neither end changed');
+  assert.deepStrictEqual(attachedCalls, [[['aggLink'], 'hi', 'function']],
+    'only the LINK parent is reported, not the combo node');
+}
+/** A model with the geometry/halo classifiers injected, so `applyChanges` can be read fully. */
+function changeModel() {
+  const geometry = new Set(['x', 'y', 'w', 'h']);
+  const model = createItemModel({
+    isGeometryProperty: key => geometry.has(key),
+    isHaloProperty: key => key === 'ha0',
+  });
+  model.load({
+    n1: { id: 'n1', type: 'node', x: 1, y: 2, w: 'auto', oc: { c: 'red', b: 'grey' }, _noHalos: true },
+    agg: { id: 'agg', type: 'node', x: 0, y: 0, _isAggregate: true, bg: false },
+  }, { l1: { id: 'l1', type: 'link', id1: 'n1', id2: 'n1', x: 5, y: 6 } });
+  return model;
+}
+/** The change sets as plain data, so a whole `applyChanges` result can be asserted at once. */
+function changeSummary(result) {
+  return {
+    dirtied: [...result.changeSets.dirtied],
+    moved: [...result.changeSets.moved],
+    hidden: result.changeSets.hidden,
+    resized: [...result.changeSets.resized].map(item => item.id),
+    images: [...result.changeSets.images].map(item => item.id),
+    buffers: result.buffersAffected,
+  };
+}
+
+{
+  // `applyChanges` NORMALISES THE ID IT IS GIVEN, so a change addressed to a sub-item lands on the
+  // item, and MATCHES BY PATTERN when asked — treating the id as a regular expression over all raw
+  // items. Without the pattern flag the same string is looked up literally and matches nothing.
+  const model = changeModel();
+  assert.deepStrictEqual(changeSummary(model.applyChanges(
+    [{ id: encodeSubId('n1', 't'), c: 'red' }], false, false, false,
+  )).dirtied, ['n1'], 'the suffix is stripped before the lookup');
+  assert.deepStrictEqual(
+    changeSummary(model.applyChanges([{ id: '^n' }], true, false, false)).moved, ['n1'],
+    'a pattern matches by regular expression',
+  );
+  // NORMALISATION HAPPENS BEFORE THE PATTERN IS COMPILED. The lookup path normalises again on its own,
+  // so the only place this call is load-bearing is here: a raw sub-item id becomes a pattern
+  // containing the separator character, which matches no item id at all.
+  assert.deepStrictEqual(
+    changeSummary(model.applyChanges([{ id: encodeSubId('n1', 't'), c: 'red' }], true, false, false)).dirtied,
+    ['n1'], 'a suffixed id still matches its item as a pattern',
+  );
+  assert.deepStrictEqual(
+    changeSummary(model.applyChanges([{ id: '^n' }], false, false, false)).moved, [],
+    'and literally, it matches nothing',
+  );
+  assert.deepStrictEqual(
+    changeSummary(model.applyChanges([{ id: 'nope', c: 'red' }], false, false, false)).dirtied, [],
+    'an unmatched id contributes no item at all',
+  );
+}
+{
+  // ONLY NODES ARE MOVED, and only when the caller asks. A link carries `x`/`y` of its own; feeding
+  // those to `moveNode` would move a NODE that happens to share the link's id. And a change with only
+  // one coordinate keeps the other one from the ITEM, not from zero.
+  const model = changeModel();
+  const shared = createItemModel();
+  shared.load({ x1: { id: 'x1', type: 'node', x: 0, y: 0 } }, {
+    x1: { id: 'x1', type: 'link', id1: 'x1', id2: 'x1', x: 99, y: 99 },
+  });
+  shared.applyChanges([{ id: '^x1$', y: 3 }], true, true, false);
+  assert.deepStrictEqual(
+    [shared.getNodeByID('x1').x, shared.getNodeByID('x1').y], [0, 3],
+    "the node keeps its own x; the link's x must not leak into it",
+  );
+  // `moveNodes` FALSE MEANS THE POSITION IS NOT APPLIED AT ALL — x and y are skipped by the property
+  // loop, so the move is the only thing that would have written them.
+  model.applyChanges([{ id: 'n1', x: 50 }], false, false, false);
+  assert.strictEqual(model.getNodeByID('n1').x, 1, 'unchanged without the move flag');
+  model.applyChanges([{ id: 'n1', y: 9 }], false, true, false);
+  assert.deepStrictEqual([model.getNodeByID('n1').x, model.getNodeByID('n1').y], [1, 9]);
+}
+{
+  // THE STRUCTURAL GUARDS FIRE ONLY ON AN ACTUAL CHANGE. Re-sending an item's current ends or parent
+  // is what a caller does when it echoes back a whole item, and throwing on that would make
+  // round-tripping impossible.
+  const model = changeModel();
+  assert.doesNotThrow(() => model.applyChanges([{ id: 'l1', id1: 'n1' }], false, false, false));
+  assert.doesNotThrow(() => model.applyChanges([{ id: 'n1', parentId: undefined }], false, false, true));
+  // AND THE PARENT GUARD IS OPT-IN: the combo layer itself re-parents items through this same path.
+  model.applyChanges([{ id: 'n1', parentId: 'agg' }], false, false, false);
+  assert.strictEqual(model.getNodeByID('n1').parentId, 'agg', 'permitted when not forbidden');
+}
+{
+  // AN AGGREGATE'S VISIBILITY AND BACKGROUND ARE DERIVED, NOT SET. `hi` is always ignored for one,
+  // and `bg` is ignored unless the caller explicitly allows it — the combo layer computes both from
+  // the children, so accepting them here would fight with the next recompute.
+  const model = changeModel();
+  const hiResult = changeSummary(model.applyChanges([{ id: 'agg', hi: true }], false, false, false));
+  assert.ok(!('hi' in model.getNodeByID('agg')), 'never assigned, not assigned undefined');
+  assert.strictEqual(hiResult.hidden, false, 'and no visibility rebuild was requested');
+  assert.strictEqual(hiResult.buffers, 0, 'nor any buffer work');
+  const blocked = changeSummary(model.applyChanges([{ id: 'agg', bg: true }], false, false, false, false));
+  assert.strictEqual(model.getNodeByID('agg').bg, false, 'bg refused');
+  assert.strictEqual(blocked.hidden, false);
+  const allowed = changeSummary(model.applyChanges([{ id: 'agg', bg: true }], false, false, false, true));
+  assert.strictEqual(model.getNodeByID('agg').bg, true, 'and accepted when allowed');
+  assert.strictEqual(allowed.hidden, true, 'a background change reorders the layers');
+}
+{
+  // WHAT COUNTS AS A RESIZE, AN IMAGE CHANGE, AND A HIDDEN CHANGE. Going TO `auto` from a number is
+  // not a resize — the size is not known yet, the layout will compute it — while every other
+  // width/height write is. `bg` and `parentId` join `hi` in forcing a visibility rebuild, and both
+  // link-end textures count as images.
+  const model = changeModel();
+  assert.deepStrictEqual(changeSummary(model.applyChanges([{ id: 'n1', w: 40 }], false, false, false)),
+    { dirtied: ['n1'], moved: [], hidden: false, resized: ['n1'], images: [], buffers: 1 });
+  assert.deepStrictEqual(changeSummary(model.applyChanges([{ id: 'n1', w: 'auto' }], false, false, false)).resized,
+    [], 'to `auto` is not a resize');
+  assert.deepStrictEqual(changeSummary(model.applyChanges([{ id: 'n1', w: 'auto' }], false, false, false)).resized,
+    ['n1'], 'but `auto` to `auto` is, since the content may have changed');
+  assert.strictEqual(changeSummary(model.applyChanges([{ id: 'n1', t2: 'end.png' }], false, false, false)).images.length,
+    1, 'the far-end texture is an image');
+  assert.strictEqual(changeSummary(model.applyChanges([{ id: 'n1', bg: true }], false, false, false)).hidden,
+    true, '`bg` forces a visibility rebuild');
+  assert.strictEqual(changeSummary(model.applyChanges([{ id: 'n1', parentId: 'agg' }], false, false, false)).hidden,
+    true, 'and so does `parentId`');
+  // A HALO PROPERTY CLEARS `_noHalos`, so the halos are rebuilt with the item.
+  model.applyChanges([{ id: 'n1', ha0: 1 }], false, false, false);
+  assert.strictEqual(model.getNodeByID('n1')._noHalos, false);
+  // `oc` IS MERGED, NOT REPLACED: it is a record of outline fields and callers patch one at a time.
+  model.applyChanges([{ id: 'n1', oc: { c: 'blue' } }], false, false, false);
+  assert.deepStrictEqual(model.getNodeByID('n1').oc, { c: 'blue', b: 'grey' });
+  // AND A VISIBILITY CHANGE THROUGH THIS PATH DROPS THE SHOWN CACHE.
+  const cache = model.getShownNodes();
+  model.applyChanges([{ id: 'n1', c: 'red' }], false, false, false);
+  assert.strictEqual(model.getShownNodes(), cache, 'a style change does not');
+  model.applyChanges([{ id: 'n1', hi: true }], false, false, false);
+  assert.notStrictEqual(model.getShownNodes(), cache);
+}
+{
+  // ARROWHEADS ARE REPORTED RELATIVE TO THE ORDER OF THE TWO PARENT AGGREGATES, so an aggregate drawn
+  // as P->Q shows the arrow that belongs at ITS end. Each flag reads its OWN link property and looks
+  // for its OWN parent; a missing link gives `undefined` rather than throwing.
+  const model = createItemModel();
+  model.load({
+    P: { id: 'P', type: 'node', _combo: { open: true, nodeIds: ['a'], linkIds: [] } },
+    Q: { id: 'Q', type: 'node', _combo: { open: true, nodeIds: ['b'], linkIds: [] } },
+    a: { id: 'a', type: 'node', parentId: 'P' },
+    b: { id: 'b', type: 'node', parentId: 'Q' },
+    solo: { id: 'solo', type: 'node' },
+  }, {
+    both: { id: 'both', type: 'link', id1: 'a', id2: 'b', a1: true, a2: true },
+    one: { id: 'one', type: 'link', id1: 'a', id2: 'b', a1: true },
+    outside: { id: 'outside', type: 'link', id1: 'a', id2: 'solo', a1: true, a2: true },
+    none: { id: 'none', type: 'link', id1: 'a', id2: 'b' },
+  });
+  const arrows = (id, first, second) =>
+    model.getArrowheadsRelativeToParentAggregateIdOrder(id, first, second);
+  assert.deepStrictEqual(arrows('both', 'P', 'Q'), { a1: true, a2: true });
+  assert.deepStrictEqual(arrows('one', 'P', 'Q'), { a1: true, a2: false }, 'a1 reads a1, a2 reads a2');
+  assert.deepStrictEqual(arrows('none', 'P', 'Q'), { a1: false, a2: false });
+  // `solo` HAS NO PARENT AGGREGATE, so nothing in either ancestry is `Q`: the second arrowhead does
+  // not belong to this aggregate pair even though the link has one.
+  assert.deepStrictEqual(arrows('outside', 'P', 'Q'), { a1: true, a2: false });
+  assert.strictEqual(arrows('nope', 'P', 'Q'), undefined, 'a missing link is not an error');
+  // AN AGGREGATE'S ARROWS ARE THE UNION OF ITS CHILDREN'S, accumulated — a later child without an
+  // arrow must not erase an earlier one, and an unknown child is skipped.
+  assert.deepStrictEqual(model.getAggregateLinkArrows('P', 'Q', ['one', 'none']), { a1: true, a2: false });
+  assert.deepStrictEqual(model.getAggregateLinkArrows('P', 'Q', ['none', 'both']), { a1: true, a2: true });
+  assert.deepStrictEqual(model.getAggregateLinkArrows('P', 'Q', ['nope', 'one']), { a1: true, a2: false });
+}
+{
+  // COMBO VALIDATION ALSO CHECKS THE PARENT SIDE: a parentId pointing at a missing item, or at an
+  // item that is not a combo, is a corrupt model — and LINK children are validated exactly like node
+  // children. The messages name the item, because that is all a user has to go on.
+  const orphan = createItemModel();
+  orphan.load({ a: { id: 'a', type: 'node', parentId: 'ghost' } }, {});
+  assert.throws(() => orphan._validateCombos(), /parentId = 'ghost' but the parent item is not present/);
+  const notACombo = createItemModel();
+  orphan.load({}, {});
+  notACombo.load({
+    p: { id: 'p', type: 'node' },
+    a: { id: 'a', type: 'node', parentId: 'p' },
+  }, {});
+  assert.throws(() => notACombo._validateCombos(), /has no _combo property/);
+  const linkChild = createItemModel();
+  linkChild.load({
+    c: { id: 'c', type: 'node', _combo: { open: true, nodeIds: [], linkIds: ['missingLink'] } },
+  }, {});
+  assert.throws(() => linkChild._validateCombos(), /child item 'missingLink'.*not present in the model/);
+  const consistent = createItemModel();
+  consistent.load({
+    c: { id: 'c', type: 'node', _combo: { open: true, nodeIds: [], linkIds: ['l'] } },
+    a: { id: 'a', type: 'node' },
+  }, { l: { id: 'l', type: 'link', id1: 'a', id2: 'a', parentId: 'c' } });
+  assert.doesNotThrow(() => consistent._validateCombos(), 'a link child is a valid combo child');
 }
 
 /* ======================================================== itemGenerator ======================================================== */

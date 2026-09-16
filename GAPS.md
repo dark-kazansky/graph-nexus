@@ -19813,3 +19813,611 @@ Three first-round survivors:
    `2 * sizeOf(anything)`. Both needed a five-distinct-radii fixture.
 6. **`assignLevels`' single-component property fixture could not see `align` at all** — aligned and
    independent agree on every level and on the count when there is one component.
+
+---
+
+# Mutation evidence, eighth batch — the control mutant earns its keep, and a nondeterministic verdict
+
+**888 mutants across eight more modules; 853 killed, 35 argued equivalent, 0 unresolved.** Second wave now
+**122 of 131** measured; 10,729 mutants overall.
+
+| module | run | killed | survivors |
+|---|---|---|---|
+| `itemModel.js` | 160 | 160 | 0 |
+| `itemSelection.js` | 106 | 98 | 8 equivalent |
+| `selectionAnimation.js` | 109 | 102 | 7 equivalent |
+| `iconAlignment.js` | 66 | 64 | 2 equivalent |
+| `cycleRemoval.js` | 81 | 78 | 3 equivalent |
+| `dummyChains.js` | 82 | 81 | 1 equivalent |
+| `nodeRanking.js` | 106 | 95 | 11 equivalent |
+| `brandesKopf.js` | 178 | 175 | 3 equivalent |
+
+## The control mutant caught a dead sweep, exactly as it was adopted to do
+
+The `brandesKopf` run built a sweep, and its **control diverged 0 out of 4,000**. That is the signature of the
+failure recorded two batches ago — a harness that never exercises the module — and this time it was caught
+*before* any equivalence was claimed rather than after. The generator was joining levels densely enough that the
+median step was never reached; sparse parent assignment brought the control to 17 of 6,000, and the real claims
+were then swept against a harness known to be live.
+
+Worth stating plainly because it is the first time a rule adopted from a past failure prevented the same failure:
+**a sweep whose control does not diverge is not evidence of anything.** It costs one extra mutant to know.
+
+## A mutation verdict that changed between runs
+
+New category, and it needed care rather than a rule.
+
+`assert.deepStrictEqual(pageRank(single node), { only: 1 })` kills several seed-scaling mutants **by
+floating-point luck** — the seed is scaled, the power iteration converges, and whether the last bit lands on
+exactly `1` depends on the arithmetic path. Against correct code it is stable (0 deviations in 200,000 runs), so
+it is not a flaky test. But its *verdicts on four mutants reversed between runs.*
+
+The run counted those four as **survivors** and swept them, which is the only defensible reading: a mutant that
+sometimes passes is not killed. The alternative — recording the run in which they died — would have produced a
+kill count that no re-run could reproduce.
+
+The general point is narrow but worth having: **a kill is a claim that the suite fails, deterministically.** An
+assertion that depends on the last bit of a floating-point convergence can be a fine assertion about the code
+and still be useless as a mutation verdict.
+
+## A fifth defective double, and the tally is now four batches in a row
+
+`rankModel` accepted `_opts` on both of its iterators and **discarded it**, which made every settings decision in
+`pageRank` unobservable — six mutants survived on that alone, including the outright deletion of the
+`validateWeights` call. It now records the options and the call list.
+
+That is the fifth shared double found to be the blind spot in four consecutive batches, after a getter that
+ignored both arguments, a `cloneNode` that ignored `deep`, a context object returning three of nine fields, and
+an RNG that produced no randomness. The rule has more than earned its place: **when a mutant survives and the
+assertion looks adequate, check the double first.** A double that accepts an argument and drops it is a defect
+however the assertions are written.
+
+Two more from this batch, in the same family but on the *test rig* rather than a module double: the
+`selectionAnimation` rig **collected** `combosRedrawn` and `widgetStates` and asserted neither for `add`/`remove`,
+and the `itemSelection` cache rig returned **the same array object** from `getRawItems` on every call, so it
+could not distinguish a cached list from a refetched one.
+
+## Three vacuous assertions, and a repeat offender
+
+- **A symmetry asserted where there was no asymmetry to preserve.** The `bothWays` test joined two nodes with one
+  unarrowed link and asserted their scores matched — but with no flow at all *both nodes are dangling and both
+  get 0.5 regardless*, so the named behaviour was untested and four mutants walked through it.
+- **A fixture where two tiers return the same object.** `cycleRemoval`'s tier-2 case made the shared edge also
+  the weakest in both cycles, so tier 2 and tier 3 produced identical results and the eight-mutant occurrence
+  tally the block claims to test was never reached.
+- **Comparing a default against the constant it came from**, for the third time in this project:
+  `dummyChains`' `item()` helper used extents of 10, which is exactly `DEFAULT_NODE_RADIUS`, so every size
+  assertion in the module compared a default with itself. The same shape as `… === defaultOverview().size` and
+  the nudge clamp asserted against `NUDGE_LIMITS`. **Three independent occurrences is a pattern, not bad luck**:
+  when a fixture's value is the default, the assertion cannot distinguish "the default was applied" from "the
+  default is what it is".
+
+And two assertions that proved nothing because their input could not reach the code:
+`updateAlignmentRecords(new Date())` — `Object.keys(new Date())` is empty — and `([{dx: 1}])`, where an accepted
+array's index would be keyed `'\u0000'` rather than the `'0'` the assertion inspected. The one input that
+actually throws, `null`, was never passed.
+
+## Two artifact behaviours pinned that a tidy-up would have erased
+
+Both from `brandesKopf`, and both the kind of thing that looks like a bug at a glance:
+
+- a **negative `groupIdx`**, produced when the median walk's backward test fails to step back. Harmless only
+  because `sizeSplit` ignores that argument — which is itself recorded elsewhere in this file as a dead
+  parameter, so the two notes now support each other;
+- **`-0`** on the rightward passes, asserted *as* `-0` so that the mirror multiplication is part of the
+  contract rather than an accident of sign.
+
+`deepStrictEqual` distinguishes `-0` from `0`, which is what makes the second assertable at all — a fact this
+file's working notes already record, now with a use.
+
+## Honest self-reporting worth keeping
+
+The `itemSelection` run recorded two of its own survivors as **authoring defects** — mutants that were
+semantically identical rewrites rather than real mutations — instead of quietly dropping them from the count.
+That is the right disposition: a mutant that cannot change behaviour is not a survivor and not a kill, and saying
+which is which keeps the totals meaningful.
+
+The per-batch records follow.
+
+
+# Mutation evidence — items wave 2
+
+Suite: `tests/suite-items-chart.mjs` (banner `suite-items-chart: all assertions passed`).
+Driver: `node tests/mutate.mjs <target> tests/suite-items-chart.mjs "$(cat /tmp/ic4/f.json)" '<banner>'`.
+Mutant arrays lived in the private `/tmp/ic4/` directory (`model.json`, `sel.json`, `anim.json`,
+`icon.json`); batches were sliced out of those into `/tmp/ic4/f.json`.
+
+Every `find` was counted with a scripted split-count pass (`original.split(find).length - 1`)
+against the target **before** any batch ran. All four arrays reported `0 not-unique` on the first
+pass, so **0 mutants were re-authored for non-uniqueness and the driver reported no SKIPs**.
+
+| module | run | killed | survivors (all equivalent) | unresolved |
+| --- | --- | --- | --- | --- |
+| src/itemModel.js | 160 | 160 | 0 | 0 |
+| src/itemSelection.js | 106 | 98 | 8 | 0 |
+| src/selectionAnimation.js | 109 | 102 | 7 | 0 |
+| src/iconAlignment.js | 66 | 64 | 2 | 0 |
+| **total** | **441** | **424** | **17** | **0** |
+
+First-round survivors: 97 (itemModel), 43 (itemSelection), 43 (selectionAnimation), 16
+(iconAlignment) = 199. 182 of those were killed by new assertions, each re-run against its own
+mutant afterwards to confirm the kill and a clean baseline.
+
+---
+
+## src/itemModel.js — 160 run, 160 killed
+
+Round 1: 63 killed, 97 survived. Whole exported surfaces had no assertions at all: `mergeNodes`,
+`mergeLinks`, `mergeItemProps`, `idsToLinksDict`, `bothEndsShown`, `bothEndsForeground`,
+`topParentId`, `isComboId`, `isTopComboId`, `findAllComboChildren`,
+`visitNodeAndAllChildNodes`, `setLinkOffset`, `updateAttachedLinks`, the consistency seam,
+`getArrowheadsRelativeToParentAggregateIdOrder`, `getAggregateLinkArrows`, and most of
+`applyChanges`' option matrix.
+
+All 97 were killed. The assertions added, and what each was for:
+
+- **Lookups** (im07, im09, im13, im17): link ids normalise too; a node and a link may share an id
+  and `getByID` prefers the node; `hidden` returns a boolean; `isSelfLink` accepts a link object.
+- **Merges** (im28–im35): merge keeps existing fields and lets the incoming ones win; the returned
+  items are the **stored** objects — im29 (swapped `mergeInto` arguments) produces identical
+  *content*, so identity against the pre-merge object is the only tell; `mergeLinks` reports links
+  with no offset, where `off: 0` **is** an offset (a truthiness test survived until a 0 case
+  existed); `mergeItemProps` returns `null` for a miss and creates nothing.
+- **Removal** (im36–im42): cascade matches `id2` as well as `id1`; the node is really deleted; a
+  removed link is not reported in `deletedNodes`; the aggregate callback fires for aggregates only;
+  `load` and `destroy` both drop the revealed set.
+- **Ancestry** (im48–im60): a three-deep hierarchy; `_combolink` omission at depth 1 only and off by
+  default; an unknown and an empty id are each their own ancestry (the `do/while`); a
+  self-referential `parentId` terminates (the mutant that drops that guard hangs and is killed on
+  the driver's timeout).
+- **Visibility** (im54–im58, im61–im80): one closed combo anywhere up the chain closes the item;
+  `includeVisibility` is off by default (a hidden-but-open combo still counts as open);
+  `allParentsVisible` is false for an item that does not exist. `bothEndsShown` needed a link whose
+  two ends collapse onto the *same* closed combo — the `first.id !== second.id` test is invisible to
+  any fixture of parentless links. Note recorded while building it: `allParentsVisible` inspects an
+  item's ancestors and **not the item itself**, so the hidden level had to be two steps up for the
+  parent-visibility guard to bite.
+- **Shown cache** (im77–im92): the cache object is reused until invalidated (identity assertions);
+  `ensureShownItemsCached` returns the node count; a revealed link switches from "is my combo open"
+  to "are both ends shown"; an aggregate is revealed by **any one** child; a no-op
+  `removeRevealedLink` must not invalidate — which is the only way to tell "was not revealed" from
+  "was revealed and removed".
+- **Offsets** (im94–im109): offsetless links sort last (1e6, not 0); two self links sit at 0 and 20
+  (spacing 20, run not centred); reversed endpoints mirror the run **and** the sort key; `-0` is
+  normalised (asserted with `Object.is`, since `strictEqual(0, -0)` passes); equal offsets tie-break
+  by id, which needed a pair stored in reverse id order because `Array#sort` is stable; empty groups
+  are skipped; only selected groups are processed; the endpoint mapper replaces the ordering ends.
+- **applyChanges** (im125–im146): id normalisation is load-bearing only in the pattern path (the
+  lookup normalises again on its own), so the killing fixture compiles a suffixed id **as a
+  pattern**; only nodes move, proven with a node and a link sharing an id where the link's own `x`
+  would leak into the node; a one-coordinate change keeps the other from the item, not from 0; the
+  structural guards fire only on an actual change; an aggregate's `hi` is never assigned (asserted
+  with `'hi' in item`, not `=== undefined`); `bg` is refused unless allowed; going **to** `auto` is
+  not a resize while `auto`→`auto` is; `bg`/`parentId` force a visibility rebuild; `t1`/`t2` count as
+  images; `oc` merges; geometry vs style buffer codes.
+- **Arrowheads** (im150–im154): each flag reads its own link property and looks for its own parent —
+  the killing case is a link to a **parentless** node, where the second parent appears in neither
+  ancestry; a missing link returns `undefined` rather than throwing; the aggregate union
+  accumulates, so a later child without an arrow cannot erase an earlier one.
+- **Validation** (im155–im159): the parent side (missing parent, non-combo parent) and link children.
+
+Also observed: `parentItems` and `ancestryItems` are defined in the factory but **not returned**, so
+they cannot be exercised from outside. Their behaviour is covered indirectly through
+`getAncestryIds`, `allParentsOpen`, `allParentsVisible` and `firstVisibleItemInAncestry`.
+
+## src/itemSelection.js — 106 run, 98 killed, 8 equivalent
+
+Round 1: 63 killed, 43 survived — almost all of `pickItems`. The original fixture had no combo, no
+child link, no aggregate link, no link to a non-node id, and no node that was not an endpoint of a
+selected link, and it exercised exactly one of the 24 reachable option combinations.
+
+Killed by new assertions: near-miss option strings (`'nodes'`, `'allx'` — the old throw cases were
+either absent options or words sharing no substring with a valid one, so the anchors, the regexes and
+the `||` were all untested); an aggregate **node**, which the links-only skip must not drop; a raw
+list that is fetched once and refetched after `redraw` (the old rig returned the same array object
+every time, so it could not tell a cached list from a refetched one); `destroy` unsubscribing the
+**same handler from the same event** (the old counter balanced any event name); scope selection,
+aggregate auto-selection, the `hideSingletons` endpoint pass, the `bg` special case, the
+connectivity pruning (which is only observable under `type: 'all'` + `property: 'bg'`, the one
+configuration where a selected link may have an unselected end), truthiness bucketing, and the fact
+that picking works on raw rather than prepared items.
+
+Survivors, all equivalent:
+
+- **is95, is96, is97, is98** — the "half-link" block is unreachable. Its guard is
+  `!allIds.includes(link.id)`, while `allIds` is collected over the same raw list with
+  `{type: 'all', items: 'all'}`, so it holds every id and the guard is never true. Controls: **is93**
+  (guard inverted) and **is94** (guard dropped) both die, so the body is observable when reached.
+  Reaching it needs an `enumeratePickerItems` seam that enumerates differently for the `allIds` call
+  than for the item collection — precisely the argument the artifact lost.
+- **is62** (`collectIds` pushes items instead of ids) — `allIds` is read only inside that block; with
+  no string entries every `includes` is false and the assignment degrades to
+  `selected[id] = Boolean(selected[id])`, and the only later reader is `Boolean(selected[item.id])`
+  in the bucketing. Evidence: the 24-row full-surface sweep (3 types × `hideSingletons` × scope ×
+  `bg`-or-not, one fixture) is asserted in the suite; control **is66** (`allIds` narrowed to nodes)
+  diverges on it.
+- **is32, is35** (dropping `!options.type` / `!options.items` from the guards) — containment: the
+  remaining conjunct is an anchored regex test on the coerced string, which fails for every falsy
+  value (`''`, `null`, `undefined`, `0`, `false`), so the presence test can never be the deciding
+  conjunct. Controls: **is33**, **is36** (the same guards with the other half removed) both die.
+- **is41, is44** — authoring defects on my part: both replacements are semantically identical
+  rewrites (`rawItems = rawItems || getRawItems()`, `preparedItems ?? (preparedItems ||= …)`).
+  Recorded rather than quietly dropped. The behaviour they aimed at is covered by **is40** and
+  **is43**, which die.
+
+## src/selectionAnimation.js — 109 run, 102 killed, 7 equivalent
+
+Round 1: 66 killed, 43 survived. Two blind spots dominated. First, the rig **collected**
+`combosRedrawn` and `widgetStates` but nothing asserted them for `add`/`remove` — a permissive
+double, exactly the recurring pattern. Second, the animation fixtures animated a single scalar on an
+item with **no current value**, under linear easing only, asserted at its endpoints: the start value
+and the property default coincided, no interpolator table entry was reached, and every easing
+question was invisible.
+
+Killed by new assertions: combo redraw and widget state on `add`/`remove` including their order;
+falsy ids never reaching the model (recorded lookups, so "filtered" is distinguishable from "asked
+and rejected" — with the artifact detail that a numeric `0` canonicalises to the usable id `'0'`);
+`remove` canonicalising and honouring suppression; a selection of **one** still being a change and
+still not empty; `set` returning what was actually selected; start values read from the item (and the
+`||` fallback that makes a falsy current value snapshot as the default); the first frame's elapsed
+time not being spent; `cubic` differing from `linear` mid-curve; zero duration reporting raw progress
+`1` rather than `NaN`; an `undefined` target value filled with the default (asserted with
+`'fs' in update`); multiple targets staying index-aligned with a downward-moving second item; the
+`oc` compound property, its interpolator and its default-then-item merge order; colour preparation;
+`_noHalos` present and `false` on the first frame only; a property with no target value not being
+animated; the rebuild hint forwarded verbatim; and raw rather than eased progress reaching the caller.
+
+Survivors, all equivalent:
+
+- **sa86, sa87, sa88** (clamp bounds dropped) — `defaultEase` and `linearEase` both clamp their own
+  input (`ease(-1) === 0`, `ease(5.5) === 1`), and eased progress is read only by the interpolator,
+  which does **not** clamp. The suite pins the whole observable surface of the expression: for both
+  easings, a negative frame and a large overshoot report raw progress `-0.5` and `4.5` while the
+  value stays pinned to the start and end. Controls: **sa89** (bounds swapped) and **sa90** (easing
+  not applied) both die.
+- **sa109** (`return progress < 1` instead of `rawProgress < 1`) — the two agree on the whole
+  reachable domain because the eased curve reaches 1 only at 1. Sweep: 101 frames of one time unit
+  under `cubic` are asserted in the suite (value never reaches the target before the final frame,
+  every earlier frame returns `true`); 100 observations. Control: **sa106**/**sa107**/**sa108** all
+  die.
+- **sa62** (`id` not skipped in the snapshot) — the snapshot entry for `id` is read only if `id` is in
+  the interpolator list, and `item = getByID(target.id)` means `item.id === target.id`, so the start
+  and end values are equal and any interpolation between them is that value. Control: **sa73**
+  (snapshot arguments swapped) dies.
+- **sa72** (endpoint capture pushes swapped) — each iteration pushes exactly one element to each of
+  `startValues`/`endValues`, so the order of the two pushes cannot affect index alignment. Control:
+  the multi-target alignment assertion kills **sa71** and **sa73**.
+- **sa34** (`remove` also deletes the raw id) — `add` is the only insertion point and it maps
+  `idWithoutSuffix`, so the set contains canonical ids only and a delete of a non-canonical id can
+  never match. Control: **sa27** (removal without canonicalisation) dies.
+
+Preserved artifact behaviour, unchanged and now mutation-covered: `toggle` tests membership with the
+**raw** id while `add`/`remove` canonicalise. The suite pins the resulting no-op on a suffixed id, and
+**sa48** (a `toggle` that canonicalises) is killed by that pin — a change to the defect would be
+caught rather than silently accepted.
+
+## src/iconAlignment.js — 66 run, 64 killed, 2 equivalent
+
+Round 1: 50 killed, 16 survived. The vacuous assertions found here:
+
+- The clamp was asserted against `NUDGE_LIMITS.MIN`/`MAX` — **the same constants the code clamps
+  with** — so it held for any pair of bounds. Now pinned to `-50`/`50` as literals.
+- Every fixture nudge was out of range, so a clamp collapsed to a constant bound satisfied all of
+  them; and only `dy` was ever pushed negative, so `dx`'s lower clamp was untested (the symmetric-box
+  blind spot).
+- `updateAlignmentRecords(new Date())` proves nothing: `Object.keys(new Date())` is empty, so
+  "rejected" and "enumerated, nothing found" are the same observation. Now a Date carrying an own
+  enumerable key.
+- `updateAlignmentRecords([{dx: 1}])` was checked with `getImage('0')`, but an accepted array's index
+  `'0'` parses as a character code and would be keyed `'\u0000'` — the assertion looked at a key the
+  mutant never writes. Now both, plus that the array element is not rewritten in place.
+- `null` was never passed, though `typeof null === 'object'` makes it the one input that reaches
+  `Object.keys` and throws.
+- Scale acceptance was only tested with integers `0`, `-2`, `2`, so `entry.e > 0` without the
+  finite-number test (a numeric string, `Infinity`) and `> 1` instead of `> 0` (a legitimate shrink)
+  both survived. Same for a `dy` that is not a number, and for a `dy` supplied without a `dx`.
+- All keys were lower case, so a case-folding store was indistinguishable; and no entry carried an
+  extra field, so a normalisation that merged into the caller's entry looked identical.
+
+Survivors, both equivalent:
+
+- **ia22, ia32** (dropping `'e' in entry` / `'dx' in entry`) — containment:
+  `isFiniteNumber(entry.e)` can only hold when the read yields a number, which implies the key is
+  `in` the object (own or inherited), so the `in` test can never be the deciding conjunct. Controls:
+  **ia23** and **ia31** (the same guards with the finite-number test removed instead) both die.
+
+# Mutation evidence: layered layout, wave 3
+
+Target suite: `tests/suite-layered-layout.mjs` (banner `suite-layered-layout: all assertions passed`).
+Driver: `node tests/mutate.mjs <target> tests/suite-layered-layout.mjs "$(cat /tmp/ll4/<module>.json)" 'suite-layered-layout: all assertions passed'`.
+Mutant arrays lived in the private directory `/tmp/ll4/`, never the shared `/tmp/f.json`.
+
+Every `find` was counted with a scripted split-count pass (`original.split(find).length - 1`, the driver's own
+test) before any batch ran. No mutant was ever SKIPped by the driver.
+
+## Totals
+
+| module | mutants run | killed | survivors | disposition of survivors |
+|---|---|---|---|---|
+| `src/cycleRemoval.js` | 81 | 78 | 3 | 3 equivalent |
+| `src/dummyChains.js` | 82 | 81 | 1 | 1 equivalent |
+| `src/nodeRanking.js` | 106 | 95 | 11 | 11 equivalent |
+| `src/brandesKopf.js` | 178 | 175 | 3 | 3 equivalent |
+| **total** | **447** | **429** | **18** | **18 equivalent, 0 unresolved** |
+
+First-round kill rate was 251/447 (56%). Assertions written in response: 43 new `{ }` blocks and 6 additions
+to existing ones. Every survivor was re-run after the assertion was written; all 178 newly-killed mutants were
+confirmed dead against a suite that still exits 0.
+
+Counts re-authored for non-uniqueness: **2**, both in `dummyChains`.
+ - `dc45` (closing chain link, ends swapped) was written at six spaces and the site is at eight — the
+   closing `insertEdge` sits inside an `if`, so its arguments are indented one level deeper than the
+   opening call's. Counted 0, re-authored, then killed.
+ - `dc74` duplicated `dc75`'s site (0 occurrences as written); dropped rather than re-authored, since
+   `dc75` already mutates that argument pair.
+
+## src/cycleRemoval.js — 81 run, 78 killed, 3 survivors
+
+First round: 47 killed, 34 survived. All 34 were fixture symmetry of one kind or another; 31 are now killed.
+
+The dominant blind spot: **every multi-cycle fixture passed an empty `alreadyReversed`**, so the per-cycle
+filter, the `usable.length > 0` gate, the choice of what enters `usableCycles`, and the fully-spent-cycle
+fallback were all indistinguishable from doing nothing. The second: the tier-2 fixture made the shared edge
+also the weakest in both cycles, so tier 2 and tier 3 returned the *same object* and the entire occurrence
+tally — seed, increment, `>=` update, `> 1` gate — was untested.
+
+Killed by new assertions (31):
+
+| mutant | why it survived | assertion added |
+|---|---|---|
+| `cr07` abs dropped on `best` | no fixture had a negative running best | `weakestDirectedEdge` over `{-9, 2}` |
+| `cr10` single-cycle gate `<= 1` | `chooseEdgesToReverse([], …)` never called | empty cycle list returns `{}` |
+| `cr12` single-cycle gate removed | the general path happened to agree | one cycle listing the same edge twice |
+| `cr20`,`cr21`,`cr22`,`cr24` | empty `alreadyReversed` in every multi-cycle call | two cycles, shared strongest edge pre-reversed |
+| `cr23`,`cr26` | no cycle was ever fully spent alongside a fresh one | spent cycle + fresh cycle; fallback is the *first* edge |
+| `cr25`,`cr40`,`cr41`,`cr44`,`cr45`,`cr47`,`cr49`,`cr51` | tier 2 and tier 3 returned the same object | shared edge is the *strongest*, so tier 3 would return two edges |
+| `cr43` `>=` → `>` | no tie at the top of the tally | two edges each in both cycles; the *last* tied id wins |
+| `cr30` `=== 0` → `<= 0` | every chosen edge had a positive net direction | a cycle whose chosen edge is `-1` |
+| `cr32` keyed on `cycle[0]` | tier-3 fixture listed each cycle's weakest first | weakest declared second |
+| `cr15` usable gate `> 1` | the one surviving edge was also `cycles[0][0]` | reverse `e1` instead of `e2`, so the survivor is second |
+| `cr57`,`cr60` loop bound `<=` / `&&`→`||` | `remaining` always reached 0 first | an id in `toReverse` matching no edge must not throw |
+| `cr55`,`cr59`,`cr69` seed / guard / decrement | "the walk stopped early" is not visible in the result | a `Proxy` counting index reads: exactly `[0]`, and `[]` for an empty request |
+| `cr66` `tail` read instead of `head` | on a well-formed edge `tail` is the complement of `head`, so both reads agree | an edge with `head === tail === id1` |
+| `cr79` `excluded` not cleared | every fixture finished in one round | two triangles sharing `bc`; without the clear a cycle survives |
+| `cr77`,`cr78` reversed-set bookkeeping | every fixture finished in one round | 8 arcs on 4 vertices, six rounds, exact final orientation asserted |
+| `cr80` cycles enumerated on the whole graph | every fixture *was* entirely cycle | a two-vertex loop with two vertices outside it |
+
+### Survivors
+
+**`cr36` `let highestCount = 0` and `cr37` `let highestCount = 1` — EQUIVALENT.**
+`occurrences[id]` is seeded to 1 and only incremented, so `count >= 1` always; the first tally therefore
+passes `count >= highestCount` for any seed `<= 1`, after which `highestCount` tracks the running maximum
+identically. If the loop body never runs the seed survives, and the gate is `highestCount > 1`, which
+rejects `-1`, `0` and `1` alike.
+Backed by a differential sweep (`/tmp/ll4/sweep-seed.mjs`) over **9770 (cycle-collection, alreadyReversed)
+pairs** — every non-empty subset of a five-edge pool with distinct net directions and mixed
+`directionInferred`, taken as 1-, 2- and 3-cycle collections, crossed with five reversal sets — comparing the
+whole observable surface (the returned object, or the exception class). Seeds 0 and 1: **0 divergences**.
+Control seed 2: **1195 divergences**.
+
+**`cr81` `new Set(Object.keys(reversed))` instead of `new Set()` — EQUIVALENT.**
+Reachability, not values. `const reversed = {}` is the statement immediately above and nothing writes to it
+before this line, so `Object.keys(reversed)` is `[]` by construction. The set is created once, before the
+`while`, so the accumulating contents never reach it.
+
+## src/dummyChains.js — 82 run, 81 killed, 1 survivor
+
+First round: 69 killed, 13 survived. The blind spot was **the dummy record itself**: every existing assertion
+read `level`, `origId` and `duType`, leaving the radius, both extent pairs, the component key, the label class
+and the `fixed` flag entirely unasserted. Worse, the shared `item()` fixture uses extents of 10 either side —
+which is exactly `DEFAULT_NODE_RADIUS`, so "the dummy carries the default" and "the dummy copies its origin"
+were indistinguishable.
+
+Killed by new assertions (12):
+
+| mutant | why it survived | assertion added |
+|---|---|---|
+| `dc10`,`dc15`,`dc16`,`dc17`,`dc18` | the dummy's own fields were never read | the full dummy record asserted with `deepStrictEqual`, against a source node with extents 3/7 and radius 99 |
+| `dc24`,`dc25`,`dc26` level gate | the fixture gave *neither* end a level, where `&&`, `||` and both one-sided tests agree | exactly one end levelled: no `level` key rather than a NaN one, tested from both ends |
+| `dc55`,`dc80` component from the node | every fixture had the edge and both nodes in one component | separate `nodes` / `links` components; edges follow the *edge*, dummies follow the *node* |
+| `dc79` intra `numLinks + 1` | `numLinks: 1` was passed and never read back | `numLinks: 5` asserted on all four detour links |
+| `dc49` chain stop test `<=` | never called with both ends on one level | pinned: the equality is never reached and the recursion throws `RangeError` |
+
+### Survivor
+
+**`dc21` `components[dummy.c]` instead of `components[from.c]` — EQUIVALENT.**
+Reachability. `dummy.c` is assigned the literal `from.c` in the object literal three statements above, and
+nothing between that literal and this statement writes to `dummy.c`. The two expressions name the same key by
+construction. (`dc09`, which sets `c: undefined`, *is* killed, so the field is genuinely observed.)
+
+## src/nodeRanking.js — 106 run, 95 killed, 11 survivors
+
+First round: 64 killed, 42 survived — the weakest module of the four, for two distinct reasons.
+
+**The double was the blind spot, exactly as the accumulated lessons warn.** `rankModel` declared
+`eachNode: (_opts, visit) => …` and `eachLink: (_opts, visit) => …`, discarding the options object it was
+handed. Since `pageRank` returns only the rank map, that made *every settings decision unobservable*: the four
+defaults, the forced `combos: 'toplevel'`, the boolean coercion of `all`, and the existence of the
+`validateWeights` call. Six mutants survived on that alone. The double now records the options and the call
+list; `kCores` had the same hole in its degenerate-input block, which called `getCache` without capturing.
+
+**The fixtures were symmetric to the point of vacuity.** A 3-cycle gives every node 1/3 for *any* damping
+factor. A two-donor star was only ever compared with `>`. A two-node graph with one unarrowed link comes out
+symmetric whether the link flows both ways or not at all — so `bothWays` could be dropped, inverted or
+hardcoded either way and the assertion still held. Not one absolute value was pinned anywhere, which left the
+damping factor, the teleport term, the dangling redistribution, both accumulator seeds and both normalisation
+steps all free.
+
+Killed by new assertions (33):
+
+| mutant | why it survived | assertion added |
+|---|---|---|
+| `nr01` | `kCores` defaults never exercised — the fixture passed `all: 'yes'` explicitly | `kCores(model, {})` with the options captured |
+| `nr06` self-links folded in | a self-loop changes no coreness value, so the flag is invisible in the numbers | a cache carrying **no** `selfAdjacency` at all: the `true` path throws on `Object.keys(undefined)` |
+| `nr20`,`nr21`,`nr22`,`nr23`,`nr24` | the double discarded its options | the options the model was handed, asserted field by field, for both defaults and overrides |
+| `nr25` `validateWeights` removed | with no `direction` every weight resolves NaN and `NaN <= 0` is false, so the check passes vacuously | `{ direction: 'any', value: 'w' }` with a weight of `-1` must throw `Link Weight must be Positive` |
+| `nr27`,`nr32`,`nr63`,`nr64`,`nr74`,`nr75`,`nr77`,`nr80`,`nr81`,`nr82`,`nr86`,`nr87`,`nr88` | no absolute value asserted anywhere | exact converged ranks on a 5-node, 6-link weighted graph: six distinct weights, five distinct out-strengths (9, 3, 11, 1, 0), a back-link, one dangling sink |
+| `nr50`,`nr51`,`nr52`,`nr53`,`nr55`,`nr58` | one arrow configuration per fixture, and a 2-node graph cannot tell "both ways" from "no flow" | one graph carrying all four configurations (a2-only, a1-only, both, none), asserted exactly under both `directed: true` and `false` |
+| `nr42`,`nr45` | no pair of nodes was ever joined twice | two parallel links, weights 3 and 4: the contributor is recorded once, the weight accumulates to 7 |
+| `nr35`,`nr36` | `value` was never set alongside a link lacking `d` | a bare link beside a weighted one; its weight defaults to 1 against the other's 8 |
+| `nr37` | links carrying `d` were never queried without `value` | a link advertising `w: 99` under no `value` option; every weight must be 1 and no rank NaN |
+| `nr39` weight negated | a *uniform* sign cancels exactly in `incoming / outStrength` | mixed: one weighted link (8) and one defaulting to 1, so the signs no longer cancel |
+| `nr78` dangling test `<= 0` | out-strength can never be negative with positive weights | a negative weight (rejected only when `direction` is given), so `a` has out-strength −2 and is *not* dangling |
+
+### Survivors
+
+**`nr02` `combos: 'expandall'` as the `applyDefaults` fallback — EQUIVALENT.**
+Reachability. The statement immediately after the `applyDefaults` call is
+`settings.combos = 'toplevel';`, unconditional, so the default value of that field can never be read.
+(`nr04`, which changes that override itself, is killed.)
+
+**`nr31`, `nr83`, `nr92`, `nr94`, `nr95`, `nr96`, `nr100`, `nr101`, `nr102`, `nr103` — EQUIVALENT, one family.**
+
+Seven of the eight are the same observation twice over:
+
+1. *The rank vector's total is algebraically invariant.* Each round contributes
+   `DAMPING × (rank leaving non-dangling nodes) + (1 − DAMPING) × total + DAMPING × (dangling rank)`, which
+   sums to `total` exactly. So `total` is 1 throughout and the closing `1 / sum(ranks)` is a no-op up to
+   rounding. That makes `nr83` (dropping `total` from the teleport term) and `nr102` (`/= scale` where
+   `scale` is already `1 / sum`, i.e. multiplying by `sum` instead of by `1 / sum`) unobservable.
+2. *`iterate` is homogeneous of degree 1 in `ranks`* — inflow, `total` and `danglingMass` are each linear —
+   so scaling the seed scales the whole trajectory, and the final normalisation removes the scale. That
+   covers `nr94`, `nr95` and `nr96`, all of which only rescale the initial vector.
+3. *The map is an affine contraction with a unique fixed point*, so the seed does not select the answer and
+   an extra round changes nothing at convergence: `nr92` (uniform seed instead of random) and `nr100`
+   (`round <= iterations`).
+
+`nr31` (`ITERATIONS_PER_SQRT_NODE = 0`) is bounded rather than algebraic: `max(100, 5√n)` is 100 for every
+`n ≤ 400`, so the coefficient is unreachable at any size this suite could plausibly assert, and above it the
+extra rounds are below the convergence floor.
+
+Backed by a differential sweep (`/tmp/ll4/sweep-rank.mjs`) over **1200 random (graph, options) cases** across
+node counts 1, 2, 3, 4, 5, 6, 8, 11, 17 and 30 — random arrow configurations, random weights, mixed
+`directed` and `value` options, dangling and isolated nodes — comparing the **whole returned map: keys, key
+order, and every value**. The base's own run-to-run spread is the noise floor, worst 8.1 × 10⁻⁸ (the seed is
+random), so divergence is counted at 1 × 10⁻⁶. All ten variants: **0 divergences**. Control (`DAMPING`
+0.85 → 0.5): **932 divergences**, worst gap 1.7 × 10⁻¹. For `nr31` specifically, one 450-node case where the
+coefficient *does* bind: gap 2.5 × 10⁻¹⁰, the same order as the base against itself (1.1 × 10⁻¹⁰), while the
+control moves 1.9 × 10⁻³.
+
+Noted honestly, because it changes what four of these numbers mean: `nr94`, `nr95`, `nr101` and `nr103` were
+reported *killed* in the first round and *survived* the final pass. All four only rescale the vector, so the
+sole assertion that can catch them is `deepStrictEqual(pageRank(…[{id:'only'}]…), { only: 1 })` — an exact
+float equality they trip or clear depending on where `Math.random()` landed. Re-run six times, `nr101` came
+back killed twice and survived four times; `nr103` killed once, survived five times. Correct code returns
+exactly 1 there deterministically (checked over 200 000 runs, zero deviations), so the *suite* is not flaky —
+but those four kills were luck, and the table above counts them as survivors on that basis.
+
+## src/brandesKopf.js — 178 run, 175 killed, 3 survivors
+
+First round: 121 killed, 57 survived. Three separate symmetry traps, exactly as forewarned.
+
+**Uniform extents.** Every fixture gave each node the same extent either side of its alignment point, and
+mostly the same as every other node's. Under that condition the mirror in `sizeSplitFor` is the identity, so
+the leftward and rightward passes measure the same distances; the four passes come out in mirror-image pairs
+of *equal width*, so the reference-frame choice makes no difference and all four normalisation terms reduce to
+the coordinate itself; reading `before` where `after` belongs changes nothing; and the group recentring term
+`(after − before) / 2` is exactly zero. Fourteen mutants survived on this alone.
+
+**Two candidates, at most one group.** `alignToMedianNeighbour` was only ever handed one or two neighbours, so
+both `while` loops that walk to the median slot's owner never took a step: their tests, their step directions,
+the starting index and the slot arithmetic were all dead code. Nineteen mutants.
+
+**Singleton blocks that always resolve locally.** `placeBlock` was only tested with one-member blocks, so the
+alignment cycle was one step long, the running maximum never compared two candidates, and every recorded
+deferral came from a block at x = 0 against a predecessor also at 0 — where `a - b - required` and
+`b - a - required` agree. Eleven mutants, and `shiftedX` in `assignOneCorner` was never given anything to
+resolve at all.
+
+Killed by new assertions (54):
+
+| mutants | why they survived | assertion added |
+|---|---|---|
+| `bk25`,`bk27`,`bk28`,`bk30`–`bk38`,`bk39`,`bk41`,`bk43`,`bk46`,`bk47`,`bk48` | fewer than three candidates, so the median walk never walked | four `medianScene` blocks: group profiles `[3,2,1,1,1]` rightward, `[1,1,2,4]` leftward, `[1,2]`, `[2,1,1]`, each asserting the returned position, the chosen neighbour, its `groupIdx`, and which neighbours were left alone |
+| `bk51` only one median tried | every fixture succeeded on the first attempt | `lastPos` set to rule out the first median, so the second is the one taken |
+| `bk64` fallthrough returns 0 | the lone-node fixture leaves via the `slotCount <= 0` gate instead | neighbours present but all medians rejected: `lastPos` handed straight back |
+| `bk07` | `duType: 'intra'` only ever sat on something with a dummy id | an ordinary node carrying that field stays in the neighbour list |
+| `bk104` | no fixture put a real intra dummy in a neighbour list | a `_dummy…` id with `duType: 'intra'`: removed from others' lists, keeps its own |
+| `bk70`,`bk73`,`bk74`,`bk86`,`bk87` | singleton blocks, uniform extents | three two-member blocks, eight distinct `sizeSplit` pairs, members with predecessors in *different* blocks so the running maximum chooses (63 over 33), and the class cascade asserted per block |
+| `bk66`,`bk82`,`bk89` | one deferral, recorded from x = 0 against x = 0 | a pre-adopted sink with two members deferring onto the *same* foreign sink from two distances (+2 and −3), plus a repeat call that must not append |
+| `bk102`,`bk119`,`bk120`,`bk124`,`bk136`,`bk139`,`bk140` | uniform extents | all four corners asserted exactly on a 7-node, 14-distinct-extent fixture, `xs` and both extents |
+| `bk127`… see below | — | — |
+| `bk131`,`bk133` | every block resolved locally, so `shiftedX` had nothing to do | a fixture producing a genuine cross-class deferral (`v4` defers to `v0`'s class at −23), asserted before and after resolution |
+| `bk141`,`bk142`,`bk143` | the grouped fixture had `before === after`, so the recentring term was 0 | a group with extents 4/16 and three distinct member offsets |
+| `bk149` | three children make the middle slot the same node either way round | four children, so the two medians land in different candidates |
+| `bk150`,`bk151`,`bk152` | one parent, or already-sorted lists | lists declared out of order; a node with two parents |
+| `bk155`,`bk156`,`bk157` | the four passes had equal widths | widths 80, 103, 84, 74 — all different — with the narrowest asserted to be `dr` |
+| `bk158`,`bk159`,`bk160`,`bk161`,`bk162` | whichever pass was the reference had its own term reduce to `x` | two fixtures, one with the reference at `dr` and one at `ul`, so all four terms are non-trivial across the pair |
+
+Two artifact behaviours are now pinned rather than papered over:
+
+- **A negative `groupIdx`.** With group sizes `2, 1, 1` the lower median slot (1) belongs to the *first*
+  neighbour, but the backward walk tests `slotStarts[at - 1] >= median` — `slotStarts[0]` is 0, which is not —
+  so it does not step back and reports the second neighbour with `groupIdx = 1 - 2 = -1`: a member index into
+  a group that has no such member. Harmless only because the supplied `sizeSplit` ignores its second
+  argument, which is the deviation already recorded in the module header. Asserted as found.
+- **`-0` on the rightward passes.** `xs[id] *= -1` leaves negative zero, which `deepStrictEqual` distinguishes
+  from `0`. Asserted as `-0`, so the mirror multiplication actually happening is part of the contract.
+
+The preserved `poolLevelsAcrossComponents` artifact (a raw `TypeError` leaking past the friendly message
+because the pooling runs before the `try`) was left alone; `bk173`, which swaps that call's arguments, and
+`bk174`/`bk175`, which change the replacement error, are all killed by the existing assertions.
+
+### Survivors
+
+**`bk127` `let lowest = 0` and `bk128` `let highest = -Infinity` → `0` — EQUIVALENT.**
+Within a pass the first block placed is seeded `xs[root.id] = 0` and `placeBlock` only ever raises a
+coordinate, so some node always sits at or above 0 before the mirror; with non-negative extents that node
+contributes `0 - before <= 0` to `lowest` and `0 + after >= 0` to `highest`. The seeds are therefore never the
+value that survives the reduction. Distinguishing them would need a *negative* extent, which no caller in the
+pipeline produces.
+
+**`bk163` candidate sort descending — EQUIVALENT.**
+Algebraic, not value-dependent. Reversing the order of a four-element sort maps index 1 to index 2 and 2 to 1,
+and the expression read is `(candidates[1] + candidates[2]) / 2` — symmetric in exactly those two positions.
+Identical for every input. (`bk164`, which drops the sort entirely, *is* killed, and `bk165`/`bk168`/`bk169`,
+which shift the pair, are all killed.)
+
+Backed by a differential sweep (`/tmp/ll4/sweep-bk.mjs`) over **6000 random layered fixtures** — 1 to 4
+levels, 1 to 5 nodes per level, sparse parent assignment, extents drawn from 0 to 15 inclusive of zero,
+grouped nodes with random member offsets, separations 0 to 9 — comparing the **whole observable surface**: all
+four corners' `xs` (in key order, with `-0` distinguished from `0`) and both extents, plus every node's final
+`x` from `assignHorizontalCoordinates`. All three: **0 divergences**.
+
+Controls, and one of them earned its keep. `bk129` (`lowest = -Infinity`, a neighbouring seed change)
+diverges on **6000 of 6000**. `bk165` (median pair → outer pair) initially diverged on **0 of 4000**, which
+meant the generator was joining levels densely enough that all four candidates agreed and the median step was
+never exercised — precisely the "sweep harness that never exercised the module" failure in the accumulated
+lessons. Regenerating with sparse parent assignment brought it to **17 of 6000**. Low, but non-zero: the
+median step is now genuinely reached, and `bk163`'s zero is a result rather than an artefact of the harness.
+
+## What the run showed the suite asserting wrongly or vacuously
+
+1. **`rankModel` discarded the options it was handed** (`_opts` on both iterators). Six `pageRank` mutants
+   survived on that alone. A double that accepts an argument and throws it away is a hole regardless of what
+   the assertions currently ask. Fixed: it records the options and the call list, which is also what makes
+   the `validateWeights` call observable at all.
+2. **The `bothWays` assertion was vacuous.** `pageRank` on two nodes joined by one unarrowed link, asserting
+   `|a - b| < 1e-6`: under `bothWays = false` no flow exists, both nodes are dangling, and each still gets
+   0.5. The named behaviour ("treated as flowing both ways") was not being tested at all. Four mutants
+   survived it.
+3. **`kCores`' degenerate block called `getCache` without capturing**, so the module could have asked for any
+   options at all. It was the *other* `kCores` block that captured, and that one passed every option
+   explicitly, so the defaults were never exercised from either side.
+4. **The tier-2 fixture in `cycleRemoval` could not distinguish tier 2 from tier 3.** The shared edge was also
+   the weakest in both cycles, so both tiers returned `{ shared: true }`. Eight mutants across the whole
+   occurrence tally survived a block whose comment says it is testing that tally.
+5. **`item()`'s default extents of 10 are `DEFAULT_NODE_RADIUS`.** Every `dummyChains` assertion about a
+   dummy's size was therefore comparing a default against the constant it came from — the "compare a default
+   against the factory it came from" failure. Five mutants.
+6. **The four-pass median was asserted only where the four passes agreed.** `assert.strictEqual(items.p.x,
+   (items.c0.x + items.c1.x) / 2)`, commented as "the assertion that would fail if the corner parameter were
+   ignored again", does catch a wholly-ignored corner — but with uniform extents it cannot see the reference
+   frame, three of the four normalisation terms, or either extent accumulator. Fourteen mutants.
+7. **`assert.strictEqual(details.b.sink, 'a')` in the block-placement fixture reads a one-step cascade.** With
+   singleton blocks the class adoption has no chain to walk; `bk73`, which adopts the predecessor's *id*
+   rather than its *sink*, was indistinguishable because for a singleton those are the same string.
+8. **`deepStrictEqual(pageRank(single node), { only: 1 })` kills seed-scaling mutants by floating-point luck.**
+   Not flaky against correct code (0 deviations in 200 000 runs), but its verdicts on `nr94`, `nr95`, `nr101`
+   and `nr103` reversed between the first round and the final pass, and on re-runs. All four are in the
+   sweep-backed equivalence family, and are counted as survivors rather than kills for that reason.

@@ -55,13 +55,13 @@ list in fan-in order.
 
 | | |
 |---|---|
-| Mutation testing | **9,841** mutants across the 114 modules whose runs are tabulated below, **96.8%** killed; 316 were proved equivalent or dead code, and **3 survived unexplained** — neither killed nor argued away, listed as `unresolved` in the rows below. The other 138 covered modules have **not** been mutation-tested under the current protocol: some were tested under the earlier one, which deleted the suite afterwards and left its evidence as prose in `GAPS.md`, and the rest carry a suite but no mutation evidence. Nothing here can tell those two groups apart — treat the distinction as unknown per module |
+| Mutation testing | **10,729** mutants across the 122 modules whose runs are tabulated below, **96.7%** killed; 351 were proved equivalent or dead code, and **3 survived unexplained** — neither killed nor argued away, listed as `unresolved` in the rows below. The other 130 covered modules have **not** been mutation-tested under the current protocol: some were tested under the earlier one, which deleted the suite afterwards and left its evidence as prose in `GAPS.md`, and the rest carry a suite but no mutation evidence. Nothing here can tell those two groups apart — treat the distinction as unknown per module |
 | Suites in the `npm test` chain | **97** |
 | Modules in `src/` | 252 (plus the `index.js` barrel) |
 | Exports from `src/index.js` | 1,300 |
 | Reconstructed source lines | 76,186 |
 | Artifact lines | 28,823 |
-| `GAPS.md` | 19,815 lines |
+| `GAPS.md` | 20,423 lines |
 | Audit scripts | 18, plus the `mutate.mjs` driver, the `build-mapping.mjs` generator, the `rank-unmeasured.mjs` queue and this script |
 
 <!-- END GENERATED STATUS -->
@@ -383,6 +383,14 @@ so that two runs never edited the same file. `npm run rank-unmeasured` derives t
 | `organic.js` | 1 | `suite-force-layout.mjs` | 44, 0 survived |
 | `organicOrchestrator.js` | 2 | `suite-force-layout.mjs` | 60, 3 unresolved |
 | `linkRelaxation.js` | 2 | `suite-force-layout.mjs` | 137, 2 equivalent |
+| `itemModel.js` | 1 | `suite-items-chart.mjs` | 160, 0 survived |
+| `itemSelection.js` | 1 | `suite-items-chart.mjs` | 106, 8 equivalent |
+| `selectionAnimation.js` | 1 | `suite-items-chart.mjs` | 109, 7 equivalent |
+| `iconAlignment.js` | 0 (entry point) | `suite-items-chart.mjs` | 66, 2 equivalent |
+| `cycleRemoval.js` | 1 | `suite-layered-layout.mjs` | 81, 3 equivalent |
+| `dummyChains.js` | 1 | `suite-layered-layout.mjs` | 82, 1 equivalent |
+| `nodeRanking.js` | 1 | `suite-layered-layout.mjs` | 106, 11 equivalent |
+| `brandesKopf.js` | 1 | `suite-layered-layout.mjs` | 178, 3 equivalent |
 
 `crossingSweep.js` carried the project's only **unresolved** survivors for a while, and closing them is worth
 reading as a method note. Seven mutants in its round-scoring bookkeeping were neither killed nor provably
