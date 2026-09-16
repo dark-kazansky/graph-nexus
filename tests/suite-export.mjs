@@ -65,11 +65,16 @@ class StubElement {
 
   appendChild(child) { this.childNodes.push(child); return child; }
 
-  cloneNode() {
+  /**
+   * HONOURS THE `deep` FLAG, as the real DOM does. It used to copy children unconditionally, which made
+   * every "the clone is deep" assertion in the suite vacuous — a `cloneNode(false)` in the exporters would
+   * have produced an identical tree here.
+   */
+  cloneNode(deep) {
     const copy = new StubElement(this.tagName, this.namespaceURI);
     copy.attributes = { ...this.attributes };
     copy.textContent = this.textContent;
-    copy.childNodes = this.childNodes.map(child => child.cloneNode(true));
+    copy.childNodes = deep ? this.childNodes.map(child => child.cloneNode(true)) : [];
     return copy;
   }
 }
@@ -738,6 +743,15 @@ function createPdfDoc(overrides = {}) {
   // Stops are emitted in ASCENDING offset order regardless of the order supplied. SVG renders
   // unpredictably otherwise and nothing upstream guarantees the order.
   assert.deepStrictEqual(linear.childNodes.map(stop => stop.getAttribute('offset')), ['0.1', '0.9']);
+  // Each child is a `<stop>`. Reading only the attributes above cannot see the element NAME, and an SVG
+  // gradient with correctly-attributed children of any other name renders nothing.
+  assert.deepStrictEqual(tagsOf(linear), ['stop', 'stop']);
+  // The whole serialised stop, which pins the attribute set and its order in the markup — the gradient is
+  // emitted into a document, and attribute order is part of what comes out.
+  assert.strictEqual(
+    serialize(linear.childNodes[0]),
+    `<stop offset="0.1" stop-color="${RED}" stop-opacity="1"></stop>`,
+  );
   assert.strictEqual(linear.childNodes[0].getAttribute('stop-color'), RED);
   assert.strictEqual(linear.childNodes[0].getAttribute('stop-opacity'), '1');
   // The sort is IN PLACE, so the caller's own array is reordered as a side effect. Pinned, not fixed:
@@ -751,8 +765,10 @@ function createPdfDoc(overrides = {}) {
 
   // Width and height are derived from the corners; alpha becomes `opacity`, not `fill-opacity`, because
   // an <image> has no fill.
-  assert.deepStrictEqual(imageBoxAttributes({ x1: 5, y1: 6, x2: 25, y2: 16, alpha: 0.5 }), {
-    x: '5', y: '6', width: '20', height: '10', opacity: '0.5',
+  // alpha 0.25 rather than 0.5 deliberately: 0.5 is its own complement, so an opacity emitted as `1 - alpha`
+  // would be indistinguishable from the right one.
+  assert.deepStrictEqual(imageBoxAttributes({ x1: 5, y1: 6, x2: 25, y2: 16, alpha: 0.25 }), {
+    x: '5', y: '6', width: '20', height: '10', opacity: '0.25',
   });
   assert.strictEqual(
     imageBoxAttributes({ x1: 0, y1: 0, x2: 1, y2: 1, alpha: 1, rotation: { angle: Math.PI, origin: { x: 2, y: 3 } } }).transform,
@@ -773,6 +789,22 @@ function createPdfDoc(overrides = {}) {
   assert.strictEqual(triangle.getAttribute('fill'), RED);
   assert.strictEqual(triangle.getAttribute('stroke'), BLUE);
   assert.strictEqual(triangle.getAttribute('transform'), 'translate(1 1) rotate(0)');
+  // The full attribute set IN ORDER: fill group, then outline group, then the transform, and `points`
+  // LAST because it is assigned after both spreads. Attribute order reaches the serialised document, and
+  // the per-attribute assertions above cannot see it.
+  assert.deepStrictEqual(Object.keys(triangle.attributes), [
+    'fill', 'fill-opacity', 'stroke', 'stroke-opacity', 'stroke-width', 'transform', 'points',
+  ]);
+
+  // An UNROTATED triangle gets no transform at all. The fixture above always supplies a rotation, so the
+  // `if (rotation)` guard would be removable without it — and `rotationTransform(undefined)` produces a
+  // transform naming `undefined` rather than throwing, so the failure would be silent in a real document.
+  const plainParent = root();
+  appendTriangle(plainParent, {
+    x1: 0, y1: 0, x2: 10, y2: 0, x3: 5, y3: 8,
+    fill: { colour: RED, opacity: 1 }, stroke: { colour: BLUE, opacity: 1, width: 1 },
+  });
+  assert.strictEqual(plainParent.childNodes[0].getAttribute('transform'), null);
 }
 
 /* ============================================================ svgTextAndImages: images */
@@ -807,17 +839,42 @@ function createPdfDoc(overrides = {}) {
   assert.strictEqual(clone.getAttribute('height'), '80');
   assert.strictEqual(markup.getAttribute('viewBox'), null, 'the original is left alone');
 
-  // An existing viewBox is respected, and one that cannot be synthesised is simply absent.
+  // An existing viewBox is respected, and one that cannot be synthesised is simply absent. The source here
+  // ALSO carries width/height, so the `if (!clone.getAttribute('viewBox'))` guard is what preserves it —
+  // a source with a viewBox but no dimensions would be preserved by the inner `if (width && height)`
+  // instead and would say nothing about the outer guard.
   const withViewBox = new StubElement('svg', SVG_NAMESPACE);
   withViewBox.setAttribute('viewBox', '0 0 9 9');
+  withViewBox.setAttribute('width', '300');
+  withViewBox.setAttribute('height', '150');
   const keptParent = root();
   appendImage(keptParent, { ...box, src: { type: 'url', url: 'b.svg' } }, { getSVG: () => withViewBox });
   assert.strictEqual(keptParent.childNodes[0].childNodes[0].getAttribute('viewBox'), '0 0 9 9');
+  // The group is not a cut-out, so it carries NO clip-path. `getAttribute` returns null for an absent
+  // attribute here exactly as the real DOM does, so this distinguishes "never set" from "set to something".
+  assert.strictEqual(keptParent.childNodes[0].getAttribute('clip-path'), null);
+  // And it is in the SVG namespace — an HTML `g` would serialise into the document and render nothing.
+  assert.strictEqual(keptParent.childNodes[0].namespaceURI, SVG_NAMESPACE);
 
   const noSize = new StubElement('svg', SVG_NAMESPACE);
   const noSizeParent = root();
   appendImage(noSizeParent, { ...box, src: { type: 'url', url: 'c.svg' } }, { getSVG: () => noSize });
   assert.strictEqual(noSizeParent.childNodes[0].childNodes[0].getAttribute('viewBox'), null);
+
+  // BOTH dimensions are needed. A source with only one of them cannot yield a viewBox — half a viewBox
+  // would scale the clone wrongly rather than not at all. The fixture above has neither, so it cannot tell
+  // the `&&` from an `||` or from a test on width alone.
+  const widthOnly = new StubElement('svg', SVG_NAMESPACE);
+  widthOnly.setAttribute('width', '200px');
+  const widthOnlyParent = root();
+  appendImage(widthOnlyParent, { ...box, src: { type: 'url', url: 'c2.svg' } }, { getSVG: () => widthOnly });
+  assert.strictEqual(widthOnlyParent.childNodes[0].childNodes[0].getAttribute('viewBox'), null);
+
+  const heightOnly = new StubElement('svg', SVG_NAMESPACE);
+  heightOnly.setAttribute('height', '100px');
+  const heightOnlyParent = root();
+  appendImage(heightOnlyParent, { ...box, src: { type: 'url', url: 'c3.svg' } }, { getSVG: () => heightOnly });
+  assert.strictEqual(heightOnlyParent.childNodes[0].childNodes[0].getAttribute('viewBox'), null);
 
   // Path 2: rasterise. Above the 64px threshold the scale is a flat 2x.
   const rasterCalls = [];
@@ -833,6 +890,11 @@ function createPdfDoc(overrides = {}) {
   // The box was already computed to the right shape, so any further fitting would misalign it.
   assert.strictEqual(image.getAttribute('preserveAspectRatio'), 'none');
   assert.strictEqual(image.getAttribute('width'), '100');
+  // Attribute set and ORDER: href, then preserveAspectRatio, then the box spread — the box comes LAST so it
+  // wins any collision, and that positioning is only observable as order while the key sets stay disjoint.
+  assert.deepStrictEqual(Object.keys(image.attributes), [
+    'href', 'preserveAspectRatio', 'x', 'y', 'width', 'height', 'opacity',
+  ]);
 
   // Below the threshold the SHORTEST side is rendered to a 128px budget, so a small wide image is scaled
   // by its height. 128/32 = 4, applied to both dimensions.
@@ -843,12 +905,48 @@ function createPdfDoc(overrides = {}) {
   });
   assert.deepStrictEqual(smallCalls, [['e.png', 256, 128]]);
 
+  // ...and by its WIDTH when the width is the shorter side. The fixture above is wide, so `Math.min` could
+  // be replaced by the height extent alone and nothing would notice. 128/32 = 4 again, applied to both.
+  const tallCalls = [];
+  appendImage(root(), { x1: 0, y1: 0, x2: 32, y2: 64, alpha: 1, src: { type: 'url', url: 'g.png' } }, {
+    getSVG: () => null,
+    getDataUri: (...args) => { tallCalls.push(args); return 'x'; },
+  });
+  assert.deepStrictEqual(tallCalls, [['g.png', 128, 256]]);
+
+  // EXACTLY at the threshold, 64 is NOT small — and the two branches happen to agree here anyway, because
+  // 128/64 is 2, the same as the normal scale. Pinned deliberately: it is the reason `<` and `<=` are
+  // indistinguishable at this boundary, and it stops being true the moment either constant moves.
+  const boundaryCalls = [];
+  appendImage(root(), { x1: 0, y1: 0, x2: 64, y2: 64, alpha: 1, src: { type: 'url', url: 'h.png' } }, {
+    getSVG: () => null,
+    getDataUri: (...args) => { boundaryCalls.push(args); return 'x'; },
+  });
+  assert.deepStrictEqual(boundaryCalls, [['h.png', 128, 128]]);
+
+  // Just ABOVE the threshold the flat 2x applies and no longer coincides with the budget division —
+  // 128/65 is not 2 — so this is the fixture that catches the threshold being moved upward.
+  const aboveCalls = [];
+  appendImage(root(), { x1: 0, y1: 0, x2: 65, y2: 65, alpha: 1, src: { type: 'url', url: 'i.png' } }, {
+    getSVG: () => null,
+    getDataUri: (...args) => { aboveCalls.push(args); return 'x'; },
+  });
+  assert.deepStrictEqual(aboveCalls, [['i.png', 130, 130]]);
+
   // Path 3: rasterising failed — the embedded placeholder leaves a visible mark rather than a hole.
   const missingParent = root();
   appendImage(missingParent, { ...box, src: { type: 'url', url: 'f.png' } }, {
     getSVG: () => null, getDataUri: () => null,
   });
   assert.strictEqual(missingParent.childNodes[0].childNodes[0].getAttribute('href'), MISSING_IMAGE_PNG);
+
+  // An EMPTY data URI counts as failure too: the fallback is `||`, not `??`, so any falsy result gets the
+  // placeholder. `href=""` would resolve against the document and fetch the SVG itself.
+  const emptyParent = root();
+  appendImage(emptyParent, { ...box, src: { type: 'url', url: 'f2.png' } }, {
+    getSVG: () => null, getDataUri: () => '',
+  });
+  assert.strictEqual(emptyParent.childNodes[0].childNodes[0].getAttribute('href'), MISSING_IMAGE_PNG);
 
   // A non-url source goes through `toDataUri`, which rasterises the element itself. `getSVG` is never
   // consulted, so an element-sourced SVG can never be inlined.
@@ -900,8 +998,19 @@ function createPdfDoc(overrides = {}) {
   assert.strictEqual(iconImage.getAttribute('x'), `${100 - 7.5}`);
   assert.strictEqual(iconImage.getAttribute('y'), `${200 - 7.5}`);
   assert.strictEqual(iconImage.getAttribute('width'), '15');
+  // Height as well as width: the element is placed at the DRAWN size, not the canvas size, and asserting
+  // only one of the two leaves the other free to take the 128px canvas edge.
+  assert.strictEqual(iconImage.getAttribute('height'), '15');
   assert.strictEqual(iconImage.getAttribute('opacity'), '0.5');
   assert.strictEqual(iconImage.getAttribute('href'), 'data:image/png;base64,CANVAS128x128');
+  // href first, then the position spread, then the size and opacity — the order the attributes reach the
+  // serialised document in.
+  assert.deepStrictEqual(Object.keys(iconImage.attributes), ['href', 'x', 'y', 'width', 'height', 'opacity']);
+
+  // Rotation is FORWARDED to positionAttributes. The fixture above has none, so the argument could be
+  // dropped and the element would look identical.
+  const rotatedIcon = fontIconAsImage({ ...icon, rotation: { angle: Math.PI / 2, origin: { x: 4, y: 9 } } });
+  assert.strictEqual(rotatedIcon.getAttribute('transform'), 'translate(4 9) rotate(90)');
 
   // A large icon scales the canvas with it rather than staying at the 128px floor.
   fontIconAsImage({ ...icon, size: 200 });
@@ -937,6 +1046,24 @@ function createPdfDoc(overrides = {}) {
     y: '20',
   });
   assert.strictEqual(text.textContent, 'Hello');
+  // Attribute ORDER, which the deepStrictEqual above is blind to: the position spread comes LAST in the
+  // literal, so x/y follow the presentation attributes into the serialised document.
+  assert.deepStrictEqual(Object.keys(text.attributes), [
+    'font-family', 'font-size', 'fill', 'fill-opacity', 'dominant-baseline', 'text-anchor', 'x', 'y',
+  ]);
+
+  // A ROTATED text run. No other appendText fixture has a rotation, so the argument could be dropped from
+  // the positionAttributes call and every element would still come out right. `font-weight` is appended
+  // after the spread, so it lands last for a bold rotated run — the one case where both tails are present.
+  parent = root();
+  appendText(parent, {
+    ...textPrimitive, isBold: true, rotation: { angle: Math.PI, origin: { x: 7, y: 8 } },
+  }, freshState());
+  assert.strictEqual(parent.childNodes[0].getAttribute('transform'), 'translate(7 8) rotate(180)');
+  assert.deepStrictEqual(Object.keys(parent.childNodes[0].attributes), [
+    'font-family', 'font-size', 'fill', 'fill-opacity', 'dominant-baseline', 'text-anchor',
+    'x', 'y', 'transform', 'font-weight',
+  ]);
 
   // `sans-serif` is not appended to itself — it is already the fallback.
   parent = root();
@@ -973,6 +1100,17 @@ function createPdfDoc(overrides = {}) {
   assert.strictEqual(parent.childNodes[0].getAttribute('font-weight'), 'bold');
   assert.deepStrictEqual(state.boldFonts, { arial: true });
 
+  // NON-bold text with only a `-bold` face embedded does NOT get that face: unlike the PDF exporter, the SVG
+  // one leaves it alone and falls through to the web-safe branch. `isBold` is the only thing gating the
+  // suffix here, and every other fixture with a bold face also asks for bold.
+  state = freshState();
+  state.embeddedFonts['arial-bold'] = { src: 'x', format: 'woff' };
+  parent = root();
+  appendText(parent, textPrimitive, state);
+  assert.strictEqual(parent.childNodes[0].getAttribute('font-family'), 'arial, sans-serif');
+  assert.deepStrictEqual(state.boldFonts, {}, 'no embedded face was used, so nothing is recorded');
+  assert.strictEqual(parent.childNodes[0].getAttribute('font-weight'), null);
+
   // `boldFonts` doubles as "families actually used", so it is written even for non-bold text — the name
   // is misleading but the behaviour is what `finish` needs.
   state = freshState();
@@ -994,7 +1132,9 @@ function createPdfDoc(overrides = {}) {
   state = freshState();
   parent = root();
   appendText(parent, { ...textPrimitive, fontFamily: 'FontAwesome', isFontIcon: true, text: '\uf001' }, state);
-  assert.strictEqual(parent.childNodes[0].tagName, 'image');
+  // The image is the ONLY child: the rasterised branch returns, so no `<text>` is emitted alongside it.
+  // Indexing childNodes[0] alone cannot see a second element appended after it.
+  assert.deepStrictEqual(tagsOf(parent), ['image']);
   assert.deepStrictEqual(state.fallbackFonts, { fontawesome: true });
 
   // ...unless rasterisation fails, in which case it falls through to text.
@@ -1012,10 +1152,14 @@ function createPdfDoc(overrides = {}) {
   // Control characters are stripped because they are invalid in XML and would make the whole document
   // unparseable. Note `&`, `<` and `>` are NOT touched here — escaping is the serialiser's job.
   parent = root();
-  appendText(parent, { ...textPrimitive, text: 'a\u0000b\u0007c\u009fd <&> e' }, freshState());
-  assert.strictEqual(parent.childNodes[0].textContent, 'abcd <&> e');
+  // BOTH ENDS of BOTH ranges, plus an interior character of each: U+0000 and U+001F bound the C0 block,
+  // U+007F and U+009F bound the C1 block. Without the endpoints the range limits could move by one in
+  // either direction unnoticed — 0x1e for 0x1f, or 0x80 for 0x7f — and each would leave a real control
+  // character in the document.
+  appendText(parent, { ...textPrimitive, text: 'a\u0000b\u0007c\u001fd\u007fe\u0080f\u009fg <&> h' }, freshState());
+  assert.strictEqual(parent.childNodes[0].textContent, 'abcdefg <&> h');
   assert.strictEqual(
-    serialize(parent.childNodes[0]).endsWith('>abcd &lt;&amp;&gt; e</text>'),
+    serialize(parent.childNodes[0]).endsWith('>abcdefg &lt;&amp;&gt; h</text>'),
     true,
   );
   // Tab and newline do NOT survive: \u0009 and \u000a are inside the \u0000-\u001f range, so legal XML
@@ -1663,6 +1807,19 @@ const PRIMITIVE_TYPES = {
   assert.deepStrictEqual(doc.names(), ['strokeColor', 'lineWidth', 'lineCap', 'undash', 'path', 'stroke']);
   assert.strictEqual(doc.find('path')[0][1], 'M 1 2 L 3 4');
 
+  // The primitive's `offset` is the FIFTH argument to applyStroke, where it is added to the dash pattern's
+  // own `dashOffset` to give the phase. The undashed fixture above cannot see it at all — `undash()` takes
+  // no arguments — so a dashed line with a non-zero offset is the only thing pinning that the offset is
+  // forwarded, and that it is ADDED rather than substituted. 5 + 2, with both operands distinct and
+  // non-zero so neither a dropped term nor a swap can produce 7.
+  doc = createPdfDoc();
+  drawLine(doc, {
+    start: { x: 1, y: 2 }, end: { x: 3, y: 4 },
+    strokeStyle: solidStroke(), strokeWidth: 2,
+    dashing: { dash: 8, gap: 3, dashOffset: 5 }, offset: 2,
+  });
+  assert.deepStrictEqual(doc.find('dash'), [['dash', 8, { space: 3, phase: 7 }]]);
+
   // PDFKit's polygon takes coordinate PAIRS as separate arguments, not a flat list — passing the flat
   // form silently draws nothing.
   doc = createPdfDoc();
@@ -1674,6 +1831,19 @@ const PRIMITIVE_TYPES = {
   assert.deepStrictEqual(doc.find('polygon'), [['polygon', [0, 0], [10, 0], [5, 8]]]);
   assert.deepStrictEqual(doc.names(), ['translate', 'rotate', 'polygon', 'fillColor', 'fill']);
   assert.deepStrictEqual(doc.find('rotate'), [['rotate', 180]]);
+  // The translate ARGUMENTS, in order: x then y. The origin fixture is deliberately non-square (2,3), so
+  // a swap is visible; a square origin would make the two interchangeable and this assertion vacuous.
+  assert.deepStrictEqual(doc.find('translate'), [['translate', 2, 3]]);
+
+  // An UNROTATED triangle emits no transform at all. Load-bearing: every other triangle fixture supplies a
+  // rotation, so without this the `if (rotation)` guard could be removed and nothing would notice until a
+  // primitive without one threw.
+  doc = createPdfDoc();
+  drawTriangle(doc, {
+    x1: 0, y1: 0, x2: 10, y2: 0, x3: 5, y3: 8,
+    fill: { colour: RED, opacity: 1 }, stroke: undefined,
+  });
+  assert.deepStrictEqual(doc.names(), ['polygon', 'fillColor', 'fill']);
 
   // drawPath is stroke-only, and `{type:'solid', ...stroke}` is a DEFAULT — a stroke naming its own type
   // still wins, exactly as in the SVG emitter.
@@ -1689,9 +1859,43 @@ const PRIMITIVE_TYPES = {
   doc = createPdfDoc();
   drawPath(doc, {
     segments: [{ type: 'M', x: 0, y: 0 }], isClosed: false,
-    stroke: { type: 'gradient', width: 1, direction: { start: { x: 0, y: 0 }, end: { x: 1, y: 1 } }, stops: [{ offset: 0, colour: RED, opacity: 1 }] },
+    stroke: {
+      type: 'gradient',
+      width: 1,
+      direction: { start: { x: 0, y: 0 }, end: { x: 1, y: 1 } },
+      // OUT OF ORDER deliberately, see the clamp note below.
+      stops: [{ offset: 1, colour: BLUE, opacity: 0.5 }, { offset: 0, colour: RED, opacity: 1 }],
+    },
   });
   assert.strictEqual(doc.find('strokeColor')[0][1], doc.gradients[0]);
+  // The whole gradient is handed to pdfLinearGradient, direction and stops included — asserting only the
+  // identity of the returned gradient object says nothing about what was put into it, so a stroke stripped
+  // of its stops or its direction would look identical.
+  assert.deepStrictEqual(doc.find('linearGradient'), [['linearGradient', 0, 0, 1, 1]]);
+  // The offset-0 CLAMP is read BEFORE the sort and the offset-1 clamp AFTER it, so an out-of-order stop list
+  // gets the wrong low clamp — blue at offset 0 as well as at 1. Documented in src as a preserved artifact
+  // defect; pinned here from the drawPath call site so a change to it is caught rather than silently
+  // "fixed".
+  assert.deepStrictEqual(doc.gradients[0].stops, [
+    [0, '#0000ff', 0.5],
+    [0, '#ff0000', 1],
+    [1, '#0000ff', 0.5],
+    [1, '#0000ff', 0.5],
+  ]);
+  // An OPEN path emits no closing `Z`. Both drawPath fixtures above either close the path or never look at
+  // the path data, so this is what pins `isClosed` being forwarded rather than hardcoded.
+  assert.strictEqual(doc.find('path')[0][1], 'M 0 0');
+
+  // `dashing` is forwarded as applyStroke's fourth argument. Every other drawPath fixture leaves it
+  // undefined, which reaches `undash()` and takes no arguments — so a dropped dashing argument is
+  // invisible without a dashed path here.
+  doc = createPdfDoc();
+  drawPath(doc, {
+    segments: [{ type: 'M', x: 0, y: 0 }, { type: 'L', x: 4, y: 4 }], isClosed: false,
+    stroke: { colour: RED, opacity: 1, width: 3 }, dashing: { dash: 6, gap: 2, dashOffset: 1 },
+  });
+  assert.deepStrictEqual(doc.find('dash'), [['dash', 6, { space: 2, phase: 1 }]]);
+  assert.deepStrictEqual(doc.find('undash'), [], 'a dashed path must not also undash');
 }
 
 /* ============================================================ pdfText: rasterised glyphs */
@@ -1705,6 +1909,15 @@ const PRIMITIVE_TYPES = {
   drawGlyphAsImage(doc, primitive, 84, 128, 'alphabetic', 0.75, 20);
   let canvas = canvases[canvases.length - 1];
   assert.strictEqual(canvas.width, 128);
+  // The canvas is SQUARE — the letterboxing `fit` below only produces an undistorted glyph because it is.
+  assert.strictEqual(canvas.height, 128);
+  // The glyph is painted in the primitive's colour STRING, not the colour record and not its opacity;
+  // canvas `fillStyle` silently ignores a value it cannot parse, so a wrong assignment here loses the
+  // colour without any error. Opacity is carried by the image's own placement, not by the fill.
+  assert.strictEqual(canvas.context.fillStyle, RED);
+  // `center` alignment is what makes the 0.5 * canvasSize x-coordinate the glyph's centre rather than its
+  // left edge; the two have to agree or the glyph is drawn half off the canvas.
+  assert.strictEqual(canvas.context.textAlign, 'center');
   // Centred horizontally; `baselineFraction` places it vertically.
   assert.deepStrictEqual(canvas.calls.find(call => call[0] === 'fillText'), ['fillText', '\uf000', 64, 96]);
   // The family is quoted in the shorthand, so a name with spaces does not break it.
@@ -1734,6 +1947,17 @@ const PRIMITIVE_TYPES = {
   assert.deepStrictEqual(canvas.calls.find(call => call[0] === 'fillText'), ['fillText', '\uf000', 64, 64]);
   assert.deepStrictEqual(doc.find('image')[0].slice(2), [100 - 7.5, 200 - 7.5, { fit: [15, 15], align: 'center', valign: 'center' }]);
 
+  // ABOVE the 128px floor the icon canvas is TWICE the drawn size — unlike the emoji path, which is 1x.
+  // The small fixture above cannot see the factor at all, because max(30, 128) and max(15, 128) are both
+  // 128: the floor swallows it. 200 * 1.5 = 300 drawn, so 600 of canvas, and the font size follows the
+  // canvas back down through the same ratio.
+  doc = createPdfDoc();
+  drawFontIcon(doc, { ...primitive, size: 200 });
+  canvas = canvases[canvases.length - 1];
+  assert.strictEqual(canvas.width, 600, '2 * 200 * 1.5');
+  assert.strictEqual(canvas.context.font, "400px 'My Icons', sans-serif");
+  assert.deepStrictEqual(doc.find('image')[0].slice(4), [{ fit: [300, 300], align: 'center', valign: 'center' }]);
+
   // Emoji: 1.25x, and an ALPHABETIC baseline placed at 0.75 of the canvas, because it is being placed
   // into a run of text and has to sit on the same baseline as its neighbours.
   doc = createPdfDoc();
@@ -1743,10 +1967,17 @@ const PRIMITIVE_TYPES = {
   assert.strictEqual(canvas.context.textBaseline, 'alphabetic');
   assert.deepStrictEqual(canvas.calls.find(call => call[0] === 'fillText'), ['fillText', '\u{1F600}', 64, 96]);
   assert.deepStrictEqual(doc.find('image')[0].slice(4), [{ fit: [50, 50], align: 'center', valign: 'center' }]);
+  // The emoji is drawn at 84/128 of the CANVAS, not at the canvas size: the fraction is what leaves room
+  // for descenders inside the square. Nothing else in this block reads the emoji font shorthand, so
+  // without this the fraction could be dropped or inverted unnoticed.
+  assert.strictEqual(canvas.context.font, "84px 'My Icons', sans-serif", '84/128 * 128');
 
-  // A large emoji scales the canvas with it (no 2x, unlike the icon path).
+  // A large emoji scales the canvas with it (no 2x, unlike the icon path), and the font size tracks it
+  // through the same fraction — a non-round value, so it cannot coincide with the canvas size the way the
+  // 128px case nearly does.
   drawEmoji(createPdfDoc(), { ...primitive, text: '\u{1F600}', size: 200 });
   assert.strictEqual(canvases[canvases.length - 1].width, 250);
+  assert.strictEqual(canvases[canvases.length - 1].context.font, "164.0625px 'My Icons', sans-serif");
 }
 
 /* ============================================================ pdfText: drawText */
@@ -1776,11 +2007,22 @@ const PRIMITIVE_TYPES = {
   assert.deepStrictEqual(doc.find('fillColor'), [['fillColor', '#ff0000', 1]]);
   assert.deepStrictEqual(doc.find('text'), [['text', 'abc', 100, 50, { lineBreak: false, baseline: 'middle' }]]);
   assert.deepStrictEqual(state.fallbackFonts, {});
+  // The ORDER of the state-setting calls, not just their presence: PDFKit state persists between
+  // primitives, and the font has to be selected before its size and colour are set or a measured width
+  // would be taken against the previous font. The per-call assertions above cannot see order at all.
+  assert.deepStrictEqual(doc.names(), ['font', 'fontSize', 'fillColor', 'text']);
 
   // Bold picks the bold face of the same standard family rather than synthesising weight.
   doc = createPdfDoc();
-  drawText(doc, { ...primitive, isBold: true }, freshState());
+  state = freshState();
+  drawText(doc, { ...primitive, isBold: true }, state);
   assert.deepStrictEqual(doc.find('font'), [['font', 'Helvetica-Bold']]);
+  // And NOTHING is recorded as bold-missing: `boldMissing` means "this family is embedded but its bold
+  // face is not", so a standard font — which has a real bold face — must not appear in it. The empty-object
+  // comparison is against the whole map rather than one key, so it can tell "never recorded" from
+  // "recorded false".
+  assert.deepStrictEqual(state.boldMissing, {});
+  assert.deepStrictEqual(state.regularMissing, {});
 
   // A generic family resolves through GENERIC_FAMILY_ALIASES.
   doc = createPdfDoc();
@@ -1793,6 +2035,18 @@ const PRIMITIVE_TYPES = {
   drawText(doc, { ...primitive, fontFamily: 'Comic Sans MS' }, state);
   assert.deepStrictEqual(doc.find('font'), [['font', 'Times-Roman']]);
   assert.deepStrictEqual(state.fallbackFonts, { "'comic sans ms'": true });
+
+  // `asciiOnly` is read off the SETTLED font, and the default may be a caller-supplied face rather than a
+  // standard one: `loadPdfFonts` builds `{ regular, bold, asciiOnly: false }` when the caller embedded a
+  // font for the default family. Every entry in PDF_STANDARD_FONTS is asciiOnly, so that table alone cannot
+  // distinguish a forwarded flag from a hardcoded `true` — this is the only fixture where the default says
+  // false. With false, plain ASCII goes down the SPLIT path and is drawn one grapheme at a time.
+  doc = createPdfDoc();
+  drawText(doc, { ...primitive, fontFamily: 'Comic Sans MS' }, freshState({
+    defaultFont: { regular: 'CallerFace', bold: 'CallerFace-Bold', asciiOnly: false },
+  }));
+  assert.deepStrictEqual(doc.find('font'), [['font', 'CallerFace']]);
+  assert.deepStrictEqual(doc.find('text').map(call => call[1]), ['a', 'b', 'c']);
 
   // Centring measures first, then positions — so the string is placed before anything is drawn.
   doc = createPdfDoc();
@@ -1833,6 +2087,16 @@ const PRIMITIVE_TYPES = {
   assert.deepStrictEqual(state.boldMissing, {});
   assert.deepStrictEqual(state.regularMissing, {});
 
+  // REGULAR text with BOTH faces embedded: the regular face wins and nothing is recorded. The
+  // `!embeddedFonts[fontKey]` half of the regular-wanted test is the only thing preventing the bold face
+  // being substituted here — the fixture above has both faces but asks for bold, so it cannot see it.
+  doc = createPdfDoc();
+  state = freshState({ embeddedFonts: { helvetica: 'R', 'helvetica-bold': 'B' } });
+  drawText(doc, primitive, state);
+  assert.deepStrictEqual(doc.find('font'), [['font', 'helvetica']]);
+  assert.deepStrictEqual(state.regularMissing, {});
+  assert.deepStrictEqual(doc.find('registerFont'), [['registerFont', 'helvetica', 'R']]);
+
   // A font icon whose font is not embedded is rasterised and drawText RETURNS EARLY — no font, no size,
   // no text operators at all.
   doc = createPdfDoc();
@@ -1841,11 +2105,14 @@ const PRIMITIVE_TYPES = {
   assert.deepStrictEqual(doc.names(), ['image']);
   assert.deepStrictEqual(state.fallbackFonts, { fontawesome: true });
 
-  // A font icon in an EMBEDDED family is drawn as text, on the whole-string path.
+  // A font icon in an EMBEDDED family is drawn as text, on the WHOLE-STRING path — `isFontIcon` reaches
+  // that path on its own, even though the embedded font is not asciiOnly and would otherwise be split. TWO
+  // glyphs, deliberately: a one-character string is drawn identically by both paths (one call at x either
+  // way), so it cannot tell the whole-string branch from the per-grapheme one at all.
   doc = createPdfDoc();
   state = freshState({ embeddedFonts: { fontawesome: 'BUF' } });
-  drawText(doc, { ...primitive, fontFamily: 'FontAwesome', isFontIcon: true, text: '\uf002' }, state);
-  assert.deepStrictEqual(doc.find('text'), [['text', '\uf002', 100, 50, { lineBreak: false, baseline: 'middle' }]]);
+  drawText(doc, { ...primitive, fontFamily: 'FontAwesome', isFontIcon: true, text: '\uf002\uf003' }, state);
+  assert.deepStrictEqual(doc.find('text'), [['text', '\uf002\uf003', 100, 50, { lineBreak: false, baseline: 'middle' }]]);
   assert.deepStrictEqual(doc.find('image'), []);
 
   // Rotation transforms the document before anything is measured or drawn, and is left in place for the
@@ -1867,12 +2134,47 @@ const PRIMITIVE_TYPES = {
   // The emoji is centred on its slot: half a font size before, half after, so its image sits at
   // advance + size/2 - drawnSize/2.
   assert.strictEqual(doc.find('image')[0][2], 100 + 10 + 6 - (12 * 1.25) / 2);
+  // The rasterised glyph is the SINGLE grapheme, not the whole string. Nothing else here looks inside the
+  // emoji canvas, so passing `text` where `grapheme` belongs would place a picture of the entire label
+  // inline and still produce exactly one image at the right coordinates.
+  assert.deepStrictEqual(
+    canvases[canvases.length - 1].calls.find(call => call[0] === 'fillText'),
+    ['fillText', '\u{1F600}', 64, 96],
+  );
 
   // Centred with an emoji: the emoji contributes one font size to the measured total, since a font that
   // lacks it cannot measure it.
   doc = createPdfDoc();
   drawText(doc, { ...primitive, text: 'ab\u{1F600}', textAlign: 'center' }, freshState());
   assert.strictEqual(doc.find('text')[0][2], 100 - (10 + 12) / 2);
+  // A string ENDING in an emoji leaves the pending run empty, so the final flush must not happen at all.
+  // The `pendingRun.length > 0` guard is the only thing preventing an empty text operator here, and the
+  // assertion is on the whole list of drawn strings so it can tell "no flush" from "flushed nothing".
+  assert.deepStrictEqual(doc.find('text').map(call => call[1]), ['ab']);
+
+  // TWO emoji in one string. Every other split-path fixture has exactly one, which cannot see the
+  // per-flush bookkeeping being RESET: `pendingWidth` carried over from the first flush would only start
+  // corrupting advances at the second. Walked by hand at 5 per ASCII character and 12 per emoji square:
+  // 'ab' at 100, the run advances 10, half a size before the emoji (116) and half after (122), 'cd' at 122,
+  // then the same again to put 'ef' at 144.
+  doc = createPdfDoc();
+  drawText(doc, { ...primitive, text: 'ab\u{1F600}cd\u{1F600}ef' }, freshState());
+  assert.deepStrictEqual(doc.find('text').map(call => [call[1], call[2]]), [['ab', 100], ['cd', 122], ['ef', 144]]);
+  // Both emoji images, centred on their slots: advance + size/2 - drawnSize/2, with drawnSize 12 * 1.25.
+  assert.deepStrictEqual(doc.find('image').map(call => call[2]), [116 - 7.5, 138 - 7.5]);
+
+  // A BIDIRECTIONAL string. Every other fixture is left-to-right, which makes the bidi pass an identity and
+  // hides it completely. With a non-asciiOnly (embedded) font each grapheme is drawn separately, so the
+  // REORDERING is directly visible: the Hebrew pair comes out reversed relative to the source string while
+  // the Latin runs around it keep their order, which is what an LTR base direction means.
+  doc = createPdfDoc();
+  drawText(doc, { ...primitive, text: 'ab\u05d0\u05d1cd' }, freshState({ embeddedFonts: { helvetica: 'BUF' } }));
+  assert.deepStrictEqual(
+    doc.find('text').map(call => call[1]),
+    ['a', 'b', '\u05d1', '\u05d0', 'c', 'd'],
+  );
+  // Advances are assigned in DRAWN order, not source order, so the reversal is a real repositioning.
+  assert.deepStrictEqual(doc.find('text').map(call => call[2]), [100, 105, 110, 115, 120, 125]);
 
   // A trailing run is flushed at the end too, or it would be lost entirely.
   doc = createPdfDoc();
@@ -1887,6 +2189,13 @@ const PRIMITIVE_TYPES = {
   assert.deepStrictEqual(doc.find('text').map(call => call[1]), ['a', 'b']);
   assert.deepStrictEqual(doc.find('text').map(call => call[2]), [100, 105]);
   assert.strictEqual(doc.find('image').length, 1);
+  // Per-grapheme calls carry the SAME options as the batched ones — `baseline: 'middle'` in particular,
+  // since a grapheme drawn on a different baseline than its neighbours would sit off the line. Only the
+  // whole-string path had its options pinned before.
+  assert.deepStrictEqual(
+    doc.find('text').map(call => call[4]),
+    [{ lineBreak: false, baseline: 'middle' }, { lineBreak: false, baseline: 'middle' }],
+  );
 }
 
 /* ============================================================ pdfExportPlugin: fonts */
@@ -2429,6 +2738,20 @@ function suppliedDocument(overrides = {}) {
   assert.deepStrictEqual(drawn[0].fill, { type: 'solid', colour: 'rgb(255,255,255)', opacity: 1 });
   assert.strictEqual(drawn[0].stroke, undefined, 'the background is never outlined');
 
+  // `type` is written BEFORE the colour spread, so it leads the fill object. Load-bearing as ORDER, not
+  // just content: the diagnostic JSON export serialises these primitives verbatim, so a fill whose keys
+  // come out in another order is a different document. `deepStrictEqual` above cannot see this.
+  assert.deepStrictEqual(Object.keys(drawn[0].fill), ['type', 'colour', 'opacity']);
+
+  // The default is applied with `??`, not `||`, so a backColour of `''` is PASSED THROUGH to the colour
+  // parser rather than being replaced by white. Load-bearing: it is the only fixture that distinguishes
+  // nullish-coalescing from a truthiness test, and the two disagree for every falsy non-nullish colour.
+  drawn.length = 0;
+  drawExportBackground(renderer, { width: 10, height: 10 }, { backColour: '' }, primitiveTypes);
+  assert.deepStrictEqual(drawn[0].fill, {
+    type: 'solid', colour: 'rgb(undefined,undefined,undefined)', opacity: 1,
+  });
+
   // The stops array is sorted in place here too.
   const stops = [{ r: 1, c: 'rgb(0,0,255)' }, { r: 0, c: 'rgb(255,0,0)' }];
   drawExportBackground(renderer, { width: 1, height: 1 }, { gradient: { stops } }, primitiveTypes);
@@ -2470,9 +2793,18 @@ function suppliedDocument(overrides = {}) {
   request = {};
   applyFormatOptions(request, { type: 'png', fonts, heading: 'Title' });
   assert.deepStrictEqual(request, {});
-  // The format test is anchored, so a name merely containing one of them does not qualify.
+  // The format test is anchored, so a name merely containing one of them does not qualify. BOTH anchors
+  // are load-bearing and each needs its own fixture: `pdfx` only exercises the end anchor, so a type
+  // SUFFIXED with a capable format is checked too — `image/svg` and `xpdf` are the shapes a mime type or
+  // a namespaced format name would take.
   request = {};
   applyFormatOptions(request, { type: 'pdfx', fonts });
+  assert.deepStrictEqual(request, {});
+  request = {};
+  applyFormatOptions(request, { type: 'xpdf', fonts, heading: 'Title' });
+  assert.deepStrictEqual(request, {});
+  request = {};
+  applyFormatOptions(request, { type: 'image/svg', fonts });
   assert.deepStrictEqual(request, {});
 
   // A non-plain-object font dictionary is ignored rather than iterated: an array or a Date would produce
@@ -2482,6 +2814,26 @@ function suppliedDocument(overrides = {}) {
   assert.deepStrictEqual(request, { noAdaptive: true });
   request = {};
   applyFormatOptions(request, { type: 'svg', fonts: new Date() });
+  assert.deepStrictEqual(request, { noAdaptive: true });
+
+  // A PRIMITIVE font dictionary is ignored too. Load-bearing on the `typeof fonts === 'object'` half of
+  // the plain-object test specifically: a string is truthy, is not null, is not a Date and is not an
+  // array, so every other clause passes it. Dropping the typeof clause would index the string by
+  // character and build `{ 0: [], 1: [], ... }`.
+  request = {};
+  applyFormatOptions(request, { type: 'svg', fonts: 'a.woff' });
+  assert.deepStrictEqual(request, { noAdaptive: true });
+  // Same for a function, which the typeof clause is also the only thing rejecting.
+  request = {};
+  applyFormatOptions(request, { type: 'svg', fonts: () => {} });
+  assert.deepStrictEqual(request, { noAdaptive: true });
+
+  // `null` is the one value where the leading truthiness guard is doing the work on its own: `typeof
+  // null === 'object'` and it is neither Date nor Array, so `isPlainObject` is TRUE for it. Without the
+  // `fonts &&` guard this throws on `Object.keys(null)`. The assertion has to be the whole request, not
+  // `'fonts' in request`, so it can tell "skipped" from "iterated and produced nothing".
+  request = {};
+  applyFormatOptions(request, { type: 'svg', fonts: null });
   assert.deepStrictEqual(request, { noAdaptive: true });
 }
 

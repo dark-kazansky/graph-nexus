@@ -18585,3 +18585,674 @@ Control: `lw134` and `lw141` as above — both **DIVERGE**.
    still live in `writeLineVertices`.
 6. **Four parameter defaults and two whole colour buffers were never read back** in the rectangle
    path, so the assertions there were counting quads rather than checking what was in them.
+
+---
+
+# Mutation evidence, sixth batch — a stub that made assertions vacuous across two suites
+
+**770 mutants across six more modules; 750 killed, 20 argued equivalent, 0 unresolved.** Second wave now
+**107 of 131** measured; 9,222 mutants overall.
+
+| module | run | killed | survivors |
+|---|---|---|---|
+| `exportSetup.js` | 67 | 64 | 3 equivalent |
+| `pdfText.js` | 189 | 186 | 3 equivalent |
+| `svgTextAndImages.js` | 219 | 216 | 3 equivalent |
+| `linkGeometry.js` | 51 | 51 | 0 |
+| `arcLinkGeometry.js` | 107 | 103 | 4 equivalent |
+| `arcLinkRendering.js` | 137 | 130 | 7 equivalent |
+
+## `StubElement.cloneNode` ignored its `deep` argument, so every "the clone is deep" assertion was vacuous
+
+The worst finding in this batch is in a **stub**, not in an assertion, and it had spread: the export suite's
+`StubElement.cloneNode` took `deep` and ignored it, so *every* assertion in the file about a deep clone was
+vacuous — including `pdfExportPlugin`'s, which is a different module in a different section. `cloneNode(false)`
+in `appendImage` survived because nothing could tell a deep clone from a shallow one.
+
+This is the **second** time in two batches that a shared double, rather than a fixture or an assertion, was the
+blind spot: `suite-webgl.mjs`'s `makeGl` ignored both arguments to `get*Parameter` and never darkened its info
+logs after a delete, making four defect classes structurally unobservable.
+
+The pattern is worth naming because it defeats the usual advice. Fixture symmetry is visible in the fixture —
+you can read `scale: 1` and see the hazard. **A permissive double is invisible at the assertion site**: the
+assertion looks specific, the fixture looks varied, and the thing that cannot fail is three hundred lines away in
+a helper. Two consequences for the remaining work:
+
+- when a mutant survives and the assertion looks adequate, **check the double before rewriting the assertion**;
+- a double that ignores an argument it accepts is a defect, whatever the assertions currently ask of it. If it
+  takes `deep`, it must honour `deep`.
+
+`makeGl` was handled by wrapping it in a stricter local double rather than editing the shared one — right for a
+double used by dozens of blocks. `cloneNode` was fixed in place, which was right here because no assertion
+depended on the broken behaviour. Both are defensible; the choice is about how much else the double carries.
+
+## Three replacement assertions passed against their own mutant, and the re-run caught all three
+
+The confirming re-run has now justified itself repeatedly, but never as clearly as in the links batch, where
+**three** newly written assertions failed to kill the mutant they were written for. All three failed the same
+way — the fixture rejected on an *earlier* condition than the one under test:
+
+- two dropped-`y`-term distance mutants were tested on a fixture with **both** ends out of reach, so the
+  unmutated code rejects the conjunction anyway and the mutation changes nothing. Rebuilt on angles `+1`/`−1`,
+  which share an x exactly, so only the y term distinguishes them;
+- `box top reads x1` used an endpoint below the box's **bottom**, which rejects first;
+- `second empty-sweep test dropped` used a sweep already empty at the **first** test, which stood in for it.
+
+The lesson is sharper than "re-run the mutant": **to test a condition you must first satisfy every condition
+before it.** A fixture chosen to make the target case obvious often makes an earlier guard fire, and then the
+assertion measures the earlier guard. This is the same shape as the near-miss in the previous batch, where
+"a level-0 node is skipped" could not tell "never looked" from "looked and found nothing".
+
+## Whole passes that no fixture entered
+
+Three regions in this batch were not weakly covered but **entirely unexercised**, each because one argument was
+never supplied:
+
+- **The arc emitter's label and anchor pass** — no arc fixture passed a `labelItem`. Fifteen mutants lived
+  there, including one emitting anchors at the wrong indices and one writing `lx` into the y slot.
+- **Tight mode and the open-combo inset chain in `emitArcLink`** — nothing ever passed a `clippingWidth`
+  differing from `width`. Thirteen mutants. Worth noting *why* it stayed hidden: the halo pass is the only other
+  caller, and it never has an arrowhead, so it never has an allowance to inset by.
+- **`drawText`'s bidi handling** — no bidirectional fixture existed at all, so the bidi call could have been
+  deleted outright.
+
+And one arithmetic near-equivalent of the same thing: `drawFontIcon`'s `2 ×` canvas factor was **entirely
+swallowed by the 128px floor**, because the only fixture was below the floor. The mutant that removes the factor
+is indistinguishable until a fixture crosses it.
+
+## `pdfLinearGradient`'s preserved defect was reachable but unpinned
+
+Worth recording as a general hazard for preserved defects. The `drawPath` gradient fixture asserted only the
+**identity** of the returned gradient object — never its direction or its stops. So the artifact's own
+clamp-ordering defect (low clamp read before the sort, high clamp after) was reachable through that path and
+nothing would have failed had someone quietly repaired it. It is now pinned from the `drawPath` side as well as
+from `pdfShapes`.
+
+A preserved defect that is documented but unpinned is in the weakest possible state: the comment says "do not
+fix this", and the suite does not care either way. Every preserved defect wants an assertion that fails if it is
+repaired, precisely so the repair has to be deliberate.
+
+The per-batch records follow.
+
+
+# Mutation evidence — export wave 2
+
+Target modules: `src/pdfText.js`, `src/svgTextAndImages.js`, `src/exportSetup.js`
+Suite: `tests/suite-export.mjs` — banner `suite-export: all assertions passed`
+Driver: `node tests/mutate.mjs <target> tests/suite-export.mjs "$(cat /tmp/f.json)" '<banner>'`
+
+Every mutant array lived under `/tmp` and nothing was left in the repo. Each `find` was
+checked for **exactly one** occurrence by a scripted split-count pass (`/tmp/count.mjs`,
+same `split(find).length - 1` arithmetic the driver uses) **before** any batch was run;
+the pass also rejected duplicate labels. Four finds were re-authored after the count pass
+reported them non-unique — recorded below. No mutant in any reported batch was SKIPPED.
+
+Only `tests/suite-export.mjs` was edited. `src/` was never modified outside the driver's
+own backup/restore cycle. `npm test` was not run; only this suite.
+
+## Totals
+
+| module | mutants run | killed | survivors (all dispositioned EQUIVALENT) | unresolved |
+| --- | --- | --- | --- | --- |
+| `src/exportSetup.js` | 67 | 64 | 3 | 0 |
+| `src/pdfText.js` | 189 | 186 | 3 | 0 |
+| `src/svgTextAndImages.js` | 219 | 216 | 3 | 0 |
+| **total** | **475** | **466** | **9** | **0** |
+
+First-round survivors: 3 / 28 / 25 = 56. Of those, 47 were killed by new assertions and
+9 argued equivalent. Every kill was **re-run against its own mutant** after the assertion
+was written, and the suite re-run clean; two of the re-runs mattered (see "assertions that
+did not work first time").
+
+Mutants run include 13 deliberate **control** mutants authored to check that an
+equivalence harness or a boundary fixture actually observes something. All 13 died.
+
+## Counts re-authored for non-uniqueness
+
+| label | why the first `find` failed |
+| --- | --- |
+| `applyFormatOptions: null font dictionary check dropped` | 0 occurrences — the clause is on the same source line as the `typeof` test, not on its own |
+| `drawGlyphAsImage: align not centred` | 2 occurrences — `align: 'center',` is a substring of `valign: 'center',` |
+| `fontIconAsImage: family not lowercased` / `: family quoting dropped` | 2 occurrences each — `quoteIfNeeded(fontFamily).toLowerCase()` appears in both `fontIconAsImage` and `appendText`; disambiguated by the `const family =` / `let family =` prefix |
+| three `appendImage` inline-path mutants | 0 occurrences — assumed 6-space indentation inside `if (markup)`, the source has 4 |
+
+These modules repeat near-identical bodies, so mutants were disambiguated by surrounding
+context and every label names its function. Three examples: the identical
+`if (rotation) { doc.translate(...).rotate(...) }` block occurs in both `drawTriangle` and
+`drawText`, so each mutant carries the following statement (`doc.polygon` vs
+`const { asciiOnly`) in its find; the identical `Math.max(_ * drawnSize, _MIN_CANVAS)`
+shape occurs in `drawFontIcon`, `drawEmoji` and `fontIconAsImage`, distinguished by the
+`2 *` factor and the constant name; `canvas.height = canvasSize;` occurs in both
+`drawGlyphAsImage` and `fontIconAsImage`, distinguished by the following blank line and
+`const context`.
+
+---
+
+## src/exportSetup.js — 67 run, 64 killed, 3 equivalent
+
+Batches: 15 / 15 / 15 / 20, plus 2 controls.
+
+Killed across: gradient stop sorting (comparator reversed, dropped, and all three
+**collection-for-element** substitutions — comparator, `offset`, colour — which is the
+confirmed repair at `exportSetup.js:54`); per-stop offset/colour source; box geometry
+(`x1`/`y1` offsets, `x2`/`y2` taking the wrong dimension, `stroke: undefined` → `null`);
+the `stops.length > 1` boundary in four directions; `&&`/`||` and dropped-guard variants
+of the gradient condition; gradient direction (start y, end y, made horizontal); emitted
+stop order; the early return after the gradient branch; both fill types; the `'white'`
+default; the format regex (each alternative removed, both anchors removed, unanchored,
+`png` added); the plain-object filter (array, Date and primitive dictionaries); the
+`typeof face.src === 'string'` filter in three directions; `toArray` normalisation;
+`Object.keys` → `Object.values`; unfiltered assignment; `noAdaptive`; and all four
+heading-gating variants.
+
+### Survivors
+
+**1. `stops.length > 1` → `stops.length >= 2` — EQUIVALENT.**
+`stops` is always an `Array` (initialised `[]`, only ever reassigned from
+`Array.prototype.map`), so `stops.length` is a non-negative **integer**. Over the
+integers `n > 1` and `n >= 2` denote the same set; the mutation cannot change the branch
+taken for any reachable value. This is an integrality argument, not a value argument, so
+no sweep is needed — but the boundary is pinned on both sides by killed mutants:
+`> 0`, `>= 1`, `!== 1` (all reached by the one-stop fixture) and `> 2` (reached by the
+two-stop fixture).
+
+**2. `&& fonts !== null` dropped from `isPlainObject` — EQUIVALENT.**
+**3. `if (fonts && isPlainObject)` → `if (isPlainObject)` — EQUIVALENT.**
+These two are mutually covering. `null` is the only value for which `fonts !== null` is
+false, and `null` is falsy, so the leading `fonts &&` short-circuits (kills #2). In the
+other direction, every falsy value makes `typeof fonts === 'object' && fonts !== null`
+false — `undefined`/`0`/`''`/`false`/`NaN` all fail the `typeof` test and `null` fails the
+explicit test — so `isPlainObject` is false whenever `fonts` is falsy (kills #3). Only
+dropping **both** defences is observable.
+
+*Control mutants, both killed:* dropping the null clause **and** the truthiness guard
+together; and dropping the truthiness guard together with the Date clause. Both throw on
+`Object.keys(null)` against the new `fonts: null` fixture, so the harness is demonstrably
+exercising the guard rather than skipping the call.
+
+### Assertions added
+
+- Key **order** of the flat fill (`['type', 'colour', 'opacity']`) — `deepStrictEqual` on
+  the fill object is order-blind, and the diagnostic JSON export serialises these
+  primitives verbatim, so order is observable.
+- `backColour: ''` → `rgb(undefined,undefined,undefined)`, the only fixture that separates
+  `??` from `||`.
+- `type: 'xpdf'` and `type: 'image/svg'` — the existing `'pdfx'` fixture only exercised the
+  regex's **end** anchor.
+- Primitive (`'a.woff'`) and function font dictionaries, which are the only shapes that
+  reach the `typeof fonts === 'object'` clause specifically; and `fonts: null`, asserted as
+  the whole request object so it distinguishes "skipped" from "iterated and produced
+  nothing".
+
+---
+
+## src/pdfText.js — 189 run, 186 killed, 3 equivalent
+
+Batches: 15 / 15 / 15 / 15 / 20 / 20 / 15 / 22 / 20 / 23 / 4, plus 5 controls.
+
+Killed across: `drawLine` path data (endpoint swap, x/y swaps, separator, command letters,
+stroke→fill, `applyStroke` argument order and ordering relative to the path);
+`drawTriangle` (`polygon` flat-list form, pair swap, dropped vertex, `paint` argument
+order and sources, rotation guard, radians-vs-degrees, translate/rotate order and
+argument order); `DEGREES_PER_RADIAN`; `drawPath` (the `{ type: 'solid', ...stroke }`
+default-vs-forcing, width source, dashing, `isClosed` in three directions, stroke→fill,
+and four gradient hand-off mutants); `drawGlyphAsImage` (canvas sizing, no-context early
+return in both directions, fill style, alignments, the whole font shorthand — quoting,
+unit, size source, fallback — glyph placement, image back-shift in five variants, `fit`
+box, both alignments); `drawFontIcon`/`drawEmoji` ratios, floors, baselines and
+fractions, plus all six module constants; `selectFont` (family key normalisation, bold
+suffix probing, both asymmetric missing-face branches and the order of their
+bookkeeping, duplicate-registration guard, standard-font lookup and alias lookup,
+fallback recording, bold/regular face choice, and all three returned flags);
+`drawText` (rotation, state-setting order, colour encoding, `isCentred`, both branches of
+the whole-string test, centred start position, `lineBreak`/`baseline` options, the early
+return, bidi handling, emoji measurement, advance seeding, the emoji flush and every part
+of its bookkeeping, batching flag, per-grapheme advances and options, and all four
+variants of the final flush guard).
+
+### Survivors
+
+**1. `canvas.height = canvasSize` → `canvas.height = canvas.width` — EQUIVALENT.**
+Dataflow containment: `canvas.width = canvasSize` is the immediately preceding statement
+and `width` is a plain data property on a fresh canvas, so `canvas.width === canvasSize`
+at the point of the read. *Control, killed:* the same two statements **reordered**, so the
+height reads `canvas.width` before it is assigned — that produces `height = 0` and dies
+against the new `canvas.height === 128` assertion. The equivalence is about the order of
+two adjacent writes, not about the value being unobserved.
+
+**2. `selectFont` font-icon branch `asciiOnly: false` → `true` — EQUIVALENT (unreachable).**
+Reachability, naming the guard: `selectFont` is module-private and its only caller is
+`drawText`, which does `const { asciiOnly, rasterisedIcon } = selectFont(...)` immediately
+followed by `if (rasterisedIcon) return;`. This branch is the only one returning
+`rasterisedIcon: true`, so `asciiOnly` is discarded on every path that can observe it.
+*Control, killed:* removing `if (rasterisedIcon) return;`, which makes the flag reachable —
+it dies, so the guard really is what makes the mutation invisible. The sibling mutant
+flipping `rasterisedIcon` in the same return statement was killed in the first round.
+
+**3. `joinGraphemes(splitCodePoints(text))` → `splitCodePoints(text)` — EQUIVALENT (values).**
+The mutation reaches exactly one value, the first argument of `resolveBidi`, and `drawText`
+consumes the result solely as `.result.map(run => run.text)`; every downstream observable
+(measured total width, advances, `doc.text` calls, emoji images) is a pure function of that
+array. So comparing the arrays compares the whole observable surface.
+
+*Differential sweep* (`/tmp/sweep-joingraphemes.mjs`): **2954 strings** — every string of
+length 1 to 3 over a 14-code-point alphabet chosen to span the relevant categories: ASCII
+letter, digit, space, punctuation, Hebrew, Arabic, combining acute, ZWJ, variation
+selector-16, combining enclosing keycap, an emoji, a regional indicator, a skin-tone
+modifier, and RLM. **Divergences: 0.** *Control in the same harness:* the same comparison
+against `resolveBidi(..., text, true)` (RTL base direction) diverges on **1809** of the
+2954, so the harness is exercising the module rather than comparing two idle expressions.
+The reason is that `resolveBidi` re-groups adjacent code points into runs by bidi
+category, which subsumes the grapheme clustering for every input tried.
+
+### Assertions added
+
+- A **dashed** line with a non-zero primitive `offset`, asserting `phase === 7` from
+  `dashOffset: 5` plus `offset: 2` — two distinct non-zero operands so neither a dropped
+  term nor a swap yields 7. The undashed fixture could not see the fifth argument at all,
+  because `undash()` takes none.
+- `translate` **arguments** for the rotated triangle, with a deliberately non-square origin
+  `(2, 3)`; and an **unrotated** triangle, which every previous triangle fixture lacked.
+- An **open** `drawPath` asserting the path data has no `Z`, and a **dashed** `drawPath`
+  asserting the dash call and that `undash` was not also emitted.
+- `drawGlyphAsImage`: canvas **height**, `fillStyle`, `textAlign`.
+- A **large** `drawFontIcon` (size 200), because at size 10 the 128px floor swallows the
+  `2 *` canvas factor entirely: `max(30, 128)` and `max(15, 128)` are both 128.
+- Emoji canvas **font shorthand** at both sizes — `84px` at the floor and the non-round
+  `164.0625px` above it, hardcoded rather than recomputed from the module's own constants.
+- `boldMissing`/`regularMissing` asserted empty for a standard-font bold run, and a
+  **regular** run with **both** faces embedded (the existing both-faces fixture asked for
+  bold, so the `!embeddedFonts[fontKey]` half of the regular-wanted test was unexercised).
+- A caller-supplied `defaultFont` with `asciiOnly: false` — every entry in
+  `PDF_STANDARD_FONTS` is asciiOnly, so that table alone cannot distinguish a forwarded
+  flag from a hardcoded `true`; `loadPdfFonts` really does build such a default.
+- `doc.names()` order for the simple text case (`font`, `fontSize`, `fillColor`, `text`).
+- The embedded font-icon fixture given **two** glyphs instead of one.
+- A **two-emoji** string, hand-walked to `['ab', 100]`, `['cd', 122]`, `['ef', 144]` with
+  images at 108.5 and 130.5.
+- A **bidirectional** string (`ab` + two Hebrew letters + `cd`) with an embedded font,
+  asserting both the drawn order and the advances.
+- The inline emoji canvas's `fillText` **content**, a string **ending** in an emoji
+  (asserting the full list of drawn strings, so "no final flush" is distinguishable from
+  "flushed an empty run"), and the per-grapheme call **options**.
+- The `drawPath` gradient fixture rebuilt with two **out-of-order** stops, asserting the
+  `linearGradient` direction arguments and the full stop list — which pins
+  `pdfLinearGradient`'s preserved artifact defect (low clamp read before the sort, high
+  clamp after: blue lands at offset 0 as well as 1) from this call site. Left as-is, not
+  fixed.
+
+---
+
+## src/svgTextAndImages.js — 219 run, 216 killed, 3 equivalent
+
+Batches: 15 / 20 / 20 / 20 / 25 / 24 / 24 / 21 / 23 / 20, plus 7 controls.
+
+Killed across: the clip-path id and every attribute of `cutOutClipPath` (units, element
+names, centre, radii, the append, the return value); `addLinearGradient` (id composition,
+gradient units, all four direction attributes and their names, stop sorting including
+comparator reversal, removal and collection-for-element substitution, every stop attribute
+name and source, the stop element name, the append targets, the return value);
+`positionAttributes` and `imageBoxAttributes` (coordinate sources and swaps, both
+subtractions and their direction, width/height swap, opacity attribute name and value,
+rotation guards, transform attribute name); `appendTriangle` (points formatting including
+comma placement and grouping, dropped vertex, x/y swap, element name, attribute spread
+order, rotation guard); `appendImage` (group namespace and element, attachment, the `'ci'`
+specifier in three directions, clip reference syntax, markup lookup gating, clone vs
+adopt, clone depth, the viewBox guard and its synthesis — radix, origin, order, `px`
+handling — the box copy onto the clone, the inline early return, `Math.min` of the two
+extents, the threshold comparison, both scale branches, all three sizing constants, both
+raster dimensions, the data-URI gating, argument order, the placeholder fallback,
+`preserveAspectRatio`, attribute spread order, element name, append target);
+`fontIconAsImage` (family normalisation, all three ratio/floor computations, centre, the
+null return in both directions, fill style, alignments, the whole font shorthand, glyph
+placement, back-shift in four variants, element name, both dimensions, opacity attribute
+and value, spread order); `appendText` (synthetic-bold flag initialisation and both places
+it is read, family normalisation, the bold-face probe and all four variants of its guard,
+suffix application and the order of the `boldFonts` write, the embedded-regular branch,
+the web-safe test, fallback recording, the font-icon rasterisation branch and its guards
+and early return, every emitted attribute's name and value, the `sans-serif`
+self-append test in four directions, the anchor mapping, position spread and its order,
+element name, control-character stripping and seven variants of the range).
+
+### Survivors
+
+**1. `offset: \`${stop.offset}\`` → `offset: stop.offset` — EQUIVALENT.**
+Containment on the consumer: the value is only ever reached through `createSvgElement`,
+which passes it to `setAttribute`, and `setAttribute` coerces its value to a string — per
+the DOM spec, and in the suite's `StubElement`, which does `String(value)` explicitly.
+`getAttribute` therefore returns `'0.1'` either way, and the serialiser sees the same
+markup. *Controls, both killed:* altering the offset **value** (`${stop.offset}x`) and
+changing the **order** of the stop's attribute keys — so the new serialised-stop assertion
+observes both content and order, and only the redundant coercion is invisible.
+
+**2. `shortestSide < SMALL_IMAGE_THRESHOLD` → `<=` — EQUIVALENT (arithmetic).**
+The two branches **coincide exactly at the boundary**: `SMALL_IMAGE_BUDGET /
+SMALL_IMAGE_THRESHOLD` is `128 / 64`, which is `2`, which is `NORMAL_IMAGE_SCALE`. So at
+`shortestSide === 64` both branches give scale 2; below 64 both take the small branch;
+above 64 both take the normal branch. The mutation changes nothing for any input. Pinned
+by a new fixture **exactly on** the boundary (64 → 128×128) and one just above it
+(65 → 130×130, where `128/65` is no longer 2). *Control, killed:* raising the threshold by
+8, which the 65-side fixture catches — confirming the boundary fixtures are on the
+boundary and are observing the scale, not merely present. Both constants also have killed
+mutants of their own, so the coincidence stops holding the moment either moves.
+
+**3. `element.textContent = ...` moved after `parent.appendChild(element)` — EQUIVALENT.**
+`appendChild` inserts the **same node** by reference (the stub pushes the object; the real
+DOM inserts the node itself), nothing runs between the two statements, and the assertions
+read `textContent` back through the parent afterwards. *Control, killed:* appending first
+and then setting the content on a **freshly created detached element** instead — that dies,
+so the assertion genuinely observes the content through the parent rather than through a
+retained local reference.
+
+### Assertions added
+
+- Stop element **names** (`tagsOf`) and one fully **serialised** `<stop>`, pinning the
+  attribute set and its order in the markup.
+- `imageBoxAttributes` fixture alpha changed **0.5 → 0.25**: 0.5 is its own complement, so
+  an opacity emitted as `1 - alpha` was indistinguishable from the right one.
+- Full attribute **key order** for the triangle, the raster `<image>`, the font-icon
+  `<image>`, and `<text>` in both the plain and the bold-plus-rotated cases.
+- An **unrotated** triangle (`rotationTransform(undefined)` does not throw — it emits a
+  transform naming `undefined` — so the failure would have been silent).
+- A source carrying **both** a viewBox **and** width/height, so the outer
+  `if (!clone.getAttribute('viewBox'))` guard is what preserves it rather than the inner
+  dimension test; plus width-only and height-only sources for the `&&`.
+- Absence of `clip-path` on a non-cut-out group, and the group's `namespaceURI`.
+- A **tall** small image (32×64) so `Math.min` cannot be replaced by the height extent, and
+  the two threshold-boundary fixtures described above.
+- An **empty-string** data URI, the only fixture separating `||` from `??` in the
+  placeholder fallback.
+- Font-icon **height** as well as width, and a **rotated** font icon.
+- Non-bold text with only a `-bold` face embedded — unlike the PDF exporter, the SVG one
+  must not use it.
+- `tagsOf(parent) === ['image']` for the rasterised icon, so a `<text>` appended **after**
+  it is visible; indexing `childNodes[0]` could not see that.
+- Control-character fixture extended to **both ends of both ranges** (U+0000, U+001F,
+  U+007F, U+009F) plus an interior character of each.
+
+---
+
+## Things the run showed the suite asserting wrongly or vacuously
+
+1. **`StubElement.cloneNode` ignored its `deep` argument** and always copied children. Every
+   "the clone is deep" assertion in the suite was therefore vacuous — `cloneNode(false)` in
+   `appendImage` survived. The stub now honours the flag (and the `pdfExportPlugin` clone
+   assertions, which use the same stub, still pass).
+2. **`assert.strictEqual(canvas.width, 128)` with no height assertion** in the pdfText glyph
+   block: the canvas being *square* — the premise of the letterboxing `fit` — was unpinned.
+3. **A fixture that was its own counterexample:** `imageBoxAttributes` was checked with
+   `alpha: 0.5`, whose complement is itself.
+4. **A one-character string cannot distinguish the whole-string path from the per-grapheme
+   path** in `drawText` — both emit one call at the same x. Two path-selection mutants
+   survived on that fixture alone.
+5. **Attribute and key order was asserted nowhere** in these three modules. Six spread-order
+   mutants survived it (triangle, raster image, font-icon image, text, and the exportSetup
+   fill). Order reaches the serialised document, so it is part of the observable surface.
+6. **Constant factors hidden by their own floors:** `drawFontIcon`'s `2 *` canvas factor was
+   unobservable because the only fixture was below the 128px floor. Same shape as the
+   emoji-fraction gap, where the canvas font size was never read at all.
+7. **No bidirectional fixture existed** for `drawText`. The bidi call could have been removed
+   outright, or given the opposite base direction, and nothing would have failed.
+8. **A boundary that is genuinely unobservable, now documented:** `128 / 64 === 2 ===
+   NORMAL_IMAGE_SCALE` makes `<` and `<=` agree exactly at the image-size threshold. The
+   suite now pins the coincidence rather than leaving it as an unexplained survivor.
+9. **Redundant-defence pairs** in `applyFormatOptions`: the `fonts &&` guard and the
+   `fonts !== null` clause each fully cover the other, so neither alone is testable. Pinned
+   with a `fonts: null` fixture asserting the whole request, and a control mutant that
+   removes both.
+10. **`pdfLinearGradient`'s clamp asymmetry was reachable but unpinned from `drawPath`.** The
+    gradient-stroke fixture asserted only the identity of the returned gradient object,
+    never its direction or stops — so a stroke stripped of its stops survived. The defect
+    itself lives in `src/pdfShapes.js`, outside this wave's target set; it is now pinned
+    from the `drawPath` side and left unfixed.
+
+# Mutation evidence — links wave 2
+
+Modules: `src/linkGeometry.js`, `src/arcLinkGeometry.js`, `src/arcLinkRendering.js`
+Suite: `tests/suite-links.mjs` — banner `suite-links: all assertions passed`
+Driver: `node tests/mutate.mjs <target> tests/suite-links.mjs "$(cat /tmp/f.json)" 'suite-links: all assertions passed'`
+
+Mutant arrays were held under `/tmp` only. Every `find` was counted with a scripted
+split-count pass (`/tmp/count.mjs`, the driver's own `original.split(find).length - 1`
+test run ahead of the batch) before any batch was executed; **0 mutants were SKIPPED in
+any run**, and two finds that counted 0 on the first pass (an indentation mismatch on
+`arrowAngle`'s continuation line and on `noHalos = false`) were re-authored before the
+batch ran rather than being allowed to report as progress. Labels carry the function.
+
+Totals: **295 mutants run, 284 killed, 11 survivors, all 11 disposed as EQUIVALENT, 0
+unresolved.** 91 first-round survivors were re-authored against; 3 of those
+re-authorings were found still passing against their own mutant on the confirming
+re-run and were rebuilt (see *Re-runs that caught a bad assertion*).
+
+---
+
+## src/linkGeometry.js — 51 run, 51 killed, 0 survivors
+
+Batches of 13/13/13/12. First round: **43 killed, 8 survivors.** All 8 killed after
+re-authoring; re-run confirmed 8/8 dead with the suite still clean.
+
+| survivor | disposition |
+|---|---|
+| `cdh: first-half xs[3]->xs[2]` | KILLED — every fixture had `xs[2] === xs[3]` |
+| `cdh: second-half xs[6]->xs[5]` | KILLED — every fixture had `xs[5] === xs[6]` |
+| `cdh: first test < -> <=` | KILLED — no fixture sat on the 1:50 ratio |
+| `cdh: second test < -> <=` | KILLED — same, mirrored |
+| `cdh: first splice start 1->0` | KILLED — `xs[0] === xs[3]` made the two splices byte-identical |
+| `cdh: second ys splice dropped` | KILLED — `ys` was only checked by LENGTH in the case-2 fixture |
+| `csb: circle x1 uses +r` | KILLED — the only clip circle extended right of the seed box |
+| `csb: box x2 reads y2` | KILLED — the only clip box had interchangeable `x2`/`y2` |
+
+Assertions added (4 blocks):
+
+- **Exact ratio boundary, in x alone.** `xs = [0,0,0,1,1,1,51]` is first half 1, second
+  half 50 — exactly the threshold — and returns 0. Nudged to `51.1` it returns 1, which
+  is the control proving the fixture is *on* the boundary and not merely near it. Mirror
+  pair for the second half. This one fixture also carries the x terms of both squared
+  lengths, killing the two index off-by-ones.
+- **Splice identity with all seven values distinct** (`xs[0] = 0.2`, `xs[3] = 0`), so
+  `splice(1,3)` and `splice(0,3)` leave different arrays, and `ys` asserted by CONTENT.
+- **Case-2 `ys` asserted by content**, not length.
+- **Asymmetric clip bounds**: a circle down-and-left of the seed and a box far wider
+  than tall, all four results distinct and each outside the seed on one side only.
+
+---
+
+## src/arcLinkGeometry.js — 107 run, 103 killed, 4 survivors (all EQUIVALENT)
+
+Batches of 13–16. First round: **74 killed, 33 survivors.** 26 killed by new
+assertions; a confirming re-run then found **3 still alive** and they were rebuilt (see
+below). Final: 103 killed, 4 EQUIVALENT.
+
+### Killed after re-authoring (29)
+
+The 33 first-round survivors were almost entirely one fixture defect: every
+`arcEndpointsInsideShape` case was an arc centred on the origin with endpoints at angles
+`0` and `PI`, a node at the origin, and a shape at `cx: 0, cy: 0`. That single fixture
+made `cos`/`sin` interchangeable, both y terms zero, `nodeX`/`nodeY` interchangeable and
+`cy`'s sign meaningless — 14 mutants at once.
+
+- **aeis (14):** `startX cos->sin`, `endY centred on centreX`, `shapeX reads nodeY`,
+  `shapeY offset negated`, `startDistance y term dropped`, `endDistance y term dropped`,
+  `circle start <= -> <`, `circle branch on presence not truthiness`, `box top reads x1`,
+  `box bottom drops node offset`, `box endInside y test dropped`,
+  `box endInside not consulted`, `box endInside x range && -> ||`,
+  `box start left bound dropped`.
+  New fixtures: an arc circle at `(30, -40)` r 50 with endpoint angles `0.6`/`2.1`, a
+  node at `(200, 90)`, and a clip circle offset in both axes by different amounts,
+  positioned from endpoints the test computes itself. A separate pair at angles `+1`/`-1`
+  (which share an x exactly) isolates each distance's y term one end at a time. An exact
+  `r + 4` boundary with a `14.001` control. A zero-radius circle close enough that the
+  *circle* branch would have contained it. Six box cases at a node with `x !== y`, each
+  failing on exactly one of the six comparisons.
+- **aev (2):** `bounding circle off-centre` (needed a `_c` tight enough to notice a 10px
+  shift), `clip loop starts at 1` (needed the swallowing shape at index 0).
+- **chsa (1):** `right crossing upper bound strict` — a segment ending exactly on the
+  crossing, with a `9.999` control.
+- **cvsa (2):** `dx reversed` (every fixture had `lineX === centreX === 0`),
+  `radius guard > -> >=` (the horizontal family had a tangent case, the vertical did not).
+- **cba (4):** `bottom edge reads y1`, `left edge reads x2`,
+  `concat order right/left swapped`, `left edge dropped`. The old box's vertical edges
+  missed the circle, so four of the eight slots were empty and the documented
+  bottom/top/right/left order was unobservable. New box crosses on all four edges twice
+  each, with a non-zero node offset in both axes.
+- **cca (1):** `containment guard < -> <=` — internal tangency, with a `4.999` control.
+- **fta (1):** `takeMin window dropped` — the half-turn window was pinned for `takeMax`
+  only, and the two directions are separate comparisons.
+- **tatn (4):** `clip circle offsets swapped` (a shape offset `(60, -20)` at a node
+  `(0, 100)`), `clip box offsets swapped` (`_sx !== _sy` and a box wider than tall),
+  `clip fold discards the running answer` (`_c: 60` with a shallower `_cl` circle, so the
+  bounding fold's deeper trim must survive), `clip loop starts at 1` (the same
+  arrangement inverted, so index 0 is the binding shape).
+
+### EQUIVALENT (4) — redundant guards
+
+`chsa: radius guard loses abs`, `chsa: x-range guard dropped`,
+`chsa: x-range guard || -> &&`, `cvsa: y-range guard dropped`.
+
+Argument. For the abs: when `dy < -radius`, `Math.asin(dy / radius)` is `NaN`, so
+`halfChord` is `NaN` and both `low <= ... && ... <= high` push conditions are false —
+the function returns `[]` by the same route the guard would have taken. For the range
+guards: both crossings lie in `[centreX - radius, centreX + radius]` by construction and
+each is then tested individually against `low`/`high`, so a segment wholly outside that
+span is rejected per-crossing whether or not the early guard fires; the `||`→`&&` variant
+merely makes the (already redundant) guard fire less often.
+
+This is a claim about values, so it is backed by a differential sweep over the whole
+parameter surface both functions read — `centreX`/`centreY` ∈ 3 values, `radius` ∈ 5,
+`lineY`/`lineX` ∈ 13, and both segment ends ∈ 11 — comparing returned arrays
+element-for-element **including length and order**:
+
+```
+sweep size: 70785 parameter tuples (424710 comparisons)
+{ noabs: 0, norange: 0, andrange: 0, control: 199, vnorange: 0, vcontrol: 199 }
+```
+
+Control mutants: the same range guard widened by one pixel on each side, for both the
+horizontal and the vertical family. Both diverge on 199 tuples, which is what shows the
+harness actually exercises the modules rather than comparing two idle code paths.
+
+---
+
+## src/arcLinkRendering.js — 137 run, 130 killed, 7 survivors (all EQUIVALENT)
+
+Batches of 14 (last 11). First round: **77 killed, 60 survivors** — by far the weakest
+of the three, because every arc fixture in the suite was a horizontal link between equal
+radii at scale 1 and unzoom 1 with no fractional bounds, no tight mode, no open combo
+and **no label at all**. The entire label/anchor pass (15 mutants) and the entire
+inset chain (13 mutants) were unreached.
+
+### Killed after re-authoring (53)
+
+Grouped by what the old fixtures could not see:
+
+- **scale and unzoom were both 1.** `sagitta not scaled`,
+  `arrowLength scale/unzoom swapped`, `axis ratio dropped`, `arrow angle fraction 0.9`,
+  `arrow angle uses scale for unzoom`, `self offset x not scaled`. New: a diagonal link,
+  source `_c 18` at `(0,0)` and target `_c 40` at `(160,120)`, at **scale 2 with unzoom
+  3**, with the arrowhead allowance asserted against
+  `0.9 * ARROW_AXIS_RATIO * arrowLength(2, 2, 3, 'normal') / radius` computed in the test.
+- **`x`/`y` and source/target were interchangeable.** `end reads model y`,
+  `self offset y reads x`, `source tip angle picks the wrong end`, `source tip x uses sin`,
+  `target tip angle picks the wrong end`, `target tip y uses cos`,
+  `target arrowhead colour fallback dropped`, `drawTargetArrow reads the source flag`.
+  New: each arrowhead tip asserted on ITS OWN node's outline (18 vs 40) and on the arc's
+  circle; `colour2` left undefined so the target head's fallback is actually taken.
+- **the fractional bounds were always 0.** `target fraction reads the source argument`,
+  `fractionalStart direction inverted`, `fractionalEnd measured from sweepEnd`. New:
+  `minSource 0.2` with `minTarget 0.4` — deliberately different — measured against a bare
+  run of the same link, with node radii of 1 so the fractions are what bind.
+- **no fixture had a zero-length sweep.** `full-turn lift condition >=`,
+  `empty-sweep test >= -> >`. New: two DISTINCT nodes at one point (not a self link — the
+  test is identity), which makes the two endpoint angles exactly equal. The `>=`→`>`
+  variant needed a second fixture: the same zero chord plus tight mode and an open-combo
+  source, because otherwise the *second* emptiness test stands in for the first. Under the
+  mutant `anglePerPixel` becomes `0/0`, the NaN defeats the second test's own comparison,
+  and an arc goes out with a NaN bound — which is exactly the unreachability the module
+  note claims for that `0/0`.
+- **the visibility test was only ever exercised with both nodes swallowing.**
+  `visibility && -> ||`. New: one fat node and one thin one, both orientations.
+- **the end trim's lower bound.** `end trim runs from the untrimmed start`. New: a source
+  radius of 40 pushing the start to ≈ −1.290 and a target clip circle at ≈ −1.405 —
+  inside the original sweep, behind the trimmed start.
+- **the slow path was only reached from nine orders past the threshold.**
+  `slow-path threshold 1e5 -> 1e9`. New: offsets `0.05` and `0.050001` on a 200px chord,
+  which straddle 1e5.
+- **the whole inset chain (13).** `arrow angle guard && instead of ||`,
+  `tight combo guard && -> ||`, `tight combo guard inner || -> &&`,
+  `anglePerPixel is a full sweep`, `clipping re-measure uses the drawn width`,
+  `clipping re-measure guard && -> ||`, `tight non-arrow fraction sign`,
+  `tight non-arrow source/target inset direction flipped`,
+  `source combo fallback 0 -> default`, `source/target combo inset direction flipped`,
+  `second empty-sweep test dropped`, `drawSourceArrow ignores emitArrows`. New: a helper
+  reaching `emitArrows` and `clippingWidth` (2 versus 30), fixtures with exactly one
+  arrowhead so there is an allowance to take a quarter of, an open-combo source and target
+  with `oc.bw: 7` and with `oc: {}` (so the shared default of 1 is exercised), a node with
+  no border or fill so the `||` over the two nodes is discriminating, and a 12px chord with
+  a 6px offset and a 40px width so the sweep is non-empty at the first test and empty at
+  the second.
+- **the label pass (15).** `label key test && instead of ||`,
+  `label main key not always present`, `label from/to direction inverted`,
+  `label fraction applied to 'to' alone`, `label position y uses cos`,
+  `glyph tangent dx sign`, `glyph tangent dy sign`, `glyph radius reports the diameter`,
+  `glyph signf loses the direction`, `upright text quarter turn added`,
+  `upright text direction dropped`, `anchor angle direction applied once`,
+  `anchor position x/y swapped`, `anchor index only counts emitted anchors`,
+  `arrowhead sweep direction` pair. New: three label fixtures — a positive offset
+  (`direction +1`), a NEGATIVE offset (`direction −1`, the only way the doubled
+  `direction` and the flipped tangent are visible), and one with the MIDDLE slot absent so
+  the anchor indices come out `[0, 2]` rather than `[0, 1]`. Plus a **self-loop** label,
+  which is the only fixture where the quarter turn's SIGN is observable: on a two-node arc
+  `uprightTextAngle(angle - QUARTER_TURN)` and `angle + QUARTER_TURN` land on the same
+  number, and only a mid-sweep label past a half turn separates them.
+
+### EQUIVALENT (7)
+
+| survivor | argument |
+|---|---|
+| `eaah: length test 2 -> 1` | `circleCircleAngles`'s only returns are `[]` and a two-element array, so `2 === n` and `1 <= n` agree on the whole reachable domain. Sweep: 236 196 tuples over centres, radii and both circles; observed lengths `{0, 2}`. Control: `length test inverted`, KILLED. |
+| `eaah: half turn added not subtracted` | The angle reaches the emitter only through `Math.cos(back ± halfAngle)` / `Math.sin(...)` with `back = angle + Math.PI`, so it enters modulo a full turn, and `-Math.PI` and `+Math.PI` differ by exactly `2π`. Sweep: 349 920 tuples (4 744 on the emitting path, the rest the hidden placeholder), `+PI` diverges **0**; control `-PI/2` diverges **4 744**. |
+| `eal: straight fallback offset passed through` | Structural: `emitStraightLink` declares `offset` as its ninth parameter and never reads it in its body (`awk 'NR>=136 && NR<=276' src/linkRendering.js \| grep offset` matches the signature line only). Control that the fallback is reached at all: `slow-path threshold > -> <` and `source fraction default 0 -> 1`, both KILLED. |
+| `eal: clockwise test >= 0` | Reachability: `sagitta === 0` (and `-0`) gives `radius === Infinity`, and `radius > MAX_ARC_RADIUS` returns from the straight fallback before `isClockwise` is evaluated. `NaN` fails both `>` and `>=` identically. So the changed comparison has no reachable input on which it differs. Control: `slow-path threshold > -> <`, KILLED. |
+| `eal: rejected sweep collapses to zero not FULL_TURN` | Containment, naming the guard: the rejection path sets both bounds to the SAME constant `C`, and the next two lines are `start = Math.max(fs, C)` and `end = Math.min(fe, C)`, so `start >= C >= end` for every real `C` and the `startangle >= endangle` guard below always fires. Only the EQUALITY of the two assignments is load-bearing, not the value. Sweep: 484 tuples over 11 fractional-bound values × 11 × 4 candidate constants (`0`, `2π`, `-3`, `1e9`); sweeps surviving the emptiness test: **0** (`NaN` bounds fail `>=` for every constant alike, so they are equivalent too). Control that the clamp is reached: `fractional bounds min/max swapped`, KILLED. |
+| `eal: label angle normalisation threshold` | Algebraic: for `0 <= a < 2π`, `a % 2π === a`, so `a > 0` and `a > FULL_TURN` select the same value; for `a >= 2π` both apply the modulo; for `a <= 0` neither does; `NaN` fails both. Sweep: 6 001 angles from −20 to 40 in hundredths, divergence **0**; control (`a % Math.PI` past the threshold) diverges **1 570**. |
+| `elh: halos emit arrows` | Structural: `emitLinkHalos` passes `hasSourceArrow` and `hasTargetArrow` as the literals `false`, and `drawSourceArrow` is `emitArrows && hasSourceArrow`, so `emitArrows` cannot change any emitted primitive. Control: `elh: halos get arrowheads`, which flips those two literals, KILLED. |
+
+---
+
+## Re-runs that caught a bad assertion
+
+Three replacement assertions passed against the mutant they were written for and were
+only caught by the confirming re-run:
+
+1. **`aeis: startDistance y term dropped`** and **`aeis: endDistance y term dropped`** —
+   the first replacement moved the clip shape 1000px in y so that *both* endpoints were
+   out of reach. But the return is a CONJUNCTION of two independently mutated distances:
+   with both ends out, the other, unmutated distance still rejects the pair and the
+   answer is `false` either way. Rebuilt with endpoint angles `+1`/`-1`, which share an x
+   exactly, and a shape sitting on one endpoint — so the other is out in y ALONE.
+2. **`aeis: box top reads x1`** — the first replacement put the endpoint below the box's
+   BOTTOM edge, where the bottom comparison rejects first and the top edge is never
+   binding. Rebuilt with the endpoint at `y = -30`: above the real top (`-9`) and below
+   the mistaken one (`-204`).
+3. **`eal: second empty-sweep test dropped`** — the first replacement (a 3px chord with a
+   40px width) had its sweep already empty at the FIRST emptiness test, so the first test
+   stood in for the second and its removal was invisible. Rebuilt with a 12px chord and a
+   6px offset, where the trimmed sweep is about a half turn and the allowance is over ten
+   radians.
+
+## Things the run showed the suite asserting weakly
+
+- The `trimArcAngleToNode` union assertion was `both >= circleOnly - 1e-12` — satisfied by
+  any answer at least as deep as one shape's, including one that discarded the running
+  fold. Now pinned by which shape the trim lands on.
+- `circleBoxAngles` was asserted only on length and on "every angle is on the circle and
+  on the box outline", which four crossings on the two horizontal edges satisfy while
+  saying nothing about the documented bottom/top/right/left concatenation order.
+- Every `arcEndpointsInsideShape` and `arcEndpointsVisible` fixture was origin-centred and
+  half-turn-symmetric; 14 distinct mutants survived on that one shape of fixture.
+- The arc emitter's label and anchor pass was **entirely unexercised** — no arc fixture
+  passed a `labelItem`, so 15 mutants in it survived, including one that emitted anchors
+  at the wrong indices and one that put `ly` where `lx` belongs.
+- Nothing in the suite passed `emitArcLink` a `clippingWidth` differing from `width`, so
+  the whole tight/open-combo inset chain was reachable only through the halo pass, which
+  never has arrowheads and therefore never has an allowance to inset by.

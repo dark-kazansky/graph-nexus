@@ -327,6 +327,60 @@ const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
   });
   assert.deepStrictEqual(bounds, { x1: -30, y1: -2, x2: 3, y2: 43 });
 }
+{
+  // THE 1:50 RATIO IS A STRICT `<` ON BOTH HALVES, and every fixture above lands clear of it, so
+  // nothing yet distinguishes `<` from `<=`. A pair sitting EXACTLY on the threshold must return 0.
+  // Carried in x alone, which also pins the x terms of both squared lengths: the fixtures above have
+  // `xs[2] === xs[3]` and `xs[5] === xs[6]`, so an off-by-one on either index is invisible there.
+  const first = { xs: [0, 0, 0, 1, 1, 1, 51], ys: [0, 0, 0, 0, 0, 0, 0] };
+  assert.strictEqual(collapseDegenerateHalf(first.xs, first.ys), 0,
+    'first half 1, second half 50 -- exactly the ratio, and the comparison is strict');
+  assert.strictEqual(first.xs.length, 7, 'so nothing was spliced');
+  // AND THE FIXTURE IS GENUINELY ON THE BOUNDARY. Without this the assertion above could be passing on
+  // a pair nowhere near the edge; a tenth of a pixel more second half tips it over.
+  const justOver = { xs: [0, 0, 0, 1, 1, 1, 51.1], ys: [0, 0, 0, 0, 0, 0, 0] };
+  assert.strictEqual(collapseDegenerateHalf(justOver.xs, justOver.ys), 1,
+    'a hair past the ratio does collapse, so the pair above really is at it');
+  // The mirror boundary on the second half, likewise exact and likewise nudged.
+  const second = { xs: [0, 0, 0, 50, 50, 50, 51], ys: [0, 0, 0, 0, 0, 0, 0] };
+  assert.strictEqual(collapseDegenerateHalf(second.xs, second.ys), 0, 'the same ratio the other way up');
+  assert.strictEqual(second.xs.length, 7);
+  const secondOver = { xs: [0, 0, 0, 50.1, 50.1, 50.1, 51], ys: [0, 0, 0, 0, 0, 0, 0] };
+  assert.strictEqual(collapseDegenerateHalf(secondOver.xs, secondOver.ys), 2);
+}
+{
+  // WHICH THREE POINTS ARE SPLICED OUT, pinned with all seven values DISTINCT. `splice(1, 3)` drops
+  // indices 1..3, so the ORIGINAL start survives and the join does not. The fixtures above have
+  // `xs[0] === xs[3]`, which makes splicing at 0 instead of 1 leave a byte-identical array -- the
+  // collapse point is only observable when the value that must SURVIVE differs from the ones that go.
+  const xs = [0.2, 7, 9, 0, 30, 60, 100];
+  const ys = [0.2, 5, 6, 0, 11, 12, 13];
+  assert.strictEqual(collapseDegenerateHalf(xs, ys), 1);
+  assert.deepStrictEqual(xs, [0.2, 30, 60, 100], 'index 0 survives, 1..3 go');
+  assert.deepStrictEqual(ys, [0.2, 11, 12, 13], 'and y at the same indices, not merely to the same length');
+}
+{
+  // The second-half case with y distinct too. `2` splices indices 3..5. Asserted on ys BY CONTENT
+  // rather than by length, because a dropped `ys.splice` leaves a four-point x array beside a
+  // seven-point y array: same return value, same xs, and a curve the renderer cannot read.
+  const xs = [0, 10, 20, 100, 100, 100, 100];
+  const ys = [0, 1, 2, 3, 3, 3, 3];
+  assert.strictEqual(collapseDegenerateHalf(xs, ys), 2);
+  assert.deepStrictEqual(xs, [0, 10, 20, 100]);
+  assert.deepStrictEqual(ys, [0, 1, 2, 3]);
+}
+{
+  // THE CLIP-BOUNDS FIXTURES ABOVE ARE SYMMETRIC, which hides two confusions: a circle that only ever
+  // extends to the RIGHT of the seed box cannot show `cx - r` being read as `cx + r`, and a box whose
+  // `x2` and `y2` are interchangeable cannot show the two being swapped. So: a circle down and to the
+  // LEFT, and a box far wider than it is tall, with all four results distinct and all four outside the
+  // seed on exactly one side each.
+  const bounds = clipShapeBounds({
+    _c: 5,
+    _cl: [{ cx: -20, cy: -30, r: 5 }, { x1: -1, y1: -2, x2: 50, y2: 7 }],
+  });
+  assert.deepStrictEqual(bounds, { x1: -25, y1: -35, x2: 50, y2: 7 });
+}
 
 // ==================================================================================================
 // arcLinkGeometry.js -- crossing angles, asserted as points on both shapes
@@ -597,6 +651,233 @@ const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
     arcEndpointsVisible(0, 0, 5, 0, Math.PI, { x: 0, y: 0, _sx: 5000, _sy: 5000, _c: 10 }), false,
     'visibility uses the model position, so a stale screen position does not save it',
   );
+}
+{
+  // EVERY `arcEndpointsInsideShape` FIXTURE ABOVE is an arc centred on the origin, endpoints at angles
+  // 0 and PI, a node at the origin and a shape at `cx: 0, cy: 0`. That one fixture makes five separate
+  // things unobservable at once: both endpoints sit on the x axis so the y term of each distance is
+  // zero; `cos` and `sin` are interchangeable at those angles as far as containment goes; `nodeX` and
+  // `nodeY` are both 0 so reading one for the other is free; and `cy: 0` has no sign.
+  // So: an arc circle away from the origin, endpoints at angles that are neither axis-aligned nor a
+  // half turn apart, a node away from the origin with `x !== y`, and a shape offset in BOTH axes by
+  // DIFFERENT amounts. The shape is positioned from endpoints the test computes for itself, so a module
+  // that swaps cos for sin, or reads the node's y where it wants its x, puts its endpoints somewhere
+  // else and the containment answer flips.
+  const cx = 30; const cy = -40; const r = 50;
+  const startAngle = 0.6; const endAngle = 2.1;
+  const nodeX = 200; const nodeY = 90;
+  const start = { x: cx + r * Math.cos(startAngle), y: cy + r * Math.sin(startAngle) };
+  const end = { x: cx + r * Math.cos(endAngle), y: cy + r * Math.sin(endAngle) };
+  const mid = { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 };
+  const half = distance(start, end) / 2;
+  assert.strictEqual(
+    arcEndpointsInsideShape(cx, cy, r, startAngle, endAngle, nodeX, nodeY,
+      { cx: mid.x - nodeX, cy: mid.y - nodeY, r: half + 1 }),
+    true, 'a shape centred between the two endpoints, and just big enough, holds both',
+  );
+  // THE Y TERM OF EACH DISTANCE, one end at a time. The two distances are separate expressions and the
+  // result is their conjunction, so a fixture that puts BOTH ends out of reach proves nothing: the
+  // other, unmutated distance still rejects the pair and the answer is false either way. What is needed
+  // is a shape that legitimately contains ONE endpoint while the other is outside IN Y ALONE. Angles
+  // `+t` and `-t` share their x exactly, so a shape sitting on one endpoint is zero x-distance from the
+  // other and the whole rejection rests on the y term.
+  const above = { x: cx + r * Math.cos(1), y: cy + r * Math.sin(1) };
+  const below = { x: cx + r * Math.cos(-1), y: cy + r * Math.sin(-1) };
+  assert.strictEqual(above.x, below.x, 'the two endpoints share an x, so only y can separate them');
+  assert.strictEqual(
+    arcEndpointsInsideShape(cx, cy, r, 1, -1, nodeX, nodeY,
+      { cx: below.x - nodeX, cy: below.y - nodeY, r: 5 }),
+    false, 'the shape holds the END; the START is out in y only, so the start distance needs its y term',
+  );
+  assert.strictEqual(
+    arcEndpointsInsideShape(cx, cy, r, 1, -1, nodeX, nodeY,
+      { cx: above.x - nodeX, cy: above.y - nodeY, r: 5 }),
+    false, 'and the mirror, for the end distance',
+  );
+  // Both endpoints out of reach in y, which is the case the pair above subsumes but is worth stating:
+  // the same shape as the first assertion, moved 1000px in y.
+  assert.strictEqual(
+    arcEndpointsInsideShape(cx, cy, r, startAngle, endAngle, nodeX, nodeY,
+      { cx: mid.x - nodeX, cy: mid.y + 1000 - nodeY, r: half + 1 }),
+    false, 'moved 1000px in y, so neither end is held',
+  );
+  // THE `<=` IS INCLUSIVE, AND THE BOUNDARY IS EXACTLY `r + 4`. An endpoint sitting precisely on the
+  // grown outline counts as inside -- which is the whole point of the tolerance, since an endpoint on
+  // the outline is the normal RESULT of clipping. Radius 14 against a shape of 10 is the boundary
+  // itself, and 14.001 is the control that shows the fixture really is on it.
+  assert.strictEqual(arcEndpointsInsideShape(0, 0, 14, 0, Math.PI, 0, 0, { cx: 0, cy: 0, r: 10 }), true,
+    'exactly r + tolerance, and the comparison is inclusive');
+  assert.strictEqual(arcEndpointsInsideShape(0, 0, 14.001, 0, Math.PI, 0, 0, { cx: 0, cy: 0, r: 10 }), false,
+    'a thousandth further out and it is not');
+  // THE ZERO-RADIUS CIRCLE, with the arc close enough that the CIRCLE branch would have said yes. The
+  // case above uses radius 5 against `r: 0`, which the circle branch would also reject on distance, so
+  // it cannot tell truthiness from presence. Radius 1 is inside `0 + 4`, so it can.
+  assert.strictEqual(arcEndpointsInsideShape(0, 0, 1, 0, Math.PI, 0, 0, { cx: 0, cy: 0, r: 0 }), false,
+    'still the box branch, and still NaN, even when the circle branch would have contained it');
+}
+{
+  // THE BOX BRANCH, one binding bound at a time. The fixtures above use a box symmetric about the
+  // origin with the node at the origin, so `x1` and `y1` are interchangeable, the node offset can be
+  // dropped from any one edge without effect, and `endInside` is always true and so never consulted.
+  // Here the node is at (100, -50) -- neither coordinate zero, and the two different -- and each case
+  // below fails on exactly ONE of the six comparisons.
+  const at = (radius, a0, a1, box) => arcEndpointsInsideShape(0, 0, radius, a0, a1, 100, -50, box);
+  const tall = { x1: -150, y1: 45, x2: -100, y2: 65 };
+  // Control: a box that does contain both endpoints, so the cases below are failing on their one bound
+  // rather than on the fixture being wrong.
+  assert.strictEqual(at(10, 0, Math.PI / 2, { x1: -104, y1: 45, x2: -85, y2: 65 }), true,
+    'both endpoints inside, node offset and all');
+  // THE START'S LEFT BOUND. The start is at x = -10 and the box's left edge at x = -5, so the start is
+  // outside; the end at +10 is inside. Dropping `left <= startX` alone would let it through.
+  assert.strictEqual(at(10, Math.PI, 0, { x1: -99, y1: 45, x2: -80, y2: 65 }), false,
+    'the start is left of the box, and only the left bound says so');
+  // THE BOTTOM EDGE'S NODE OFFSET. The box's bottom is at y = 19 once the node's -50 is applied, and the
+  // start is at y = 40; without the offset the bottom would be at 69 and the start would be inside.
+  assert.strictEqual(at(40, Math.PI / 2, Math.PI, tall), false,
+    'the start is below the box, which is only true once the node offset is applied');
+  // THE TOP EDGE READS `y1`, NOT `x1`. Same box, whose `x1` is -150 and `y1` is 45: with the node's -50
+  // the top edge is at y = -9, and reading `x1` instead would put it at -204. So the start is placed at
+  // y = -30 -- above the real top, below the mistaken one -- with everything else inside. The
+  // below-the-bottom case above cannot show this, because there the bottom edge rejects first.
+  assert.ok(tall.x1 !== tall.y1 && tall.x2 !== tall.y2, 'the box is asymmetric, so the confusion shows');
+  assert.strictEqual(at(40, Math.PI + Math.asin(0.75), Math.PI, tall), false,
+    'the start is above the box top at y = -30, which only `y1` puts it above');
+  // `endInside` IS ACTUALLY CONSULTED, and it tests y as well as x. Here the START is inside and the END
+  // fails on y alone -- so a result that ignores `endInside`, or computes it from x only, says true.
+  assert.strictEqual(at(40, Math.PI, Math.PI / 2, tall), false,
+    'the end is above the box in y only, and that alone must reject the pair');
+  // AND `endInside`'s X RANGE IS A CONJUNCTION. The end is at x = -40, left of the box's left edge at 0;
+  // `left <= endX || endX <= right` would be satisfied by the upper bound alone.
+  assert.strictEqual(at(40, 0, Math.PI, { x1: -96, y1: 45, x2: -60, y2: 65 }), false,
+    'the end is left of the box, so both x bounds have to hold');
+}
+{
+  // `arcEndpointsVisible` PLACES ITS BOUNDING CIRCLE AT THE NODE'S CENTRE, `cx: 0, cy: 0`. The fixture
+  // above uses `_c: 10` against an arc of radius 5, which stays inside even if the shape is shifted --
+  // so the shift is invisible there. `_c: 5` is tight enough to notice: the endpoints are 5 from the
+  // node centre and 11.18 from a centre shifted 10 in y, and the tolerance is 4.
+  assert.strictEqual(arcEndpointsVisible(0, 0, 5, 0, Math.PI, { x: 0, y: 0, _c: 5 }), false,
+    'the bounding circle is centred on the node, so a 5px arc inside a 5px radius is swallowed');
+  // AND THE CLIP LIST IS SCANNED FROM INDEX 0. The `swallowing` fixture above has its swallowing shape
+  // at index 1, so a loop that skipped the first entry would still find it. Here it is first.
+  assert.strictEqual(arcEndpointsVisible(0, 0, 50, 0, Math.PI, {
+    x: 0, y: 0, _c: 0, _cl: [{ cx: 0, cy: 0, r: 60 }, { cx: 999, cy: 0, r: 1 }],
+  }), false, 'the shape that swallows the arc is the FIRST one, so index 0 must be tested');
+}
+{
+  // THE SEGMENT'S FAR END IS INCLUSIVE. A crossing landing exactly on the segment's endpoint counts,
+  // and the fixtures above never put one there. Radius 10 through the centre crosses at x = +/-10, so a
+  // segment ending exactly at +10 keeps both crossings and one ending a thousandth short keeps one.
+  assert.strictEqual(circleHorizontalSegmentAngles(0, 0, 10, 0, -20, 10).length, 2,
+    'the right-hand crossing is exactly at the segment end, and that counts');
+  assert.strictEqual(circleHorizontalSegmentAngles(0, 0, 10, 0, -20, 9.999).length, 1,
+    'and a thousandth short of it does not, so the fixture is on the boundary');
+  // THE VERTICAL FAMILY READS `lineX - centreX`, IN THAT ORDER. Every vertical fixture above uses
+  // `lineX === centreX === 0`, where the subtraction has no direction at all. With the line at x = 6 the
+  // crossings must be AT x = 6, not at x = -6.
+  const offAxis = circleVerticalSegmentAngles(0, 0, 10, 6, -20, 20);
+  assert.strictEqual(offAxis.length, 2);
+  for (const angle of offAxis) {
+    assert.ok(Math.abs(10 * Math.cos(angle) - 6) < 1e-9, `on the line at x = 6 (${10 * Math.cos(angle)})`);
+  }
+  // A VERTICAL TANGENT still reports its crossing, exactly as the horizontal one does. `Math.abs(dx)`
+  // equals the radius here, and the guard is a strict `>`; the horizontal family has this case pinned
+  // above and the vertical family did not.
+  const tangent = circleVerticalSegmentAngles(0, 0, 10, 10, -20, 20);
+  assert.ok(tangent.length >= 1, 'a vertical tangent is not rejected');
+  for (const angle of tangent) {
+    assert.ok(Math.abs(10 * Math.cos(angle) - 10) < 1e-9, 'at the right-hand extreme of the circle');
+  }
+}
+{
+  // `circleBoxAngles` CONCATENATES BOTTOM, TOP, RIGHT, LEFT -- an order that differs from the order the
+  // four edges are computed in and is preserved deliberately. The fixture above uses a box whose two
+  // vertical edges miss the circle entirely, so four of the eight slots are empty and neither the order
+  // nor the identity of the vertical edges is observable. This box crosses on all four edges, twice
+  // each, and the node offset is non-zero in both axes.
+  const box = { x1: -6, y1: -9, x2: 6, y2: 9 };
+  const angles = circleBoxAngles(100, 50, 10, box, 100, 50);
+  assert.strictEqual(angles.length, 8, 'two crossings on each of the four edges');
+  const points = angles.map(angle => ({ x: 10 * Math.cos(angle), y: 10 * Math.sin(angle) }));
+  for (const point of points) {
+    assert.ok(Math.abs(Math.hypot(point.x, point.y) - 10) < 1e-9, 'every angle is on the circle');
+  }
+  // Slots 0-1 are the BOTTOM edge, `y2` -- the box's larger y, at +9. Reading `y1` there would give the
+  // top edge's crossings instead, at -9, with the list still eight long.
+  assert.ok(points[0].y > 8 && points[1].y > 8, `bottom edge first, at y2 (${points[0].y})`);
+  assert.ok(points[2].y < -8 && points[3].y < -8, `then the top edge, at y1 (${points[2].y})`);
+  // Slots 4-5 are the RIGHT edge (`x2`, at +6) and 6-7 the LEFT (`x1`, at -6). This is the assertion the
+  // documented concat order rests on, and it is also the one that catches the left edge being computed
+  // from `x2` -- which would leave the length at eight and every point still on the circle.
+  assert.ok(points[4].x > 5.9 && points[5].x > 5.9, `right edge third, at x2 (${points[4].x})`);
+  assert.ok(points[6].x < -5.9 && points[7].x < -5.9, `left edge last, at x1 (${points[6].x})`);
+}
+{
+  // INTERNALLY TANGENT CIRCLES ARE NOT REJECTED EITHER. The containment guard is a strict `<`, so a
+  // small circle touching the inside of a large one is exactly at the bound and comes through -- with a
+  // zero half-chord and the same angle twice, the same way external tangency does. The externally
+  // tangent case is pinned above; this is the other end of the same guard, and only it can tell `<`
+  // from `<=`.
+  const inner = circleCircleAngles(0, 0, 10, 5, 0, 5);
+  assert.strictEqual(inner.length, 2, 'internal tangency survives the guard');
+  assert.strictEqual(inner[0], inner[1], 'the same angle twice');
+  assert.ok(Math.abs(10 * Math.cos(inner[0]) - 10) < 1e-9, 'at the point of tangency');
+  // And a hair inside it IS rejected, so the fixture above really is on the bound.
+  assert.deepStrictEqual(circleCircleAngles(0, 0, 10, 4.999, 0, 5), [], 'a thousandth inside is contained');
+}
+{
+  // THE HALF-TURN WINDOW APPLIES TO THE PULL-BACK DIRECTION TOO. It is pinned above for `takeMax` only,
+  // and the two directions are separate branches with separate comparisons -- so `takeMax` passing says
+  // nothing about `takeMin`. A candidate 3.8 below the value being refined is on the returning limb and
+  // must be discarded even though it is inside the sweep.
+  assert.strictEqual(foldTrimAngle(3.9, [0.1], 0, 4, false), 3.9, '3.8 below, so rejected');
+  assert.strictEqual(foldTrimAngle(3.9, [0.9], 0, 4, false), 0.9, '3.0 below, so accepted');
+}
+{
+  // `trimArcAngleToNode`'s CLIP-LIST BRANCH, with fixtures that can discriminate. The one above uses a
+  // clip circle at `cx: 0, cy: 0` -- so the two offsets are interchangeable -- a node at `_sx: 0`, and a
+  // single-element list whose result is dominated by the bounding-radius fold, so the accumulation and
+  // the loop's start index are both invisible.
+  const arcPoint = angle => ({ x: 100 * Math.cos(angle), y: 100 * Math.sin(angle) });
+  // A CLIP CIRCLE OFFSET IN BOTH AXES BY DIFFERENT AMOUNTS. Node at (0, 100), shape local (60, -20), so
+  // the shape sits at (60, 80); swapping the two offsets puts it at (-20, 160), which is out of reach of
+  // the arc circle entirely and leaves the bound untrimmed.
+  const skew = trimArcAngleToNode(0, 0, 100, 0, 3, {
+    _sx: 0, _sy: 100, _c: 0, _cl: [{ cx: 60, cy: -20, r: 30 }],
+  }, true);
+  assert.ok(skew > 0 && skew < 3, `trimmed inward (${skew})`);
+  assert.ok(Math.abs(distance(arcPoint(skew), { x: 60, y: 80 }) - 30) < 1e-6,
+    'and the trim lands on the shape at (60, 80), which is `_s` plus `cx`/`cy` in that pairing');
+  // A CLIP BOX, likewise. The box is wider than it is tall and the node's `_sx` and `_sy` differ, so
+  // passing the node's coordinates to `circleBoxAngles` the other way round moves the box from
+  // x in [-40, 40] / y in [75, 125] to x in [60, 140] / y in [-25, 25] -- still two crossings, at
+  // completely different angles.
+  const boxed = trimArcAngleToNode(0, 0, 100, 0, 3, {
+    _sx: 0, _sy: 100, _c: 0, _cl: [{ x1: -40, y1: -25, x2: 40, y2: 25 }],
+  }, true);
+  const boxedPoint = arcPoint(boxed);
+  assert.ok(Math.abs(Math.abs(boxedPoint.x) - 40) < 1e-6,
+    `the trim is on the box's own vertical edge at x = -40 (${boxedPoint.x})`);
+  assert.ok(boxedPoint.y > 75 && boxedPoint.y < 125, `and within the box's y span (${boxedPoint.y})`);
+  // THE FOLDS ACCUMULATE: the clip-list fold starts from the answer the bounding-radius fold produced,
+  // not from the original bound. Here `_c` is 60 and the clip shape 30, so the bounding radius trims
+  // FURTHER; a clip fold that restarted from `startAngle` would come back with the 30px crossing and
+  // undo it. Checked as the distance from the node centre, which names which shape won.
+  const accumulated = trimArcAngleToNode(0, 0, 100, 0, 3, {
+    _sx: 0, _sy: 100, _c: 60, _cl: [{ cx: 0, cy: 0, r: 30 }],
+  }, true);
+  assert.ok(Math.abs(distance(arcPoint(accumulated), { x: 0, y: 100 }) - 60) < 1e-6,
+    'the deeper trim from `_c` survives the clip-list fold');
+  // AND THE CLIP LIST IS SCANNED FROM INDEX 0. The mirror of the case above, with the roles exchanged:
+  // the 60px shape is now the FIRST clip entry and `_c` is the shallower 30, so the answer can only be
+  // right if entry 0 was folded in.
+  const fromZero = trimArcAngleToNode(0, 0, 100, 0, 3, {
+    _sx: 0, _sy: 100, _c: 30, _cl: [{ cx: 0, cy: 0, r: 60 }],
+  }, true);
+  assert.ok(Math.abs(distance(arcPoint(fromZero), { x: 0, y: 100 }) - 60) < 1e-6,
+    'the first clip entry is the one that trims, so the loop must start at 0');
+  assert.ok(Math.abs(accumulated - fromZero) < 1e-12,
+    'and the two arrangements agree, which is what "folded into one running answer" means');
 }
 
 // ==================================================================================================
@@ -3016,6 +3297,485 @@ const pathDeviation = (curve, reference, from, to) => {
   assert.ok(Math.abs(halo[0] - line[0]) < 1e-9,
     `the 40px halo is clipped like the 2px link (${halo[0]} vs ${line[0]})`);
   assert.strictEqual(halo[6], 40, 'but drawn at its own width');
+}
+
+// ==================================================================================================
+// arcLinkRendering.js -- the same emitter on fixtures that can DISCRIMINATE
+//
+// Everything above uses a HORIZONTAL link between EQUAL radii at scale 1 and unzoom 1, with no
+// arrowhead on one end only, no tight mode, no open combo, no fractional bounds and no label. That
+// fixture cannot see: `scale` (it is 1), `unzoom` (it is 1, and interchangeable with scale in
+// `arrowLength`), the difference between the source and target node radii, `x` versus `y` anywhere,
+// or any of the four inset passes. What follows is the same emitter driven from a DIAGONAL link
+// between nodes of DIFFERENT radii at a NON-UNIT scale with a NON-UNIT unzoom.
+// ==================================================================================================
+
+/**
+ * The arc emitter with the two trailing arguments the helper above does not reach: `emitArrows` and
+ * `clippingWidth`. Both are what the halo pass varies, and neither is observable through the shorter
+ * form -- the halo tests below assert them indirectly, and these assert them head on.
+ */
+const arcWide = (source, target, over = {}) => {
+  const emitter = recordingEmitter();
+  const view = over.viewOptions || viewOptions();
+  const settings = {
+    id: 'A', a1: false, a2: false, minSource: 0, minTarget: 0, offset: 30,
+    colour: '#f00', colour2: undefined, width: 2, scale: 1, lineStyle: 'solid',
+    selected: false, label: undefined, options: options(), emitArrows: true, ...over,
+  };
+  const clippingWidth = over.clippingWidth === undefined ? settings.width : over.clippingWidth;
+  const drawn = emitArcLink(
+    emitter, settings.id, source, target, settings.a1, settings.a2,
+    settings.minSource, settings.minTarget, settings.offset,
+    settings.colour, settings.colour2, settings.width, settings.scale, settings.lineStyle,
+    settings.selected, undefined, settings.label, view, settings.options,
+    settings.emitArrows, clippingWidth,
+  );
+  const arcCall = emitter.of('arc')[0];
+  const shape = arcCall && {
+    cx: arcCall.args[0], cy: arcCall.args[1], r: arcCall.args[2],
+    start: arcCall.args[3], end: arcCall.args[4], offset: arcCall.args[11],
+  };
+  return { emitter, drawn, shape, view };
+};
+
+/** The general arc fixture: diagonal, unequal radii. */
+const diagSource = (over = {}) => nodeAt(0, 0, { _c: 18, ...over });
+const diagTarget = (over = {}) => nodeAt(160, 120, { _c: 40, ...over });
+/** The same, with radii small enough that trimming is negligible and the fractional bounds bind. */
+const thinSource = () => nodeAt(0, 0, { _c: 1 });
+const thinTarget = () => nodeAt(160, 120, { _c: 1 });
+
+{
+  // THE SAGITTA IS SCALED. `off` is in unscaled pixels and `scale` is the chart's zoom, so a link's bow
+  // grows with the zoom the same way its length does. Every fixture above uses scale 1, where the
+  // multiplication is invisible. Here the chord is 200 and the offset 30 at scale 2, so the sagitta is
+  // 60 and the radius follows from the intersecting-chords relation on THAT.
+  const { drawn, shape } = arcWide(diagSource(), diagTarget(), { offset: 30, scale: 2 });
+  assert.strictEqual(drawn, true);
+  const expected = (200 * 200 / 4 + 60 * 60) / (2 * 60);
+  assert.ok(Math.abs(shape.r - expected) < 1e-9, `radius from the SCALED sagitta (${shape.r})`);
+  // THE ENDPOINTS COME FROM `_sx`/`_sy`, THE SCREEN POSITION, NOT `x`/`y`. Mixing the two would clip a
+  // link to a stale position mid-animation. Shown by a target whose model y is nowhere near its screen
+  // y: the emitted arc must be byte-identical to the one from a target where the two agree.
+  const stale = diagTarget();
+  stale.y = -9999;
+  const staleShape = arcWide(diagSource(), stale, { offset: 30, scale: 2 }).shape;
+  assert.deepStrictEqual(staleShape, shape, 'the model position does not reach the geometry');
+}
+{
+  // TWO DISTINCT NODES AT ONE POINT are not a self link -- the test is identity -- so the chord is zero,
+  // floored by `MIN_CHORD_SQUARED`, and the two endpoint angles come out EXACTLY EQUAL. That makes this
+  // the only fixture that can see two things: the full-turn lift is applied on `>` and not `>=`, so an
+  // already-ordered pair is left alone rather than lifted into a whole extra circle; and the emptiness
+  // test is `>=` and not `>`, so a zero-length sweep is rejected rather than drawn.
+  const { drawn, emitter } = arcWide(nodeAt(50, 50, { _c: 5 }), nodeAt(50, 50, { _c: 5 }), { offset: 30 });
+  assert.strictEqual(drawn, false, 'a zero-length sweep is nothing to draw');
+  assert.deepStrictEqual(emitter.kinds(), ['hidden', 'arc', 'anchor', 'anchor', 'anchor'],
+    'and the hidden placeholder goes out instead');
+  // THE FIRST EMPTINESS TEST HAS TO BE THE ONE THAT CATCHES IT, and on this fixture alone the second
+  // cannot stand in. The module note says the apparent `0/0` in `anglePerPixel` is unreachable "because
+  // the sweep is guaranteed non-zero by the check above it" -- so a zero-length sweep that reaches the
+  // open-combo inset divides zero by zero, and the NaN then defeats the second test's own comparison and
+  // an arc goes out with a NaN bound. Same zero chord, plus tight mode and an open-combo source.
+  const combo = arcWide(
+    nodeAt(50, 50, { _c: 5, _combo: { open: true }, oc: { bw: 7 } }), nodeAt(50, 50, { _c: 5 }),
+    { offset: 30, options: options({ tight: true }) },
+  );
+  assert.strictEqual(combo.drawn, false, 'rejected before the inset arithmetic can produce a NaN');
+  assert.deepStrictEqual(combo.emitter.kinds(), ['hidden', 'arc', 'anchor', 'anchor', 'anchor']);
+}
+{
+  // THE SLOW-PATH THRESHOLD IS 1e5, and the fixture above uses an offset of 1e-7 whose radius is around
+  // 1e14 -- nine orders past the threshold, so it would still degrade at almost any threshold. These two
+  // straddle it: with a 200px chord an offset of 0.05 gives a radius a hair OVER 1e5 and 0.050001 a hair
+  // under.
+  const source = nodeAt(0, 0, { _c: 20 });
+  const target = nodeAt(200, 0, { _c: 20 });
+  assert.deepStrictEqual(arcWide(source, target, { offset: 0.05 }).emitter.kinds(), ['line'],
+    'radius just over 1e5, so a line');
+  assert.deepStrictEqual(arcWide(source, target, { offset: 0.050001 }).emitter.kinds(), ['arc'],
+    'and just under it, so an arc -- which is what puts the fixture on the threshold');
+  // THE STRAIGHT FALLBACK PASSES A ZERO OFFSET, NOT THE LINK'S. A radius over 1e5 is also reached from
+  // the other direction, by an offset so LARGE the circle is enormous, and there the difference shows:
+  // handing the offset on would bow the fallback line by 300000px. The 1e-7 fixture cannot see this,
+  // because an offset of 1e-7 bows nothing either way.
+  const wide = arcWide(source, target, { offset: 3e5 });
+  assert.deepStrictEqual(wide.emitter.kinds(), ['line']);
+  const flat = straight(source, target, { offset: 0 });
+  assert.deepStrictEqual(wide.emitter.of('line')[0].args.slice(0, 4),
+    flat.emitter.of('line')[0].args.slice(0, 4),
+    'the fallback line is the unbowed one, so the offset did not travel with it');
+}
+{
+  // THE FRACTIONAL BOUNDS. `b1`/`b2` are the caller's request to draw only part of the arc, applied as
+  // fractions of the UNTRIMMED sweep, and the two are NOT symmetric: the source fraction moves the
+  // start forward and the target fraction pulls the end back. Asserted with the two DIFFERENT, since
+  // equal fractions cannot tell one from the other, and against a bare run of the same link so the
+  // fractions are measured against the sweep they are fractions of. Node radii of 1 keep the trims
+  // small enough that the fractional bounds are what bind.
+  const bare = arcWide(thinSource(), thinTarget(), { offset: 30 }).shape;
+  const part = arcWide(thinSource(), thinTarget(), { offset: 30, minSource: 0.2, minTarget: 0.4 }).shape;
+  const sweep = bare.end - bare.start;
+  assert.ok(Math.abs((part.start - bare.start) / sweep - 0.2) < 0.01,
+    `the start moved 20% in (${(part.start - bare.start) / sweep})`);
+  assert.ok(Math.abs((bare.end - part.end) / sweep - 0.4) < 0.01,
+    `and the end pulled back 40% (${(bare.end - part.end) / sweep})`);
+}
+{
+  // THE VISIBILITY TEST IS A CONJUNCTION: the arc must escape BOTH nodes. The fixture above buries the
+  // arc in two nodes at once, where `&&` and `||` agree. Here ONE node swallows both endpoints and the
+  // other does not, which is the only configuration that can tell them apart.
+  assert.strictEqual(arcWide(nodeAt(0, 0, { _c: 500 }), diagTarget(), { offset: 30 }).drawn, false,
+    'the source swallows the whole arc, and the target being clear does not save it');
+  assert.strictEqual(arcWide(diagSource(), nodeAt(160, 120, { _c: 500 }), { offset: 30 }).drawn, false,
+    'and the mirror');
+}
+{
+  // THE TARGET TRIM IS BOUNDED BELOW BY THE ALREADY-TRIMMED START, not by the original sweep start. So a
+  // node that covers the arc's BEGINNING cannot also be picked up as a candidate for its END. Built
+  // explicitly: the source's radius of 40 pushes the start forward to about -1.290, and the target
+  // carries an extra clip circle sitting at about -1.405 -- inside the original sweep, behind the trimmed
+  // start. Taking that as the end's candidate would pull the end back past the start and collapse the
+  // link.
+  const plain = arcWide(nodeAt(0, 0, { _c: 40 }), thinTarget(), { offset: 30 });
+  assert.strictEqual(plain.drawn, true);
+  const behind = onArc(plain.shape, -1.4047042128516969);
+  const target = nodeAt(160, 120, {
+    _c: 1, _cl: [{ cx: behind.x - 160, cy: behind.y - 120, r: 3 }],
+  });
+  const trapped = arcWide(nodeAt(0, 0, { _c: 40 }), target, { offset: 30 });
+  assert.ok(-1.4047042128516969 < plain.shape.start,
+    'the extra shape really is behind the trimmed start, which is what makes the fixture load-bearing');
+  assert.strictEqual(trapped.drawn, true, 'the link survives the shape behind its own start');
+  assert.ok(Math.abs(trapped.shape.end - plain.shape.end) < 1e-12,
+    `and its end is untouched (${trapped.shape.end} vs ${plain.shape.end})`);
+}
+{
+  // THE ARROWHEAD ALLOWANCE, in full. It is `0.9 * ARROW_AXIS_RATIO * arrowLength(width, scale, unzoom,
+  // arrows) / radius`, and every part of that is checked at once by comparing the drawn start against a
+  // bare run. `scale` is 2 and `unzoom` is 3 so the two are NOT interchangeable in `arrowLength`, which
+  // is where the existing self-link fixture (scale 1, unzoom 1) cannot help.
+  const view = { unzoom: 3 };
+  const bare = arcWide(diagSource(), diagTarget(), { offset: 30, scale: 2, viewOptions: { unzoom: 3 } });
+  const armed = arcWide(diagSource(), diagTarget(), {
+    offset: 30, scale: 2, a1: true, viewOptions: view,
+  });
+  const expected = (0.9 * ARROW_AXIS_RATIO * arrowLength(2, 2, 3, options().arrows)) / bare.shape.r;
+  assert.ok(Math.abs((armed.shape.start - bare.shape.start) - expected) < 1e-12,
+    `the source end backed off by the arrowhead's angular allowance (${armed.shape.start - bare.shape.start} vs ${expected})`);
+  // ONE ARROWHEAD IS ENOUGH TO COMPUTE IT. The guard is `hasSourceArrow || hasTargetArrow`, and the
+  // fixture above has both -- where `&&` agrees. A source arrow alone must still produce an allowance,
+  // and the target end must be untouched by it.
+  assert.ok(Math.abs(armed.shape.end - bare.shape.end) < 1e-12,
+    'and the far end, which has no arrowhead, did not move');
+}
+{
+  // TIGHT MODE RE-MEASURES THE ALLOWANCE AGAINST THE CLIPPING WIDTH rather than the drawn width, and it
+  // does so only when tight is on AND at least one end has no arrowhead AND at least one node draws a
+  // border or a fill. Three conjuncts, so three fixtures, each holding the other two fixed. `clippingWidth`
+  // is 30 against a drawn width of 2 so the re-measure is impossible to miss.
+  const tightOptions = options({ tight: true });
+  const thin = arcWide(diagSource(), diagTarget(), { a1: true, options: tightOptions, clippingWidth: 2 });
+  const fat = arcWide(diagSource(), diagTarget(), { a1: true, options: tightOptions, clippingWidth: 30 });
+  assert.ok(Math.abs(fat.shape.start - thin.shape.start) > 0.1,
+    `the clipping width, not the drawn width, sets the allowance (${fat.shape.start} vs ${thin.shape.start})`);
+  // NOT TIGHT: the clipping width must not reach the allowance at all.
+  const looseThin = arcWide(diagSource(), diagTarget(), { a1: true, clippingWidth: 2 });
+  const looseFat = arcWide(diagSource(), diagTarget(), { a1: true, clippingWidth: 30 });
+  assert.deepStrictEqual(looseFat.shape, looseThin.shape, 'without tight mode the clipping width is inert');
+  // BOTH ENDS ARROWHEADED: the inner test is `!hasSourceArrow || !hasTargetArrow`, so two arrowheads
+  // means no re-measure even in tight mode.
+  const bothThin = arcWide(diagSource(), diagTarget(), {
+    a1: true, a2: true, options: tightOptions, clippingWidth: 2,
+  });
+  const bothFat = arcWide(diagSource(), diagTarget(), {
+    a1: true, a2: true, options: tightOptions, clippingWidth: 30,
+  });
+  assert.deepStrictEqual(bothFat.shape, bothThin.shape,
+    'with an arrowhead at each end the clipping width is inert again');
+  // ONE NODE DRAWING A BORDER OR FILL IS ENOUGH -- the test is `||` over the two nodes. The target here
+  // has neither, so only the source qualifies, and the re-measure must still happen.
+  const oneSided = arcWide(diagSource(), diagTarget({ b: undefined, c: undefined }), {
+    a1: true, options: tightOptions, clippingWidth: 30,
+  });
+  assert.ok(Math.abs(oneSided.shape.start - fat.shape.start) < 1e-12,
+    'the source alone qualifies, so the allowance is the re-measured one');
+}
+{
+  // THE TIGHT NON-ARROWHEADED INSET, `-0.25` of the arrowhead allowance. Negative, so it moves the sweep
+  // OUTWARD: with nothing occupying the space at the node's edge, tight routing wants the arc to reach a
+  // little further in. It only exists when there IS an allowance to take a quarter of, which means
+  // exactly one arrowhead, so the two ends need separate fixtures.
+  const tightOptions = options({ tight: true });
+  const allowance = (arm) => (0.9 * ARROW_AXIS_RATIO * arrowLength(2, 1, 1, options().arrows)) / arm.shape.r;
+  const sourceArmed = arcWide(diagSource(), diagTarget(), { a1: true });
+  const sourceArmedTight = arcWide(diagSource(), diagTarget(), { a1: true, options: tightOptions });
+  assert.ok(Math.abs((sourceArmedTight.shape.end - sourceArmed.shape.end)
+    - 0.25 * allowance(sourceArmed)) < 1e-12,
+    `the un-arrowheaded TARGET end moved outward by a quarter allowance (${sourceArmedTight.shape.end - sourceArmed.shape.end})`);
+  const targetArmed = arcWide(diagSource(), diagTarget(), { a2: true });
+  const targetArmedTight = arcWide(diagSource(), diagTarget(), { a2: true, options: tightOptions });
+  assert.ok(Math.abs((targetArmedTight.shape.start - targetArmed.shape.start)
+    + 0.25 * allowance(targetArmed)) < 1e-12,
+    `and the un-arrowheaded SOURCE end likewise (${targetArmedTight.shape.start - targetArmed.shape.start})`);
+  // Outward, not inward: the drawn sweep in tight mode is LONGER at the end without a head.
+  assert.ok(sourceArmedTight.shape.end > sourceArmed.shape.end, 'a wider sweep, not a narrower one');
+  assert.ok(targetArmedTight.shape.start < targetArmed.shape.start);
+}
+{
+  // AN OPEN COMBO AT AN UN-ARROWHEADED END backs the sweep off by its BORDER WIDTH -- a distance, turned
+  // into an angle by `anglePerPixel`, which is `1 / radius` written the long way. An open combo draws no
+  // border or fill as far as `nodeDrawsBorderOrFill` is concerned, so this is the other arm of the same
+  // else-if chain and nothing above reaches it at all.
+  const tightOptions = options({ tight: true });
+  const plainSource = arcWide(diagSource(), diagTarget(), { a2: true });
+  const comboSource = arcWide(
+    diagSource({ _combo: { open: true }, oc: { bw: 7 } }), diagTarget(),
+    { a2: true, options: tightOptions },
+  );
+  assert.ok(Math.abs((comboSource.shape.start - plainSource.shape.start) + 7 / plainSource.shape.r) < 1e-12,
+    `seven pixels of border, as an angle at the arc's radius (${comboSource.shape.start - plainSource.shape.start})`);
+  // A COMBO WITH NO EXPLICIT BORDER WIDTH falls back to the shared default of 1, NOT to zero. The module
+  // note records that the artifact's expression collapsed to 0 through a masked binding and that the
+  // constant is used here instead; a fallback of 0 would leave the sweep exactly where it was.
+  const defaultCombo = arcWide(
+    diagSource({ _combo: { open: true }, oc: {} }), diagTarget(),
+    { a2: true, options: tightOptions },
+  );
+  assert.ok(Math.abs((defaultCombo.shape.start - plainSource.shape.start) + 1 / plainSource.shape.r) < 1e-12,
+    `one pixel, from the default open-combo style (${defaultCombo.shape.start - plainSource.shape.start})`);
+  // AND THE TARGET END GOES THE OTHER WAY, which is what makes the combo inset a widening at both ends
+  // rather than a rotation of the whole sweep.
+  const plainTarget = arcWide(diagSource(), diagTarget(), { a1: true });
+  const comboTarget = arcWide(
+    diagSource(), diagTarget({ _combo: { open: true }, oc: { bw: 7 } }),
+    { a1: true, options: tightOptions },
+  );
+  assert.ok(Math.abs((comboTarget.shape.end - plainTarget.shape.end) - 7 / plainTarget.shape.r) < 1e-12,
+    `the target end widens by the same angle (${comboTarget.shape.end - plainTarget.shape.end})`);
+}
+{
+  // THE SECOND EMPTINESS TEST, after the insets. Two arrowheads on a very short arc eat more of the sweep
+  // than there is, and the result must be the hidden placeholder rather than an arc drawn backwards. The
+  // first test cannot cover this: the sweep was non-empty when it ran.
+  // The sweep has to be NON-EMPTY when the first test runs and empty by the time the second does, or the
+  // first stands in for it and the second's removal is invisible: a 12px chord with a 6px offset gives a
+  // radius of 6 and a sweep of about a half turn, while a 40px-wide link's arrowhead allowance at that
+  // radius is over ten radians.
+  const short = arcWide(nodeAt(0, 0, { _c: 1 }), nodeAt(12, 0, { _c: 1 }), {
+    a1: true, a2: true, offset: 6, width: 40,
+  });
+  assert.strictEqual(short.drawn, false, 'the arrowheads consumed the whole sweep');
+  assert.deepStrictEqual(short.emitter.kinds(),
+    ['hidden', 'arc', 'triangle', 'triangle', 'anchor', 'anchor', 'anchor'],
+    'so the hidden placeholder goes out, and no real arc');
+}
+{
+  // WHERE THE TWO ARROWHEADS SIT, and which way each points. On a diagonal link with unequal radii each
+  // tip must land on ITS OWN node's outline -- 18 from the source and 40 from the target -- which is the
+  // assertion the horizontal equal-radius fixture cannot make, since there the two are interchangeable.
+  const source = diagSource();
+  const target = diagTarget();
+  const { emitter, shape } = arcWide(source, target, { offset: 30, a1: true, a2: true });
+  assert.deepStrictEqual(emitter.kinds(), ['arc', 'triangle', 'triangle']);
+  const heads = emitter.of('triangle');
+  const tipOf = head => ({ x: head.args[4], y: head.args[5] });
+  const baseOf = head => ({
+    x: (head.args[0] + head.args[2]) / 2, y: (head.args[1] + head.args[3]) / 2,
+  });
+  const centre = { x: shape.cx, y: shape.cy };
+  const angleOf = point => Math.atan2(point.y - shape.cy, point.x - shape.cx);
+  assert.ok(Math.abs(distance(tipOf(heads[0]), source) - 18) < 1e-6,
+    `the source head's tip is on the source outline (${distance(tipOf(heads[0]), source)})`);
+  assert.ok(Math.abs(distance(tipOf(heads[1]), target) - 40) < 1e-6,
+    `and the target head's on the target's (${distance(tipOf(heads[1]), target)})`);
+  // Both tips are on the arc's own circle, which is what `centre + radius * (cos, sin)` means and what a
+  // swapped cos/sin would break while leaving the tip roughly in the right area.
+  assert.ok(Math.abs(distance(tipOf(heads[0]), centre) - shape.r) < 1e-9, 'the source tip is on the arc');
+  assert.ok(Math.abs(distance(tipOf(heads[1]), centre) - shape.r) < 1e-9, 'and the target tip too');
+  // EACH HEAD'S BASE POINTS INTO THE SWEEP. The tips sit outside the drawn bounds -- the bounds were
+  // backed off after the tips were fixed -- and the base of each head must lie on the side of its tip
+  // that the arc actually occupies. That is the whole content of the `isClockwise` / `!isClockwise` pair
+  // handed to `emitArcArrowhead`, and it is invisible on a self loop, where the sweep is nearly a full
+  // turn and both sides are inside it.
+  assert.ok(angleOf(baseOf(heads[0])) > angleOf(tipOf(heads[0])),
+    'the source head points forward along the sweep');
+  assert.ok(angleOf(baseOf(heads[1])) < angleOf(tipOf(heads[1])),
+    'and the target head backward, i.e. both into the arc');
+  // WITH NO `colour2` THE TARGET HEAD FALLS BACK TO `colour`. The fixture above supplies one, so the
+  // fallback is never taken there and an undefined colour would go out unnoticed.
+  assert.strictEqual(heads[0].args[6], '#f00');
+  assert.strictEqual(heads[1].args[6], '#f00', 'the target head falls back to the link colour');
+}
+{
+  // `emitArrows` SUPPRESSES THE HEADS WITHOUT CHANGING THE SWEEP. That split is what the halo pass needs:
+  // a halo must trace the link's body along the same trimmed bounds while drawing no arrowhead. So the
+  // sweep is compared against a run that DOES draw them, and only the primitives differ.
+  const withHeads = arcWide(diagSource(), diagTarget(), { a1: true, a2: true });
+  const withoutHeads = arcWide(diagSource(), diagTarget(), { a1: true, a2: true, emitArrows: false });
+  assert.deepStrictEqual(withHeads.emitter.kinds(), ['arc', 'triangle', 'triangle']);
+  assert.deepStrictEqual(withoutHeads.emitter.kinds(), ['arc'], 'no heads');
+  assert.deepStrictEqual(withoutHeads.shape, withHeads.shape, 'but the same trimmed sweep');
+  // AND THE TWO FLAGS ARE READ SEPARATELY. A target arrowhead alone emits exactly one head, which is what
+  // distinguishes `emitArrows && hasTargetArrow` from `emitArrows && hasSourceArrow`.
+  const targetOnly = arcWide(diagSource(), diagTarget(), { a2: true });
+  assert.deepStrictEqual(targetOnly.emitter.kinds(), ['arc', 'triangle']);
+  assert.ok(targetOnly.emitter.of('triangle')[0].args[10].endsWith('a2'), 'and it is the target head');
+  const sourceOnly = arcWide(diagSource(), diagTarget(), { a1: true });
+  assert.ok(sourceOnly.emitter.of('triangle')[0].args[10].endsWith('a1'));
+}
+{
+  // `emitArcArrowhead`'s AXIS, checked against the construction it is documented as. The head's base
+  // midpoint sits along `baseAngle` from the tip -- `emitArrowhead` reverses the angle it is handed, and
+  // the module hands it `baseAngle - PI` -- so the recovered axis IS one of the two crossings that
+  // `circleCircleAngles` reports for a circle of the head's own ratioed length around the tip. Computing
+  // the expectation from the imported helper pins the LENGTH (so `ARROW_AXIS_RATIO` cannot be dropped),
+  // the ARGUMENT ORDER of `arrowLength` (so `scale` and `unzoom` cannot swap), and the half turn's sign.
+  // Scale 2 and unzoom 3, because at 1 and 1 the last two are interchangeable.
+  const emitter = recordingEmitter();
+  emitArcArrowhead(emitter, 0, 0, 100, 100, 0, true, 2, 2, '#f00', 'A', 3, options());
+  const head = emitter.of('triangle')[0].args;
+  const baseMid = { x: (head[0] + head[2]) / 2, y: (head[1] + head[3]) / 2 };
+  const axis = Math.atan2(baseMid.y - 0, baseMid.x - 100);
+  const headLength = ARROW_AXIS_RATIO * arrowLength(2, 2, 3, options().arrows);
+  const crossings = circleCircleAngles(100, 0, headLength, 0, 0, 100);
+  assert.strictEqual(crossings.length, 2);
+  assert.ok(Math.abs(axis - crossings[0]) < 1e-12,
+    `the head's axis is the clockwise crossing (${axis} vs ${crossings[0]})`);
+  // And the anticlockwise flag takes the OTHER crossing, so the two are not the same head.
+  const other = recordingEmitter();
+  emitArcArrowhead(other, 0, 0, 100, 100, 0, false, 2, 2, '#f00', 'A', 3, options());
+  const otherHead = other.of('triangle')[0].args;
+  const otherMid = { x: (otherHead[0] + otherHead[2]) / 2, y: (otherHead[1] + otherHead[3]) / 2 };
+  assert.ok(Math.abs(Math.atan2(otherMid.y, otherMid.x - 100) - crossings[1]) < 1e-12,
+    'and the anticlockwise flag the other one');
+  // THE HEAD'S OWN LENGTH is `arrowLength(width, scale, unzoom, arrows)` and the base midpoint sits
+  // `ARROW_AXIS_RATIO` of it back from the tip -- which pins the same argument order a second time, on
+  // the length rather than on the angle.
+  assert.ok(Math.abs(distance(baseMid, { x: 100, y: 0 }) - headLength) < 1e-9,
+    `the base is a ratioed length back from the tip (${distance(baseMid, { x: 100, y: 0 })})`);
+}
+{
+  // THE LABEL AND ANCHOR PASS, which nothing above reaches at all -- every arc fixture so far passes
+  // `labelItem: undefined`. `LABEL_FRACTIONS` places each anchor along the DRAWN sweep, `glyphsAlongLink`
+  // adds the tangent and the radius the glyph row is bent around, and `labelAlongLink` adds the upright
+  // text angle. All of it is computed here from the emitted arc, so nothing is transcribed.
+  const label = labelItem();
+  const { emitter, shape } = arcWide(diagSource(), diagTarget(), {
+    offset: 30, label, options: options({ glyphsAlongLink: true, labelAlongLink: true }),
+  });
+  assert.deepStrictEqual(emitter.kinds(), ['arc', 'anchor', 'anchor'],
+    'the main position and the one present end position, and not the absent one');
+  const anchors = emitter.of('anchor');
+  // A POSITIVE OFFSET IS DIRECTION +1, so fractions run from `startangle` to `endangle`.
+  for (const [index, key] of [[0, 't'], [1, 't1']]) {
+    const angle = shape.start + (shape.end - shape.start) * LABEL_FRACTIONS[key];
+    const position = label.pos[key];
+    assert.ok(Math.abs(position.lx - (shape.cx + shape.r * Math.cos(angle))) < 1e-9, `${key} lx`);
+    assert.ok(Math.abs(position.ly - (shape.cy + shape.r * Math.sin(angle))) < 1e-9, `${key} ly`);
+    // The tangent, which is the radius turned a quarter and signed by the sweep direction.
+    assert.ok(Math.abs(position.tdx - -Math.sin(angle)) < 1e-9, `${key} tdx`);
+    assert.ok(Math.abs(position.tdy - Math.cos(angle)) < 1e-9, `${key} tdy`);
+    assert.ok(Math.abs(position.tangent - angle) < 1e-9, `${key} tangent is the raw angle`);
+    assert.strictEqual(position.R, shape.r, `${key} carries the arc's radius, not its diameter`);
+    assert.strictEqual(position.signf, 1, `${key} sign follows the sweep`);
+    // AND THE ANCHOR ITSELF: position, then the upright angle with `direction` applied a SECOND time.
+    assert.strictEqual(anchors[index].args[1], position.lx, `${key} anchor x is lx, not ly`);
+    assert.strictEqual(anchors[index].args[2], position.ly);
+    const expected = uprightTextAngle(+((angle - Math.PI / 2) * 1).toFixed(14)) * 1;
+    assert.ok(Math.abs(anchors[index].args[3] - expected) < 1e-12, `${key} anchor angle`);
+    assert.strictEqual(anchors[index].args[4], index, `${key} anchor index`);
+  }
+  assert.deepStrictEqual(label.pos.t2, {}, 'the absent end position is left untouched');
+}
+{
+  // THE SAME PASS WITH THE SWEEP RUNNING THE OTHER WAY. A negative offset makes `direction` -1, and then
+  // fractions are read from the FAR end -- a label at 0.15 is 15% along the direction the link is DRAWN
+  // rather than 15% round the circle. `direction` also flips both tangent components, the `signf` the
+  // renderer bends the glyph row by, and it is applied TWICE to the text angle, once inside
+  // `uprightTextAngle`'s argument and once outside. A positive-offset fixture cannot see any of that,
+  // because there `direction` is 1 and every use of it is the identity.
+  const label = labelItem();
+  const { shape, emitter } = arcWide(diagSource(), diagTarget(), {
+    offset: -30, label, options: options({ glyphsAlongLink: true, labelAlongLink: true }),
+  });
+  const angle = shape.end + (shape.start - shape.end) * LABEL_FRACTIONS.t;
+  const position = label.pos.t;
+  assert.ok(Math.abs(position.lx - (shape.cx + shape.r * Math.cos(angle))) < 1e-9,
+    'the main label is measured from `endangle`, which is where the link starts being drawn');
+  assert.ok(Math.abs(position.ly - (shape.cy + shape.r * Math.sin(angle))) < 1e-9);
+  assert.ok(Math.abs(position.tdx - Math.sin(angle)) < 1e-9, 'the tangent flips with the direction');
+  assert.ok(Math.abs(position.tdy + Math.cos(angle)) < 1e-9);
+  assert.strictEqual(position.signf, -1, 'and so does the sign the renderer bends by');
+  const expected = uprightTextAngle(+((angle - Math.PI / 2) * -1).toFixed(14)) * -1;
+  assert.ok(Math.abs(emitter.of('anchor')[0].args[3] - expected) < 1e-12,
+    'the direction is applied inside the upright angle and again outside it');
+}
+{
+  // THE ANCHOR INDEX COUNTS EVERY POSITION, NOT JUST THE EMITTED ONES. The renderer indexes anchors by
+  // slot, so a label whose middle slot is absent must leave a HOLE: here `t1` is absent and `t2` present,
+  // so the two anchors go out at indices 0 and 2. A fixture whose absent slot comes last -- which is the
+  // one above -- gets 0 and 1 either way and cannot see the difference.
+  const label = { pos: { t: {}, t1: {}, t2: {} }, present: { t1: false, t2: true } };
+  const { emitter } = arcWide(diagSource(), diagTarget(), { offset: 30, label });
+  assert.deepStrictEqual(emitter.of('anchor').map(call => call.args[4]), [0, 2],
+    'index 1 is skipped along with its position');
+  // AND `t` IS ALWAYS PRESENT, whatever `present` says: the test is `'t' === key || present[key]`, so the
+  // main label needs no flag while the two ends do.
+  assert.strictEqual(emitter.of('anchor').length, 2);
+  assert.ok(label.pos.t.lx !== undefined, 'the main position was written without being listed as present');
+  assert.deepStrictEqual(label.pos.t1, {}, 'and the absent one was not');
+}
+{
+  // A LABEL ON A SELF LOOP, which is the only fixture where the QUARTER TURN's SIGN is observable. On a
+  // two-node arc the label's angle is small, and `uprightTextAngle` then adds a half turn to
+  // `angle - QUARTER_TURN` and does not to `angle + QUARTER_TURN` -- so the two land on the SAME number
+  // and the sign cannot be seen. A self loop sweeps nearly a full turn, so its mid-sweep label sits past
+  // a half turn, both candidates fall outside the upright window, and the two answers differ by PI.
+  const one = nodeAt(0, 0, { _c: 20, _sl: { x: 0, y: 0, e: 1, w: false } });
+  const label = labelItem();
+  const { emitter, shape } = arcWide(one, one, {
+    offset: 0, label, options: options({ labelAlongLink: true }),
+  });
+  const anchors = emitter.of('anchor');
+  assert.strictEqual(anchors.length, 2);
+  for (const [index, key] of [[0, 't'], [1, 't1']]) {
+    const angle = shape.start + (shape.end - shape.start) * LABEL_FRACTIONS[key];
+    assert.ok(Math.abs(anchors[index].args[3]
+      - uprightTextAngle(+((angle - Math.PI / 2) * 1).toFixed(14)) * 1) < 1e-12,
+      `${key}: the quarter turn is SUBTRACTED before the upright correction`);
+  }
+  const middle = shape.start + (shape.end - shape.start) * LABEL_FRACTIONS.t;
+  assert.ok(middle > Math.PI,
+    `the mid-sweep label really is past a half turn (${middle}), which is what makes the sign visible`);
+}
+{
+  // A SELF LINK'S OWN `off` IS ADDED TO THE SELF-LINK SAGITTA, not substituted for it. Every self-link
+  // fixture above passes `offset: 0`, where `+=` and `=` agree exactly.
+  const self = (over, settings) => {
+    const one = nodeAt(0, 0, { _c: 20, _sl: { x: 0, y: 0, e: 1, w: false, ...over } });
+    return arcWide(one, one, { offset: 0, ...settings }).shape;
+  };
+  const bare = self({}, {});
+  const withOffset = self({}, { offset: 25 });
+  const sagitta = 25 + STYLE.selfLinkOff;
+  // The manufactured chord is one pixel long, half either side of the aim, so its square is 1.
+  const expected = (1 / 4 + sagitta * sagitta) / (2 * sagitta);
+  assert.ok(Math.abs(withOffset.r - expected) < 1e-9,
+    `the loop's radius follows from off PLUS selfLinkOff (${withOffset.r} vs ${expected})`);
+  assert.ok(withOffset.r > bare.r, 'so its own offset grows the loop');
+  // `_sl.x`/`_sl.y` ARE SCALED, AND THEY ARE DIFFERENT AXES. The fixture above translates by (100, 0) at
+  // scale 1, which can neither see the multiplication nor tell x from y.
+  const atScale3 = self({}, { scale: 3 });
+  const movedX = self({ x: 10 }, { scale: 3 });
+  const movedY = self({ y: 10 }, { scale: 3 });
+  assert.ok(Math.abs(movedX.cx - atScale3.cx - 30) < 1e-6,
+    `an x offset of 10 at scale 3 moves the loop 30 in x (${movedX.cx - atScale3.cx})`);
+  assert.ok(Math.abs(movedX.cy - atScale3.cy) < 1e-6, 'and not at all in y');
+  assert.ok(Math.abs(movedY.cy - atScale3.cy - 30) < 1e-6,
+    `while a y offset moves it in y (${movedY.cy - atScale3.cy})`);
+  assert.ok(Math.abs(movedY.cx - atScale3.cx) < 1e-6, 'and not in x');
 }
 
 // ==================================================================================================
