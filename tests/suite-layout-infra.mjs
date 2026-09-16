@@ -423,6 +423,554 @@ const dispatch = (name, options, graph = smallGraph(), sizes = uniformSizes()) =
   assert.strictEqual(typeof dispatcher.layout, 'function');
 }
 
+/*
+ * THE DISPATCHER'S OBSERVABLE SURFACE, driven properly.
+ *
+ * Mutation showed the blocks above were checking that each name COMPLETES, not what it dispatched to.
+ * A large number of mutants survived them; the measured figures are in
+ * tests/mutation-fragments/layout-infra.md rather than quoted here, because the run that first wrote this
+ * block was interrupted before it recorded any. The gaps:
+ *
+ *  - `organic` and `lens` were never dispatched at all, so the two early returns, the factory calls, the
+ *    engine-options argument and the entire `onProgress` guard were untested.
+ *  - Only `hierarchy`/`standard` were used for the option-deletion lists, and those two agree on every
+ *    entry that distinguishes the lists. `structural`, `tweak` and `lens` are the discriminating names.
+ *  - `standard` is in `LAYOUTS_WITH_PACKING` at index 0, so `indexOf(name) >= 0` and `> 0` disagree only
+ *    for that one name — and it was never reconciled.
+ *  - Nothing observed the seed, so `consistent` could be ignored, inverted or always applied.
+ *  - No positions were asserted for any driver, so `radial`'s flag could be flipped either way, the
+ *    packing runner could be withheld from any driver, `tweak` could be routed through the component
+ *    orchestrator, and `mode: 'adaptive'` could be inverted.
+ *  - `klOpts` and `pinTo` reach the engine layouts only, so they need `organic` to be observed at all.
+ *
+ * The engine layouts are real here, as they are in the factory section. Positions are asserted exactly,
+ * under `consistent: true` so the run is reproducible.
+ */
+
+/** Reads the graph's positions after a dispatch. */
+const positionsAfter = graph => Object.fromEntries(
+  Object.values(graph.vertices).map(item => [item.id, [item.x, item.y]]),
+);
+
+/** `r` over `x`,`y` over `z` — a three-level component, so radial and cartesian differ visibly. */
+const levelledGraph = () => ({
+  vertices: {
+    r: { id: 'r', x: 0, y: 0, r: 5, lc: 2, d: {} },
+    x: { id: 'x', x: 10, y: 0, r: 5, lc: 2, d: {} },
+    y: { id: 'y', x: 20, y: 0, r: 5, lc: 1, d: {} },
+    z: { id: 'z', x: 30, y: 0, r: 5, lc: 1, d: {} },
+  },
+  edges: [
+    { id: 'r-x', id1: 'r', id2: 'x', links: [], numLinks: 1, arrowSize: 0 },
+    { id: 'r-y', id1: 'r', id2: 'y', links: [], numLinks: 1, arrowSize: 0 },
+    { id: 'x-z', id1: 'x', id2: 'z', links: [], numLinks: 1, arrowSize: 0 },
+  ],
+});
+
+{
+  // An explicitly NULL packing is nullish, so it is treated like an absent one: the falsy `tidy` still
+  // forces `'none'`. Testing `undefined` alone would let the null arm of the test be deleted, and testing
+  // only `tidy: null` (as the block above does) never puts a value in `packing` at all.
+  const nulled = { packing: null, tidy: false };
+  reconcilePackingAndTidy(nulled);
+  assert.strictEqual(nulled.packing, 'none');
+  assert.strictEqual(nulled.tidy, false, 'and tidy is not derived back from it');
+
+  // With a truthy tidy the nullish packing is left exactly as the caller wrote it — null, not 'none' and
+  // not overwritten from tidy.
+  const nulledTruthy = { packing: null, tidy: true };
+  reconcilePackingAndTidy(nulledTruthy);
+  assert.strictEqual(nulledTruthy.packing, null);
+  assert.strictEqual(nulledTruthy.tidy, true);
+}
+{
+  // THE OPTION LISTS ARE DISCRIMINATED. `hierarchy` and `standard` are the two names that cannot tell the
+  // consistent list from the fixed list, because one is in neither and the other in both. These three can:
+  // `structural` and `lens` honour `consistent` only, `tweak` honours `fixed` only.
+  const structural = { consistent: true, fixed: ['a'], tightness: 5 };
+  dispatch('structural', structural);
+  assert.deepStrictEqual(Object.keys(structural), ['consistent', 'tightness'], 'structural: fixed goes');
+
+  const tweak = { consistent: true, fixed: ['a'], tightness: 5 };
+  dispatch('tweak', tweak);
+  assert.deepStrictEqual(Object.keys(tweak), ['fixed', 'tightness'], 'tweak: consistent goes');
+
+  const lens = { consistent: true, fixed: ['a'], tightness: 5 };
+  dispatch('lens', lens);
+  assert.deepStrictEqual(Object.keys(lens), ['consistent', 'tightness'], 'lens: fixed goes');
+}
+{
+  // `standard` is the FIRST entry of `LAYOUTS_WITH_PACKING`, so its index is 0 and it is the only name for
+  // which `indexOf(name) >= 0` and `indexOf(name) > 0` disagree. It must still be reconciled.
+  const options = { tidy: false, consistent: true, tightness: 5 };
+  dispatch('standard', options);
+  assert.strictEqual(options.packing, 'none', 'the layout at index 0 is still a packing layout');
+}
+{
+  // THE SEED. `consistent` pins the PRNG to a fixed constant, so the same graph laid out twice comes out
+  // identical; without it the seed comes from the clock and two runs diverge. The exact coordinates pin the
+  // constant itself — a different seed reproduces just as faithfully, so reproducibility alone cannot see it.
+  const first = dispatch('standard', { consistent: true, tightness: 5 });
+  const second = dispatch('standard', { consistent: true, tightness: 5 });
+  assert.deepStrictEqual(positionsAfter(first.graph), positionsAfter(second.graph));
+  assert.deepStrictEqual(positionsAfter(first.graph), {
+    a: [0.8629437376807942, 41.470105600169134],
+    b: [23.9834630944234, -0.21385649301007703],
+    c: [89.13705626231922, -1.4701056001691306],
+  });
+
+  const clockA = dispatch('standard', { tightness: 5 });
+  const clockB = dispatch('standard', { tightness: 5 });
+  assert.notDeepStrictEqual(
+    positionsAfter(clockA.graph), positionsAfter(clockB.graph),
+    'without `consistent` the seed comes from the clock, so two runs differ',
+  );
+}
+{
+  // THE COMPONENT ORCHESTRATOR IS HANDED `sizes.box`, and it measures each component with it to derive that
+  // component's starting temperature. With the default 5-unit boxes the temperature is set by the node
+  // count instead (`120 * sqrt(n) / 2` dominates the measured extent), so the measurement is invisible —
+  // which is exactly why passing the wrong sizer survived every assertion above.
+  //
+  // A 300-unit box makes the measured extent dominate, and the positions then depend on it. Three nodes in
+  // a chain also keep the run to a single batch, so it completes inline and can be asserted exactly.
+  const wideBoxes = () => ({
+    box: () => ({ x1: -300, y1: -300, x2: 300, y2: 300 }),
+    circle: (id, detail) => ({ x: 0, y: 0, r: detail === 2 ? 8 : 5 }),
+    bodyRadius: () => 5,
+    legacyRadius: () => 5,
+  });
+  const chain = () => ({
+    vertices: {
+      a: { id: 'a', x: 0, y: 0, r: 5, lc: 1, d: {} },
+      b: { id: 'b', x: 21, y: 13, r: 5, lc: 1, d: {} },
+      c: { id: 'c', x: 42, y: 26, r: 5, lc: 1, d: {} },
+    },
+    edges: [
+      { id: 'a-b', id1: 'a', id2: 'b', links: [], numLinks: 1, arrowSize: 0 },
+      { id: 'b-c', id1: 'b', id2: 'c', links: [], numLinks: 1, arrowSize: 0 },
+    ],
+  });
+  const wide = dispatch('standard', { consistent: true, tightness: 5 }, chain(), wideBoxes());
+  assert.strictEqual(wide.seen.length, 1, 'a three-node chain finishes in one batch');
+  assert.deepStrictEqual(positionsAfter(wide.graph), {
+    a: [4.477322544398035, -1.500071784370789],
+    b: [38.0110078582868, 13],
+    c: [3.98899214171319, 27.50007178437079],
+  });
+  // With small boxes the node count sets the temperature instead, and the result is different — so the
+  // measurement really is being used above rather than ignored.
+  const narrow = dispatch('standard', { consistent: true, tightness: 5 }, chain(), uniformSizes());
+  assert.deepStrictEqual(positionsAfter(narrow.graph), {
+    a: [-1.7387017828747098, -4.7759814963871605],
+    b: [10.484054526399467, 30.775981496387164],
+    c: [43.73870178287471, 13.000000000000004],
+  });
+}
+{
+  // `mode: 'adaptive'` routes `standard` to the SYNCHRONOUS organic run instead of the per-component
+  // orchestrator — a different algorithm, and therefore different coordinates. Only exact positions can
+  // see this: both paths complete and both produce finite coordinates.
+  const adaptive = dispatch('standard', { consistent: true, tightness: 5, mode: 'adaptive' });
+  assert.deepStrictEqual(positionsAfter(adaptive.graph), {
+    a: [-35.79474264380815, 2.0394719590610815],
+    b: [1.2809704135479518, 1.2108785918405123],
+    c: [90.39503360489252, 39.38585170761393],
+  });
+  // An unrecognised mode takes the component path, i.e. the same result as no mode at all.
+  const other = dispatch('standard', { consistent: true, tightness: 5, mode: 'incremental' });
+  assert.deepStrictEqual(positionsAfter(other.graph), {
+    a: [0.8629437376807942, 41.470105600169134],
+    b: [23.9834630944234, -0.21385649301007703],
+    c: [89.13705626231922, -1.4701056001691306],
+  });
+}
+{
+  // SYNCHRONOUS VERSUS BATCHED, which is what actually separates the two organic entry points.
+  //
+  // `tweak` and `standard` under `mode: 'adaptive'` run the blocking organic pass and report completion
+  // before `layout` returns. Plain `standard` goes through the per-component orchestrator, which yields
+  // between components — so on a graph large enough to need more than one batch it has NOT completed yet.
+  //
+  // This is the channel to use rather than coordinates, because `tweak` is absent from
+  // `LAYOUTS_WITH_CONSISTENT`: its `consistent` option is deleted before it runs, so its output is
+  // clock-seeded and irreproducible by design. An exact-position assertion for it would be flaky.
+  const wideGraph = () => {
+    const vertices = {};
+    const edges = [];
+    for (let at = 0; at < 60; at++) {
+      vertices[`n${at}`] = { id: `n${at}`, x: (at * 37) % 400, y: (at * 53) % 300, r: 5, lc: 1, d: {} };
+      if (at > 0) {
+        edges.push({
+          id: `e${at}`, id1: `n${at - 1}`, id2: `n${at}`, links: [], numLinks: 1, arrowSize: 0,
+        });
+      }
+    }
+    return { vertices, edges };
+  };
+  assert.strictEqual(
+    dispatch('tweak', { tightness: 5 }, wideGraph()).seen.length, 1,
+    'tweak completes inline: it is the synchronous nudge, not the orchestrator',
+  );
+  assert.strictEqual(
+    dispatch('standard', { consistent: true, tightness: 5, mode: 'adaptive' }, wideGraph()).seen.length, 1,
+    'adaptive standard is the synchronous run too',
+  );
+  assert.strictEqual(
+    dispatch('standard', { consistent: true, tightness: 5 }, wideGraph()).seen.length, 0,
+    'plain standard yields between components and has not finished yet',
+  );
+  assert.strictEqual(
+    dispatch('standard', { consistent: true, tightness: 5, mode: 'other' }, wideGraph()).seen.length, 0,
+    'and only the exact string `adaptive` selects the synchronous path',
+  );
+
+  // `structural` collapses identical neighbourhoods, lays the classes out and fans them back — and its
+  // packing runner IS supplied, unlike tweak's.
+  const structural = dispatch('structural', { consistent: true, tightness: 5 });
+  assert.deepStrictEqual(positionsAfter(structural.graph), {
+    a: [23.9834630944234, -0.21385649301007703],
+    b: [0.8629437376807942, 41.470105600169134],
+    c: [89.13705626231922, -1.4701056001691306],
+  });
+}
+{
+  // `radial` IS `layoutHierarchy` WITH ITS FLAG SET, and the flag has to be set the right way round. The
+  // legacy-radius spy above reads the dispatcher's per-name decision but not the flag it passes on, so this
+  // compares the geometry: the cartesian layout puts a level on a shared y, the radial one on a ring.
+  const cartesian = dispatch('hierarchy', { top: ['r'], packing: 'circle' }, levelledGraph());
+  assert.deepStrictEqual(positionsAfter(cartesian.graph), {
+    r: [15, -34], x: [-2, 0], y: [32, 0], z: [-2, 34],
+  });
+  const radial = dispatch('radial', { top: ['r'], packing: 'circle' }, levelledGraph());
+  assert.deepStrictEqual(positionsAfter(radial.graph), {
+    r: [4.989636736467276, 0.4551459913296325],
+    x: [24.989636736467276, 0.4551459913296325],
+    y: [-14.989636736467276, -0.4551459913296335],
+    z: [44.989636736467276, 0.4551459913296325],
+  });
+  // And the packing STRATEGY reaches the packer: 'adaptive' preserves positions where it can, so it lands
+  // somewhere else again.
+  const adaptivePacked = dispatch('hierarchy', { top: ['r'], packing: 'adaptive' }, levelledGraph());
+  assert.deepStrictEqual(positionsAfter(adaptivePacked.graph), {
+    r: [23.5, -34], x: [6.5, 0], y: [40.5, 0], z: [6.5, 34],
+  });
+}
+{
+  // THE TWO ENGINE LAYOUTS. Each returns from the dispatcher BEFORE the switch, and before the seeding, the
+  // packing runner and the radius assignment — so the proof has two halves: each produces geometry the other
+  // does not, and neither reaches `assignLegacyRadii`.
+  //
+  // Positions are compared to each other rather than to literals: they depend on engine state that earlier
+  // blocks in this suite have already touched. Reproducibility is asserted first, so the inequalities below
+  // cannot pass by drift.
+  const engineRun = (name, options) => {
+    const flags = [];
+    const sizes = Object.assign(uniformSizes(), {
+      legacyRadius: (id, includeLabels) => { flags.push(includeLabels); return 5; },
+    });
+    const run = dispatch(name, { ...options }, smallGraph(), sizes);
+    return { positions: positionsAfter(run.graph), flags, seen: run.seen.length };
+  };
+
+  const organic = engineRun('organic', { consistent: true, tightness: 5 });
+  const organicAgain = engineRun('organic', { consistent: true, tightness: 5 });
+  const lens = engineRun('lens', { consistent: true, tightness: 5 });
+
+  assert.strictEqual(organic.seen, 1, 'organic completes');
+  assert.strictEqual(lens.seen, 1, 'lens completes');
+  assert.deepStrictEqual(
+    organic.positions, organicAgain.positions,
+    'a consistent engine run is reproducible — which is what makes the comparisons below meaningful',
+  );
+  assert.notDeepStrictEqual(
+    organic.positions, lens.positions, 'the two engine layouts are distinguishable',
+  );
+  // Radii are assigned for every layout implemented in this repository and for NEITHER engine layout,
+  // because both return first. An empty call list is the observable form of that early return.
+  assert.deepStrictEqual(organic.flags, [], 'organic returns before the radius pass');
+  assert.deepStrictEqual(lens.flags, [], 'lens returns before the radius pass');
+  // Contrast: a repository layout does reach it.
+  assert.ok(engineRun('hierarchy', { tidy: true }).flags.length > 0);
+}
+{
+  // `klOpts` DEFAULTS TIGHTNESS TO 5, and the default does NOT override a caller who said otherwise. Only
+  // the engine layouts read `klOpts.tightness` (as `clamp(t) / 5 - 1`), so `organic` is where this is
+  // visible at all.
+  const at = (tightness) => {
+    const options = { consistent: true };
+    if (tightness !== undefined) options.tightness = tightness;
+    return positionsAfter(dispatch('organic', options).graph);
+  };
+  // Reproducible first, so none of the inequalities below can be satisfied by noise.
+  assert.deepStrictEqual(at(5), at(5));
+  assert.notDeepStrictEqual(at(0), at(10), 'tightness reaches the engine');
+  assert.notDeepStrictEqual(at(0), at(5));
+  assert.notDeepStrictEqual(at(5), at(10));
+  // Absent tightness behaves as 5 — the default — and as neither of the extremes, nor as 4.
+  assert.deepStrictEqual(at(undefined), at(5), 'the default is 5');
+  assert.notDeepStrictEqual(at(undefined), at(0));
+  assert.notDeepStrictEqual(at(undefined), at(4));
+  assert.notDeepStrictEqual(at(undefined), at(10));
+  // A caller's own tightness survives, so the defaults go UNDER the options rather than over them.
+  assert.notDeepStrictEqual(at(0), at(undefined), 'the default does not overwrite an explicit value');
+}
+{
+  // PINNING, proved by the two things a pin actually guarantees.
+  //
+  // `pinTo.firstFixed` pins to the FIRST FIXED NODE: `b` was at (30, 0) and is still at exactly (30, 0)
+  // afterwards. With no fixed nodes the fallback is used instead — the centre of the graph as it stands —
+  // and the observable consequence is that the RESULT is centred on that same point. The graph spans
+  // x -5..95 and y -5..45 with the uniform boxes, so its centre is (45, 20).
+  const centreOf = (positions) => {
+    const xs = Object.values(positions).map(([x]) => x);
+    const ys = Object.values(positions).map(([, y]) => y);
+    return [
+      (Math.min(...xs) - 5 + Math.max(...xs) + 5) / 2,
+      (Math.min(...ys) - 5 + Math.max(...ys) + 5) / 2,
+    ];
+  };
+  const originalCentre = centreOf(positionsAfter(smallGraph()));
+  assert.deepStrictEqual(originalCentre, [45, 20], 'the fixture centre, measured the same way');
+
+  const pinned = dispatch('organic', {
+    consistent: true, tightness: 5, fixed: ['b'], pinToFirstFixed: true, packing: 'circle',
+  });
+  assert.deepStrictEqual(
+    positionsAfter(pinned.graph).b, [30, 0], 'the first fixed node did not move at all',
+  );
+
+  // Fixed nodes WITHOUT the flag do not pin: the flag is read on its own and not inferred from `fixed`.
+  const unflagged = dispatch('organic', {
+    consistent: true, tightness: 5, fixed: ['b'], packing: 'circle',
+  });
+  assert.notDeepStrictEqual(
+    positionsAfter(unflagged.graph).b, [30, 0], 'without the flag the fixed node is free to move',
+  );
+
+  // THE FALLBACK, AND ITS CONDITION ON THE PACKING STRATEGY. Under a real strategy the fallback centre is
+  // supplied and the packed result comes back centred exactly where the graph started. Under 'adaptive' and
+  // 'none' the packer preserves positions or does nothing, so pinning to an old centre would fight it — the
+  // fallback is withheld and the result is NOT centred there.
+  const centreUnder = packing => centreOf(positionsAfter(dispatch('organic', {
+    consistent: true, tightness: 5, pinToFirstFixed: true, packing,
+  }).graph));
+  ['circle', 'rectangle'].forEach((packing) => {
+    const centre = centreUnder(packing);
+    assert.ok(
+      Math.abs(centre[0] - 45) < 1e-9 && Math.abs(centre[1] - 20) < 1e-9,
+      `packing '${packing}' keeps the centre of gravity at (45, 20), got (${centre})`,
+    );
+  });
+  ['none', 'adaptive'].forEach((packing) => {
+    const centre = centreUnder(packing);
+    assert.ok(
+      Math.abs(centre[0] - 45) > 1 || Math.abs(centre[1] - 20) > 1,
+      `packing '${packing}' gets no fallback, so it is not re-centred, got (${centre})`,
+    );
+  });
+  // The two withheld cases are also distinguishable from each other, so neither arm of the condition can be
+  // dropped in favour of the other.
+  assert.notDeepStrictEqual(centreUnder('none'), centreUnder('adaptive'));
+}
+{
+  // THE PACKING RUNNER REACHES EVERY DRIVER THAT SHOULD HAVE IT, and it is created before the drivers run
+  // so `request.libgOpts` exists for `layoutSequential` to write into when `expanding` is set. Exact
+  // positions for both, because withholding the runner leaves the driver's own unpacked geometry — which is
+  // still finite, still ordered, and passes every assertion above.
+  const sequential = dispatch('sequential', { orderBy: { property: 'group' }, tidy: true });
+  assert.deepStrictEqual(positionsAfter(sequential.graph), {
+    a: [15, -15.799999999999997], b: [15, 94.2], c: [75, -54.2],
+  });
+  const expanding = dispatch('sequential', {
+    orderBy: { property: 'group' }, tidy: true, expanding: true,
+  });
+  assert.deepStrictEqual(positionsAfter(expanding.graph), {
+    a: [38.280758340042446, -19.81860970992217],
+    b: [38.280758340042446, 90.18139029007783],
+    c: [51.719241659957554, -50.18139029007783],
+  });
+  assert.notDeepStrictEqual(positionsAfter(sequential.graph), positionsAfter(expanding.graph));
+}
+{
+  // Progress 0 is reported on BOTH buses, and the legacy bus gets the same two-element sequence the modern
+  // one does. Asserting only the last legacy event (as the block above does) cannot see the first being
+  // dropped or misreported as 1.
+  const { buses } = dispatch('hierarchy', { tidy: true });
+  assert.deepStrictEqual(
+    buses.triggered.filter(([name]) => name === 'progress'),
+    [['progress', 'layout', 0], ['progress', 'layout', 1]],
+  );
+  assert.deepStrictEqual(
+    buses.fired.filter(([name]) => name === 'progress').map(([, payload]) => payload.progress),
+    [0, 1],
+  );
+}
+{
+  // `extractStructure` is the BUILT builder, not the factory that builds it. Both are functions, so
+  // `typeof` cannot tell them apart — which is what made the assertion above vacuous.
+  const buses = recordingBuses();
+  const dispatcher = createLayoutDispatcher(buses.events, buses.legacyEvents);
+  assert.notStrictEqual(
+    dispatcher.extractStructure, createLayoutGraphBuilder, 'built, not the factory itself',
+  );
+  // The factory takes no arguments and returns a builder; the builder needs a model and options and throws
+  // without them. "Throws when called bare" is therefore what separates the two.
+  assert.throws(() => dispatcher.extractStructure(), TypeError);
+  assert.strictEqual(
+    typeof createLayoutGraphBuilder(), 'function', 'whereas the factory hands a builder back',
+  );
+}
+{
+  // THE ENGINE'S FRACTIONAL PROGRESS, and the `< 1` guard that filters it.
+  //
+  // The dispatcher's `onProgress` is handed only to the two engine layouts, so nothing above could reach it.
+  // The seventh argument of `layout` is forwarded to the factory as its `synchronous` flag — the parameter is
+  // named `engineOptions` here but the factory's second parameter is `synchronous` (GAPS-adjacent naming
+  // mismatch) — so passing it truthy runs the blocking driver and every intermediate batch reports inline.
+  const withBatches = (name) => {
+    const vertices = {};
+    const edges = [];
+    for (let at = 0; at < 60; at++) {
+      vertices[`n${at}`] = { id: `n${at}`, x: (at * 37) % 400, y: (at * 53) % 300, r: 5, lc: 1, d: {} };
+      if (at > 0) {
+        edges.push({
+          id: `e${at}`, id1: `n${at - 1}`, id2: `n${at}`, links: [], numLinks: 1, arrowSize: 0,
+        });
+      }
+    }
+    const buses = recordingBuses();
+    const dispatcher = createLayoutDispatcher(buses.events, buses.legacyEvents);
+    const graph = { vertices, edges };
+    dispatcher.layout(
+      name, graph, () => bfsModel(graph), uniformSizes(), { consistent: true, tightness: 5 },
+      () => {}, true,
+    );
+    return {
+      fired: buses.fired.filter(([topic]) => topic === 'progress').map(([, p]) => p.progress),
+      legacy: buses.triggered.filter(([topic]) => topic === 'progress').map(([, , value]) => value),
+    };
+  };
+
+  ['organic', 'lens'].forEach((name) => {
+    const { fired, legacy } = withBatches(name);
+    // Many intermediate reports, not just the bookends — this is what proves the progress callback is wired
+    // to the engine at all.
+    assert.ok(fired.length > 10, `${name} reports intermediate progress (${fired.length} events)`);
+    // The fraction is passed through rather than replaced by a constant, and the sequence never goes
+    // backwards.
+    for (let at = 1; at < fired.length; at++) {
+      assert.ok(fired[at] > fired[at - 1], `${name} progress is strictly increasing at ${at}`);
+    }
+    // THE GUARD. Exactly one event claims 1 and it is the last, so the completion handler is the only thing
+    // that ever announces completion. Without the `< 1` filter a batch reporting 1 would say the layout had
+    // finished while the packing phase was still to run.
+    assert.strictEqual(fired.filter(value => value === 1).length, 1, `${name}: one completion report`);
+    assert.strictEqual(fired[fired.length - 1], 1);
+    assert.ok(fired[fired.length - 2] < 1, `${name}: the report before it is a real fraction`);
+    // The legacy bus is told exactly the same sequence, in parallel.
+    assert.deepStrictEqual(legacy, fired, `${name}: both buses agree`);
+  });
+
+  // WITHOUT the flag the batching driver is used instead and the intermediate reports do not appear, so the
+  // seventh argument is load-bearing rather than decorative.
+  const buses = recordingBuses();
+  const dispatcher = createLayoutDispatcher(buses.events, buses.legacyEvents);
+  const graph = smallGraph();
+  dispatcher.layout(
+    'lens', graph, () => bfsModel(graph), uniformSizes(), { consistent: true, tightness: 5 }, () => {},
+  );
+  assert.deepStrictEqual(
+    buses.fired.filter(([topic]) => topic === 'progress').map(([, p]) => p.progress), [0, 1],
+    'no seventh argument means no inline batch reporting',
+  );
+}
+{
+  // THE COMPLETION RESULT CARRIES THE GRAPH'S OWN VERTEX DICTIONARY, by identity.
+  //
+  // Every block above reads coordinates off the graph it passed in, never off what the completion handler
+  // was handed — so the two engine branches could complete with any object at all. The handler wraps its
+  // first argument as `result.vertices` and the chart then applies positions from it, so handing over the
+  // wrong object is a silent no-op at the chart level rather than an error. `strictEqual` on the reference
+  // is what closes this: a structurally equal copy would still be the wrong object to mutate.
+  ['organic', 'lens', 'hierarchy', 'radial', 'sequential', 'standard', 'tweak'].forEach(
+    (name) => {
+      const run = dispatch(name, {
+        consistent: true, tightness: 5, tidy: true, orderBy: { property: 'group' },
+      });
+      assert.strictEqual(run.seen.length, 1, `${name} completes`);
+      assert.strictEqual(
+        run.seen[0].result.vertices, run.graph.vertices,
+        `${name} reports the caller's own vertex dictionary`,
+      );
+      assert.deepStrictEqual(run.seen[0].result.updatedEdges, {}, `${name}: no edge updates`);
+    },
+  );
+  // `structural` is the exception, and deliberately so: it reports the dictionary it rebuilt while fanning
+  // each equivalence class back out, so the object is new even though every ITEM in it is the caller's own.
+  // Pinned both ways round, since "not the same dictionary" and "not the same items" are different defects.
+  const structural = dispatch('structural', { consistent: true, tightness: 5, tidy: true });
+  const reported = structural.seen[0].result.vertices;
+  assert.notStrictEqual(reported, structural.graph.vertices, 'structural rebuilds the dictionary');
+  assert.deepStrictEqual(Object.keys(reported).sort(), ['a', 'b', 'c']);
+  Object.keys(reported).forEach((id) => {
+    assert.strictEqual(reported[id], structural.graph.vertices[id], `${id} is the caller's own item`);
+  });
+}
+{
+  // THE ADAPTIVE STATE IS SHARED ACROSS RUNS OF ONE DISPATCHER, which is the whole reason it is created
+  // once in `createLayoutDispatcher` rather than per call.
+  //
+  // Nothing above could see this, because every other block builds a fresh dispatcher per dispatch. The
+  // observable consequence: an adaptive organic run reuses the previous run's converged state as its
+  // starting point, so on the SAME dispatcher the second run of an identical graph lands somewhere else
+  // than the first. Reseeding the state per call makes all three runs identical instead.
+  //
+  // `mode: 'adaptive'` is required — that is what puts the organic layout in an adaptive slot at all — and
+  // twelve nodes are needed for the carried state to shift the result measurably.
+  const adaptiveChain = () => {
+    const vertices = {};
+    const edges = [];
+    for (let at = 0; at < 12; at++) {
+      vertices[`n${at}`] = { id: `n${at}`, x: (at * 37) % 400, y: (at * 53) % 300, r: 5, lc: 1, d: {} };
+      if (at > 0) {
+        edges.push({
+          id: `e${at}`, id1: `n${at - 1}`, id2: `n${at}`, links: [], numLinks: 1, arrowSize: 0,
+        });
+      }
+    }
+    return { vertices, edges };
+  };
+  const buses = recordingBuses();
+  const dispatcher = createLayoutDispatcher(buses.events, buses.legacyEvents);
+  const runOnce = () => {
+    const graph = adaptiveChain();
+    dispatcher.layout(
+      'organic', graph, () => bfsModel(graph), uniformSizes(),
+      { consistent: true, tightness: 5, mode: 'adaptive' }, () => {}, true,
+    );
+    return positionsAfter(graph);
+  };
+  const first = runOnce();
+  const second = runOnce();
+  const third = runOnce();
+  // The state carried out of run 1 changes run 2 — this is the assertion a per-call state fails.
+  assert.notDeepStrictEqual(
+    first, second, 'the second run starts from what the first one learned',
+  );
+  // And it then settles: run 3 sees the same carried state run 2 did, so the two agree. Asserted so the
+  // inequality above cannot be satisfied by mere noise — the runs are otherwise fully reproducible.
+  assert.deepStrictEqual(second, third, 'and the carried state then converges');
+  // A fresh dispatcher starts cold again, so run 1 is reproducible across dispatchers.
+  const cold = createLayoutDispatcher(recordingBuses().events, recordingBuses().legacyEvents);
+  const coldGraph = adaptiveChain();
+  cold.layout(
+    'organic', coldGraph, () => bfsModel(coldGraph), uniformSizes(),
+    { consistent: true, tightness: 5, mode: 'adaptive' }, () => {}, true,
+  );
+  assert.deepStrictEqual(positionsAfter(coldGraph), first, 'a new dispatcher has no history');
+}
+
 /* ------------------------------------------------------------------ layoutFactory --------------- */
 
 /** A two-node snapshot in the shape `createLayoutFactory` expects (`vertices` is a dict). */
@@ -911,6 +1459,448 @@ const runHierarchy = (options, radial = false, graph = treeGraph()) => {
   assert.ok(levels.size <= 2, 'and only the two values the property holds');
 }
 
+/*
+ * A LAYERED DAG, TWO LEVELLED COMPONENTS, AND ABSOLUTE COORDINATES.
+ *
+ * `treeGraph` above is a balanced two-child tree with one unlevelled node, and mutation showed how much that
+ * hides. Many mutants survived the blocks above; the measured figures are recorded in
+ * tests/mutation-fragments/layout-infra.md. The recurring causes:
+ *
+ *  - No node had two possible parents, so the whole claiming mechanism — the thing that turns a layered DAG
+ *    into a tree — was never exercised. `claimed` could be ignored, shared, inverted or never appended to.
+ *  - `children`, `parent` and `subChildrenCount` are fields the CALLER can read off the returned items, and
+ *    nothing asserted them, so the tree could be built wrongly as long as the coordinates came out plausible.
+ *  - Only relative spacing was asserted, so `gap = 10 * (5 - t)` could become `5 * (5 - t)` or `10 * (4 - t)`,
+ *    and the node radius could be zeroed, without any assertion noticing.
+ *  - The fan-out widening never bound at the default tightness, so `flatten` was a no-op in every fixture.
+ *  - Only one component was ever levelled, so `originalBounds[componentKey]` could be `originalBounds[0]`.
+ *  - Every fixture measured nodes with one uniform box, which makes a component's bounding box symmetric
+ *    about the origin after layout — and `(b1 + b2 - (a1 + a2)) / 2` indistinguishable from `+ (a1 + a2)`.
+ *  - The radial path was never driven through `layoutHierarchy` at all, only through `layoutRadial` directly.
+ *
+ * The fixture below fixes each of those: a root with five children of four different subtree widths, one
+ * grandchild reachable from two parents, one grandchild contested between two other parents, a second
+ * levelled component, per-id box extents, and tightness values away from the neutral point.
+ */
+
+/**
+ * `p0` over five children; `c1`/`c2` both reach `g1`, and `c4`/`c5` both reach `sh`. Plus a separate
+ * three-node chain component `q0-q1-q2`.
+ */
+const dagGraph = () => {
+  const vertices = {};
+  [['p0', 0, 0], ['c1', 10, 0], ['c2', 20, 0], ['c3', 30, 0], ['c4', 40, 0], ['c5', 50, 0],
+    ['g1', 60, 0], ['g2', 70, 0], ['g3', 80, 0], ['sh', 90, 0],
+    ['q0', 400, 200], ['q1', 410, 200], ['q2', 420, 200],
+  ].forEach(([id, x, y]) => { vertices[id] = { id, x, y, r: 5, lc: 1, d: {} }; });
+  const link = (a, b) => ({ id: `${a}-${b}`, id1: a, id2: b, links: [], numLinks: 1, arrowSize: 0 });
+  return {
+    vertices,
+    edges: [
+      link('p0', 'c1'), link('p0', 'c2'), link('p0', 'c3'), link('p0', 'c4'), link('p0', 'c5'),
+      link('c1', 'g1'), link('c2', 'g2'), link('c2', 'g3'), link('c2', 'g1'),
+      link('c4', 'sh'), link('c5', 'sh'),
+      link('q0', 'q1'), link('q1', 'q2'),
+    ],
+  };
+};
+
+const DAG_IDS = ['p0', 'c1', 'c2', 'c3', 'c4', 'c5', 'g1', 'g2', 'g3', 'sh', 'q0', 'q1', 'q2'];
+
+/** As `runHierarchy`, but with a caller-supplied sizer and the second completion argument kept. */
+const runHierarchyWith = (options, radial, graph, sizes) => {
+  let result;
+  let second;
+  let packed = 0;
+  let thrown = null;
+  try {
+    layoutHierarchy(
+      graph, sizes, () => bfsModel(graph), options, radial,
+      (vertices, extra) => { result = vertices; second = extra; },
+      (onDone) => { packed += 1; onDone(); },
+    );
+  } catch (error) { thrown = error; }
+  return { result, second, packed, thrown };
+};
+
+/** Half-extents that differ per id, so a component's box is not symmetric about its nodes' centres. */
+const lopsidedSizes = () => ({
+  box: (id) => {
+    const half = {
+      p0: 4, c1: 30, c2: 6, c3: 7, c4: 8, c5: 9, g1: 3, g2: 11, g3: 12, sh: 13,
+    }[id] ?? 2;
+    return { x1: -half, y1: -half, x2: half, y2: half };
+  },
+  circle: () => ({ x: 0, y: 0, r: 5 }),
+  bodyRadius: () => 5,
+  legacyRadius: () => 5,
+});
+
+const fieldMap = (result, field, ids = DAG_IDS) =>
+  Object.fromEntries(ids.map(id => [id, result[id][field]]));
+
+{
+  // THE TREE THE POSITIONER CONSUMES, asserted field by field. These are properties of the returned items,
+  // so a caller reads them; getting them wrong is a real defect even when the coordinates look fine.
+  //
+  // Three separate mechanisms are pinned here:
+  //  - FIRST CLAIMANT WINS. `g1` is adjacent to both `c1` and `c2`, and `sh` to both `c4` and `c5`. Each is a
+  //    child of exactly one of them, and the loser's `children` is EMPTY — not absent, which is why the
+  //    comparison is a deepStrictEqual against `[]` rather than a length check.
+  //  - `subChildrenCount` COUNTS SUBTREE WIDTH, NOT CHILDREN. `p0` has five children but a width of six,
+  //    because `c2`'s two grandchildren each occupy a slot while `c3` and `c5` are leaves counting 1.
+  //  - CLAIMED CANDIDATES ARE EXCLUDED FROM THE WIDTH TOO. `c2` sees three candidates and keeps two, so a
+  //    width computed from the candidate list would read 3.
+  const { result } = runHierarchyWith(
+    { top: ['p0', 'q0'], tidy: true, tightness: 5 }, false, dagGraph(), uniformSizes(),
+  );
+  assert.deepStrictEqual(fieldMap(result, 'children'), {
+    p0: ['c1', 'c2', 'c3', 'c4', 'c5'],
+    c1: ['g1'],
+    c2: ['g2', 'g3'],
+    c3: [],
+    c4: ['sh'],
+    c5: [],
+    g1: [], g2: [], g3: [], sh: [],
+    q0: ['q1'], q1: ['q2'], q2: [],
+  });
+  assert.deepStrictEqual(fieldMap(result, 'subChildrenCount'), {
+    p0: 6, c1: 1, c2: 2, c3: 0, c4: 1, c5: 0, g1: 0, g2: 0, g3: 0, sh: 0, q0: 1, q1: 1, q2: 0,
+  });
+  // `parent` is written only by the claimant, so the two contested nodes name one parent each, and the two
+  // roots have none at all. `undefined` here is an ABSENT key rather than an assigned one — the level 0 nodes
+  // are never a claim target — so it is checked with `in` as well as by value.
+  assert.deepStrictEqual(fieldMap(result, 'parent'), {
+    p0: undefined,
+    c1: 'p0', c2: 'p0', c3: 'p0', c4: 'p0', c5: 'p0',
+    g1: 'c1', g2: 'c2', g3: 'c2', sh: 'c4',
+    q0: undefined, q1: 'q0', q2: 'q1',
+  });
+  assert.ok(!('parent' in result.p0), 'a root is never claimed, so it has no parent key at all');
+  assert.ok('parent' in result.g1, 'and a claimed node really does carry one');
+}
+{
+  // ABSOLUTE COORDINATES at two tightness settings. The gap is `10 * (5 - clamp(t))` and the cell pitch is
+  // `2 * meanRadius + 24 + gap`, so tightness 5 gives a pitch of 34 and tightness 0 a pitch of 84. Pinning
+  // the positions rather than their ordering is what makes the multiplier, the reference point of 5, and the
+  // mean node radius all load-bearing — every one of them survived a monotonicity-only assertion.
+  const tight = runHierarchyWith(
+    { top: ['p0', 'q0'], tidy: true, tightness: 5 }, false, dagGraph(), uniformSizes(),
+  ).result;
+  assert.deepStrictEqual(fieldMap(tight, 'x'), {
+    p0: 0, c1: -85, c2: -34, c3: 17, c4: 51, c5: 85, g1: -85, g2: -51, g3: -17, sh: 51,
+    q0: 0, q1: 0, q2: 0,
+  });
+  // The wide subtrees claim proportionally more room: `c1`..`c2` are 51 apart (1.5 cells) while the leaves
+  // `c3`..`c5` are exactly one 34-wide cell apart.
+  assert.strictEqual(tight.c5.x - tight.c4.x, 34);
+  assert.strictEqual(tight.c2.x - tight.c1.x, 51);
+
+  const loose = runHierarchyWith(
+    { top: ['p0', 'q0'], tidy: true, tightness: 0 }, false, dagGraph(), uniformSizes(),
+  ).result;
+  assert.deepStrictEqual(fieldMap(loose, 'x'), {
+    p0: 0, c1: -210, c2: -84, c3: 42, c4: 126, c5: 210, g1: -210, g2: -126, g3: -42, sh: 126,
+    q0: 0, q1: 0, q2: 0,
+  });
+  assert.strictEqual(loose.c5.x - loose.c4.x, 84, 'pitch 84 at the loosest tightness');
+}
+{
+  // FLATTEN suppresses the fan-out widening, which only ever binds when a parent's children spread wider than
+  // the level is tall — so it needs a five-child root at a loose tightness to be observable at all. Unflattened
+  // the level lines are pushed apart to 121.24; flattened they fall back to the plain 34-per-level stacking.
+  const spread = runHierarchyWith(
+    { top: ['p0', 'q0'], tidy: true, tightness: 0 }, false, dagGraph(), uniformSizes(),
+  ).result;
+  assert.deepStrictEqual(fieldMap(spread, 'y'), {
+    p0: 0,
+    c1: 121.24355652982145,
+    c2: 121.24355652982145,
+    c3: 121.24355652982145,
+    c4: 121.24355652982145,
+    c5: 121.24355652982145,
+    g1: 155.24355652982143,
+    g2: 155.24355652982143,
+    g3: 155.24355652982143,
+    sh: 155.24355652982143,
+    q0: 0, q1: 34, q2: 68,
+  });
+
+  const flat = runHierarchyWith(
+    { top: ['p0', 'q0'], tidy: true, tightness: 0, flatten: true }, false, dagGraph(), uniformSizes(),
+  ).result;
+  assert.deepStrictEqual(fieldMap(flat, 'y'), {
+    p0: 0, c1: 34, c2: 34, c3: 34, c4: 34, c5: 34,
+    g1: 68, g2: 68, g3: 68, sh: 68, q0: 0, q1: 34, q2: 68,
+  });
+  // The narrow component is unaffected either way, because two nodes in a chain cannot fan out.
+  assert.strictEqual(spread.q1.y, flat.q1.y);
+  // And `flatten` defaults to OFF, so the unflattened numbers are what an unspecified option produces.
+  const defaulted = runHierarchyWith(
+    { top: ['p0', 'q0'], tidy: true, tightness: 0 }, false, dagGraph(), uniformSizes(),
+  ).result;
+  assert.strictEqual(defaulted.c1.y, 121.24355652982145);
+}
+{
+  // COMPONENT RESTORE with per-id box extents and TWO levelled components.
+  //
+  // Two hazards close here. With one uniform box the post-layout bounding box is symmetric about the origin,
+  // so `before.x1 + before.x2 - (after.x1 + after.x2)` and `... + (after.x1 + after.x2)` agree; lopsided
+  // extents break that (the shift is 52, not 31). And with only one levelled component,
+  // `originalBounds[componentKey]` and `originalBounds[0]` agree; the `q` chain started at x 410 and must
+  // return there, which only its own recorded bounds can achieve.
+  const { result } = runHierarchyWith(
+    { top: ['p0', 'q0'], tightness: 5 }, false, dagGraph(), lopsidedSizes(),
+  );
+  assert.deepStrictEqual(fieldMap(result, 'x'), {
+    p0: 52, c1: -33, c2: 18, c3: 69, c4: 103, c5: 137, g1: -33, g2: 1, g3: 35, sh: 103,
+    q0: 410, q1: 410, q2: 410,
+  });
+  assert.deepStrictEqual(fieldMap(result, 'y'), {
+    p0: -46.037386440559104,
+    c1: 3.0373864405591036,
+    c2: 3.0373864405591036,
+    c3: 3.0373864405591036,
+    c4: 3.0373864405591036,
+    c5: 3.0373864405591036,
+    g1: 37.037386440559104,
+    g2: 37.037386440559104,
+    g3: 37.037386440559104,
+    sh: 37.037386440559104,
+    q0: 166, q1: 200, q2: 234,
+  });
+  // The second component's centre really is preserved: it started at (410, 200) and comes back centred there.
+  assert.strictEqual((result.q0.y + result.q2.y) / 2, 200);
+}
+{
+  // THE RADIAL PATH THROUGH `layoutHierarchy`, which nothing above drove — the radial assertions elsewhere
+  // call `layoutRadial` directly and so cannot see which arguments the driver passes it.
+  //
+  // Radial uses a FIXED unit gap rather than the tightness-derived one (tightness controls ring spacing
+  // instead), so the along-level pitch is 2*5 + 24 + 1 = 35 — and that pitch is what the ring angles are
+  // derived from. The absolute coordinates below therefore pin the gap constant, the ring spacing, and the
+  // argument order of `layoutRadial(items, levels, components, meanRadius, tightness)` at once. The last of
+  // those needs `tightness !== meanRadius`, which is why this runs at tightness 0 and not at the default 5.
+  const radial = runHierarchyWith(
+    { top: ['p0', 'q0'], tidy: true, tightness: 0 }, true, dagGraph(), uniformSizes(),
+  ).result;
+  // `p0` lands on a NEGATIVE zero in x — the innermost lone node is placed by negating a zero radius. Kept
+  // as `-0` because `deepStrictEqual` distinguishes the two, and rounding it to 0 here would be inventing a
+  // value the module does not produce.
+  assert.deepStrictEqual(fieldMap(radial, 'x'), {
+    p0: -0,
+    c1: 45,
+    c2: -0.3382065513774807,
+    c3: -44.99491628127135,
+    c4: -21.714471566879677,
+    c5: 23.46916479911354,
+    g1: 93,
+    g2: 46.09586933015896,
+    g3: -47.30474904724539,
+    sh: -44.87657457155133,
+    q0: 0, q1: 45, q2: 93,
+  });
+  assert.deepStrictEqual(fieldMap(radial, 'y'), {
+    p0: 0,
+    c1: 0,
+    c2: 44.998729052369974,
+    c3: -0.6763939986298533,
+    c4: -39.41423251277607,
+    c5: -38.395290123035274,
+    g1: 0,
+    g2: 80.77233951481726,
+    g3: 80.07034855411295,
+    sh: -81.45608052640388,
+    q0: 0, q1: 0, q2: 0,
+  });
+  // Each level is one ring, and the rings grow outwards: radii 0, 45, 93.
+  const radiusOf = id => Math.hypot(radial[id].x, radial[id].y);
+  assert.strictEqual(radiusOf('p0'), 0);
+  ['c1', 'c2', 'c3', 'c4', 'c5'].forEach((id) => {
+    assert.ok(Math.abs(radiusOf(id) - 45) < 1e-9, `${id} on the first ring`);
+  });
+  ['g1', 'g2', 'g3', 'sh'].forEach((id) => {
+    assert.ok(Math.abs(radiusOf(id) - 93) < 1e-9, `${id} on the second ring`);
+  });
+
+  // FLATTENING IS CARTESIAN: a radial layout has no level lines to flatten onto, so `flatten` is ignored.
+  // Every coordinate is identical.
+  //
+  // READ THIS AS DOCUMENTATION, NOT AS A GUARD. Mutation showed it cannot detect `!radial && settings.flatten`
+  // becoming plain `settings.flatten`, and it never could: `flatten` reaches only `assignTreeY`, which writes
+  // `node.y` and nothing else, and `layoutRadial` then derives both coordinates from `x` and `level` without
+  // ever reading `y`. So under radial the option is structurally dead rather than deliberately suppressed, and
+  // the mutant is recorded as equivalent in tests/mutation-fragments/layout-infra.md. Kept because the
+  // behaviour is worth pinning — if `layoutRadial` ever starts reading `y`, this is what will notice.
+  const radialFlat = runHierarchyWith(
+    { top: ['p0', 'q0'], tidy: true, tightness: 0, flatten: true }, true, dagGraph(), uniformSizes(),
+  ).result;
+  assert.deepStrictEqual(fieldMap(radialFlat, 'x'), fieldMap(radial, 'x'));
+  assert.deepStrictEqual(fieldMap(radialFlat, 'y'), fieldMap(radial, 'y'));
+}
+{
+  // An unknown id in `top` is FILTERED OUT before levelling. It has to be: `assignLevelsByDistance` reads
+  // `itemsById[rootId].c` with no guard, so an unfiltered stale id is a TypeError rather than a degradation.
+  // The surviving root still levels its component.
+  const { result, thrown } = runHierarchyWith(
+    { top: ['ghost', 'p0'], tidy: true, tightness: 5 }, false, dagGraph(), uniformSizes(),
+  );
+  assert.strictEqual(thrown, null, 'a stale root id is survivable');
+  assert.strictEqual(result.p0.level, 0);
+  assert.strictEqual(result.c1.x, -85, 'and the real root still drives the layout');
+}
+{
+  // AN UNMEASURABLE COMPONENT PRODUCES NaN, not a no-op. `boundsOf` falls back to `createUniformBox()`, whose
+  // default extent is -Infinity — so the fallback box is `{x1: Infinity, x2: -Infinity}` and the shift
+  // computed from it is `Infinity + -Infinity`, i.e. NaN. Pinned as found (and asserted with `Number.isNaN`
+  // rather than a comparison, since NaN fails every comparison): removing the `?? createUniformBox()` would
+  // leave the bounds null, the guard would reject them, and the component would simply not move — which is
+  // arguably better behaviour but is not this module's behaviour.
+  const sizes = Object.assign(uniformSizes(), {
+    box: id => (id.startsWith('q') ? null : { x1: -5, y1: -5, x2: 5, y2: 5 }),
+  });
+  const { result, thrown } = runHierarchyWith(
+    { top: ['p0', 'q0'], tightness: 5 }, false, dagGraph(), sizes,
+  );
+  assert.strictEqual(thrown, null);
+  ['q0', 'q1', 'q2'].forEach((id) => {
+    assert.ok(Number.isNaN(result[id].x), `${id} x is NaN`);
+    assert.ok(Number.isNaN(result[id].y), `${id} y is NaN`);
+  });
+  // The measurable component is unaffected, so this is per-component rather than a global failure.
+  assert.strictEqual(result.p0.x, 45);
+}
+
+/**
+ * Explicit tiers, and three edge shapes that only a level PROPERTY can produce.
+ *
+ *  - `t0 -> t2` SKIPS level 1, so a dummy chain is inserted to bend it around. No distance-levelled graph can
+ *    contain such an edge: the edge itself would make `t2` one hop from the root.
+ *  - `t2 -> orph` joins two nodes on the SAME level, which the hierarchy mode deliberately leaves alone and
+ *    the sequential mode would route around instead — the one place the mode string is load-bearing.
+ *  - `orph` therefore has no edge from anything shallower, which is what the orphan-reconnect pass exists
+ *    for; that pass runs only when a level property is in use.
+ *
+ * `real_dummyz` is a real node whose id merely contains the dummy prefix.
+ */
+const tieredGraph = () => {
+  const vertices = {};
+  const lookalike = `real${DUMMY_ID_PREFIX}z`;
+  [['t0', 0, 0, 0], ['t1', 20, 0, 1], ['t2', 40, 0, 2], [lookalike, 60, 0, 2], ['orph', 80, 0, 2]].forEach(
+    ([id, x, y, tier]) => { vertices[id] = { id, x, y, r: 5, lc: 1, d: { tier } }; },
+  );
+  const link = (a, b) => ({ id: `${a}-${b}`, id1: a, id2: b, links: [], numLinks: 1, arrowSize: 0 });
+  return {
+    vertices,
+    edges: [
+      link('t0', 't1'), link('t1', 't2'), link('t0', 't2'), link('t1', lookalike), link('t2', 'orph'),
+    ],
+  };
+};
+
+{
+  // DUMMY CHAINS AND THEIR CLEANUP, which `treeGraph` cannot reach: every edge there joins adjacent levels,
+  // so no dummy is ever inserted and the "no synthetic node survives" assertion above is VACUOUS. Explicit
+  // tiers plus a `t0 -> t2` edge skipping level 1 is what actually creates one.
+  const lookalike = `real${DUMMY_ID_PREFIX}z`;
+  const graph = tieredGraph();
+  const { result } = runHierarchyWith(
+    { level: 'tier', tidy: true, tightness: 5 }, false, graph, uniformSizes(),
+  );
+
+  // Two dummies really were created — both visible in `t0`'s children, which are NOT cleaned up — and then
+  // removed from the item dictionary. `_dummyt2-0` heads the chain for the level-skipping edge;
+  // `_dummyorph-1` is the anchor the orphan pass gave `orph`, and it exists ONLY because a level property is
+  // in use, since that is what enables the reconnect pass. Both are in the width too, so `t0` spans 4.
+  assert.deepStrictEqual(result.t0.children, ['t1', `${DUMMY_ID_PREFIX}t2-0`, `${DUMMY_ID_PREFIX}orph-1`]);
+  assert.strictEqual(result.t0.subChildrenCount, 4);
+  assert.deepStrictEqual(result.t1.children, ['t2', lookalike]);
+  assert.strictEqual(result.orph.parent, `${DUMMY_ID_PREFIX}orph-1`, 'the orphan was anchored from above');
+  assert.strictEqual(graph.edges.length, 10, 'five real edges plus five synthetic ones');
+  // The same-level `t2 -> orph` edge is left as it is: routing it around is the SEQUENTIAL mode's behaviour,
+  // and under `'hierarchy'` no internal-link dummy appears for it. Were the mode changed, `orph` would be
+  // detoured and the edge count and positions below would both move.
+  assert.deepStrictEqual(Object.keys(result).sort(), ['orph', 't0', 't1', 't2', lookalike].sort());
+  Object.keys(result).forEach((id) => {
+    assert.ok(!id.startsWith(DUMMY_ID_PREFIX), `${id} is not a dummy`);
+  });
+  // Absolute coordinates, so a differently shaped dummy set cannot pass by producing the same node count.
+  assert.deepStrictEqual(
+    fieldMap(result, 'x', ['t0', 't1', 't2', lookalike, 'orph']),
+    { t0: 0, t1: -34, t2: -51, [lookalike]: -17, orph: 51 },
+  );
+  assert.deepStrictEqual(
+    fieldMap(result, 'y', ['t0', 't1', 't2', lookalike, 'orph']),
+    {
+      t0: 0, t1: 34, t2: 74.66666666666667, [lookalike]: 74.66666666666667, orph: 74.66666666666667,
+    },
+  );
+
+  // THE DUMMY TEST IS ANCHORED. `real_dummyz` merely contains the prefix and must survive the cleanup with a
+  // real position — checked for presence separately from its coordinates, since a deleted key reads as
+  // `undefined` for every field.
+  assert.ok(lookalike in result, 'a mid-id prefix is not a dummy marker');
+  assert.ok(Number.isFinite(result[lookalike].x) && Number.isFinite(result[lookalike].y));
+
+  // Levels came from the property, and the tier-2 nodes share a level line below tier 1.
+  assert.deepStrictEqual(
+    [result.t0.level, result.t1.level, result.t2.level, result[lookalike].level, result.orph.level],
+    [0, 1, 2, 2, 2],
+  );
+  assert.ok(result.t2.y > result.t1.y && result.t1.y > result.t0.y);
+}
+{
+  // The completion handler is called with an EMPTY second argument. The dispatcher's handler passes it on to
+  // the caller as the layout's `updatedEdges` payload, so inventing a key here would change what a chart
+  // sees. Asserted by value rather than by absence, since `{}` and `{updatedEdges: {}}` are both objects.
+  const { second, packed } = runHierarchyWith(
+    { top: ['p0'], tidy: true }, false, dagGraph(), uniformSizes(),
+  );
+  assert.deepStrictEqual(second, {});
+  assert.strictEqual(packed, 1, 'and it is reported from inside the packing callback, exactly once');
+}
+{
+  // THE COMPONENT-RESTORE PASS WALKS IDS THAT NO LONGER EXIST, and the `if (!item) continue` guard is what
+  // makes that survivable.
+  //
+  // The level structure is built BEFORE the dummies are discarded, so every dummy id is still listed in
+  // `levels[n].vertices` when the restore loop walks it — by which point the item has been deleted from the
+  // dictionary. Reaching that needs a graph that actually gets dummies AND a run that actually restores,
+  // i.e. `tidy` off. Every dummy block above uses `tidy: true`, which skips the restore entirely, so the
+  // guard was never executed against a missing item at all.
+  //
+  // Absolute coordinates, because the failure mode without the guard is a throw and the failure mode of a
+  // wrongly-computed shift is a plausible-looking offset.
+  const lookalike = `real${DUMMY_ID_PREFIX}z`;
+  const graph = tieredGraph();
+  const { result, thrown } = runHierarchyWith(
+    { level: 'tier', tightness: 5 }, false, graph, uniformSizes(),
+  );
+  assert.strictEqual(thrown, null, 'a deleted dummy in the level list is survivable');
+  assert.deepStrictEqual(Object.keys(result).sort(), ['orph', 't0', 't1', 't2', lookalike].sort());
+  assert.deepStrictEqual(
+    fieldMap(result, 'x', ['t0', 't1', 't2', lookalike, 'orph']),
+    { t0: 40, t1: 6, t2: -11, [lookalike]: 23, orph: 91 },
+  );
+  assert.deepStrictEqual(
+    fieldMap(result, 'y', ['t0', 't1', 't2', lookalike, 'orph']),
+    {
+      t0: -37.333333333333336,
+      t1: -3.3333333333333357,
+      t2: 37.333333333333336,
+      [lookalike]: 37.333333333333336,
+      orph: 37.333333333333336,
+    },
+  );
+  // The restore really did move things: these differ from the tidied run, which leaves the layout at the
+  // origin. Without that contrast the numbers above would pass just as well with the restore skipped.
+  const tidied = runHierarchyWith(
+    { level: 'tier', tidy: true, tightness: 5 }, false, tieredGraph(), uniformSizes(),
+  ).result;
+  assert.strictEqual(tidied.t0.x, 0, 'the tidied run stays at the origin');
+  assert.notStrictEqual(result.t0.x, tidied.t0.x);
+}
+
 /* ------------------------------------------------------------------ radialHierarchy ------------- */
 {
   // Grouping is by component then level, and the two collections are asymmetric on purpose (GAPS §5):
@@ -1237,6 +2227,290 @@ const spacingFixture = (levels, halfWidth = 10) => {
   };
   assert.ok(build(['0', '1']).a.x < build(['0', '1']).c.x);
   assert.ok(build(['1', '0']).c.x < build(['1', '0']).a.x, 'order in, order out');
+}
+
+/*
+ * ASYMMETRY FIXTURES for the spacing modes.
+ *
+ * Everything above uses `spacingFixture`, whose nodes all have `before === after === 10`. That symmetry makes a
+ * long list of distinct arithmetic indistinguishable: swapping `before` for `after`, counting `before` twice,
+ * nudging the gap multiplier, or reseeding the target all land on the same numbers. Mutation confirmed it —
+ * most of the survivors lived in that symmetry. Measured figures: tests/mutation-fragments/layout-infra.md.
+ *
+ * So every quantity below differs from every other: each node has a different `before`, a different `after`,
+ * before never equals after, no two levels hold the same node count, the widest level is deliberately NOT the
+ * last one, and the per-node box half-extents used for packing differ again from the level extents. The
+ * assertions are then whole-position `deepStrictEqual`s rather than orderings, because the survivors were
+ * producing the right ORDER at the wrong COORDINATES.
+ */
+
+/** Distinct `before`/`after` per id — no two equal, and `before !== after` everywhere. */
+const ASYM_EXTENTS = {
+  a: [3, 11], b: [7, 2], c: [5, 13], d: [9, 1], e: [2, 6], f: [4, 10], solo: [6, 12],
+};
+
+/** Items carrying `ASYM_EXTENTS`, all starting at x 0 so an unwritten x is visibly 0. */
+const asymItems = (ids) => {
+  const itemsById = {};
+  ids.forEach((id) => {
+    const [before, after] = ASYM_EXTENTS[id];
+    itemsById[id] = { id, x: 0, y: 0, extentsAlongLevel: { before, after } };
+  });
+  return itemsById;
+};
+
+/** `[['a','b'], ['c']]` -> the level structure the spacing modes walk. */
+const asymLevels = levels => levels.map(ids => ({ vertices: ids, edges: [] }));
+
+/** Reads a whole set of positions at once, so a mutant cannot pass by moving an unwatched node. */
+const positionsOf = (itemsById, ids) => Object.fromEntries(ids.map(id => [id, itemsById[id].x]));
+
+{
+  // EQUAL spacing, exact coordinates on a level where every extent differs.
+  //
+  // Load-bearing because the advance step is `after + gap` while the placement step is `before`: with
+  // `before === after` the two are interchangeable and a mutant that advances by `before` is invisible. Traced:
+  // cursor 0 -> +3 places a at 3 -> +11+4=18 -> +7 places b at 25 -> +2+4=31 -> +5 places c at 36. The running
+  // total is 53, minus the trailing gap gives a width of 49, so the level shifts left by 24.5.
+  const itemsById = asymItems(['a', 'b', 'c']);
+  spaceLevelsEqually(asymLevels([['a', 'b', 'c']]), itemsById, 4);
+  assert.deepStrictEqual(
+    positionsOf(itemsById, ['a', 'b', 'c']),
+    { a: -21.5, b: 0.5, c: 11.5 },
+  );
+  // The level straddles the origin measured by its EXTENTS, not by its centres — which is only checkable when
+  // the extents are lopsided.
+  assert.strictEqual(itemsById.a.x - 3, -(itemsById.c.x + 13), 'left edge mirrors the right edge');
+}
+{
+  // The dummy pattern is ANCHORED at the start of the id. A real node whose id merely *contains* the prefix
+  // must still be placed, so the anchor is load-bearing: drop it and this node is skipped as a dummy and both
+  // its neighbours move. Note the id is checked for being placed at all as well as where, because "skipped"
+  // leaves x at its initial 0 and 0 is a plausible coordinate here.
+  const lookalike = `x${DUMMY_ID_PREFIX}1`;
+  const itemsById = asymItems(['a', 'b']);
+  itemsById[lookalike] = { id: lookalike, x: 0, y: 0, extentsAlongLevel: { before: 5, after: 13 } };
+
+  spaceLevelsEqually(asymLevels([['a', lookalike, 'b']]), itemsById, 4);
+  assert.deepStrictEqual(
+    positionsOf(itemsById, ['a', lookalike, 'b']),
+    { a: -21.5, [lookalike]: -1.5, b: 22.5 },
+    'a prefix in the middle of an id is not a dummy marker',
+  );
+}
+{
+  // JUSTIFIED spacing, exact coordinates, with the WIDEST level FIRST.
+  //
+  // Two separate hazards are covered by that ordering. `targetWidth = Math.max(target, minimumWidth)` is
+  // indistinguishable from `targetWidth = minimumWidth` whenever the widest level is scanned last, and the
+  // target's `gap * (count - 1)` term can be nudged either way without changing a purely relative assertion.
+  //
+  // Traced: level 0 nodes total 36 wide with 2 internal gaps, so the target is 36 + 8 = 44; level 1 totals 23
+  // with 1 gap, so 27. The target is 44, level 0 spreads (44-36)/2 = 4 per gap and level 1 spreads
+  // (44-23)/1 = 21 into its single gap.
+  const itemsById = asymItems(['a', 'b', 'c', 'd', 'e']);
+  spaceLevelsJustified(asymLevels([['c', 'd', 'e'], ['a', 'b']]), itemsById, 4);
+  assert.deepStrictEqual(
+    positionsOf(itemsById, ['c', 'd', 'e', 'a', 'b']),
+    { c: 5, d: 31, e: 38, a: 3, b: 42 },
+  );
+  // And the two levels really do span one width, measured edge to edge: 0..44 both.
+  assert.strictEqual(itemsById.c.x - 5, 0);
+  assert.strictEqual(itemsById.e.x + 6, 44);
+  assert.strictEqual(itemsById.a.x - 3, 0);
+  assert.strictEqual(itemsById.b.x + 2, 44);
+}
+{
+  // A dummy on a level contributes NOTHING to the justified measurement pass — not to the level's node width
+  // and not to its count. Given a dummy three times wider than any real node, dropping the guard would inflate
+  // the target and re-space every level; the real nodes must land exactly where they did without it.
+  const dummyId = `${DUMMY_ID_PREFIX}7`;
+  const itemsById = asymItems(['a', 'b', 'c', 'd', 'e']);
+  itemsById[dummyId] = { id: dummyId, x: 0, y: 0, extentsAlongLevel: { before: 30, after: 30 } };
+
+  spaceLevelsJustified(asymLevels([['c', dummyId, 'd', 'e'], ['a', 'b']]), itemsById, 4);
+  assert.deepStrictEqual(
+    positionsOf(itemsById, ['c', 'd', 'e', 'a', 'b']),
+    { c: 5, d: 31, e: 38, a: 3, b: 42 },
+    'a 60-wide dummy changes nothing',
+  );
+  // The dummy itself is never positioned by justified — and it was seeded at 0, so this distinguishes "left
+  // alone" from "placed at the origin" only in combination with the real nodes above being unmoved.
+  assert.strictEqual(itemsById[dummyId].x, 0);
+}
+{
+  // Grouped pseudo-nodes propagate under BOTH justified branches, which are separate code paths: the
+  // multi-node branch distributes inside its cursor walk, the lone-node branch after centring on the target.
+  // Members start at 0, and every expected value here is non-zero, so a dropped propagation cannot pass.
+  const itemsById = asymItems(['a', 'b', 'c', 'd', 'e', 'solo']);
+  itemsById.b.group = { ids: ['n1', 'n2'], positions: [0, 5] };
+  itemsById.solo.group = { ids: ['m1', 'm2'], positions: [-5, 9] };
+  ['n1', 'n2', 'm1', 'm2'].forEach((id) => { itemsById[id] = { id, x: 0 }; });
+
+  spaceLevelsJustified(asymLevels([['c', 'd', 'e'], ['a', 'b'], ['solo']]), itemsById, 4);
+
+  // `b` sits at 42 on the two-node level, so its members land at 42 and 47.
+  assert.deepStrictEqual(positionsOf(itemsById, ['b', 'n1', 'n2']), { b: 42, n1: 42, n2: 47 });
+  // `solo` is alone on its level, so it is centred on half the target — 22, not on the origin — and its
+  // members follow it there.
+  assert.deepStrictEqual(positionsOf(itemsById, ['solo', 'm1', 'm2']), { solo: 22, m1: 17, m2: 31 });
+}
+
+{
+  // The justified target has a FLOOR AT ZERO, because the running maximum is seeded at 0 rather than at
+  // -Infinity. That only becomes observable when every level's minimum width is negative, which needs a gap
+  // more negative than the level is wide — reachable here because `spaceLevelsJustified` is a public export
+  // (src/index.js) and nothing validates the gap.
+  //
+  // Pinned because the seed looks like an arbitrary accumulator initialiser and is not: with -Infinity the
+  // level below spreads by -30 instead of -23 and the second node lands at -9 rather than -2. The one
+  // caller in this codebase derives its gap as 50 + 10 * (5 - clamp(t)), i.e. 0..100, so this path is
+  // API-only — which is exactly why nothing else would catch a change to it.
+  const itemsById = asymItems(['a', 'b']);
+  spaceLevelsJustified(asymLevels([['a', 'b']]), itemsById, -30);
+  assert.deepStrictEqual(positionsOf(itemsById, ['a', 'b']), { a: 3, b: -2 });
+}
+
+/** Boxes whose half-extents differ per id, and differ from the along-level extents. */
+const perIdSizes = () => ({
+  box: (id) => {
+    const half = { a: 3, b: 4, c: 5, d: 6, e: 7, f: 8 }[id] ?? 2;
+    return { x1: -half, y1: -half, x2: half, y2: half };
+  },
+});
+
+/**
+ * Two components with DIFFERENT level shapes — `[[a,b],[c]]` against `[[d],[e,f]]`.
+ *
+ * Different shapes matter: with both components identically shaped, spacing one component's levels twice is
+ * indistinguishable from spacing each once, and a mode swap moves both by the same amount.
+ */
+const packFixture = () => {
+  const itemsById = asymItems(['a', 'b', 'c', 'd', 'e', 'f']);
+  const pick = ids => Object.fromEntries(ids.map(id => [id, itemsById[id]]));
+  return {
+    itemsById,
+    components: { 0: { vertices: pick(['a', 'b', 'c']) }, 1: { vertices: pick(['d', 'e', 'f']) } },
+    byComponentAndLevel: { 0: asymLevels([['a', 'b'], ['c']]), 1: asymLevels([['d'], ['e', 'f']]) },
+  };
+};
+
+{
+  // COMPONENT PACKING, exact coordinates, and the two modes must DISAGREE.
+  //
+  // The blocks above only assert that component 1 ends up right of component 0 with at least the gap between
+  // them, which every one of these survives: seeding the cursor, never calling the spacer at all, spacing with
+  // a zero gap, spacing the wrong component's levels, and selecting the wrong mode. Absolute positions plus a
+  // mode contrast close all of them. The first component's left edge landing exactly at 0 is what pins the
+  // cursor's seed.
+  const equal = packFixture();
+  spaceAndPackComponents(
+    ['0', '1'], equal.byComponentAndLevel, equal.itemsById, 4, equal.components, 'equal', perIdSizes(),
+  );
+  assert.deepStrictEqual(
+    positionsOf(equal.itemsById, ['a', 'b', 'c', 'd', 'e', 'f']),
+    { a: 3, b: 25, c: 9.5, d: 55, e: 40, f: 54 },
+  );
+  assert.strictEqual(equal.itemsById.a.x - 3, 0, 'the first component starts at the origin');
+
+  const justified = packFixture();
+  spaceAndPackComponents(
+    ['0', '1'], justified.byComponentAndLevel, justified.itemsById, 4, justified.components,
+    'justified', perIdSizes(),
+  );
+  assert.deepStrictEqual(
+    positionsOf(justified.itemsById, ['a', 'b', 'c', 'd', 'e', 'f']),
+    { a: 3, b: 25, c: 13.5, d: 51, e: 40, f: 54 },
+  );
+  // The mode selector is load-bearing in both directions: only `'equal'` selects equal spacing, and anything
+  // else — including the name of the other mode — selects justified.
+  assert.notStrictEqual(equal.itemsById.c.x, justified.itemsById.c.x, 'the modes are distinguishable');
+  const named = packFixture();
+  spaceAndPackComponents(
+    ['0', '1'], named.byComponentAndLevel, named.itemsById, 4, named.components,
+    'justified', perIdSizes(),
+  );
+  const unknown = packFixture();
+  spaceAndPackComponents(
+    ['0', '1'], unknown.byComponentAndLevel, unknown.itemsById, 4, unknown.components,
+    'anything-else', perIdSizes(),
+  );
+  assert.deepStrictEqual(
+    positionsOf(named.itemsById, ['c', 'd']), positionsOf(unknown.itemsById, ['c', 'd']),
+    'an unrecognised mode is justified, exactly as the documented default',
+  );
+}
+{
+  // A component with nothing measurable in it is SKIPPED, guard included: `unionBoxList` of no boxes is null,
+  // and without the `if (!bounds) return` the next line dereferences it and the whole pack throws. Placing the
+  // empty component between two real ones also proves the skip does not disturb the cursor — the surviving
+  // components land exactly where they did without it.
+  const { itemsById, components, byComponentAndLevel } = packFixture();
+  components.hollow = { vertices: {} };
+  byComponentAndLevel.hollow = asymLevels([]);
+
+  assert.doesNotThrow(() => spaceAndPackComponents(
+    ['0', 'hollow', '1'], byComponentAndLevel, itemsById, 4, components, 'equal', perIdSizes(),
+  ));
+  assert.deepStrictEqual(
+    positionsOf(itemsById, ['a', 'b', 'c', 'd', 'e', 'f']),
+    { a: 3, b: 25, c: 9.5, d: 55, e: 40, f: 54 },
+    'an unmeasurable component consumes no space',
+  );
+}
+{
+  // POSITIONS ARE OVERWRITTEN, NOT ACCUMULATED ONTO.
+  //
+  // Every fixture above seeds `x` at 0, which makes `item.x = cursor` and `item.x += cursor`
+  // indistinguishable — and both spacing modes and the group propagation are all written as plain
+  // assignments. That matters in practice because these functions run on items that already carry a
+  // position from the previous layout: were the write an accumulation, a second layout of the same graph
+  // would drift instead of settling.
+  //
+  // The expected numbers are deliberately the SAME as the zero-seeded blocks above. That is the assertion:
+  // the incoming `x` makes no difference at all.
+  const seeded = (ids, startX) => {
+    const itemsById = {};
+    ids.forEach((id, n) => {
+      const [before, after] = ASYM_EXTENTS[id];
+      itemsById[id] = { id, x: startX[n], y: 0, extentsAlongLevel: { before, after } };
+    });
+    return itemsById;
+  };
+
+  const equal = seeded(['a', 'b', 'c'], [100, -50, 7]);
+  spaceLevelsEqually(asymLevels([['a', 'b', 'c']]), equal, 4);
+  assert.deepStrictEqual(
+    positionsOf(equal, ['a', 'b', 'c']), { a: -21.5, b: 0.5, c: 11.5 },
+    'equal spacing ignores the incoming x',
+  );
+
+  // Justified, both branches, with grouped members seeded away from the origin as well. Negative and large
+  // starting values on either side, so an accumulation cannot land on the right answer by luck.
+  const justified = seeded(['c', 'd', 'e', 'a', 'b', 'solo'], [11, -3, 400, 60, -7, 250]);
+  justified.b.group = { ids: ['n1', 'n2'], positions: [0, 5] };
+  justified.solo.group = { ids: ['m1', 'm2'], positions: [-5, 9] };
+  [['n1', 17], ['n2', -300], ['m1', 44], ['m2', 900]].forEach(([id, x]) => {
+    justified[id] = { id, x };
+  });
+  spaceLevelsJustified(asymLevels([['c', 'd', 'e'], ['a', 'b'], ['solo']]), justified, 4);
+  assert.deepStrictEqual(
+    positionsOf(justified, ['c', 'd', 'e', 'a', 'b', 'solo', 'n1', 'n2', 'm1', 'm2']),
+    { c: 5, d: 31, e: 38, a: 3, b: 42, solo: 22, n1: 42, n2: 47, m1: 17, m2: 31 },
+    'justified spacing and group propagation both ignore the incoming x',
+  );
+
+  // And `distributeGroupPosition` on its own, which is the one place the accumulation would be invisible
+  // even in the two spacing modes if their own writes were correct.
+  const host = { id: 'h', x: 12, group: { ids: ['g1', 'g2', 'g3'], positions: [-4, 0, 9] } };
+  const members = {
+    h: host, g1: { id: 'g1', x: 500 }, g2: { id: 'g2', x: -80 }, g3: { id: 'g3', x: 3 },
+  };
+  distributeGroupPosition(members, host);
+  assert.deepStrictEqual(
+    positionsOf(members, ['g1', 'g2', 'g3']), { g1: 8, g2: 12, g3: 21 },
+    'a member lands at the pseudo-node x plus its offset, wherever it started',
+  );
 }
 
 /* ------------------------------------------------------------------ sequentialVertical ---------- */

@@ -16695,3 +16695,913 @@ Six new top-level blocks and two extensions, all plain `node:assert` with load-b
   genuinely different.
 
 The suite's final line is unchanged and it exits 0.
+
+---
+
+# Mutation evidence, fourth batch — and the sweep harness itself was wrong
+
+**1,117 mutants across nine more modules; 1,092 killed, 25 argued equivalent, 0 unresolved.** Second wave now
+**42 of 132** modules measured; 7,664 mutants overall.
+
+| module | run | killed | survivors |
+|---|---|---|---|
+| `itemNormalizer.js` | 139 | 135 | 4 equivalent |
+| `chartOptions.js` | 118 | 117 | 1 equivalent |
+| `labelMetrics.js` | 108 | 107 | 1 equivalent |
+| `layoutDispatcher.js` | 110 | 108 | 2 equivalent |
+| `hierarchyLayout.js` | 137 | 126 | 11 equivalent |
+| `sequentialSpacing.js` | 117 | 117 | 0 |
+| `marqueeDragger.js` | 99 | 98 | 1 equivalent |
+| `nodeMoveDragger.js` | 122 | 120 | 2 equivalent |
+| `resizeDragger.js` | 167 | 164 | 3 equivalent |
+
+## A differential sweep cleared eleven survivors, and the sweep was the thing that was broken
+
+The most important entry in this batch, and a genuinely new failure mode.
+
+The `hierarchyLayout` run wrote a sweep harness whose model stub had the **wrong `distances()` shape and no
+`neighbours()` at all**. Against it, eleven survivors compared byte-identical over *105,841 configurations* —
+a number large enough to read as decisive. Swapping in the suite's own `bfsModel` verbatim turned one of those
+eleven into **2,232 differing configurations**.
+
+Everything about the first result looked right: a large sweep, a whole-surface comparison, zero differences. It
+was measuring a graph the layout could not traverse, so most of the code under test never ran, and a sweep over
+inputs that do not reach the mutated line will always report equivalence. **The sweep is a test, and an
+untested test is worth what an untested anything is worth.**
+
+Two mechanical defences, both cheap, and this project now has evidence for each:
+
+- **A control mutant that must diverge**, which earlier batches already adopted — a sweep that cannot see a
+  known difference is not evidence. The `hierarchyLayout` harness would have failed a control immediately.
+- **Reuse the suite's own fixtures and doubles in the sweep rather than writing fresh ones.** The suite's
+  doubles are the ones already known to drive the module, and two combo sweeps in the previous batch had the
+  same class of bug — randomness evaluated inside an operation closure, and a shared array aliased across
+  builds — both of which produced *false differences* rather than false equivalences and so were caught at
+  once. False equivalence is the dangerous direction, because nothing complains.
+
+That makes **nine** equivalence claims in this project disproved by the sweep run to confirm them, in three
+distinct shapes now:
+
+| shape | count | how it is caught |
+|---|---|---|
+| reasoned about the common path, missed a boundary | 4 | weight the input alphabet onto the boundaries |
+| correct about the RETURN VALUE, wrong about a field the caller reads | 4 | compare the whole observable surface |
+| **the sweep harness did not exercise the module** | **1** | a control mutant, and the suite's own doubles |
+
+One of the boundary cases is worth naming because it is so ordinary: `centredExtent`'s end-to-end candidate was
+argued to be dominated by the maximum, which is true for positive inputs and **false for negative `centre`**,
+where dropping it makes the candidate larger. Negative extents are reachable — `groupWidth` subtracts a border
+and both axes add a signed offset.
+
+## The interrupted runs left assertions with no evidence behind them
+
+Both of these waves were interrupted mid-flight by a transport failure, and both left **substantial new
+assertions in the suite with no fragment and no counts** — 1,084 lines in `suite-layout-infra.mjs` and 479 in
+`suite-draggers.mjs`. Both suites passed, so nothing looked wrong.
+
+Re-running the full mutant set against the finished suites confirmed the assertions earn their place: the
+asymmetric marquee fixture, the two-consecutive-pan block, the suppression-flag recording and the cross-bus
+`prechange` block each kill mutants, and round-one survival for `layout-infra` came out at **5%** precisely
+because the interrupted run had already covered most of the named fixture-symmetry hazards.
+
+But the interrupted run also left **three comments quoting survivor counts that no record supports and the
+re-run does not reproduce.** Those are worse than no comment: a number in a comment reads as measured. They are
+replaced with pointers to the fragment. The rule this suggests is narrow and worth keeping: **a count belongs in
+the fragment, not in a suite comment**, because the fragment is written at the end of a run that finished.
+
+## Assertions that pass against the mutant they were written for: two more
+
+That makes six, and the two new ones are again different mechanisms:
+
+- **`assert.ok(outline.webglBorderColour, …)`** — vacuous, because *any* truthy channel array satisfies it,
+  including the fill's. Pre-converting the border slot from `fillColour` survived. Now a distinctness assertion
+  against the fill.
+- **`FLATTENING IS CARTESIAN`** cannot detect `!radial && settings.flatten` → `settings.flatten`, because
+  `flatten` only reaches `assignTreeY`'s `y` writes and `layoutRadial` derives both coordinates from `x` and
+  `level`. Kept, with a comment saying it **documents rather than guards** — which is the honest disposition for
+  an assertion whose subject is unobservable, and better than deleting it.
+
+And one from the previous batch's list closed here: an assertion comparing a default against the very factory it
+came from (`… === defaultOverview().size`) let **twenty** `chartOptions` default-value mutants live. The rule is
+short: never read the expected value out of the code under test. A literal snapshot of the whole public option
+state replaced it, including its present-but-`undefined` keys.
+
+## Two survivors recorded with an explicit scope limit rather than a clean claim
+
+Worth showing what an honest partial equivalence looks like, since the alternative is a claim that quietly
+overreaches.
+
+`resizeDragger`'s second-edge aspect re-anchor: the axis test is redundant **for the last-processed edge**, and
+the misdirected write is always clobbered. Swept over 73,728 lifecycles across all eight real compass handles,
+zero differences — and then stated plainly that a hand-built two-same-axis edge list (`['x1','x2']`) **does**
+distinguish them, which no compass direction produces. So the equivalence holds over the reachable input set
+and not over the function's signature. Both halves are recorded.
+
+The same shape appears in `sequentialSpacing`, from the other direction: two survivors were the same defect
+class and were killed simply by **seeding `x` away from 0**. Every spacing fixture had started at 0, which makes
+assignment and accumulation indistinguishable — the arithmetic equivalent of the identity viewport.
+
+## Where the dead code is, and why 11 of 13 layout survivors are reachability arguments
+
+`hierarchyLayout` and `layoutDispatcher` between them account for 13 of this batch's 25 equivalences, and almost
+all are dead stores or unreachable branches rather than value arguments. That is a fact about the modules, not a
+weakness of the suite: `structural`'s progress buses are unreachable because the module throws on any graph with
+two inter-class edges (the artifact's own limitation, recorded earlier in this file) and a two-node collapsed
+component always finishes in its first batch; `flatten` under `radial` is structurally dead because
+`layoutRadial` never reads `y`; `roots` is dead when a level property is set; `skipRootX` writes to a throwaway;
+and `orientationTransform`'s fallback makes an absent orientation *the same function object* as `'down'`.
+
+A layout dispatcher is mostly policy, and policy has many states that no supported option combination reaches.
+Recording which ones is the useful output — it tells the next reader that those branches are not covered because
+they are not reachable, rather than because nobody tried.
+
+The per-batch records follow.
+
+
+# Mutation evidence — `tests/suite-items-chart.mjs`
+
+Three of the suite's nineteen modules: `src/itemNormalizer.js`, `src/chartOptions.js`,
+`src/labelMetrics.js`. The suite had no mutation evidence before this run.
+
+Driver: `node tests/mutate.mjs <target> tests/suite-items-chart.mjs "$(cat …)" 'suite-items-chart: all assertions passed'`.
+Mutants were hand-authored, written to a scratch file outside the repo, and **counted before running**
+by a scripted `split`-count pass (`occurrences !== 1` and duplicate labels both rejected). All three
+sets came back clean on the first count, so **0 mutants were re-authored for non-uniqueness** and the
+driver reported no `SKIP`. Every mutant in every run was therefore applied exactly once.
+
+## Totals
+
+| module | mutants | killed round 1 | survivors round 1 | killed final | survivors final |
+|---|---|---|---|---|---|
+| `itemNormalizer.js` | 139 | 73 | 66 | 135 | 4 |
+| `chartOptions.js` | 118 | 75 | 43 | 117 | 1 |
+| `labelMetrics.js` | 108 | 71 | 37 | 107 | 1 |
+| **total** | **365** | **219** | **146** | **359** | **6** |
+
+All 6 remaining survivors are argued equivalent below, and each argument is backed by a differential
+sweep over the whole observable surface. The suite still exits 0 with its final line unchanged and
+leaves no timers running.
+
+Round-one survival rate was 40%. Consistent with the eight previous waves, essentially all of it was
+fixture symmetry, in the exact shapes the brief named: a fully specified options object hiding every
+default (20 of 43 chartOptions survivors), fixtures that only pass valid values, uniform margins,
+single-label groups, and only-`top` anchors. Nothing survived because a mutant was subtle.
+
+---
+
+## `src/itemNormalizer.js` — 139 run, 135 killed, 4 survivors
+
+Mutant classes: negative/zero boundaries in `coerceNumber`, `normalizeBorderWidth`,
+`normalizeFontSize`, `reconcileWidthBounds`, `isAngle`, the glyph radius test and the donut segment
+test; `&&`/`||` swaps in every compound guard; dropped nullish and dropped type guards; flipped
+ternaries in all four colour paths; swapped per-corner and per-edge writes; allow-list members
+removed; `allowPartial` negated at each of its five call sites; validator dispatch redirected between
+categories; the flow clamp inverted and re-bounded; every predicate polarity inverted; the partition
+and link-pruning guards inverted.
+
+Because these validators repeat near-identical bodies per option and per item type, each mutant label
+names the option or function it belongs to and each `find` carries enough surrounding context to be
+unique (e.g. the `target[key] === null || target[key] === undefined` guard occurs twice, so the
+`coerceString` one is anchored on the `target[key] += ''` that follows it).
+
+### Round-one survivors and disposition
+
+Killed by new assertions (62):
+
+| survivor | what the old fixtures could not see |
+|---|---|
+| `coerceNumber: value < 0` -> `<= 0` | no fixture used a zero size; `w: 0, e: 0` added |
+| `coerceString`: nullish guard dropped | `sh: null` — without the guard it becomes `"null"`, fails the allow-list and is deleted |
+| `coerceNumberOrString`: 3 mutants | **the whole category was unreachable through `SCHEMA`** — `off` is in `numbers` too, and `coerceByCategory` tests `numbers` first. A second normaliser with a `numOrString`-only schema was added |
+| `coerceBoolean`: guard and polarity | `fb: 1` (truthy non-boolean) plus the absence assertion for a label with no `fb` |
+| `coerceColour`: ternary flipped, default `requireTruthy` flipped, `fbc` flag flipped | one label with `b: ''` **and** `fbc: ''`: the flag's two readings disagree only on a falsy-but-defined colour, and only in opposite directions on the two keys |
+| `coerceNumberOrStretch` inverted; `minWidth` coerced as a plain number | no fixture ever passed `'stretch'` to the normaliser |
+| `fs` no longer special-cased; `allowAuto` `&&`->`||`; `allowAuto` defaulting to true | `fs: '12'` and `fs: 'auto'` on the ITEM (where `allowAuto` is false) and `fs: 'auto'`, `fs: 0` on a LABEL (where it is true) |
+| `normalizeCoordinateBag`: accumulation dropped | the existing bag had the bad member LAST; `{ x: 'north', y: 2 }` puts it first |
+| `normalizeBorderWidth`: `<= 0`, `||`->`&&` | `bw: 0` and `bw: 'thick'` on a label |
+| `reconcileWidthBounds`: `>` -> `>=` | `minWidth: 20, maxWidth: 20` — the existing 100/20 pair is not on the boundary |
+| `normalizeTextWrap` `&&`->`||`; `'normal'` removed from the table | both allow-list members plus a non-member string |
+| `normalizeBorderRadius`: `bottomRight` writes corner 3 | one specified corner cannot tell which index is written; four distinct corners can |
+| `normalizeBoxSpacing`: 6 mutants (guard, edge write, shorthand fallback, defaults spread, nullish collapse, margin taking padding's defaults) | five fixtures: absent key, unparseable value, one-edge object, `null`, four distinct edges — and margin/padding defaults **differ**, so substituting one for the other is only visible if both are checked |
+| `normalizeTextAlignment`: cross-axis list, non-object kept | `textAlignment: 'left'` and `{ horizontal: 'top', vertical: 'left' }` |
+| `normalizePosition`: 5 mutants | keyword pair, ONE-sided pair (`{ vertical: 'inherit' }` — this is what sees the `&&` in the empty-pair test), both-invalid pair, valid compass string, invalid compass string |
+| `normalizeFontIcon`: `ff` deleted rather than blanked; colour ternary flipped | **the existing block asserted `fi.ff === undefined`, which a `delete` also satisfies.** `assert.ok('ff' in node.fi)` added, plus an assertion on `fi.c` |
+| `isAngle`: 360 accepted, 0 rejected | `g: [{ p: 0 }, { p: 360 }]` — both ends of a half-open range |
+| `toInteger`: `&&`->`||`, radix 10->16 | a STRING angle (`'90'`) and `'3ff'` (3 decimal, 1023 hex) |
+| glyph radius `< 0` -> `<= 0` | `{ p: 90, r: 0 }`, asserted present as well as `=== 0` |
+| `normalizeGlyphList`: font-icon pass dropped | invisible on the item path, where `ensureTypesInArray` has already collapsed the icon. Killed through a link **end decoration**, the one caller that does not pre-normalise |
+| end decoration glyphs de-duplicated | `t1: { g: [{ p: 'ne' }, { p: 'ne' }] }` — that call passes `allowPartial: true` |
+| halo numeric guard `||`->`&&` | one of `r`/`w` bad, not both |
+| donut: empty ramp accepted | `c: []` — `[].every(...)` is true, which is exactly why the length test exists |
+| donut: segment `< 0` -> `<= 0` | killed with a **signed zero** (`v: [-0, 5]`), the only observable difference. Flagged in the comment as a boundary probe, not a realistic donut |
+| `normalizeOpenCombo` branches swapped | nothing tested `oc` at all |
+| bubble regexp anchors dropped | `p: 'never'` **contains** `'ne'` |
+| non-array `g` kept | the `else` arm had no fixture |
+| `isLinkOrKnownNode`: `isString(id)` guard dropped | a **link with a numeric id**: the guard's answer drives both the auto-size restore and glyph de-duplication, and flipping it moves both |
+| `detectAutoSizing`: `assumeNode` `||`->`&&`; `w` reading `h` | an untyped item with `w: 'auto'`, and asymmetric `w: 'auto', h: 5` (the existing fixture set both to `'auto'`) |
+| `keepPosition` `&&`->`||`; `carefulWithXandY` negated | every partition fixture passed empty `existingNodes`, so `preserveExistingPositions` was unobservable. Now: re-loaded node zeroed without the flag, left absent with it |
+| 4 link-detach mutants (combo lookup, combo guard, filter polarity, `parentId` guard) | the detach side effect of link pruning was completely untested. A combo with `_combo.linkIds` plus a dangling child link, and a second fixture whose parent is **not** a combo (which is what the `combo && combo._combo` guard is for — as `||` it throws mid-load) |
+
+### Survivors — equivalent
+
+1. **`normalizeBorderRadius`: `!isPlainObject(t) || !('borderRadius' in t)` -> `&&`.**
+   Reachability: both call sites (`ensureObject`, the label mapper) pass a plain object, so the first
+   conjunct is always false and only the second is decisive. Containment: when `borderRadius` is
+   absent the mutant proceeds, `toQuad(undefined)` returns `undefined`, and the function's only write
+   is `delete target.borderRadius` — a no-op on an absent key. Sweep: 92 targets (23 `borderRadius`
+   values × present/absent × three surrounding key sets), comparing the **whole target object
+   including key presence and order**. No difference.
+2. **`usesAngularGlyphPositions`: trailing `return false` -> `return true`.** The mutated line is
+   reached only when no glyph satisfies `isAngle(p)` **or** `COMPASS_DIRECTIONS.includes(p)`. In that
+   case `isValidPosition` is `isAngle` (mutant) or `isCompassDirection` (base) and both are false for
+   every entry, so the filter yields `[]` under both — and the `delete glyph.r` sits *after* the
+   early `return false`, so no glyph is touched either. Sweep: 2000 two-glyph lists over 20 position
+   values × 5 radii, comparing both the kept list **and the mutated input glyphs**. No difference.
+3. **`normalizeHalos` full path: `!('c' in h && 'r' in h && 'w' in h)` -> `||`.** Containment: the
+   `incomplete` test below already requires `c`, `r` and `w` to be non-nullish, and a key that is not
+   `in` the halo reads as `undefined`. So both readings accept exactly the halos with all three keys
+   present, non-nullish, and `r`/`w` numeric. Sweep: 4536 halos (all 8 key subsets × 7 colours × 9
+   radii × 9 widths), comparing the whole item. No difference.
+4. **`normalizeDonut`: `if ('b' in donut)` -> `if (donut.b)`.** Containment: the two differ only when
+   `b` is present and falsy, and `coerceColour(donut, 'b')` with the default `requireTruthy` begins
+   `shouldCheck = target[key]` and returns immediately for a falsy value — a no-op. Sweep: 13 donuts
+   over 12 `b` values plus absent, comparing the whole donut **after `applyDefaults`** (which is the
+   field a caller reads and where the present/absent distinction could have leaked). No difference.
+
+---
+
+## `src/chartOptions.js` — 118 run, 117 killed, 1 survivor
+
+Mutant classes: every default factory nudged (booleans flipped, corners changed, numbers moved by
+one); every `defaultChartOptions` literal nudged; each validator's fallback replaced, its allow-list
+shortened, its range boundary moved, its `applyDefaults` arguments swapped and its ternary flipped;
+the three effect tables cross-wired; the change-detection, colour-gate and clone steps of
+`setChartOptions` each disabled in turn.
+
+### Round-one survivors and disposition
+
+Killed by new assertions (42):
+
+- **20 default-value mutants** — the existing default block compares each factory **against itself**
+  (`set({ overview: { size: -1 } }).overview.size === defaultOverview().size`), so nudging a default
+  moves both sides and nothing fails. Replaced by a **literal snapshot of the entire public option
+  state** via `deepStrictEqual`, which also covers the twelve options that have no validator at all
+  (`hover`, `minZoom`, `dragPan`, `gestures`, `labelOffset`, `marqueeLinkSelection`, `linkEnds`,
+  `zoom`, `selfLinks`, `watermark`, `imageAlignment`, `handMode`). The snapshot asserts the
+  `undefined` entries too, because `cloneDeep` preserves present-but-undefined keys and
+  `applyDefaults` elsewhere treats those differently from absent ones.
+- **`_linkSelection` default flipped** — an underscored option never appears in the public view. Pinned
+  through the no-change path instead: setting it to `true` must produce an empty effect set, and
+  setting it to `false` must not.
+- **`isPlainObject`: `Date`/`Array` no longer excluded** — nothing had ever passed either shape.
+- **`COLOUR_OPTIONS`: `controlColour` removed** — the existing block proved the ignore-garbage rule for
+  `backColour` and then only asserted `COLOUR_OPTIONS.has('selectionColour')`; set membership is not
+  the behaviour. Now asserted behaviourally for `controlColour`, in all three arms (garbage ignored,
+  good colour applied, `null` reaching the validator).
+- **`SIDE_EFFECTS_BY_OPTION`: `controlTheme` renamed** — the existing block read the effect name **out of
+  the table it was testing**. Replaced with a `deepStrictEqual` on the table.
+- **`arrows`: `isFiniteNumber` relaxed to truthy** — killed with `arrows: 'toString'`. Every real entry
+  in `ARROW_SIZES` is a truthy finite number, so the only distinguishing input is an **inherited**
+  property, which is precisely what the finiteness test guards against.
+- **`bands`: `toArray` dropped** — a single band given as a bare object; without `toArray` the per-band
+  loop reads `undefined.length` and the raw object survives.
+- **`controlColour` fallback dropped** — `controlColour: null` (the one falsy value that passes the
+  colour gate).
+- **`defaultStyles`: non-object no longer returned verbatim; null-`comboGlyph` `&&`->`||`** — the
+  existing fixture used `comboGlyph: null`, the one key for which `null` **is** legal, so it could not
+  see the `&&` widen. `openCombos: null` added, asserted as present-and-`undefined`.
+- **`drag`: truthy non-object; `applyDefaults` swapped** — `drag` was untested; it is the one validator
+  that keeps a truthy non-object verbatim.
+- **`linkStyle`: transition bounds 0 and 1, finiteness dropped, `'vertical'` removed** — the existing
+  fixtures were 2, −0.5 and a non-object. `'slow'` is the case that needs finiteness on its own
+  (`'slow' < 0` and `'slow' > 1` are both false).
+- **`overview`: shown-flag negated, size `> 0`, clamp floor raised** — a non-object overview sets its
+  **icon**, not `shown`, and nothing had passed one. `size: 0` is the clamp's lower boundary and is
+  distinguishable from the default only because the default is 100.
+- **`truncateLabels`: `applyDefaults` swapped** — the existing block asserted only the member that comes
+  *from* the default.
+- **`watermark`: `fc` guard `&&`->`||`** — the existing fixture put the bad colour in `fbc` only.
+- **`_rendering`: non-object, and `applyDefaults` swapped** — private option, invisible in the public
+  view; asserted through the **live options object** the change callback receives.
+- **incoming batch no longer cloned** — several validators normalise in place, so without the clone they
+  rewrite the caller's own object. Every existing assertion reads the returned copy, which looks
+  identical. Killed by asserting the caller's object is untouched.
+- **overlay table consulted for redraw** — `fontFamily` is in **both** tables, so the existing block
+  could not tell which was read. Killed with `arrows` (redraw-only) and `logo` (overlay-only), each
+  asserting the other effect **absent**.
+- **`setChartOptions`'s return is the live store / unfiltered** — the existing copy-and-filter block
+  tests `getChartOptions` only, and the two share no code.
+
+### Survivor — equivalent
+
+**`overview`: `merged.size !== null &&` dropped from the size guard.** `isFiniteNumber(null)` is
+`false` (verified against `coreUtils`), so the second conjunct already rejects `null`; the first is
+redundant for `null` and irrelevant for everything else. Sweep: 140 overview objects over 20 `size`
+values × 3 chart ceilings × 2 surrounding key sets, comparing the **whole overview object after
+`applyDefaults`** — which is the field the renderer reads, and where the difference would have shown
+up if `size` had been left present-but-unclamped. No difference.
+
+---
+
+## `src/labelMetrics.js` — 108 run, 107 killed, 1 survivor
+
+Mutant classes: sign flips and argument swaps in `remainingExtent`/`remainingHeight`/`remainingWidth`;
+the backward walk's condition and its numeric rewrite; `sumOf`/`maxOf` swapped at all seven places
+they appear; the width truncation turned into a filter and the height filter into a truncation;
+offsets subtracted rather than added; the border subtraction moved and re-signed; `[0]` changed to
+`.at(-1)` at each of the six places a first element is read; the `centredExtent` candidates altered;
+`mergeMaxMargins` sides crossed; **all five reconstructed grouping predicates**, including a mutant
+switching each of `chainsHorizontally` and `continuesPreviousLine` to its rejected alternative; and
+the anchor constants, key sets and argument orders inside `measureLabelBounds`.
+
+### The reconstructed predicates
+
+All four "rejected alternative" mutants **died**, in both rounds:
+
+| mutant | outcome |
+|---|---|
+| `chainsHorizontally` -> `'inherit' \|\| 'next'` (the alternative rejected in the module comment) | killed |
+| `chainsHorizontally` -> `previous.isOutside() === current.isOutside()` (the pre-revision reading) | killed |
+| `continuesPreviousLine` -> `current.position.vertical` (the pre-revision reading) | killed |
+| `continuesPreviousLine` -> `getLastNonInheritedVertical()` (the alternative settled against) | killed |
+| `horizontalBucketOf` -> `verticalAnchorOf`, `verticalBucketOf` -> `horizontalAnchorOf` | killed |
+| `unitHeight` -> `maxOf`, -> `groupWidth`, -> first line only | killed |
+
+**No finding to report on the reconstructions.** The invariant the brief names — what
+`measureLabelBounds` reserves is what `buildLabelWidgets` draws — is not weakened by anything this
+run turned up: every mutant that switches a predicate to its rejected reading is detected by the
+suite, so the settled readings are the ones the tests actually pin. Round one did leave the two
+`.at(-1)` variants of `continuesPreviousLine` and the bucket helpers alive, but only because every
+group and unit in the fixtures had exactly one member; those are now killed by multi-member fixtures.
+
+### Round-one survivors and disposition
+
+Killed by new assertions (36):
+
+| survivor group | fixture symmetry that hid it |
+|---|---|
+| `remainingHeight` bottom-as-top, `remainingWidth` right-as-left | the fixture used a **uniform** margin of 2 on all four edges. Replaced with `{ top: 2, right: 7, bottom: 6, left: 3 }` |
+| `resolveLabelGroup`: `'inherit'` no longer walked; horizontal read raw | the walk was only tested through `'next'`, and no label had a horizontal that needed resolving. A three-label chain with an `'inherit'` vertical and an `'inherit'` horizontal added |
+| `toLabelLineGroup` type from the last group | the fixture had one group |
+| `groupWidth`: `'right'` no longer edge-anchored; border read from the last label | the fixture used `'left'` with **one** label. Now two labels with **different** border widths, measured at `'left'`, `'right'` and `'centre'` |
+| `groupHeight`: filter becomes truncate; empty group returns the offset; empty guard dropped | the fixture's two labels had **equal heights** and its group offset was 0. Now a 40pt and a 10pt label in a group with `vertical: 5` |
+| `stretchAnchorOf`: last label / last line | one line of one label. Now four unit shapes, each differing in exactly one position |
+| `continuesPreviousLine`: last label of the line | single-label lines. Now a two-label row whose first and last labels disagree |
+| `horizontalBucketOf` / `verticalBucketOf`: last line | single-line units. Now a two-line unit with different anchors on each line |
+| `pushesVertically` reading `'horizontal'`; left/right/top/bottom **each** dropping its push predicate; top/bottom bucket anchors crossed; top summing units vs maximising lines; width bucketed by horizontal twice; width summing a unit's lines / summing buckets / summing stretch groups; missing width bucket defaulting to 1; width centre/left swapped; height bucket summing unit heights; middle rest maximising; middle first line doubled; height centre/top swapped; returned top/bottom swapped | **one label hid all the grouping predicates and every anchor bucket.** Replaced by ten fixtures, each asserting the **whole six-field bounds object** with `deepStrictEqual` (the `shapeRendering.js` lesson: the right total in the wrong field). Every fixture is deliberately asymmetric — unequal label widths, unequal heights via `fs`, and a distinct anchor configuration: a left row and a right row (each mixing a pushing and a non-pushing label), a two-line top unit, a **bottom** row (nothing had ever measured one), top-and-bottom together with different heights, two units one of which is stacked, a three-line **middle** stack with three distinct line heights, three horizontal anchors in one stretch group, a stretched unit beside a plain one, and a middle unit beside a top unit. The bounds are asserted as expressions over `getLayoutSize()` rather than float literals, so they read as the arithmetic being claimed |
+| `centredExtent`: end-to-end candidate drops the centre | **see below** — this one was written up as an equivalence and the sweep disproved it |
+
+### The disproved equivalence
+
+`centredExtent`'s second candidate, `before + centre + after`, losing its `centre` term was argued
+equivalent: for any inputs, `before + after <= centre + 2 * max(before, after)` whenever `centre != 0`,
+and the two candidates coincide when `centre == 0`, so candidate 2 never determines the maximum. The
+argument is wrong for **negative** `centre`: at `(absolute, before, centre, after) = (-30, -7, -30, -7)`
+the base gives `-30` and the mutant `-14`, because dropping a negative `centre` makes the candidate
+*larger*. Found by the 14641-point sweep run to confirm the claim, which is why it was run. Negative
+extents are reachable: `groupWidth` subtracts a border width, and both axes add a numeric position as
+a signed offset. Killed with two direct assertions on the exported function.
+
+### Survivor — equivalent
+
+**`measureLabelBounds`: `height: centredExtent(absolute, topHeight, middleHeight, bottomHeight)` with
+`top` and `bottom` swapped.** `centredExtent` is symmetric in its `before` and `after` arguments:
+candidate 2 is `before + centre + after` and candidate 3 is `centre + 2 * Math.max(before, after)`,
+both unchanged under `before <-> after`, and candidate 1 does not mention either. So no input can
+distinguish the two argument orders **through this function**. Sweep: the same 14641-point grid
+(including negatives and fractions, i.e. the values that broke the sibling claim above),
+`centredExtent(a, b, c, d) === centredExtent(a, d, c, b)` for every point. Note this is only a claim
+about the *height* computation; the returned `top` and `bottom` **fields** are not interchangeable and
+that mutant is killed by the top-and-bottom fixture.
+
+---
+
+## Things the run showed the suite was asserting wrongly or vacuously
+
+Four, all in the shapes the brief warned about:
+
+1. **`assert.strictEqual(a.fi.ff, undefined)`** (font icon) passed against the mutant that replaced the
+   blanking with a `delete`. `strictEqual(x, undefined)` cannot tell an absent key from one assigned
+   `undefined`, and here the difference is real: `applyDefaults` treats the two differently. Fixed by
+   adding `assert.ok('ff' in node.fi)`. The same pattern was applied throughout the new blocks —
+   wherever a subject can be absent, both presence and value are asserted (`bw`, `fs`, `textWrap`,
+   `fbc`, `sh`, `fi.c`, `defaultStyles.openCombos`, `watermark.fc`, the whole option snapshot).
+2. **Every default in the `chartOptions` default block was compared against the factory it came from.**
+   `assert.strictEqual(set({ overview: { size: -1 } }).overview.size, defaultOverview().size)` moves
+   with the mutant. Twenty default mutants survived on this alone. Fixed with a literal snapshot.
+3. **`assert.ok(effects().has(SIDE_EFFECTS_BY_OPTION.controlColour))`** reads the expected value out of
+   the table under test, so renaming a table entry passes. Fixed with a `deepStrictEqual` on the table.
+4. **`assert.deepStrictEqual(node.donut.c, [...node.donut.c], 'defaults substituted for the bad ramp')`**
+   (pre-existing, in the donut ramp block) compares an array to a copy of itself and can never fail.
+   The following line (`c.length === 12`) is what actually carries that block. Left in place — it is
+   not one of my three modules' blocks to rewrite beyond killing mutants, and the real assertion is
+   adjacent — but it is worth deleting.
+
+One further observation, not an assertion defect: **`SCHEMA`'s `off` key is in both `numbers` and
+`numOrString`**, and `coerceByCategory` tests `numbers` first, so the entire `coerceNumberOrString`
+path was unreachable from the suite's normaliser. Three mutants survived on that. Rather than change
+`SCHEMA` (other blocks depend on it) a second normaliser with a `numOrString`-only schema was added.
+
+# Mutation evidence — `tests/suite-layout-infra.mjs`
+
+Three of the suite's sixteen modules: `src/layoutDispatcher.js`, `src/hierarchyLayout.js`,
+`src/sequentialSpacing.js`.
+
+Driver:
+`node tests/mutate.mjs <target> tests/suite-layout-infra.mjs "$(cat …)" 'suite-layout-infra: all assertions passed'`.
+
+Mutants were hand-authored, written to a scratch file outside the repository, and **counted before
+running** by a scripted `split`-count pass that rejects any `find` occurring other than exactly once
+and any duplicate label. All three sets came back clean on the first count, so **0 mutants were
+re-authored for non-uniqueness** and the driver reported no `SKIP` in any batch. Every mutant in every
+run was applied exactly once.
+
+These three modules repeat near-identical bodies — the two spacing modes share a cursor walk almost
+character for character, the dispatcher repeats `LIST.indexOf(name) < 0` three times over different
+lists, and the hierarchy driver has two `for (let at = 0; at < ids.length; at++)` loops over level
+vertices. Every mutant label therefore names its function, and every `find` carries enough surrounding
+context to be unique: the justified cursor walk is anchored on `+ spread;` where the equal one is
+anchored on `+ gap;`, and the restore loop is anchored on the `// Dummies were deleted above` comment
+that follows its header.
+
+## Totals
+
+| module | round 1 run | killed r1 | survivors r1 | added in r2 | final run | killed final | survivors final |
+|---|---|---|---|---|---|---|---|
+| `layoutDispatcher.js` | 109 | 105 | 4 | 1 | 110 | 108 | 2 |
+| `hierarchyLayout.js` | 137 | 125 | 12 | 0 | 137 | 126 | 11 |
+| `sequentialSpacing.js` | 115 | 113 | 2 | 2 | 117 | 117 | 0 |
+| **total** | **361** | **343** | **18** | **3** | **364** | **351** | **13** |
+
+The three "added in r2" mutants are siblings of a survivor, authored while writing the assertion that
+killed it, and were killed in the same re-run. Every final figure comes from a **full re-run of the
+complete set against the final suite**, not from carrying round-one results forward.
+
+Round-one survival was 5.0%, far below the ~40% of earlier waves — because the interrupted run had
+already added ~1,084 lines of assertions against exactly the fixture-symmetry hazards the brief names
+(asymmetric extents, a layered DAG with contested children, two levelled components, lopsided box
+extents, non-default tightness, the widest level scanned first). Those assertions are what killed most
+of the set. Nearly all of the 18 that did survive were still fixture symmetry, in one shape the
+interrupted run had not covered: **every fixture seeds `x` at 0 and builds a fresh dispatcher per
+dispatch**, which hides both write-versus-accumulate and all cross-run state.
+
+All 13 remaining survivors are argued equivalent below. Ten of the thirteen rest on a reachability or
+dead-store argument; all thirteen are additionally backed by a differential sweep over the whole
+observable surface, with the sweep size stated. The suite exits 0 with its final line unchanged.
+
+### What the interrupted run had left in a state I had to correct
+
+1. **No fragment and no counts.** Re-authored from scratch; the numbers above are this run's.
+2. **Three comments asserted survivor counts** ("Fifty-one mutants survived", "Forty-four", "twenty-two")
+   that no record supports and that my run does not reproduce. Replaced with pointers to this file.
+   No assertion was changed.
+3. **One assertion passes against the mutant it was written for.** The block headed
+   `FLATTENING IS CARTESIAN` asserts that radial output is identical with and without `flatten`, and it
+   is — but it cannot detect `!radial && settings.flatten` becoming `settings.flatten`, because
+   `flatten` reaches only `assignTreeY`, which writes `node.y` and nothing else, and `layoutRadial`
+   derives both coordinates from `x` and `level` without ever reading `y`. The option is structurally
+   dead under radial rather than deliberately suppressed. The assertion is kept (it is true, and it
+   will notice if `layoutRadial` starts reading `y`) with a comment saying it documents rather than
+   guards.
+4. **A near-miss of the same kind, which I did NOT keep as-is.** The dummy-chain block runs with
+   `tidy: true`, which skips the component-restore pass entirely — so the `if (!item) continue` guard
+   that exists precisely because the level lists still name deleted dummies was never executed against
+   a missing item. A new block runs the same graph without `tidy`.
+5. Every other assertion the interrupted run added was correct and is kept unchanged.
+
+### How the equivalence sweeps were run
+
+A probe outside the repository enumerates a configuration grid and prints, per configuration, a
+canonical digest of the **whole observable surface**: a full field-by-field dump of every item
+(not just `x`/`y`), the completion handler's arguments including its second one, the caller's options
+object as the module left it, the graph's edge id list (so inserted dummy edges show), both event bus
+logs in arrival order, the packing runner's call count and argument shapes, and any thrown message.
+The probe runs **three times on the unmutated source**; only configurations that agree across all
+three are compared, so a clock-seeded layout cannot be mistaken for a mutant's effect.
+
+**One correction worth recording:** the first version of this sweep harness used a hand-written model
+stub whose `distances()` returned `{id: {distance, one}}` instead of `{id: number}` and which had no
+`neighbours()` at all. Under it, every level-property configuration threw immediately and every
+distance-levelled one produced `NaN` levels — and eleven survivors came back "SWEEP IDENTICAL over
+105,841 configurations". Replacing the stub with the suite's own `bfsModel` verbatim immediately
+turned one of those eleven into **2,232 differing configurations**. Every sweep result below is from
+the corrected harness. This is the ninth disproved equivalence claim in the project, and the failure
+was not in the reasoning but in the instrument.
+
+---
+
+## `src/layoutDispatcher.js` — 110 run, 108 killed, 2 survivors
+
+Mutant classes: every arm of the `packing`/`tidy` reconciliation (both nullish tests, each `||` arm
+individually, the early return, both derived values); `CONSISTENT_SEED` and `DEFAULT_TIGHTNESS` nudged;
+all four `indexOf` comparisons at `< 0`/`<= 0`/`> 0`/`>= 0` and each list swapped for another; every
+option-deletion redirected to the other option; the `pinTo.fallback` condition with each of its three
+arms dropped, inverted, and rejoined with `||`, plus its ternary arms swapped; the `onProgress < 1`
+guard at four boundaries and both bus reports replaced by constants; both engine branches inverted,
+cross-routed, stripped of `engineOptions`, and stripped of the early `return`; the seed ternary
+inverted and pinned both ways; `assignLegacyRadii`'s label flag inverted and pinned; the packing runner
+withheld from each of the five drivers in turn; the `radial` flag flipped at both `layoutHierarchy`
+call sites; `case 'radial'` and `case 'tweak'` made unreachable; `tweak` rerouted through the component
+orchestrator and made to pack; argument swaps at every call site.
+
+### Round-one survivors and disposition
+
+Killed by new assertions (2 of 4):
+
+| survivor | what the existing fixtures could not see | assertion added |
+|---|---|---|
+| `createLayoutFactory(graph, sizes, adaptiveState)` -> `emptyAdaptiveState()` | every block built a **fresh dispatcher per dispatch**, so no cross-run state could ever be observed | one dispatcher, three `organic` runs under `mode: 'adaptive'` on a 12-node chain: run 2 differs from run 1 (it starts from what run 1 converged to) and then agrees with run 3. A cold dispatcher reproduces run 1. `mode: 'adaptive'` is required — it is what puts organic in an adaptive slot at all |
+| lens branch: `onComplete(graph.vertices, {})` -> `onComplete(sizes, {})` | every block read coordinates off the **graph it passed in**, never off what the completion handler received, so either engine branch could complete with any object | `strictEqual(result.vertices, graph.vertices)` by reference for seven names, plus the deliberate exception: `structural` rebuilds the dictionary while fanning classes back out, so its dictionary is new but every **item** in it is the caller's own — asserted both ways round. Reference equality, not structural: a copy would still be the wrong object for the chart to mutate |
+
+The second of those also killed a newly authored sibling (`organic` completing with `sizes`), which is
+why the module's total is 110 rather than the 109 first counted.
+
+### Survivors argued equivalent (2)
+
+**1. `klOpts: applyDefaults(options, { tightness: DEFAULT_TIGHTNESS })` -> `applyDefaults(options, {})`**
+
+Containment. `request.klOpts.tightness` has exactly four readers, all in `layoutFactory.js`
+(lines 118, 147, 188, 212), and every one of them passes it through `clampTightness`, which is
+`isFiniteNumber(value) ? value : DEFAULT_TIGHTNESS` clamped to 0..10 (`layoutGeometry.js:70-73`) — so
+an **absent** tightness and an explicit **5** are the same value at every point of use. Nothing
+enumerates `klOpts`'s keys, and `applyDefaults` clones, so the caller's own options object is not
+touched either way. Note this is specifically about **absence**: `DEFAULT_TIGHTNESS` changed to 4, 6 or
+0 was killed each time.
+
+Sweep: 32,671 configurations = 9 layout names × 10 graphs (empty, single node, chains of 2/3/8/12, a
+5-edge tree, three hub shapes) × 3 sizers × 113 option bags spanning 13 tightness values (absent, null,
+0, 1, 4, 5, 6, 10, −3, 42, `'x'`, `NaN`, 5.5), 5 packing strategies, both modes, `fixed`/`pinToFirstFixed`/
+`absoluteFixed`/`expanding`/`ratio`/`level`/`flatten`/`orientation`, and the seventh argument present and
+absent. 29,404 reproducible across three base runs; **0 differ**. The 3,267 excluded are `tweak`, whose
+`consistent` is stripped before it runs so its output is clock-seeded by design — and `tweak` never
+reads `klOpts.tightness` on any path (it calls `runOrganicSync` with the raw options and never invokes
+its packing runner).
+
+**2. `layoutStructural(events, legacyEvents, …)` -> buses swapped**
+
+Reachability, and this one is a dead-parameter proof rather than a value argument. `layoutStructural`
+passes both buses straight to `runOrganicComponents`, which does not touch them either (no `events.`
+or `legacyEvents.` reference anywhere in `organicOrchestrator.js`) but forwards them to
+`runOrganicAsync`. The only use in the whole chain is `organicLayout.js:373-374`, reached **only when a
+component's organic run does not finish in its first synchronous batch**.
+
+It never can, under `structural`. `buildStructuralGraph` pushes inter-class edges with no `id`, and
+`buildAnalysisGraph` keys edges by `edge.toString()` — `'[object Object]'` for all of them — so the
+**second** inter-class edge throws "Value must be unique" (the module's own docstring records this,
+GAPS §5). Every input that does not throw therefore collapses to at most one inter-class edge, i.e. a
+largest component of **two** pseudo-nodes. For two nodes `iterations = min(2^2.5, 100) ≈ 5.66` against
+`chunk = 20` (`organicLayout.js:202,211`), so `runIterations` passes `state.i >= params.iterations` on
+the first call and `runOrganicAsync` returns before reaching the progress lines; a one-node component
+has `iterations = 0` and returns immediately. Confirmed empirically: hub graphs with 3, 10, 40 and 200
+leaves and with 0, 3 and 40 edgeless nodes all report exactly `[0, 1]` — the dispatcher's own two
+bookend events — and nothing in between.
+
+Sweep: the same 32,671-configuration grid; 29,404 reproducible, **0 differ**.
+
+---
+
+## `src/hierarchyLayout.js` — 137 run, 126 killed, 11 survivors
+
+Mutant classes: `RADIAL_GAP` nudged three ways; `boundsOf`'s fallback removed, preferred, and its
+arguments swapped; each of the three `applyDefaults` defaults changed, removed, and the merge direction
+reversed; the `gap` expression at its multiplier, its reference point, its subtraction order, its clamp
+and its radial/cartesian arms; `roots` and `flatten` suppression inverted, dropped and forced both ways;
+`assignLevels` and `insertDummiesForEdges` with each argument withheld, forced and swapped, including
+the `'hierarchy'` mode string; `subtreeWidth`'s leaf rule at five variants plus its accumulator seed and
+both loop bounds; `buildTree`'s level walk reversed and truncated at both ends, the `claimed` set shared
+and never appended to, the child level offset moved by ±1 and ±2, both guards inverted/rebounded/dropped,
+the claim test's polarity and boundary, `children` and `subChildrenCount` sourced from the raw candidate
+list, the parent link dropped and self-pointed, and both inner loops truncated; the super-root's children
+and width; `assignTreePositions` with `flatten`/`skipRootX` and `nodeRadius`/`gap` swapped; the radial
+branch inverted and `layoutRadial`'s last two arguments swapped; the dummy pattern unanchored and the
+cleanup inverted; and the entire restore pass — its `tidy` test, both bounds lookups keyed to component
+0, the sizer swapped, the guard dropped and weakened, each shift's sign, halving, axis and edge pair,
+both loop bounds at both levels, the missing-item guard, and accumulate-versus-assign.
+
+### Round-one survivors and disposition
+
+Killed by a new assertion (1 of 12):
+
+| survivor | what the existing fixtures could not see | assertion added |
+|---|---|---|
+| restore: `if (!item) continue;` dropped | the level structure is built **before** the dummies are discarded, so every dummy id is still listed in `levels[n].vertices` when the restore loop walks it. Reaching that needs a graph that gets dummies **and** a run that restores — and every dummy block used `tidy: true`, which skips the restore entirely | the tiered graph with `level: 'tier'` and no `tidy`, absolute x and y for all five real nodes, plus a contrast against the tidied run (which stays at the origin) so the numbers cannot pass with the restore skipped |
+
+That mutant was the one the faulty sweep harness had wrongly cleared; the corrected harness reports
+2,232 differing configurations for it.
+
+### Survivors argued equivalent (11)
+
+All eleven were swept over the same grid: **105,841 configurations** = 2 radial settings × 7 graphs
+(the 13-node two-component DAG with two contested grandchildren, the tiered graph with a level-skipping
+edge and an orphan and a `real_dummyz` lookalike, a 7-node tree with an unlevelled node, chains of 1/2/5,
+and empty) × 6 sizers (uniform 5, uniform 17, per-id, a skewed non-symmetric box, a sizer returning
+`null` for some ids, and 30-unit nodes) × 126 option bags (12 tightness values including null, negative,
+non-numeric and `NaN`; `tidy` and `flatten` each present/absent/both values; 11 orientations including
+`null`, `''`, `0` and the prototype names `'constructor'` and `'toString'`; `level` absent, valid and
+missing; `top` absent, empty, stale, mixed, a bare string, a number, duplicated and `null`) × 6
+pre-seeded `subChildrenCount` values including **negatives**. Fully deterministic: 105,841 of 105,841
+reproducible across three base runs, 0 excluded. Every one reports **0 differ**.
+
+| survivor | argument |
+|---|---|
+| `boundsOf`: `??` -> `\|\|` | Reachability. `unionBoxList` returns either `null` or `unionBoxes(...)`, and `unionBoxes` returns an object literal (`geometry.js:90-104`), which is always truthy. The two operators can only disagree on a falsy-but-not-nullish value, which this expression cannot produce. |
+| `settings`: `orientation: 'down'` default removed | Reachability, on function identity rather than on values. The only reader is `applyOrientation` -> `orientationTransform`, which is `transforms[direction] \|\| transforms.down` (`treeLayout.js:273`). `transforms[undefined]` is `undefined`, so the fallback yields **the same function object** `transforms.down` — which is `down() {}`, an empty body (`treeLayout.js:260`). |
+| `orientation` read from `options` rather than `settings` | Same fallback. The two expressions differ only when `options.orientation` is absent or `null`, in which case `settings` supplies `'down'` and the raw value supplies `undefined`/`null`; all three select `transforms.down`. Swept including `null`, `''`, `0` and the two prototype-name orientations. |
+| `roots = levelProperty ? [] : knownIds(…)` -> unconditional `knownIds(…)` | Dead computation. `roots` has exactly one consumer, `assignLevels`, whose first statement is `if (property) return assignLevelsFromProperty(…)` (`distanceLevels.js:86-88`) — the branch the mutant changes is the branch where `rootIds` is never read. `knownIds` is a pure filter (`radialPlacement.js:145-151`) with no throwing path for any `top` value, including a bare string, a number and `null`; all four are in the sweep. |
+| `flatten = !radial && settings.flatten` -> `settings.flatten` | Dead code. `flatten` reaches only `assignTreeY`'s `skipFanOut`, which affects `node.y` and nothing else (`treeLayout.js:204-234`); `layoutRadial` then reads `item.x` and `item.r` and writes both coordinates from x-plus-level, never reading `y`. Under radial the option cannot reach an observable. This is the one the existing suite's radial/flatten assertion appears to cover but cannot — see correction 3 above. |
+| `subtreeWidth`: `count === 0` -> `count <= 0` | Containment on the domain. Every read is `itemsById[id].subChildrenCount` for an id drawn from a level list, and `buildTree` assigns each such id either `0` or `subtreeWidth(unclaimed)` — a sum of terms each `≥ 1` — **before** any read, walking deepest level first so a child is always assigned before its parent reads it. The value is therefore never negative and the two tests coincide. The brief's warning about negative inputs is why the sweep pre-seeds `subChildrenCount` to `-1` and `-7` from outside: `buildTree`'s reset overwrites them, and the sweep confirms it. |
+| `buildTree`: `if (candidates.length === 0) continue;` dropped | Containment. With zero candidates the following `for` loop makes no iterations, so `unclaimed` is empty and `if (unclaimed.length === 0) continue;` four lines later takes the same exit. The guard is a shortcut, not a condition. |
+| `buildTree`: `if (unclaimed.length === 0) continue;` dropped | Containment. On that path `children` is assigned an empty array and `subChildrenCount` is assigned `subtreeWidth([]) === 0` — both already set to exactly those values eight lines above — and the claim loop makes no iterations. The only difference is which empty array object `children` holds, and no caller compares it by identity. |
+| `assignTreePositions(… flatten, true …)` -> `false` (skipRootX cleared) | Dead store. The fourth argument reaches `assignTreeX`'s `if (!skipSelf) node.x = centreX;` where `node` is the throwaway `superRoot` literal. `cursor` is computed from `centreX` and `node.subChildrenCount`, not from `node.x`; `assignTreeY` never receives the root node; and `superRoot` is unreferenced after the call. The write cannot be read. |
+| restore: `if (before && after)` -> `if (true)` | Reachability. `before` is `originalBounds[componentKey]` and `after` is `boundsOf(...)`; `boundsOf` cannot return a falsy value (see the first row), and `componentKey` is a key of `byComponentAndLevel`, which is keyed by component index over the same `components` array `originalBounds` was mapped from — so the lookup is always in range. The guard is always true. |
+| restore: `if (before && after)` -> `if (before \|\| after)` | Same, from the other side: both operands are always truthy, so `&&` and `\|\|` agree. |
+
+---
+
+## `src/sequentialSpacing.js` — 117 run, 117 killed, 0 survivors
+
+Mutant classes: the dummy pattern unanchored and re-anchored at the end, and `isDummy` inverted and
+stubbed; `distributeGroupPosition`'s offset subtracted, dropped, read off by one, applied to `y`, and
+the pseudo-node x dropped; `spaceLevelsEqually`'s level loop truncated at both ends, its cursor seeded
+and carried between levels, the dummy guard inverted, the placement and advance steps swapped and made
+to use `before` twice, the inter-node gap dropped/doubled/negated, the trailing-gap correction removed
+/added/doubled, the halving dropped, the centring direction flipped, applied to `y`, made an assignment,
+and routed past `visitExpandingGroups`; `spaceLevelsJustified`'s target seed at `±Infinity`, the running
+maximum turned into a minimum, a sum and a last-wins, the `gap * (count - 1)` term at four variants, the
+per-level width and count seeds and resets, the measuring dummy guard inverted and dropped, the width
+counting `before` or `after` twice and subtracting, the count increment dropped and doubled, the
+`counts[at] > 1` branch at four boundaries and both arms disabled, the spread's divisor and numerator at
+six variants and read from the wrong level, the placing cursor seeded, the spread replaced by the minimum
+gap, the lone-node placement at four variants, both group propagations dropped, and both passes truncated
+at both ends; and `spaceAndPackComponents`'s mode selector inverted, swapped, pinned both ways and
+matched loosely, the cursor seeded and reset per component, the spacer skipped, given a zero gap, keyed
+to the wrong component and argument-swapped, the bounds sizer swapped and argument-swapped, the
+unmeasurable guard inverted and dropped, the left-edge alignment negated, dropped and read as the right
+edge, the shift assigned/negated/applied to `y`, the inter-component gap dropped and doubled, the cursor
+advance read from the wrong edge, made an assignment, and reordered ahead of the shift.
+
+### Round-one survivors and disposition
+
+Both round-one survivors were the same defect class and both were killed. They were pure fixture
+symmetry of a shape the interrupted run had not considered: **every item in every spacing fixture starts
+at `x: 0`**, and every group member is created as `{ id, x: 0 }` — which makes `item.x = cursor` and
+`item.x += cursor` produce identical output everywhere.
+
+| survivor | assertion added |
+|---|---|
+| `distributeGroupPosition`: `x = x + positions[at]` -> `+=` | a direct call with members seeded at 500, −80 and 3 and a host at 12, asserting 8/12/21 |
+| `spaceLevelsEqually`: `item.x = cursor` -> `+=` | the same three-node asymmetric level with x seeded at 100, −50 and 7, asserting the **same** −21.5/0.5/11.5 the zero-seeded block asserts. That equality is the point: the incoming x makes no difference |
+
+The new block also seeds the justified fixture's nodes and its grouped members away from the origin
+(11, −3, 400, 60, −7, 250 and 17, −300, 44, 900, mixing signs and magnitudes so an accumulation cannot
+land on the right answer by luck), which killed two further mutants of the same class authored while
+writing it — the justified cursor walk's write and the lone-node branch's write. Those two are why the
+module's total is 117 rather than the 115 first counted.
+
+Why this matters beyond the mutant: these functions run on items that already carry a position from the
+previous layout, so an accumulating write would make a second layout of the same graph drift instead of
+settle.
+
+# Mutation fragment — the three drag gestures
+
+Modules: `src/nodeMoveDragger.js`, `src/resizeDragger.js`, `src/marqueeDragger.js`
+Suite: `tests/suite-draggers.mjs` (banner `suite-draggers: all assertions passed`)
+Driver: `node tests/mutate.mjs <target> tests/suite-draggers.mjs "$(cat /tmp/f.json)" 'suite-draggers: all assertions passed'`
+
+## Totals
+
+| module | mutants run | killed | survivors | unresolved |
+|---|---|---|---|---|
+| `marqueeDragger.js` | 99 | 98 | 1 (equivalent) | 0 |
+| `nodeMoveDragger.js` | 122 | 120 | 2 (equivalent) | 0 |
+| `resizeDragger.js` | 167 | 164 | 3 (equivalent) | 0 |
+| **total** | **388** | **382** | **6** | **0** |
+
+Every survivor is disposed of as *proven equivalent*. Nothing is left unresolved.
+
+### Uniqueness
+
+Each mutant's `find` was counted against the unmutated target before any batch ran, by a scripted
+`split`-count pass (`src.split(find).length - 1`) that also rejects duplicate labels. Three mutants
+were **re-authored for non-uniqueness** after that pass reported them:
+
+| module | mutant | problem | re-authored to |
+|---|---|---|---|
+| `nodeMoveDragger.js` | ancestry excludes self | `getAncestryIds(id, true)` occurred **twice** — once in code, once in the docstring above the root reduction | anchored on `const ancestry = model.getAncestryIds(id, true)` |
+| `resizeDragger.js` | itemId keeps the sub-id | `const itemId = idWithoutSuffix(id);` occurred **twice** — `createDragger` and `resizeDragger` each declare it | split into two mutants, each anchored on its following line (`const item = itemId !== null` / `let item = getNodeByID(itemId)`) |
+| `resizeDragger.js` | dragend asked before the restore | authored as a deletion, which would have left `refused` undeclared and killed the mutant for the wrong reason | rewritten as a genuine reorder of the restore block and the trigger |
+
+The driver's own occurrence check reported **0 SKIPs** across all 388 runs, so no mutant silently
+tested nothing. The mutant arrays lived in `/tmp` throughout and nothing was left in the repo.
+
+Because the three lifecycles are near-identical (`dragMove` / `endDrag` / rewind), every label
+carries its module prefix (`marquee/`, `nm/`, `rz/`) and its function (`updateRects`, `dragEdge`,
+`endDrag`, …).
+
+## What the interrupted run had left, and what had to be corrected
+
+The earlier attempt left ~479 lines of new assertions in `tests/suite-draggers.mjs` with no fragment
+and no counts. Re-running the full mutant set against them showed those assertions were doing real
+work — the asymmetric marquee fixture (`skewItems`/`skewView`), the two-consecutive-pan block, the
+suppression-flag recording on the selection double and the cross-bus `prechange` ordering block all
+killed mutants that would otherwise have survived. **All of them were kept.** Three things had to be
+corrected or completed:
+
+1. **A vacuous assertion introduced earlier in the file, `assert.ok(outline.webglBorderColour, …)`.**
+   Any truthy channel array satisfied it, including the *fill*'s — pre-converting the border slot
+   from `fillColour` survived. Replaced with a pair that pins the two slots as distinct.
+2. **`marqueeItems`/`skewItems` had no boundary case for 12 of the link comparisons.** `centre`'s
+   four `<=` tests and `ends`' eight were inclusive only by assumption: `lcIn` at (30, 60) and
+   `lcBoth`'s endpoints sat on at most two of the twelve edges. Four `lcEdge*` links and eight `ev*`
+   links were added, each putting exactly one value on exactly one edge, and the two `sweep()`
+   expectations were widened accordingly.
+3. **`resizeDragger` had received no new assertions at all.** It went in with 29 first-round
+   survivors, the largest cluster of the three.
+
+## `marqueeDragger.js` — 99 run, 98 killed, 1 survivor
+
+Covered: the two coordinate spaces, the mutable anchor and its pan correction, the zoom-skip guard,
+the refresh of the remembered transform, selection reconciliation and its suppression flag, the three
+`marqueeLinkSelection` modes with all twelve boundary comparisons, the outline primitive, the layer
+save/restore in `generate`, and both `endDrag` branches including the preserved
+`selectionchange` / `selection-change` split.
+
+### Survivor — `marquee/updateRects: zoomDelta sign flipped` → PROVEN EQUIVALENT
+
+`const zoomDelta = lastZoom - view.zoom()` → `view.zoom() - lastZoom`.
+
+*Containment.* `zoomDelta` has exactly one consumer in the module — `zoomDelta === 0` in the pan
+guard (grep: declared at line 114, read at line 118, nowhere else). Subtraction is anticommutative,
+so `a - b === 0` and `b - a === 0` are the same predicate for every pair of doubles, `-0` and `NaN`
+included. The mutated expression's entire effect on the program is mediated by that one boolean.
+
+*Backed by a differential sweep,* because the argument turns on values rather than pure
+unreachability: **8,640 lifecycles, 4 frames each = 34,560 frames**, over zooms `{1, 2, 0.5, 3}`
+including equal-consecutive and changed pairs, four offsets per axis on every frame, three link
+modes, three starting selections, three asymmetric start points, ctrl on/off and cancel on/off.
+Surface compared per frame *and* at end: all four fields of the drawn outline plus its
+`borderWidth`/`isFilled`/`id`/`type`, the full sorted selection, every modern event, every private
+fire with its argument, every legacy trigger with all its arguments, the `generate` target's call
+log, and `cancelScroll` count. **0 differences.**
+
+## `nodeMoveDragger.js` — 122 run, 120 killed, 2 survivors
+
+Covered: all four enrolment sources and their precedence, the non-node filter, combo-parent
+enrolment and the `dragCombos` basis, the sized-node promotion to position 0, the root reduction, the
+world-space drag origin, axis locking, the lazy hit-testing suspension, `fireDragOver`'s
+skip-element-0 contract, the rewind-then-commit order, and both dirty passes.
+
+### Assertions added (7 blocks)
+
+- a **function** carrying an `add` array, which is the only shape that makes
+  `typeof request === 'object'` load-bearing;
+- a recorded `getByID` proving a press on empty space never asks the model to resolve a null id;
+- `scrollable` / `rebuild` / `type`, none of which were read;
+- `setLastProps` actually storing, read back at an asymmetric position;
+- the first-movement redraw's **priority 2**, and that it fires exactly once;
+- the commit landing **after** both `prechange` events, asked as a boolean snapshot from inside the
+  modern handler;
+- `dragend`'s argument order at an asymmetric position — only `dragcomplete` had been pinned there.
+
+### Survivor 1 — `nm/comboParentsOf: topParentId called on the node itself` → PROVEN EQUIVALENT
+
+`parents.push(topParentId(item.parentId))` → `topParentId(id)`.
+
+*Containment.* The push is guarded by `item?.type === 'node' && item.parentId`, so `item.parentId` is
+truthy at that point: the node is not itself a root. `topParentId` walks to the topmost ancestor, and
+the topmost ancestor of a node that *has* a parent is by definition the topmost ancestor of that
+parent. The two calls therefore return the same id, and the guard is what makes it so — remove the
+`item.parentId` half and they diverge (that mutant is killed).
+
+*Backed by a differential sweep,* since the argument is about values: **1,244 cases**. Part 1 drove
+`comboParentsOf` directly over chains of depth 1–4 and a five-node branching tree, with id lists
+forward, reversed, singleton and singleton-plus-missing. Part 2 drove the whole dragger over the same
+forests × every grab target (including `null`, a link, and a sub-id-suffixed node) × every
+single-id and all-nodes selection × `dragCombos` on/off × cancel on/off. Surface compared: the
+enrolled drag ids, every node's x/y after the first frame *and* after `endDrag`, the whole model log
+(setDirty ids in order, `moveAllNodesTo` deltas, transient-layer lists, the committed patch),
+`afterDraw`'s return, and every modern/private/legacy event with arguments. **0 differences.**
+
+### Survivor 2 — `nm/alsoDragFromLegacyRequest: Array exclusion dropped` → PROVEN EQUIVALENT
+
+`&& !Array.isArray(request)` removed from the `isPlainish` chain.
+
+*Dead code.* The function's first statement is `if (Array.isArray(request)) return toIdLookup(request)`.
+Any array has already returned before `isPlainish` is evaluated, so the removed conjunct is `true` on
+every path that reaches it. The mutated expression is unreachable-as-different; no fixture can
+distinguish it. (The sibling `Date` exclusion is *not* dead — `typeof new Date() === 'object'` and a
+`Date` never returns early — and its mutant is killed by the Date-carrying-an-`add`-array assertion
+the interrupted run had already added.)
+
+## `resizeDragger.js` — 167 run, 164 killed, 3 survivors
+
+Covered: the `HANDLE_EDGES` table entry by entry and slot by slot, `handleEdgesFor`, `resizeSubIdOf`,
+`linkIsPathRouted`, the whole `chooseDraggerKind` policy including its test *order*, `createDragger`'s
+dispatch and its clear-the-transient-layer placement, the four edge movers, `edgeAnchorOf`,
+`applyExtent`'s three shape paths, `dragEdge`, the aspect re-anchor, the negative-extent clamp, and
+the restore/refuse/commit sequence in `endDrag`.
+
+Both as-found defects the suite documents were preserved and pinned rather than fixed: `dragMove`
+never assigns `lastProps` (so the end events report the drag-*start* position), and `dragMove` has no
+`ended` guard. Mutants that would change either are in the set and are killed.
+
+### First round: 29 survivors, ~80% of them fixture symmetry
+
+`resizeChart` centres a **100 × 50 node on the origin** and runs at **zoom 1 with no offset**, from a
+start point of **(0, 0)**. That hid, simultaneously: both `viewToWorld` conversions (view coordinates
+*were* world coordinates); each conversion being done with the other axis's transform; the symmetric
+branch's per-axis origin (`start.x` and `start.y` were both 0); the anchor signs (`x1 = -x2`,
+`y1 = -y2`); and the argument order of every legacy trigger.
+
+A second fixture, `skewResize`, fixes that: **120 × 40 centred at (30, -12)** — edges at
+`x1 = -30`, `x2 = 90`, `y1 = -32`, `y2 = 8`, four different magnitudes — under **zoom 2, offset
+(30, -14)**, started at **(100, 210)**. Blocks added on top of it and of the original fixture:
+
+| what was added | survivors killed |
+|---|---|
+| per-axis world conversion, x and y separately | worldX/worldY conversion dropped; each done with the other axis's transform (4) |
+| symmetric extent measured from *its own* axis's centre | x measured from `start.y`; y measured from `start.x` (2) |
+| the ctrl flag re-read per frame, pressed *after* construction and released again | symmetric not re-read (1) |
+| the full legacy sequence at an asymmetric start point | `dragstart` transposed; `dragcomplete` transposed; legacy `prechange` dropped (3) |
+| the `dragend` handler snapshotting the item | dragend asked before the restore (1) |
+| per-edge `setDirty`, as an exact id sequence, plus `scrollable` | setDirty dropped; scrollable false (2) |
+| an `s` handle dragged past the top edge | height clamp dropped (1) |
+| an `s` handle **with shift** — the `else item.y = …` half of the re-anchor, never previously reached | first anchor y offset sign flipped (1) |
+| a `w` handle **with shift** — a negative extent reaching the anchor through `item.w / 2`, *before* the `Math.abs` clamp | `moveLeftEdge` extent sign flipped (1) |
+| `resizeDragger` driven directly with `['y2', 'x2']` | second anchor offset sign flipped (1) |
+| a recorded `getByID` on the factory; a raw-id map pan; a resize sub-item on a **link**; a `w` handle through `createDragger`; a refused pan; the direction options object | the seven `createDragger` survivors (7) |
+| the item re-read at `endDrag`, with the model swapping in a replacement mid-drag | item not re-read (1) |
+| an exact one-entry `setDirty` window on the refusal path (was `some(...)`) | refused path does not mark dirty (1) |
+
+26 of the 29 killed. The remaining three are equivalent.
+
+### Survivors 1 and 2 — `rz/ctor: keepAspect reads ctrl`, `rz/ctor: symmetric || -> &&` → PROVEN EQUIVALENT
+
+`let keepAspect = modifierKeys.shift` (line 239) and
+`let symmetric = modifierKeys.consistentCtrl || isCombo` (line 241).
+
+*Dead initialisers.* Both variables are read at exactly three places (lines 304, 314, 352): inside
+`applyExtent`, inside `dragEdge`'s `extentFor`, and in `dragMove`'s re-anchor guard. `applyExtent` is
+called only from `dragEdge`, `dragEdge` only from `dragMove`'s `edges.forEach` (line 348), and
+`dragMove` assigns **both** variables at lines 345–346 before that loop and before the guard. No
+other path reaches any read. So whatever the initialisers compute is overwritten before it can be
+observed, and the constructor-time expressions are unreachable-as-different.
+
+### Survivor 3 — `rz/dragMove: second edge axis test inverted` → PROVEN EQUIVALENT over the reachable input domain
+
+`if (edges[1][0] === 'x')` → `=== 'y'`, in the two-edge half of the aspect re-anchor.
+
+*Containment, in two parts.*
+
+1. **The second edge's re-anchor is arithmetically redundant.** `edges[1]` is the edge processed
+   *last*, so `applyExtent` set its own dimension from its own extent and the mover already placed
+   the centre consistently with it. For a far edge: the mover sets `centre = (fixed + to) / 2` and
+   returns `extent = to - fixed`, while the re-anchor computes
+   `fixed + extent/2 = (fixed + to) / 2` — identical. For a near edge the mover sets
+   `centre = (to + fixed) / 2` returning `fixed - to`, and the re-anchor computes
+   `fixed - extent/2 = (fixed + to) / 2` — identical again. Only the *first* edge needs correcting,
+   because it is the one whose dimension the ratio overwrote afterwards.
+2. **The mutant's misdirected write is always overwritten.** Every entry in `HANDLE_EDGES` lists the
+   x edge first, so for all four corner handles `edges[1]` is a y edge: the mutated test is true
+   where the original was false, and the block writes `item.x` from a y anchor. The `first` block
+   immediately below then writes `item.x` from `edges[0]`, which is x — clobbering it. The side
+   handles have `edges.length === 1` and never enter the branch at all.
+
+*Backed by a differential sweep* over the reachable domain: **73,728 lifecycles** — all 8 real
+handles × 4 boxes (origin-centred, off-centre, prime-sized, square) × 3 views (zoom 1/2/0.5 with
+different offsets) × circle and non-circle × plain node / combo / circular combo × ctrl × shift ×
+started/not × `dragend` veto × cancel × 4 pointer scripts (single frame, negative-past-the-far-edge,
+a four-frame script that toggles both modifiers, and a modifier change at a fixed position). Surface
+compared after every frame *and* after `endDrag`: `x`, `y`, `w`, `h`, `oc.w`, `oc.h`, the dragger's
+`type`/`rebuild`/`scrollable`/cursor/`getLastProps`, the whole model log (every `setDirty`, every
+widgets-cache call with the cached geometry, `afterComboResize`), every modern event, every legacy
+trigger with all its arguments, and the `cancelScroll` count. **0 differences.**
+
+*Honest scope note.* The claim is about reachable handles, not about the function in general. A
+hand-built edge list with **two edges on the same axis** does distinguish the two: with
+`['x1', 'x2']` and shift, the original leaves `item.y = 0` and the mutant leaves `item.y = 12.5`,
+because there is then no x edge in slot 0 to clobber the misdirected write. No compass direction
+produces such a list, and the second-edge x branch is itself only reachable by calling the exported
+`resizeDragger` directly — which the suite now does, with `['y2', 'x2']`, to kill the sign mutant in
+the same branch.
+
+## Assertions found to be passing or vacuous against the mutant they were written for
+
+1. `assert.ok(outline.webglBorderColour, 'colours are pre-converted once…')` — could not tell the
+   border's pre-converted channels from the fill's. The mutant that reads the border slot from
+   `fillColour` satisfied it. Now pinned as `notDeepStrictEqual(webglBorderColour, webglFillColour)`
+   with both asserted to be arrays.
+2. `assert.ok(model.log.some(entry => entry.kind === 'setDirty'))` on the resize refusal path — the
+   per-frame `dragEdge` dirties already satisfied it, so the refusal's own dirty mark could be
+   deleted freely. Now an exact one-entry window taken after `dragMove`.
+3. The `centre` and `ends` marquee sweeps asserted the right *ids* but over a fixture with no value
+   on 12 of the 12 relevant edges — the boundary comparisons were inclusive by assumption. Twelve
+   links added, one per comparison.
+4. `outline.borderWidth` and the marquee dragger's `scrollable`, plus `nodeMoveDragger`'s
+   `scrollable` and the redraw priority, were never read at all.
+
+Two hazards were avoided rather than found: the `prechange`-ordering assertions are boolean
+snapshots taken from inside the handler rather than `indexOf` comparisons (a `-1` for a call that
+never happened satisfies an ordering test), and the "nothing wrote a position onto the link"
+assertion distinguishes an absent key from one assigned `undefined` by also asserting that the drag
+did move the node it was supposed to.

@@ -99,16 +99,25 @@ const makeView = ({ zoom = 1, offsetX = 0, offsetY = 0 } = {}) => {
   return view;
 };
 
-/** A selection double over a Set, with the extra methods the draggers use. */
+/**
+ * A selection double over a Set, with the extra methods the draggers use.
+ *
+ * `calls` records the *suppression flag* every mutating call passes, not just the id. The marquee
+ * reconciles a whole rectangle per frame and relies on suppressing the model's own per-item event
+ * so it can fire one `selection-change` for the batch; a double that ignored the second argument
+ * would make "suppressed" and "not suppressed" indistinguishable, so it is recorded here.
+ */
 const makeSelection = (ids = []) => {
   const set = new Set(ids);
+  const calls = [];
   return {
     set,
+    calls,
     has: id => set.has(id),
     get: () => [...set],
-    add: id => set.add(id),
-    remove: id => set.delete(id),
-    clear: () => set.clear(),
+    add: (id, suppress) => { calls.push(['add', id, suppress]); return set.add(id); },
+    remove: (id, suppress) => { calls.push(['remove', id, suppress]); return set.delete(id); },
+    clear: (suppress) => { calls.push(['clear', undefined, suppress]); return set.clear(); },
     // `hasChanged(before)` is asked by the marquee before it rolls back, so it must be a genuine
     // comparison against the supplied snapshot rather than a stored flag.
     hasChanged: (before) => {
@@ -1166,7 +1175,17 @@ const marqueeItems = () => ({
   assert.strictEqual(outline.borderColour, NAMED_COLORS.midgrey);
   assert.strictEqual(outline.fillColour, NAMED_COLORS.blue,
     'the fill colour is still supplied, because the primitive shape is shared');
-  assert.ok(outline.webglBorderColour, 'colours are pre-converted once, not per frame');
+  // `ok(outline.webglBorderColour)` was vacuous: any truthy channel array satisfied it, including
+  // the fill's. Mutation confirmed -- pre-converting the BORDER slot from `fillColour` survived.
+  // The two slots are pinned as distinct instead, which is the only thing that separates them.
+  assert.ok(Array.isArray(outline.webglBorderColour),
+    'colours are pre-converted once, not per frame');
+  assert.ok(Array.isArray(outline.webglFillColour));
+  assert.notDeepStrictEqual(outline.webglBorderColour, outline.webglFillColour,
+    'each pre-converted slot came from its OWN colour -- midgrey and blue are not the same channels');
+  // The border width is 1: a hairline outline. Nothing else in the file read it, so a widened
+  // marquee border was invisible.
+  assert.strictEqual(outline.borderWidth, 1, 'a hairline outline');
   assert.strictEqual(outline.id, null, 'and the marquee is not hit-testable');
   assert.strictEqual(dragger.type, 'marquee');
   assert.strictEqual(dragger.rebuild, 0, 'selection changes no geometry');
@@ -1407,6 +1426,258 @@ const marqueeItems = () => ({
     'but the frame was still recorded -- the assignment precedes the guard');
   dragger.endDrag(false);
   assert.strictEqual(legacy.calls.length, calls, 'and no duplicate end events');
+}
+
+/**
+ * A DELIBERATELY ASYMMETRIC MARQUEE FIXTURE.
+ *
+ * `marqueeItems` above lays every node and link midpoint on the x = y diagonal, drags a square
+ * rectangle from the origin, and runs at zoom 1 with no offset. That hides four whole classes of
+ * defect at once: an x/y axis swap, a dropped view-to-world conversion, a conversion done with the
+ * wrong axis's transform, and an inclusive boundary turned strict. Mutation runs confirmed it --
+ * fourteen distinct mutations of `updateRects` and `selectWithinRect` survived that fixture.
+ *
+ * So: zoom 2 with two different non-zero offsets, a rectangle 140 x 40, and every coordinate in the
+ * fixture different from every other. The world rectangle works out to x in [15, 85], y in [52, 72],
+ * and each node below is placed to make exactly one comparison observable.
+ */
+const skewView = () => makeView({ zoom: 2, offsetX: 30, offsetY: -14 });
+const skewItems = () => ({
+  // Comfortably inside on both axes.
+  in1: node('in1', 20, 55),
+  // Inside on one axis only, in each of the four directions -- these are what an `&&` turned `||`,
+  // or an axis tested against the other axis's bounds, wrongly admits.
+  outX: node('outX', 90, 60),
+  outY: node('outY', 30, 80),
+  outUp: node('outUp', 25, 40),
+  far: node('far', 500, 900),
+  // Exactly on each of the four edges: the comparisons are `<=`, so all four are inside.
+  bx1: node('bx1', 15, 63),
+  bx2: node('bx2', 85, 68),
+  by1: node('by1', 44, 52),
+  by2: node('by2', 51, 72),
+  // Link midpoints: inside, inside-on-x-only, inside-on-y-only, and above the top edge.
+  lcIn: link('lcIn', 'in1', 'outX', { _x: 30, _y: 60 }),
+  lcXonly: link('lcXonly', 'outX', 'outY', { _x: 70, _y: 200 }),
+  lcAbove: link('lcAbove', 'outUp', 'far', { _x: 40, _y: 25 }),
+  // Endpoints both inside, but a midpoint far outside -- so `centre` and `ends` disagree about it.
+  lcBoth: link('lcBoth', 'bx1', 'by1', { _x: 999, _y: 999 }),
+  // id1 outside, id2 inside: the asymmetry that makes the two endpoint reads distinguishable.
+  rev: link('rev', 'outX', 'in1', { _x: 999, _y: 998 }),
+
+  // A midpoint sitting exactly on each of the four world edges. Mutation showed the four `centre`
+  // comparisons were `<=` only by assumption: `lcIn` at (30, 60) is comfortably interior, so
+  // turning any of them strict changed nothing. Endpoints are `far`/`outX`, both outside, so these
+  // four contribute to `centre` and to nothing else.
+  lcEdgeX1: link('lcEdgeX1', 'far', 'outX', { _x: 15, _y: 60 }),
+  lcEdgeX2: link('lcEdgeX2', 'far', 'outX', { _x: 85, _y: 65 }),
+  lcEdgeY1: link('lcEdgeY1', 'far', 'outX', { _x: 40, _y: 52 }),
+  lcEdgeY2: link('lcEdgeY2', 'far', 'outX', { _x: 45, _y: 72 }),
+
+  // `ends` reads FOUR comparisons per endpoint, eight in all, and each needs its own boundary case
+  // to be more than decoration -- `lcBoth`'s endpoints are (15, 63) and (44, 52), which sit on only
+  // two of the eight. Each link below puts exactly one endpoint on exactly one edge, and the
+  // from/to pairs are mirrored so the two endpoint reads stay distinguishable. Midpoints are far
+  // outside so none of these leak into `centre`.
+  evFromX1: link('evFromX1', 'bx1', 'in1', { _x: 999, _y: 997 }),
+  evToX1: link('evToX1', 'in1', 'bx1', { _x: 999, _y: 996 }),
+  evFromX2: link('evFromX2', 'bx2', 'in1', { _x: 999, _y: 995 }),
+  evToX2: link('evToX2', 'in1', 'bx2', { _x: 999, _y: 994 }),
+  evFromY1: link('evFromY1', 'by1', 'in1', { _x: 999, _y: 993 }),
+  evToY1: link('evToY1', 'in1', 'by1', { _x: 999, _y: 992 }),
+  evFromY2: link('evFromY2', 'by2', 'in1', { _x: 999, _y: 991 }),
+  evToY2: link('evToY2', 'in1', 'by2', { _x: 999, _y: 990 }),
+});
+
+{
+  // THE WHOLE SELECTION, NOT A SPOT CHECK, over the asymmetric fixture. A `deepStrictEqual` on the
+  // sorted id list is what turns "the right number of nodes" into "the right nodes": a mutant that
+  // swaps an axis or drops a conversion generally keeps the count plausible.
+  const sweep = (mode) => {
+    const view = skewView();
+    const { chart, model } = makeChart({
+      items: skewItems(), view, options: { marqueeLinkSelection: mode },
+    });
+    const props = makeProps({ x: 60, y: 90 });
+    const dragger = marqueeDragger(chart, props);
+    dragger.dragMove(frame(props, 200, 130));
+    return model.selection.get().sort();
+  };
+
+  // The five nodes inside, four of them exactly on an edge. Each boundary node is the only one on
+  // its edge, so turning any single `<=` into `<` drops exactly one id and is caught here.
+  assert.deepStrictEqual(sweep('off'), ['bx1', 'bx2', 'by1', 'by2', 'in1'],
+    'inside plus all four edges; nothing that is inside on only one axis');
+
+  // `centre` adds the one link whose midpoint is inside. `lcXonly` and `lcAbove` are each inside on
+  // a single axis, which is what an `&&` turned `||` -- or a `_y` tested against the x bounds --
+  // would let through.
+  // `centre` adds the link whose midpoint is interior plus the four sitting exactly on an edge.
+  // Each of the four is the only link on its edge, so each `<=` turned `<` drops exactly one id.
+  assert.deepStrictEqual(sweep('centre'),
+    ['bx1', 'bx2', 'by1', 'by2', 'in1', 'lcEdgeX1', 'lcEdgeX2', 'lcEdgeY1', 'lcEdgeY2', 'lcIn'],
+    'centre: midpoint inside on BOTH axes, edges included');
+
+  // `ends` adds the link with both endpoints inside, the eight one-edge cases, and refuses `rev`,
+  // whose id1 is outside and id2 inside -- so reading the same endpoint twice is observable. All
+  // eight boundary comparisons are covered, four per endpoint, each by exactly one link.
+  assert.deepStrictEqual(sweep('ends'), [
+    'bx1', 'bx2', 'by1', 'by2',
+    'evFromX1', 'evFromX2', 'evFromY1', 'evFromY2',
+    'evToX1', 'evToX2', 'evToY1', 'evToY2',
+    'in1', 'lcBoth',
+  ], 'ends: both endpoints, all eight edge comparisons inclusive, and the reads are not swappable');
+}
+{
+  // THE VIEW-TO-WORLD CONVERSION IS PER AXIS AND IS REALLY APPLIED. The screen rectangle and the
+  // world rectangle are different numbers here, and the two axes use different transforms, so
+  // dropping either conversion or using the wrong one changes which ids come back -- pinned above.
+  // This block pins the two rectangles themselves so the arithmetic is visible rather than implied.
+  const view = skewView();
+  const { chart } = makeChart({
+    items: skewItems(), view, options: { marqueeLinkSelection: 'off' },
+  });
+  const props = makeProps({ x: 60, y: 90 });
+  const dragger = marqueeDragger(chart, props);
+  dragger.dragMove(frame(props, 200, 130));
+
+  const target = makeTarget();
+  dragger.generate(target);
+  const outline = target.copied[0];
+  assert.deepStrictEqual([outline.x1, outline.y1, outline.x2, outline.y2], [60, 90, 200, 130],
+    'the drawn rectangle is in VIEW coordinates, undivided by the zoom');
+  // And the same rectangle in world units is a different, non-square box on both axes.
+  assert.deepStrictEqual(
+    [view.viewToWorldX(outline.x1), view.viewToWorldY(outline.y1),
+      view.viewToWorldX(outline.x2), view.viewToWorldY(outline.y2)],
+    [15, 52, 85, 72], 'while selection happens against this world box');
+}
+{
+  // AN ASYMMETRIC MID-DRAG PAN, TWICE OVER, THEN A ZOOM.
+  //
+  // The existing pan block pans on x only, at zoom 1, over a single frame. That leaves the y
+  // correction, the sign of the y delta, and the *refresh* of the remembered transform all
+  // unobserved -- a stale `lastOffset` only shows up on a second consecutive pan, and a stale
+  // `lastZoom` only after a zoom followed by a pan. All four steps are driven here with different
+  // magnitudes on x and y, so the two axes cannot stand in for one another.
+  const view = makeView({ zoom: 1, offsetX: 0, offsetY: 0 });
+  const { chart } = makeChart({
+    items: marqueeItems(), view, options: { marqueeLinkSelection: 'off' },
+  });
+  const props = makeProps({ x: 100, y: 200 });
+  const dragger = marqueeDragger(chart, props);
+  const anchorNow = () => {
+    const target = makeTarget();
+    dragger.generate(target);
+    const { x1, y1 } = target.copied[0];
+    return [x1, y1];
+  };
+
+  dragger.dragMove(frame(props, 150, 260));
+  assert.deepStrictEqual(anchorNow(), [100, 200], 'no pan yet, so the anchor is where the drag began');
+
+  // Pan 1: +40 on x, +7 on y. The delta is `remembered - current`, so the anchor moves the other way.
+  view.state.offsetX = 40;
+  view.state.offsetY = 7;
+  dragger.dragMove(frame(props, 190, 267));
+  assert.deepStrictEqual(anchorNow(), [140, 207],
+    'each axis moved by its OWN pan delta, +40 and +7, not by a shared one');
+
+  // Pan 2: a further +20 on x and +3 on y. Correct only if the remembered offsets were refreshed
+  // after pan 1 -- a stale pair would apply the cumulative delta a second time.
+  view.state.offsetX = 60;
+  view.state.offsetY = 10;
+  dragger.dragMove(frame(props, 210, 275));
+  assert.deepStrictEqual(anchorNow(), [160, 210],
+    'the second pan applies only its own increment, so the remembered offsets were updated');
+
+  // A simultaneous pan and zoom is skipped entirely (as the existing block pins), and it must still
+  // refresh the remembered zoom...
+  view.state.offsetX = 100;
+  view.state.zoom = 2;
+  dragger.dragMove(frame(props, 220, 280));
+  assert.deepStrictEqual(anchorNow(), [160, 210], 'pan-with-zoom leaves the anchor alone');
+
+  // ...because otherwise this next pure pan would look like a zoom change and be skipped too.
+  view.state.offsetX = 130;
+  dragger.dragMove(frame(props, 250, 285));
+  assert.deepStrictEqual(anchorNow(), [190, 210],
+    'a pure pan after a zoom is still compensated, so the remembered zoom was refreshed');
+}
+{
+  // EVERY SELECTION MUTATION DURING THE DRAG SUPPRESSES THE MODEL'S OWN EVENT, and so does the
+  // rollback. That is the mechanism behind "one event for the whole reconciliation" -- without it
+  // dragging across a large chart would emit an event per item per frame. The flag is invisible in
+  // the resulting selection, so it is read off the recorded calls.
+  const items = marqueeItems();
+  const { chart, model } = makeChart({
+    items, selection: ['c'], options: { marqueeLinkSelection: 'off' },
+  });
+  const props = makeProps({ x: 0, y: 0 });
+  const dragger = marqueeDragger(chart, props);
+  dragger.dragMove(frame(props, 100, 100));
+  // Both an add and a remove happened: `c` was dropped, `a` and `b` added.
+  const kinds = model.selection.calls.map(call => call[0]);
+  assert.ok(kinds.includes('add') && kinds.includes('remove'), 'both directions were exercised');
+  assert.deepStrictEqual(model.selection.calls.filter(call => call[2] !== true), [],
+    'every add and remove passed the suppression flag');
+
+  dragger.endDrag(true);
+  assert.deepStrictEqual(model.selection.calls.filter(call => call[2] !== true), [],
+    'and so does the rollback, including the clear');
+  assert.ok(model.selection.calls.some(call => call[0] === 'clear'),
+    'the rollback really did go through clear -- absence would make the line above vacuous');
+}
+{
+  // A REMOVAL-ONLY FRAME STILL COUNTS AS A CHANGE. Every other frame in this file both adds and
+  // removes, so a `changed = true` dropped from the removal branch is masked by the one in the add
+  // branch. Here the second frame only ever removes: `a` is already selected and stays.
+  const items = marqueeItems();
+  const { chart, model, events } = makeChart({
+    items, options: { marqueeLinkSelection: 'off' },
+  });
+  const props = makeProps({ x: 0, y: 0 });
+  const dragger = marqueeDragger(chart, props);
+  dragger.dragMove(frame(props, 100, 100));
+  assert.deepStrictEqual(model.selection.get().sort(), ['a', 'b']);
+  const addsBefore = model.selection.calls.filter(call => call[0] === 'add').length;
+
+  dragger.dragMove(frame(props, 20, 20));
+  assert.deepStrictEqual(model.selection.get(), ['a'], 'b dropped, a untouched');
+  assert.strictEqual(model.selection.calls.filter(call => call[0] === 'add').length, addsBefore,
+    'nothing was added on that frame -- otherwise the assertion below proves nothing');
+  assert.strictEqual(events.fired.filter(entry => entry.name === 'selection-change').length, 2,
+    'the removal alone announced a change');
+  // The redraw request carries priority 2, which is what the batching relies on.
+  assert.deepStrictEqual(events.priv.filter(entry => entry.name === 'redraw').map(e => e.arg),
+    [2, 2], 'one redraw per changed frame, at priority 2');
+}
+{
+  // THE START POSITION IS REPORTED WITH x AND y THE RIGHT WAY ROUND, on all three legacy triggers,
+  // and the initial rectangle is a degenerate point AT that position. Every other marquee block
+  // starts at 0,0 or on the diagonal, where an x/y transposition is invisible.
+  const items = marqueeItems();
+  const legacy = makeLegacy();
+  const { chart } = makeChart({ items, legacy, options: { marqueeLinkSelection: 'off' } });
+  const props = makeProps({ x: 13, y: 41 });
+  const dragger = marqueeDragger(chart, props);
+  assert.deepStrictEqual(legacy.calls[0], ['dragstart', 'area', null, 13, 41, null],
+    'startX then startY');
+
+  // Before any movement the rectangle is the start point in all four fields.
+  const target = makeTarget();
+  dragger.generate(target);
+  const outline = target.copied[0];
+  assert.deepStrictEqual([outline.x1, outline.y1, outline.x2, outline.y2], [13, 41, 13, 41],
+    'a degenerate rectangle at the start point, both corners seeded from the same point');
+
+  // And the end triggers report the last frame, x then y.
+  dragger.dragMove(frame(props, 33, 77));
+  dragger.endDrag(false);
+  assert.deepStrictEqual(legacy.calls.at(-1), ['dragcomplete', 'area', null, 33, 77],
+    'dragcomplete: x then y');
+  assert.deepStrictEqual(legacy.calls[1], ['dragend', 'area', null, 33, 77],
+    'and dragend agrees');
 }
 
 /* ============================================================ nodeMoveDragger helpers */
@@ -1845,6 +2116,345 @@ const freeAxes = { horizontalMovement: true, verticalMovement: true };
   // left at the rewound original, and a post-end frame must not move it away from there.
   assert.deepStrictEqual([items.n1.x, items.n1.y], [0, 0], 'no post-end movement');
   assert.strictEqual(legacy.calls.length, calls);
+}
+
+{
+  // THE `Date` EXCLUSION IS LOAD-BEARING, and the only way to see that is a Date carrying an `add`
+  // array -- otherwise the `Array.isArray(request.add)` test already rejects every Date and the
+  // exclusion is invisible. `typeof new Date() === 'object'`, so without the exclusion this would
+  // be read as a plain request object.
+  const dateWithAdd = new Date();
+  dateWithAdd.add = ['a', 'b'];
+  assert.deepStrictEqual(alsoDragFromLegacyRequest(dateWithAdd), {},
+    'a Date is refused even when it looks like an add-request');
+  // The same shape on a plain object IS accepted, so the assertion above is about the Date and not
+  // about the `add` array being unreadable.
+  assert.deepStrictEqual(alsoDragFromLegacyRequest({ add: ['a', 'b'] }), { a: true, b: true });
+}
+{
+  // A TRUTHY NON-OBJECT REQUEST IS NOT HANDED BACK. `getLegacyDragStartRequest` only passes objects
+  // through, and a number or a string request is neither a veto (that is exactly `true`) nor
+  // something a caller can read `add` off. Distinguished from "the handler said nothing" by driving
+  // both and comparing.
+  const { chart } = makeChart({ items: moveItems(), legacy: makeLegacy({ dragstart: 42 }) });
+  const dragger = nodeMoveDragger(chart, makeProps({ id: 'n1' }), freeAxes);
+  assert.ok(dragger, '42 is not the veto');
+  assert.strictEqual(dragger.getLegacyDragStartRequest(), undefined,
+    'a number request is not passed back');
+  assert.deepStrictEqual(dragger.getDragIds(), ['n1'], 'and it enrolled nothing');
+}
+{
+  // GRABBING A LINK IS NOT GRABBING A NODE. `grabbedNodeId` is null unless the item really is a
+  // node, which is what makes a press on a link behave like a press on empty space: the selection
+  // moves and the link itself is never enrolled or repositioned.
+  const items = moveItems();
+  const { chart } = makeChart({ items, selection: ['n3'] });
+  const props = makeProps({ x: 0, y: 0, id: 'l1' });
+  const dragger = nodeMoveDragger(chart, props, freeAxes);
+  assert.deepStrictEqual(dragger.getDragIds(), ['n3'],
+    'the selection drags, and the grabbed link is not part of it');
+  dragger.dragMove(frame(props, 12, 34));
+  assert.deepStrictEqual([items.n3.x, items.n3.y], [212, 34], 'the selected node moved');
+  assert.strictEqual(items.l1.x, undefined,
+    'and nothing wrote a position onto the link -- absence, not a coincidentally equal value');
+}
+{
+  // THE COMMITTED PATCH NAMES THE *NODE*, NOT THE ID THAT ENROLLED IT. A single-value `alsoDrag` is
+  // the one route by which an un-stripped sub-id reaches the drag set (the array route goes through
+  // `toIdLookup`, which strips), so the patch's `id` field and the enrolling id genuinely differ
+  // here. A handler receiving `n2<sub>label` from `setProperties` would fail to find the node.
+  const items = moveItems();
+  const { chart, model } = makeChart({ items });
+  const props = makeProps({ x: 0, y: 0, id: 'n1' });
+  const dragger = nodeMoveDragger(chart, props, { ...freeAxes, alsoDrag: `n2${SUB}label` });
+  assert.deepStrictEqual(dragger.getDragIds().sort(), ['n1', `n2${SUB}label`],
+    'the drag set keeps the id as given');
+  dragger.dragMove(frame(props, 10, 20));
+  dragger.endDrag(false);
+  const commit = model.log.find(entry => entry.kind === 'setProperties');
+  assert.deepStrictEqual(commit.props.map(patch => patch.id).sort(), ['n1', 'n2'],
+    'while the patch names the base ids the model can resolve');
+}
+{
+  // A SIZED GRABBED NODE IS FIRST *BECAUSE IT WAS REBUILT INTO POSITION 0*, and "sized" means BOTH
+  // dimensions.
+  //
+  // The existing block for this puts the combo first in the selection already, so the rebuild is
+  // indistinguishable from doing nothing. Here the grabbed item is deliberately last in the
+  // selection, which is the only arrangement where the rebuild is observable.
+  const sized = makeChart({ items: moveItems(), selection: ['n2', 'n3', 'combo'] });
+  const sizedDragger = nodeMoveDragger(sized.chart, makeProps({ id: 'combo' }), freeAxes);
+  assert.deepStrictEqual(sizedDragger.getDragIds(), ['combo', 'n2', 'n3'],
+    'the grabbed combo was moved to the front, ahead of the earlier selection members');
+
+  // An UNSIZED grabbed node is appended instead, so it stays behind the selection.
+  const unsized = makeChart({ items: moveItems(), selection: ['n2', 'n3', 'n1'] });
+  const unsizedDragger = nodeMoveDragger(unsized.chart, makeProps({ id: 'n1' }), freeAxes);
+  assert.deepStrictEqual(unsizedDragger.getDragIds(), ['n2', 'n3', 'n1'],
+    'a point node is appended, not promoted');
+
+  // And a node with only ONE dimension set counts as unsized -- both are required.
+  const halfItems = { ...moveItems(), wide: node('wide', 300, 40, { w: 30 }) };
+  const half = makeChart({ items: halfItems, selection: ['n2', 'wide'] });
+  const halfDragger = nodeMoveDragger(half.chart, makeProps({ id: 'wide' }), freeAxes);
+  assert.deepStrictEqual(halfDragger.getDragIds(), ['n2', 'wide'],
+    'a width with no height is not a size, so no promotion');
+}
+{
+  // THE FIRST-FRAME `setDirty` ON AN UNSIZED GRABBED NODE, once and only once.
+  //
+  // The window is read as an exact id sequence rather than a count, because two different things
+  // dirty items on the first frame: suspending hit testing dirties every root and descendant, and
+  // then the grabbed node is dirtied again for the first draw. Distinguishing them is what makes
+  // "only until the first draw, and only for an unsized node" checkable.
+  const items = moveItems();
+  const { chart, model } = makeChart({ items });
+  const props = makeProps({ x: 0, y: 0, id: 'n1' });
+  const dragger = nodeMoveDragger(chart, props, freeAxes);
+  const dirtiedSince = (mark) => model.log.slice(mark)
+    .filter(entry => entry.kind === 'setDirty').map(entry => entry.id);
+
+  let mark = model.log.length;
+  dragger.dragMove(frame(props, 10, 10));
+  assert.deepStrictEqual(dirtiedSince(mark), ['n1', 'n1'],
+    'once for the hit-testing suspension, once for the pre-first-draw redraw');
+
+  // After a draw the extra dirty stops, and hit testing is already suspended, so the window empties.
+  dragger.afterDraw(() => null);
+  mark = model.log.length;
+  dragger.dragMove(frame(props, 20, 20));
+  assert.deepStrictEqual(dirtiedSince(mark), [], 'nothing more after the first draw');
+}
+{
+  // AND A SIZED GRABBED NODE NEVER GETS THAT EXTRA DIRTY, because it is already being redrawn as a
+  // root. The hit-testing suspension is all that appears -- children first, then the roots.
+  const items = moveItems();
+  const { chart, model } = makeChart({ items });
+  const props = makeProps({ x: 0, y: 0, id: 'combo' });
+  const dragger = nodeMoveDragger(chart, props, freeAxes);
+  const mark = model.log.length;
+  dragger.dragMove(frame(props, 10, 10));
+  assert.deepStrictEqual(
+    model.log.slice(mark).filter(entry => entry.kind === 'setDirty').map(entry => entry.id),
+    ['child', 'grandchild', 'combo'],
+    'descendants then roots, and no extra dirty for the sized grabbed node',
+  );
+}
+{
+  // A NON-ROOT ENROLLED *FIRST*.
+  //
+  // Every other combo case in this file enrols the ancestor before the descendant, which makes
+  // `allDragged[0]` and `roots[0]` the same id and hides three separate things: which list
+  // `fireDragOver` skips, which list is committed, and whether the root reduction looks at the whole
+  // ancestor chain or only part of it. Selecting the grandchild before the child inverts that.
+  const items = moveItems();
+  const { chart, model, events } = makeChart({ items, selection: ['grandchild', 'child'] });
+  const props = makeProps({ x: 0, y: 0, id: null });
+  const dragger = nodeMoveDragger(chart, props, freeAxes);
+  assert.deepStrictEqual(dragger.getDragIds(), ['grandchild', 'child'],
+    'enrolment order, with the descendant first');
+
+  dragger.dragMove(frame(props, 40, 60));
+  // Only `child` is a root, because `grandchild` has a dragged ancestor -- and the ancestor in
+  // question is its IMMEDIATE parent, so a reduction that looked past the nearest ancestor would
+  // wrongly promote it.
+  assert.deepStrictEqual([items.child.x, items.child.y], [550, 570], 'the root moved');
+  assert.deepStrictEqual([items.grandchild.x, items.grandchild.y], [515, 515],
+    'the descendant was NOT moved separately -- its parent carries it');
+  assert.deepStrictEqual(model.log.filter(e => e.kind === 'transient').at(-1).ids, ['child']);
+
+  // `fireDragOver` skips element 0 of the list it is given, and it is given the ROOTS. Hovering the
+  // non-root descendant must therefore still report -- which it would not if `allDragged` were
+  // passed, since that list starts with `grandchild`.
+  const overId = dragger.afterDraw(() => 'grandchild');
+  assert.strictEqual(overId, 'grandchild');
+  assert.strictEqual(events.fired.filter(entry => entry.name === 'drag-over').length, 1,
+    'the descendant is not the grabbed root, so hovering it is a real drag-over');
+
+  // And only the roots are committed: a patch for `grandchild` would move it a second time.
+  dragger.endDrag(false);
+  const commit = model.log.find(entry => entry.kind === 'setProperties');
+  assert.deepStrictEqual(commit.props, [{ id: 'child', x: 550, y: 570 }],
+    'exactly the roots, in order');
+}
+{
+  // THE DIRTY PASSES COVER THE WHOLE DRAG SET, NOT JUST THE ROOTS -- at construction and again at
+  // the end -- because a child moved with its combo and needs redrawing too. Observable only when
+  // the two lists differ, so this is the combo case.
+  const items = moveItems();
+  const { chart, model } = makeChart({ items });
+  const props = makeProps({ x: 0, y: 0, id: 'grandchild' });
+  const dragger = nodeMoveDragger(chart, props, { ...freeAxes, dragCombos: true });
+  assert.deepStrictEqual(dragger.getDragIds(), ['combo', 'grandchild'],
+    'the combo is a root; the grabbed grandchild is not');
+  assert.deepStrictEqual(model.log.filter(e => e.kind === 'setDirty').map(e => e.id),
+    ['combo', 'grandchild'], 'construction dirties everything enrolled');
+
+  dragger.dragMove(frame(props, 10, 0));
+  const mark = model.log.length;
+  dragger.endDrag(false);
+  const endDirty = model.log.slice(mark).filter(e => e.kind === 'setDirty').map(e => e.id);
+  // The restore of hit testing dirties the descendants and roots first; the final pass then dirties
+  // the whole set again. The grabbed non-root appearing in that final pass is the point.
+  assert.deepStrictEqual(endDirty.slice(-2), ['combo', 'grandchild'],
+    'and so does the final pass, non-roots included');
+}
+{
+  // AN ASYMMETRIC START POINT AND AN ASYMMETRIC DELTA.
+  //
+  // The displacement block above starts at (200, 200) and ends with a delta of (100, 0), so the
+  // drag origin's two axes are interchangeable and a y delta of zero cannot detect much. Here the
+  // start point, the two offsets, the two deltas and the resulting position are all different
+  // numbers, which is what makes an axis transposition anywhere in the chain observable.
+  const items = moveItems();
+  const view = skewView();
+  const legacy = makeLegacy();
+  const { chart } = makeChart({ items, view, legacy });
+  const props = makeProps({ x: 60, y: 90, id: 'n1' });
+  const dragger = nodeMoveDragger(chart, props, freeAxes);
+
+  // The drag origin is the start point in WORLD units: ((60-30)/2, (90+14)/2) = (15, 52).
+  assert.deepStrictEqual(legacy.calls[0], ['dragstart', 'move', 'n1', 60, 90, null],
+    'the legacy report is startX then startY');
+
+  dragger.dragMove(frame(props, 200, 130));
+  // Pointer world position (85, 72), so the delta is (70, 20) -- different on each axis.
+  assert.deepStrictEqual([items.n1.x, items.n1.y], [70, 20],
+    'each axis is converted with its own transform and measured from its own origin');
+
+  // `afterDraw` hit-tests at the pointer position, x first.
+  const seen = [];
+  dragger.afterDraw((x, y) => { seen.push([x, y]); return null; });
+  assert.deepStrictEqual(seen, [[200, 130]], 'x then y, not transposed');
+
+  dragger.endDrag(false);
+  // `dragend` gets the same pair the same way round. Mutation showed only `dragcomplete` was
+  // pinned at an asymmetric position, so a transposition in the `dragend` argument list survived.
+  const dragEnd = legacy.calls.filter(call => call[0] === 'dragend');
+  assert.deepStrictEqual(dragEnd, [['dragend', 'move', 'n1', 200, 130]],
+    'dragend fired once, x then y, at a position where the two differ');
+  assert.deepStrictEqual(legacy.calls.at(-1), ['dragcomplete', 'move', 'n1', 200, 130]);
+}
+{
+  // A FUNCTION IS NOT A PLAIN REQUEST OBJECT. `typeof request === 'object'` is what rejects it, and
+  // the only way to see that is a function carrying an `add` array -- widening the test to
+  // "anything defined" otherwise changes nothing, because `Array.isArray(request.add)` rejects
+  // every other non-object. Confirmed by mutation: the widened test survived until this existed.
+  const fnWithAdd = () => {};
+  fnWithAdd.add = ['a', 'b'];
+  assert.deepStrictEqual(alsoDragFromLegacyRequest(fnWithAdd), {},
+    'a function is not a request object, even carrying an add array');
+  // A string and a number likewise yield nothing, and are NOT the veto path -- they get here.
+  assert.deepStrictEqual(alsoDragFromLegacyRequest('n1'), {});
+  assert.deepStrictEqual(alsoDragFromLegacyRequest(7), {});
+}
+{
+  // A PRESS ON EMPTY SPACE NEVER ASKS THE MODEL TO RESOLVE A NULL ID. The `pointerId &&`
+  // short-circuit in front of `getByID` is the guard, and it is invisible against a tolerant model
+  // double -- both variants produce a falsy `grabbedItem`. So the double is made intolerant here:
+  // a falsy id reaching `getByID` throws, and constructing the dragger must not.
+  const items = moveItems();
+  const { chart } = makeChart({ items, selection: ['n2'] });
+  const realGetByID = chart.model.getByID;
+  chart.model.getByID = (id) => {
+    if (!id) throw new Error('getByID called with a falsy id');
+    return realGetByID(id);
+  };
+  const props = makeProps({ x: 0, y: 0, id: null });
+  const dragger = nodeMoveDragger(chart, props, freeAxes);
+  assert.deepStrictEqual(dragger.getDragIds(), ['n2'],
+    'the drag was built from the selection alone, with no lookup of the null pointer id');
+}
+{
+  // THE FLAT PARTS OF THE DRAGGER CONTRACT the interactions controller reads. `scrollable` drives
+  // auto-scroll at the viewport edge and nothing else in this file looked at it, so a dragger that
+  // silently stopped being scrollable was invisible.
+  const { chart } = makeChart({ items: moveItems() });
+  const dragger = nodeMoveDragger(chart, makeProps({ id: 'n1' }), freeAxes);
+  assert.strictEqual(dragger.scrollable, true, 'a node drag auto-scrolls at the viewport edge');
+  assert.strictEqual(dragger.rebuild, 1);
+  assert.strictEqual(dragger.type, 'node');
+}
+{
+  // `setLastProps` REALLY STORES, and what it stores is what the end events report. Read back
+  // through `getLastProps` AND through the legacy trigger, because a no-op setter leaves
+  // `getLastProps` returning the construction props -- whose x and y are both 0 in most fixtures,
+  // so an asymmetric pair is used.
+  const { chart, legacy } = makeChart({ items: moveItems() });
+  const props = makeProps({ x: 0, y: 0, id: 'n1' });
+  const dragger = nodeMoveDragger(chart, props, freeAxes);
+  dragger.setLastProps(frame(props, 17, 43));
+  assert.deepStrictEqual([dragger.getLastProps().x, dragger.getLastProps().y], [17, 43],
+    'stored, not discarded');
+  dragger.endDrag(true);
+  assert.deepStrictEqual(legacy.calls[1], ['dragend', 'move', 'n1', 17, 43],
+    'and the end report reads it back');
+}
+{
+  // THE FIRST-MOVEMENT REDRAW IS REQUESTED AT PRIORITY 2, which is the batching band the other
+  // draggers use. The priority was unasserted, so demoting it changed nothing observable.
+  const { chart, events } = makeChart({ items: moveItems() });
+  const props = makeProps({ x: 0, y: 0, id: 'n1' });
+  const dragger = nodeMoveDragger(chart, props, freeAxes);
+  dragger.dragMove(frame(props, 10, 20));
+  dragger.dragMove(frame(props, 20, 30));
+  assert.deepStrictEqual(events.priv.map(entry => [entry.name, entry.arg]), [['redraw', 2]],
+    'exactly one redraw request, at priority 2, on first movement only');
+}
+{
+  // THE COMMIT HAPPENS *AFTER* BOTH `prechange` EVENTS, not before.
+  //
+  // The cross-bus ordering block above pins legacy-before-modern but says nothing about where
+  // `setProperties` falls, and mutation confirmed it: hoisting the commit above both prechange
+  // events survived. The question is asked from inside the modern handler, as a boolean snapshot --
+  // `indexOf` would answer -1 for a commit that never happened and satisfy an ordering test.
+  const items = moveItems();
+  const { chart, model, events } = makeChart({ items });
+  const committedAtPrechange = [];
+  const originalFire = events.fire;
+  events.fire = (name, event) => {
+    if (name === 'prechange') {
+      committedAtPrechange.push(model.log.some(entry => entry.kind === 'setProperties'));
+    }
+    return originalFire(name, event);
+  };
+  const props = makeProps({ x: 0, y: 0, id: 'n1' });
+  const dragger = nodeMoveDragger(chart, props, freeAxes);
+  dragger.dragMove(frame(props, 30, 40));
+  dragger.endDrag(false);
+
+  assert.deepStrictEqual(committedAtPrechange, [false],
+    'prechange fired exactly once, and nothing had been committed yet');
+  assert.strictEqual(model.log.filter(entry => entry.kind === 'setProperties').length, 1,
+    'and the commit did happen afterwards -- otherwise the line above is vacuous');
+}
+{
+  // THE TWO EVENT BUSES ARE TOLD `prechange` IN ORDER, LEGACY FIRST, and the legacy trigger really
+  // happens.
+  //
+  // An `indexOf(...) < indexOf(...)` comparison cannot see this: a missing 'prechange' yields -1,
+  // which is less than any real index, so the check passes against the very mutation it is meant to
+  // catch. The full legacy sequence is pinned instead, and the cross-bus order is read from inside
+  // the modern handler.
+  const items = moveItems();
+  const { chart, model, events, legacy } = makeChart({ items });
+  const legacyAtModernPrechange = [];
+  const originalFire = events.fire;
+  events.fire = (name, event) => {
+    if (name === 'prechange') legacyAtModernPrechange.push(legacy.names().slice());
+    return originalFire(name, event);
+  };
+  const props = makeProps({ x: 0, y: 0, id: 'n1' });
+  const dragger = nodeMoveDragger(chart, props, freeAxes);
+  dragger.dragMove(frame(props, 30, 40));
+  dragger.endDrag(false);
+
+  assert.deepStrictEqual(legacy.names(), ['dragstart', 'dragend', 'prechange', 'dragcomplete'],
+    'the whole legacy sequence, so an absent trigger is not mistaken for a well-ordered one');
+  assert.deepStrictEqual(legacyAtModernPrechange, [['dragstart', 'dragend', 'prechange']],
+    'the legacy bus had already been told when the modern event fired');
+  assert.ok(model.log.find(entry => entry.kind === 'setProperties'),
+    'and the commit followed both');
 }
 
 /* ============================================================ linkOffsetDragger */
@@ -2581,6 +3191,105 @@ const factoryChart = (options = {}) => makeChart({
   });
 }
 
+{
+  // THE SUB-ID IS STRIPPED *BY THE FACTORY*, BEFORE THE MODEL IS ASKED ANYTHING -- and a null id is
+  // never handed to the lookup at all.
+  //
+  // The block above already covers "a labelled id starts a node drag", but it cannot see the
+  // stripping: the model double strips internally too, so a factory that passed the raw id got the
+  // same node back. Mutation confirmed both the strip and the `itemId !== null` guard survived. An
+  // intolerant double is the only instrument that separates them: it neither strips nor accepts a
+  // falsy id.
+  // The instrument is a recorded `getByID`: the factory's own lookup is the FIRST call, before any
+  // dragger it builds makes its own (`nodeMoveDragger` deliberately passes the raw pointer id to
+  // its lookup, so blanket strictness would fire on that instead).
+  const strict = factoryChart();
+  const strictItems = strict.model.items;
+  const lookups = [];
+  strict.chart.model.getByID = (id) => {
+    lookups.push(id);
+    return strictItems[`${id}`.split(SUB)[0]] || null;
+  };
+
+  const labelled = `n1${SUB}label`;
+  const nodeDragger = createDragger(strict.chart, labelled, makeProps({ id: labelled }), noSub,
+    freeAxes, false);
+  assert.strictEqual(nodeDragger.type, 'node');
+  assert.strictEqual(lookups[0], 'n1',
+    'the factory stripped the suffix before looking anything up');
+
+  lookups.length = 0;
+  const marqueeBuilt = createDragger(strict.chart, null, makeProps(), noSub, freeAxes, false);
+  assert.strictEqual(marqueeBuilt.type, 'marquee');
+  assert.deepStrictEqual(lookups, [],
+    'and a null id skipped the lookup entirely -- no call at all, rather than a call returning null');
+}
+{
+  // THE MAP PAN IS GIVEN THE *RAW* ID, SUFFIX AND ALL. `panDragger` reports the base id and the
+  // suffix separately, so handing it a pre-stripped id silently loses the suffix -- invisible
+  // wherever the grabbed id has no suffix, which is every other case in this file.
+  const { chart, legacy } = factoryChart({ handMode: true });
+  const id = `n1${SUB}label`;
+  const dragger = createDragger(chart, id, makeProps({ id }), noSub, freeAxes, true);
+  assert.strictEqual(dragger.type, 'map');
+  assert.deepStrictEqual(legacy.calls[0], ['dragstart', 'hand', 'n1', 0, 0, 'label'],
+    'base id and suffix, both -- so the un-stripped id reached panDragger');
+}
+{
+  // A RESIZE HANDLE ON A *LINK* STARTS NOTHING. `chooseDraggerKind` answers `'resize'` for any item
+  // with a resize sub-item, link included, and it is the `node &&` in the factory that refuses it --
+  // a resize dragger built over a link would immediately fail to find a node to size.
+  const { chart } = factoryChart();
+  const props = makeProps({ id: 'l1' });
+  assert.strictEqual(chooseDraggerKind(chart, 'l1', chart.model.items.l1, resizeSub, 0, false),
+    'resize', 'the kind really is resize, so the factory guard is what refuses');
+  assert.strictEqual(createDragger(chart, 'l1', props, resizeSub, freeAxes, false), null,
+    'and no dragger is built');
+}
+{
+  // THE EDGES REALLY COME FROM THE SUB-ITEM. The existing dispatch check uses an `se` handle, which
+  // is also the fixture any hardcoded fallback would most plausibly use, so the decode was
+  // indistinguishable from a constant. A `w` handle moves the LEFT edge and holds the right, which
+  // no `se` dragger does.
+  const { chart, model } = factoryChart();
+  const id = `n1${SUB}w-resize`;
+  const props = makeProps({ x: 0, y: 0, id });
+  const dragger = createDragger(chart, id, props, { subId: 'w-resize', type: 'resize' },
+    freeAxes, false);
+  assert.strictEqual(dragger.type, 'resize');
+  dragger.dragMove(frame(props, -150, 0));
+  const item = model.items.n1;
+  assert.strictEqual(item.w, 200, 'the left edge was dragged to -150 from a right edge at 50');
+  assert.strictEqual(item.x + item.w / 2, 50,
+    'and the right edge held, which an `se` handle never does');
+}
+{
+  // THE PAN DRAGGER IS HANDED `selection.clear` AS ITS REFUSAL CALLBACK. It is called only when a
+  // legacy handler refuses the pan, so nothing short of a refusal can see which function was passed.
+  const { chart, model } = factoryChart({ handMode: true });
+  chart.legacyEvents = makeLegacy({ dragstart: true });
+  model.selection.set.add('n1');
+  assert.strictEqual(createDragger(chart, null, makeProps(), noSub, freeAxes, false), null,
+    'the pan was refused');
+  assert.deepStrictEqual(model.selection.get(), [],
+    'and the refusal cleared the selection, so `clear` was the callback');
+  assert.ok(model.selection.calls.some(call => call[0] === 'clear'),
+    'through clear itself -- absence would make the line above vacuous');
+}
+{
+  // THE NODE DRAGGER IS HANDED THE CALLER'S DIRECTION OPTIONS, which it exposes as `direction` and
+  // uses to lock axes. Passing anything else -- an empty object, say -- silently locks the drag
+  // completely, since an absent flag means "no" rather than "unspecified".
+  const options = { horizontalMovement: true, verticalMovement: false, dragCombos: true };
+  const { chart, model } = factoryChart();
+  const props = makeProps({ x: 0, y: 0, id: 'n1' });
+  const dragger = createDragger(chart, 'n1', props, noSub, options, false);
+  assert.strictEqual(dragger.direction, options, 'the very object the caller passed');
+  dragger.dragMove(frame(props, 40, 60));
+  assert.deepStrictEqual([model.items.n1.x, model.items.n1.y], [40, 0],
+    'and it is in force: x free, y locked');
+}
+
 /* ============================================================ resizeDragger */
 
 /** A plain node 100 x 50 centred on the origin, so its edges are at -50/-25/50/25. */
@@ -2872,6 +3581,217 @@ const resizeChart = ({ shape, combo = false, comboShape, started = true, ctrl = 
   dragger.dragMove(frame(props, 200, 0));
   assert.strictEqual(item.w, 250,
     'DEFECT (as-found): a post-end frame still resizes, because dragMove is unguarded');
+}
+/**
+ * A DELIBERATELY ASYMMETRIC RESIZE FIXTURE.
+ *
+ * `resizeChart` above centres a 100 x 50 node on the ORIGIN and runs at zoom 1 with no offset. That
+ * makes four things unobservable at once, and mutation confirmed all four: view coordinates equal
+ * world coordinates, so both `viewToWorld` conversions can be dropped or swapped for the other
+ * axis's transform; `start.x` and `start.y` are both 0, so the symmetric branch's origin can be
+ * read off the wrong axis; and `x1 = -x2`, `y1 = -y2`, so anchor signs cancel.
+ *
+ * Here the node is 120 x 40 centred at (30, -12) -- edges at x1 = -30, x2 = 90, y1 = -32, y2 = 8,
+ * every one a different magnitude -- and the view is zoom 2 offset (30, -14), so
+ * world = (view - offset) / 2 differs per axis. The drag start is (100, 210), also asymmetric, so
+ * the reported positions cannot be transposed either.
+ */
+const skewResize = ({ started = true, ctrl = false, shift = false } = {}) => {
+  const item = node('n1', 30, -12, { w: 120, h: 40 });
+  const built = makeChart({ items: { n1: item }, view: skewView() });
+  const props = makeProps({ x: 100, y: 210, id: `n1${SUB}se-resize`, started, ctrl, shift });
+  return { ...built, item, props };
+};
+
+{
+  // THE POINTER IS CONVERTED TO WORLD UNITS, PER AXIS, WITH THAT AXIS'S OWN TRANSFORM.
+  //
+  // Pointer (250, 300) is world (110, 157) under this view. An `e` handle drags the right edge to
+  // world x 110 while holding the left edge at -30, so the extent is 140 and the centre lands at 40.
+  // Dropping the conversion would give 280; using the y transform would give 162.
+  const { chart, item, props } = skewResize();
+  resizeDragger(chart, HANDLE_EDGES.e, props).dragMove(frame(props, 250, 300));
+  assert.deepStrictEqual([item.w, item.x], [140, 40], 'world x 110, from a held left edge at -30');
+  assert.strictEqual(item.x - item.w / 2, -30, 'the left edge held');
+  assert.deepStrictEqual([item.h, item.y], [40, -12], 'and the other axis is untouched');
+}
+{
+  // THE SAME ON THE Y AXIS, WHICH HAS A DIFFERENT OFFSET. World y is 157; an `s` handle drags the
+  // bottom edge there while holding the top at -32, so the extent is 189 and the centre lands at
+  // 62.5. Dropping the conversion gives 332; using the x transform gives 167.
+  const { chart, item, props } = skewResize();
+  resizeDragger(chart, HANDLE_EDGES.s, props).dragMove(frame(props, 250, 300));
+  assert.deepStrictEqual([item.h, item.y], [189, 62.5], 'world y 157, from a held top edge at -32');
+  assert.strictEqual(item.y - item.h / 2, -32, 'the top edge held');
+  assert.strictEqual(item.w, 120, 'and the width is untouched by a side handle');
+}
+{
+  // THE SYMMETRIC EXTENT IS MEASURED FROM THE NODE'S OWN CENTRE ON EACH AXIS -- `start.x` for x and
+  // `start.y` for y. Those are 30 and -12 here, so reading one axis's distance from the other
+  // axis's centre is visible; on an origin-centred fixture both are 0 and it is not.
+  const sideways = skewResize({ ctrl: true });
+  resizeDragger(sideways.chart, HANDLE_EDGES.e, sideways.props)
+    .dragMove(frame(sideways.props, 250, 300, { modifierKeys: { consistentCtrl: true } }));
+  assert.strictEqual(sideways.item.w, 160, 'twice |110 - 30|, not twice |110 - (-12)|');
+  assert.strictEqual(sideways.item.x, 30, 'and the centre held');
+
+  const downwards = skewResize({ ctrl: true });
+  resizeDragger(downwards.chart, HANDLE_EDGES.s, downwards.props)
+    .dragMove(frame(downwards.props, 250, 300, { modifierKeys: { consistentCtrl: true } }));
+  assert.strictEqual(downwards.item.h, 338, 'twice |157 - (-12)|, not twice |157 - 30|');
+  assert.strictEqual(downwards.item.y, -12, 'and the centre held');
+}
+{
+  // THE START POSITION IS REPORTED x THEN y ON ALL THREE LEGACY TRIGGERS.
+  //
+  // Every other resize block starts at (0, 0), where a transposition is invisible. And because
+  // `dragMove` never assigns `lastProps` (the as-found defect pinned below), the START position is
+  // also what the end triggers report -- so one asymmetric start point covers all three.
+  const { chart, props, legacy } = skewResize();
+  const dragger = resizeDragger(chart, HANDLE_EDGES.se, props);
+  assert.deepStrictEqual(legacy.calls[0], ['dragstart', 'resize', 'n1', 100, 210, null],
+    'startX then startY');
+  dragger.dragMove(frame(props, 250, 300));
+  dragger.endDrag(false);
+  assert.deepStrictEqual(legacy.names(), ['dragstart', 'dragend', 'prechange', 'dragcomplete'],
+    'the whole legacy sequence, including the `prechange` trigger no other block reads');
+  assert.deepStrictEqual(legacy.calls[1], ['dragend', 'resize', 'n1', 100, 210], 'dragend: x then y');
+  assert.deepStrictEqual(legacy.calls.at(-1), ['dragcomplete', 'resize', 'n1', 100, 210],
+    'dragcomplete agrees');
+}
+{
+  // THE LEGACY `dragend` IS ASKED *AFTER* THE START BOX HAS BEEN PUT BACK, so a handler inspecting
+  // the item sees the pre-drag geometry and a refusal leaves nothing behind. Read from inside the
+  // handler, which is the only place the intermediate state exists.
+  const { chart, item, props } = skewResize();
+  const seen = [];
+  chart.legacyEvents = makeLegacy({
+    dragend: () => { seen.push([item.w, item.h, item.x, item.y]); },
+  });
+  const dragger = resizeDragger(chart, HANDLE_EDGES.se, props);
+  dragger.dragMove(frame(props, 250, 300));
+  assert.notStrictEqual(item.w, 120, 'the drag really changed the box first');
+  dragger.endDrag(false);
+  assert.deepStrictEqual(seen, [[120, 40, 30, -12]],
+    'the handler saw the START box -- the restore happens before the trigger');
+  assert.deepStrictEqual([item.w, item.h], [140, 189], 'and the dragged size was put back after');
+}
+{
+  // THE SYMMETRY FLAG IS RE-READ EVERY FRAME, not captured at construction. The existing
+  // re-read block only releases SHIFT, so a stale `symmetric` was invisible; here ctrl is pressed
+  // after construction and released again, and each frame's geometry is different under the two
+  // interpretations.
+  const { chart, item, props } = skewResize();
+  const dragger = resizeDragger(chart, HANDLE_EDGES.e, props);
+
+  dragger.dragMove(frame(props, 250, 300, { modifierKeys: { consistentCtrl: true } }));
+  assert.deepStrictEqual([item.w, item.x], [160, 30], 'ctrl pressed mid-drag: symmetric');
+
+  dragger.dragMove(frame(props, 250, 300, { modifierKeys: { consistentCtrl: false } }));
+  assert.deepStrictEqual([item.w, item.x], [140, 40], 'and released again: anchored');
+}
+{
+  // EVERY EDGE OF THE HANDLE MARKS THE ITEM DIRTY, once per edge per frame. Nothing else read the
+  // per-frame dirty pass -- the only `setDirty` assertion in this file is on the refusal path -- so
+  // dropping it entirely was invisible.
+  const { chart, props, model } = skewResize();
+  const dragger = resizeDragger(chart, HANDLE_EDGES.se, props);
+  const dirtied = () => model.log.filter(entry => entry.kind === 'setDirty').map(entry => entry.id);
+  dragger.dragMove(frame(props, 250, 300));
+  assert.deepStrictEqual(dirtied(), ['n1', 'n1'], 'a corner handle moves two edges, so two');
+  dragger.dragMove(frame(props, 260, 310));
+  assert.deepStrictEqual(dirtied(), ['n1', 'n1', 'n1', 'n1'], 'and again next frame');
+
+  assert.strictEqual(dragger.scrollable, true, 'and a resize auto-scrolls at the viewport edge');
+
+  // The refusal path adds exactly one more, which the veto block above asserted only as "some" --
+  // a count that cannot tell the refusal's dirty mark from the per-frame ones.
+  const refused = skewResize();
+  refused.chart.legacyEvents = makeLegacy({ dragend: true });
+  const refusedDragger = resizeDragger(refused.chart, HANDLE_EDGES.e, refused.props);
+  refusedDragger.dragMove(frame(refused.props, 250, 300));
+  const mark = refused.model.log.length;
+  refusedDragger.endDrag(false);
+  assert.deepStrictEqual(
+    refused.model.log.slice(mark).filter(e => e.kind === 'setDirty').map(e => e.id),
+    ['n1'], 'exactly one on the refused path');
+}
+{
+  // A NEGATIVE *HEIGHT* IS CLAMPED TOO, not just a negative width. The existing negative-extent
+  // block drags an `e` handle, which only ever produces a negative `w`, so the `item.h` clamp was
+  // unexercised. An `s` handle dragged above the top edge produces the mirror case.
+  const { chart, item, props } = resizeChart();
+  resizeDragger(chart, HANDLE_EDGES.s, props).dragMove(frame(props, 0, -100));
+  assert.strictEqual(item.h, 75, 'absolute, not -75');
+  assert.strictEqual(item.w, 100, 'and the width was left alone');
+}
+{
+  // THE ASPECT RE-ANCHOR ON A *VERTICAL* SIDE HANDLE. The existing single-edge aspect block uses
+  // `e`, whose edge is on the x axis, so the `else item.y = ...` half of the re-anchor was never
+  // reached and its sign could be flipped freely.
+  //
+  // `s` + shift: the bottom edge goes to 75, holding the top at -25, so the height is 100 and the
+  // ratio drives the width to 200. The centre must sit 50 below the held top edge.
+  const { chart, item, props } = resizeChart({ shift: true });
+  resizeDragger(chart, HANDLE_EDGES.s, props)
+    .dragMove(frame(props, 0, 75, { modifierKeys: { shift: true } }));
+  assert.deepStrictEqual([item.h, item.w], [100, 200], 'the ratio drove the width');
+  assert.strictEqual(item.y, 25, 're-anchored below the held top edge, not above it');
+  assert.strictEqual(item.y - item.h / 2, -25, 'so the top edge held');
+}
+{
+  // THE ASPECT RE-ANCHOR RUNS ON A *NEGATIVE* EXTENT, BEFORE THE ABSOLUTE-VALUE CLAMP, so the sign
+  // of the extent reaches the anchor arithmetic through `item.w / 2`.
+  //
+  // `w` + shift, dragged left past nothing in particular: the extent is +200 and the centre is
+  // re-anchored to 100 left of the held right edge at 50. An extent computed with the operands the
+  // other way round is -200, which the clamp later hides in `w` but not in `x` -- the anchor would
+  // already have used a negative half-width and put the centre at +150.
+  const { chart, item, props } = resizeChart({ shift: true });
+  resizeDragger(chart, HANDLE_EDGES.w, props)
+    .dragMove(frame(props, -150, 0, { modifierKeys: { shift: true } }));
+  assert.deepStrictEqual([item.w, item.h], [200, 100], 'extent 200, ratio-driven height 100');
+  assert.strictEqual(item.x, -50, 'the centre is 100 left of the held right edge');
+  assert.strictEqual(item.x + item.w / 2, 50, 'which is where the right edge stayed');
+}
+{
+  // THE SECOND-EDGE RE-ANCHOR'S x BRANCH.
+  //
+  // `HANDLE_EDGES` always lists the x edge first, so `edges[1]` is always a y edge and the
+  // `if (edges[1][0] === 'x')` branch is unreachable through any real handle. `resizeDragger` takes
+  // the edge list as a parameter, though, so the branch is reachable -- and mutation showed both the
+  // axis test and the offset sign in it were free to change. Driven directly with the y edge first.
+  //
+  // ['y2', 'x2'] + shift on the 100 x 50 origin fixture, pointer (200, 10):
+  //   y2 -> bottom edge to 10, top held at -25: h = 35, y = -7.5, ratio drives w = 70
+  //   x2 -> right edge to 200, left held at -50: w = 250, ratio drives h = 125
+  // Then the re-anchor: `second` is x2 (position -50, direction +1), so x = -50 + 125 = 75;
+  // `first` is y2 (position -25, direction +1), so y = -25 + 62.5 = 37.5.
+  const { chart, item, props } = resizeChart({ shift: true });
+  resizeDragger(chart, ['y2', 'x2'], props)
+    .dragMove(frame(props, 200, 10, { modifierKeys: { shift: true } }));
+  assert.deepStrictEqual([item.w, item.h], [250, 125], 'the last edge handled drives the ratio');
+  assert.strictEqual(item.x, 75,
+    'the second edge is on x here, so the x branch re-anchored it to the held left edge');
+  assert.strictEqual(item.x - item.w / 2, -50, 'left edge held');
+  assert.strictEqual(item.y, 37.5, 'and the first edge, on y, re-anchored below the held top edge');
+}
+{
+  // THE ITEM IS RE-READ FROM THE MODEL AT `endDrag`, so a model that replaced the item mid-drag is
+  // committed to rather than to a stale object. Observable only when the two differ, so the fixture
+  // swaps in a replacement with a different id and the widgets-cache log names which one was used.
+  const { chart, item, props, model } = skewResize();
+  const dragger = resizeDragger(chart, HANDLE_EDGES.e, props);
+  dragger.dragMove(frame(props, 250, 300));
+  const replacement = { ...item, id: 'replacement' };
+  model.items.n1 = replacement;
+
+  dragger.endDrag(false);
+  const cacheIds = model.log.filter(entry => entry.kind === 'widgetsCache').map(entry => entry.id);
+  assert.deepStrictEqual(cacheIds, ['n1', 'replacement'],
+    'the frame cached the original; the end cached the re-read replacement');
+  assert.deepStrictEqual([replacement.w, replacement.x], [140, 40],
+    'and the commit landed on the replacement');
 }
 {
   // `setLastProps` FEEDS THE END REPORT, as in every other dragger.

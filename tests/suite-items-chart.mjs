@@ -29,6 +29,7 @@ import assert from 'node:assert';
 import { createItemGenerator } from '../src/itemGenerator.js';
 import { createItemModel, isFullyBackedOff } from '../src/itemModel.js';
 import { createItemNormalizer } from '../src/itemNormalizer.js';
+import { DONUT_DEFAULTS } from '../src/styleProperties.js';
 import {
   createItemSelection, includeSelectedLinkEndpoints, matchesItemScope,
   selectLinksBetweenSelectedNodes,
@@ -361,7 +362,13 @@ const stubView = {
   // stays consistent rather than having a hole in it.
   const node = { id: 'n1', type: 'node', donut: { v: [1, 1], c: ['red', 'nope'] } };
   normalizer.ensureObject(node);
-  assert.deepStrictEqual(node.donut.c, [...node.donut.c], 'defaults substituted for the bad ramp');
+  // Asserted against the DEFAULTS, not against the value under test. The previous version of this line
+  // was `deepStrictEqual(node.donut.c, [...node.donut.c])` — an array compared with a copy of itself,
+  // which is true for every possible input and was the one genuinely vacuous assertion a mutation run
+  // turned up in this file. The caller's `'red'` must be gone too: the ramp is all-or-nothing, so a
+  // partially substituted ramp would satisfy a length check while leaving the palette inconsistent.
+  assert.deepStrictEqual(node.donut.c, [...DONUT_DEFAULTS.c], 'the whole default ramp, not a patch');
+  assert.strictEqual(node.donut.c.includes('red'), false, 'and none of the caller\'s bad ramp survives');
   assert.strictEqual(node.donut.c.length, 12, 'which is the 12-colour DONUT_DEFAULTS ramp');
 }
 {
@@ -2856,6 +2863,860 @@ function generatorRig(injected = {}) {
     'animated', 'contains', 'currentArrowLength', 'editColour', 'fontSize',
     'generate', 'generateHandles', 'setOptions', 'setSpecialOptions',
   ]);
+}
+
+/* ============================================ itemNormalizer: mutation round two ============================================ */
+/**
+ * Everything below was added to kill a surviving mutant. The theme of the survivors was FIXTURE
+ * SYMMETRY: the blocks above test each validator with one valid and one obviously-invalid value, and
+ * that pair cannot see a boundary move (`< 0` -> `<= 0`), a default swapped for a sibling default, or
+ * a key BLANKED where the original DELETES it. Where a value can be absent, both facts are asserted.
+ */
+
+/** `ensureObject` in place, returning the item so a fixture reads as one expression. */
+const norm = (item, allowPartial, knownNodes) => {
+  normalizer.ensureObject(item, allowPartial, knownNodes);
+  return item;
+};
+/** The label the normaliser produces for one label specification. */
+const labelOf = (style) => {
+  const item = { id: 'n1', type: 'node', t: [style] };
+  normalizer.ensureObject(item);
+  return item.t[0];
+};
+
+{
+  // ZERO IS A LEGAL SIZE. Every numeric fixture above uses a non-zero value, which cannot tell
+  // `value < 0` from `value <= 0` — and the second reading silently deletes every explicit zero.
+  const node = norm({ id: 'n1', type: 'node', w: 0, e: 0 });
+  assert.strictEqual(node.w, 0);
+  assert.strictEqual(node.e, 0);
+}
+{
+  // A NULL STRING PROPERTY IS LEFT ALONE. The nullish guard in `coerceString` is load-bearing:
+  // without it `null += ''` becomes the string "null", which then fails the `sh` allow-list and is
+  // deleted, turning "no shape stated" into "shape removed".
+  const node = norm({ id: 'n1', type: 'node', sh: null });
+  assert.strictEqual(node.sh, null);
+  assert.ok('sh' in node);
+}
+{
+  // THE `numOrString` CATEGORY IS UNREACHABLE THROUGH `SCHEMA`, because its one key (`off`) is also
+  // in `numbers`, and `coerceByCategory` tests `numbers` first. A second normaliser is the only way
+  // to exercise it — three mutants in `coerceNumberOrString` survived purely on that.
+  const dual = createItemNormalizer({
+    numbers: { x: true }, numOrString: { lbl: true }, negatives: {}, strings: { id: true },
+    stringValues: {}, colours: {}, booleans: {}, reserved: {}, mapPos: {}, halos: [],
+  });
+  const valueOf = (lbl) => {
+    const item = { id: 'n1', type: 'node', lbl };
+    dual.ensureObject(item);
+    return item.lbl;
+  };
+  assert.strictEqual(valueOf('5'), 5, 'a numeric string becomes a number');
+  assert.strictEqual(valueOf('abc'), 'abc', 'and a non-numeric one stays a string');
+  assert.strictEqual(
+    valueOf(''), '',
+    'the empty string is special-cased: `+"" === 0`, so without that arm it would become 0',
+  );
+}
+{
+  // `fs` IS DISPATCHED TO `normalizeFontSize`, NOT TO THE NUMERIC COERCION, even though it is also in
+  // `numbers`. The two disagree on a numeric STRING: the font size validator wants a real number.
+  const stringy = norm({ id: 'n1', type: 'node', fs: '12' });
+  assert.ok('fs' in stringy, 'blanked, not deleted');
+  assert.strictEqual(stringy.fs, undefined);
+  // And `'auto'` is a LABEL-only spelling: on the item itself it is not a font size.
+  const auto = norm({ id: 'n1', type: 'node', fs: 'auto' });
+  assert.strictEqual(auto.fs, undefined);
+}
+{
+  // THE COORDINATE BAG'S ALL-OR-NOTHING TEST ACCUMULATES. With the bad member LAST (as above) a
+  // non-accumulating `allNumeric = isFiniteNumber(...)` still rejects; with it FIRST, it does not.
+  assert.ok(!('pos' in norm({ id: 'n1', type: 'node', pos: { x: 'north', y: 2 } })));
+}
+{
+  // FOUR DISTINCT CORNERS. A single specified corner cannot tell which index each corner writes to,
+  // so a `corners[2]`/`corners[3]` mix-up is invisible until all four differ.
+  const node = norm({
+    id: 'n1',
+    type: 'node',
+    borderRadius: { topLeft: 1, topRight: 2, bottomRight: 3, bottomLeft: 4 },
+  });
+  assert.deepStrictEqual(node.borderRadius, [1, 2, 3, 4]);
+}
+{
+  // A LABEL BOOLEAN IS COERCED, NOT PASSED THROUGH, and an absent one is not invented. `fb: 1` is
+  // the case that separates "coerce" from "leave alone"; `strictEqual(x, true)` alone cannot.
+  assert.strictEqual(labelOf({ t: 'x', fb: 1 }).fb, true);
+  assert.ok(!('fb' in labelOf({ t: 'x' })), 'and no flag is added where none was given');
+}
+{
+  // THE `requireTruthy` FLAG ON `coerceColour` IS WHAT MAKES AN EMPTY COLOUR MEAN TWO THINGS. For a
+  // normal colour (`b`) a falsy value is left exactly as written; for the "fade background" colour
+  // (`fbc`), which is called with `false`, the same value is validated and cleared. Both directions
+  // are asserted, because either alone is satisfied by the flipped ternary.
+  const label = labelOf({ t: 'x', b: '', fbc: '' });
+  assert.strictEqual(label.b, '', 'a falsy colour is not even looked at');
+  assert.ok('fbc' in label);
+  assert.strictEqual(label.fbc, undefined, 'but an explicitly empty fade colour IS cleared');
+}
+{
+  // `'stretch'` SURVIVES THE NUMERIC COERCION on every min-dimension. `reconcileWidthBounds` calls
+  // the stretch-aware coercion for `minWidth` and the plain one for `maxWidth`; swapping them is only
+  // visible against a `'stretch'` fixture.
+  const label = labelOf({ t: 'x', minWidth: 'stretch', minHeight: 'stretch' });
+  assert.strictEqual(label.minWidth, 'stretch');
+  assert.strictEqual(label.minHeight, 'stretch');
+}
+{
+  // A ZERO BORDER WIDTH IS A REAL SETTING ("no border"), and a non-numeric one is blanked. The `||`
+  // in `!isFiniteNumber(w) || w < 0` needs the non-numeric case to be observable on its own.
+  assert.strictEqual(labelOf({ t: 'x', bw: 0 }).bw, 0);
+  const garbage = labelOf({ t: 'x', bw: 'thick' });
+  assert.ok('bw' in garbage);
+  assert.strictEqual(garbage.bw, undefined);
+}
+{
+  // A ZERO FONT SIZE IS ACCEPTED (`>= 0`), and `'auto'` is accepted ON A LABEL because that call
+  // passes `allowAuto`. The item-level block above pins the other side of the same flag.
+  assert.strictEqual(labelOf({ t: 'x', fs: 0 }).fs, 0);
+  assert.strictEqual(labelOf({ t: 'x', fs: 'auto' }).fs, 'auto');
+}
+{
+  // EQUAL WIDTH BOUNDS ARE NOT CONTRADICTORY. `minimum > maximum` is strict, so `minWidth: 20,
+  // maxWidth: 20` is a legal fixed width — the block above uses 100/20 and cannot see `>=`.
+  const label = labelOf({ t: 'x', minWidth: 20, maxWidth: 20 });
+  assert.strictEqual(label.minWidth, 20);
+  assert.strictEqual(label.maxWidth, 20);
+}
+{
+  // TEXT WRAP IS AN ALLOW-LIST OF TWO, and both members have to be exercised or one can be dropped
+  // from the table unnoticed. An unknown mode is blanked, and the key stays present.
+  assert.strictEqual(labelOf({ t: 'x', textWrap: 'normal' }).textWrap, 'normal');
+  assert.strictEqual(labelOf({ t: 'x', textWrap: 'initial' }).textWrap, 'initial');
+  const weird = labelOf({ t: 'x', textWrap: 'weird' });
+  assert.ok('textWrap' in weird);
+  assert.strictEqual(weird.textWrap, undefined, 'a string that is not a mode is still rejected');
+}
+{
+  // BOX SPACING, ALL FOUR PATHS. The suite above only had the shorthand path, which hides: that an
+  // ABSENT key is not invented; that an unparseable value falls back to the *right* defaults (margin
+  // and padding differ, so substituting one for the other is otherwise invisible); that a per-edge
+  // object is merged ONTO the defaults rather than replacing them; that null collapses to the
+  // default; and that each edge writes its own slot.
+  const none = labelOf({ t: 'x' });
+  assert.ok(!('margin' in none), 'no key in, no key out');
+  assert.ok(!('padding' in none));
+
+  const garbage = labelOf({ t: 'x', margin: 'nonsense', padding: 'nonsense' });
+  assert.deepStrictEqual(garbage.margin, { top: 0, right: 0, bottom: 0, left: 0 });
+  assert.deepStrictEqual(garbage.padding, { top: 2, right: 2, bottom: 0, left: 2 });
+
+  const partial = labelOf({ t: 'x', margin: { top: 5 }, padding: { top: 5 } });
+  assert.deepStrictEqual(partial.margin, { top: 5, right: 0, bottom: 0, left: 0 });
+  assert.deepStrictEqual(partial.padding, { top: 5, right: 2, bottom: 0, left: 2 });
+
+  assert.deepStrictEqual(
+    labelOf({ t: 'x', padding: null }).padding, { top: 2, right: 2, bottom: 0, left: 2 },
+    'null is an explicit "use the default", not a value',
+  );
+  assert.deepStrictEqual(
+    labelOf({ t: 'x', margin: { top: 1, right: 2, bottom: 3, left: 4 } }).margin,
+    { top: 1, right: 2, bottom: 3, left: 4 },
+    'four distinct edges: equal ones make the four writes interchangeable',
+  );
+}
+{
+  // TEXT ALIGNMENT: a non-object is DELETED, and each axis is checked against its OWN vocabulary.
+  // `{ horizontal: 'top' }` is the fixture that separates the two lists.
+  assert.ok(!('textAlignment' in labelOf({ t: 'x', textAlignment: 'left' })));
+  assert.deepStrictEqual(labelOf({ t: 'x', textAlignment: { horizontal: 'top', vertical: 'left' } }).textAlignment, {});
+  assert.deepStrictEqual(
+    labelOf({ t: 'x', textAlignment: { horizontal: 'right', vertical: 'middle' } }).textAlignment,
+    { horizontal: 'right', vertical: 'middle' },
+  );
+}
+{
+  // POSITION, EVERY ARM. The keyword vocabularies are accepted; a compass string is accepted as a
+  // whole; a pair with NEITHER member valid is deleted, but a pair with ONE valid member is KEPT —
+  // that last distinction is the `&&` in the empty-pair test, and a one-sided fixture is the only
+  // thing that can see it.
+  assert.deepStrictEqual(
+    labelOf({ t: 'x', position: { vertical: 'middle', horizontal: 'centre' } }).position,
+    { vertical: 'middle', horizontal: 'centre' },
+  );
+  const half = labelOf({ t: 'x', position: { vertical: 'inherit' } });
+  assert.ok('position' in half);
+  assert.deepStrictEqual(half.position, { vertical: 'inherit', horizontal: undefined });
+  assert.ok(!('position' in labelOf({ t: 'x', position: { vertical: 'nope', horizontal: 'nope' } })));
+  assert.strictEqual(labelOf({ t: 'x', position: 'nw' }).position, 'nw');
+  assert.ok(!('position' in labelOf({ t: 'x', position: 'nowhere' })));
+}
+{
+  // THE CALLER'S LABEL SPECIFICATION IS COPIED, NOT ADOPTED. `{ ...specification }` is the only thing
+  // stopping the normaliser from rewriting an object the consumer still holds — and every assertion
+  // above reads the RESULT, so an alias passes them all.
+  const spec = { t: 5, margin: 'nonsense' };
+  const item = { id: 'n1', type: 'node', t: [spec] };
+  normalizer.ensureObject(item);
+  assert.notStrictEqual(item.t[0], spec);
+  assert.strictEqual(spec.t, 5, "the caller's number was not stringified");
+  assert.strictEqual(spec.margin, 'nonsense');
+  assert.ok(!('textWrap' in spec), 'and no derived keys were added to it');
+}
+{
+  // A FONT ICON'S COLOUR IS KEPT WHEN IT PARSES, and its bad font family is BLANKED rather than
+  // deleted. The block above asserted `fi.ff === undefined`, which a `delete` satisfies just as well
+  // — an absent key and a key assigned `undefined` are different outcomes here.
+  const node = norm({ id: 'n1', type: 'node', fi: { t: 'abc', c: 'red', ff: 5 } });
+  assert.strictEqual(node.fi.c, 'red');
+  assert.ok('ff' in node.fi, 'present and undefined, not absent');
+  assert.strictEqual(node.fi.ff, undefined);
+  const badColour = norm({ id: 'n2', type: 'node', fi: { c: 'nope' } });
+  assert.ok('c' in badColour.fi);
+  assert.strictEqual(badColour.fi.c, undefined);
+}
+{
+  // ANGLES ARE A HALF-OPEN RANGE [0, 360), and both ends matter: 0 is the first legal angle and 360
+  // is the first illegal one. A single mid-range angle sees neither.
+  const bounds = norm({ id: 'n1', type: 'node', g: [{ p: 0 }, { p: 360 }] });
+  assert.strictEqual(bounds.g.length, 1);
+  assert.strictEqual(bounds.g[0].p, 0, 'zero degrees is an angle, so the list is angular');
+}
+{
+  // AN ANGLE MAY ARRIVE AS A STRING, which is what `toInteger`'s parse arm is for, and it is parsed
+  // in BASE TEN. `'3ff'` is 3 decimal (legal) and 1023 hexadecimal (out of range), so the radix is
+  // observable; `'90'` is only reachable at all because the `typeof number` arm is an `&&`.
+  assert.strictEqual(norm({ id: 'n1', type: 'node', g: [{ p: '90' }] }).g.length, 1);
+  assert.strictEqual(norm({ id: 'n2', type: 'node', g: [{ p: '3ff' }] }).g.length, 1);
+}
+{
+  // A ZERO RADIUS IS KEPT ON AN ANGULAR GLYPH. The radius is discarded only for a compass list or a
+  // NEGATIVE radius, so `r: 0` is the boundary — and it is part of the slot key, so getting it wrong
+  // changes de-duplication as well as the drawn distance.
+  const node = norm({ id: 'n1', type: 'node', g: [{ p: 90, r: 0 }] });
+  assert.ok('r' in node.g[0]);
+  assert.strictEqual(node.g[0].r, 0);
+}
+{
+  // GLYPHS GET THE FONT-ICON PASS TOO, so a glyph icon is collapsed to its first grapheme exactly as
+  // an item's is. Nothing above looked at a glyph's `fi`.
+  const node = norm({ id: 'n1', type: 'node', g: [{ p: 'n', fi: { t: 'abc' } }] });
+  assert.strictEqual(node.g[0].fi.t, 'a');
+}
+{
+  // A LINK END DECORATION'S GLYPHS ARE NOT DE-DUPLICATED. `normalizeEndDecoration` passes
+  // `allowPartial: true`, because a decoration is merged against glyphs that are not in this list.
+  const link = norm({
+    id: 'l1', type: 'link', id1: 'a', id2: 'b', t1: { g: [{ p: 'ne' }, { p: 'ne' }] },
+  });
+  assert.strictEqual(link.t1.g.length, 2);
+  // And this is the ONLY path on which `normalizeGlyphList`'s own font-icon pass is load-bearing:
+  // an item's glyphs go through `ensureTypesInArray` first, which has already collapsed them, so
+  // dropping the pass there is invisible. A decoration's glyphs do not.
+  const decorated = norm({
+    id: 'l2', type: 'link', id1: 'a', id2: 'b', t2: { g: [{ p: 'ne', fi: { t: 'abc' } }] },
+  });
+  assert.strictEqual(decorated.t2.g[0].fi.t, 'a');
+}
+{
+  // A HALO NEEDS r AND w TO BE NUMERIC, not merely present. Both are checked, so the `||` between
+  // them needs a fixture where exactly ONE of the two is bad.
+  assert.ok(!('ha0' in norm({ id: 'n1', type: 'node', ha0: { c: 'red', r: 'x', w: 4 } })));
+  assert.ok(!('ha1' in norm({ id: 'n2', type: 'node', ha1: { c: 'red', r: 4, w: 'x' } })));
+}
+{
+  // AN EMPTY DONUT RAMP IS UNUSABLE, which is why the length test is there: `[].every(...)` is true,
+  // so without it an empty array would be accepted and the renderer would have no colours at all.
+  const node = norm({ id: 'n1', type: 'node', donut: { v: [1, 1], c: [] } });
+  assert.strictEqual(node.donut.c.length, 12, 'the 12-colour default ramp fills in instead');
+}
+{
+  // THE SEGMENT GUARD IS STRICTLY `< 0`, so a value that is already zero is not rewritten. Pinned
+  // with a signed zero because that is the only observable difference between `< 0` and `<= 0` here —
+  // candid about being a boundary probe rather than a realistic donut.
+  const node = norm({ id: 'n1', type: 'node', donut: { v: [-0, 5] } });
+  assert.deepStrictEqual(node.donut.v, [-0, 5]);
+}
+{
+  // AN OPEN COMBO'S NESTED SPECIFICATION IS NORMALIZED IN PLACE, and the combo is KEPT. The two
+  // branches of `normalizeOpenCombo` read almost identically, so both outcomes are asserted.
+  const node = norm({ id: 'n1', type: 'node', oc: { w: '40', c: 'nope' } });
+  assert.ok('oc' in node);
+  assert.strictEqual(node.oc.w, 40);
+  assert.strictEqual(node.oc.c, undefined);
+  assert.ok(!('oc' in norm({ id: 'n2', type: 'node', oc: 'open' })));
+}
+{
+  // THE BUBBLE POSITION PATTERN IS ANCHORED. `'never'` CONTAINS `'ne'`, so an unanchored regexp
+  // would accept it and the bubble would be drawn from a corner it never asked for.
+  assert.ok(!('bu' in norm({ id: 'n1', type: 'node', bu: { p: 'never' } })));
+  assert.strictEqual(norm({ id: 'n2', type: 'node', bu: { p: 'se' } }).bu.p, 'se');
+}
+{
+  // A NON-ARRAY GLYPH BAG IS DELETED. The `else` arm of the glyph branch had nothing testing it.
+  assert.ok(!('g' in norm({ id: 'n1', type: 'node', g: 'nope' })));
+}
+{
+  // A NUMERIC ID IS NOT AN ID. `isLinkOrKnownNode` returns `undefined` for one, and that answer
+  // drives two later decisions: whether to treat the item as a new node (so `w: 'auto'` is restored)
+  // and whether its glyph list is a partial update (so duplicates are kept). Dropping the
+  // `isString` guard flips both at once, and only a link with a non-string id shows it.
+  const link = norm({ id: 7, type: 'link', id1: 'a', id2: 'b', w: 'auto', g: [{ p: 'ne' }, { p: 'ne' }] });
+  assert.strictEqual(link.w, 'auto');
+  assert.strictEqual(link.g.length, 1, 'a full specification still de-duplicates');
+}
+{
+  // AUTO-SIZING IS PER AXIS AND SURVIVES A MISSING TYPE. An item with no type is assumed to be a new
+  // node; and `w: 'auto'` with a numeric `h` is the asymmetric fixture that catches `w` reading `h`.
+  assert.strictEqual(norm({ id: 'n1', w: 'auto' }).w, 'auto');
+  const wOnly = norm({ id: 'n2', type: 'node', w: 'auto', h: 5 });
+  assert.strictEqual(wOnly.w, 'auto');
+  assert.strictEqual(wOnly.h, 5);
+  const hOnly = norm({ id: 'n3', type: 'node', w: 5, h: 'auto' });
+  assert.strictEqual(hOnly.w, 5);
+  assert.strictEqual(hOnly.h, 'auto');
+}
+{
+  // A RE-LOADED NODE IS RETURNED TO THE ORIGIN unless `carefulWithXandY` is set. Every partition
+  // fixture above passes empty `existingNodes`, which makes `preserveExistingPositions` unobservable
+  // — the flag and the lookup are ANDed, so both halves need a fixture.
+  const reset = normalizer.filterNodesAndLinks(
+    [{ id: 'a', type: 'node' }], { a: { id: 'a', type: 'node', x: 99, y: 99 } }, {}, {},
+  );
+  assert.strictEqual(reset.nodes.a.x, 0);
+  assert.strictEqual(reset.nodes.a.y, 0);
+  const careful = normalizer.filterNodesAndLinks(
+    [{ id: 'a', type: 'node' }], { a: { id: 'a', type: 'node' } }, {}, { carefulWithXandY: true },
+  );
+  assert.ok(!('x' in careful.nodes.a), 'left absent, not zeroed');
+}
+{
+  // A DROPPED LINK IS DETACHED FROM ITS COMBO, which is the one side effect of the pruning pass and
+  // was untested: the combo would otherwise keep a `linkIds` entry for a link that no longer exists.
+  const combo = { id: 'combo', type: 'node', _combo: { linkIds: ['bad', 'good'] } };
+  const result = normalizer.filterNodesAndLinks([
+    combo,
+    { id: 'a', type: 'node' },
+    { id: 'bad', type: 'link', id1: 'a', id2: 'ghost', parentId: 'combo' },
+  ], {}, {}, {});
+  assert.deepStrictEqual(Object.keys(result.links), [], 'the dangling link is gone');
+  assert.deepStrictEqual(combo._combo.linkIds, ['good'], 'and so is its combo reference');
+}
+{
+  // A DROPPED LINK WHOSE PARENT IS NOT A COMBO IS SIMPLY SKIPPED. The `combo && combo._combo` guard
+  // is what stops that: as an `||` it reads `undefined.linkIds` and throws mid-load.
+  assert.doesNotThrow(() => normalizer.filterNodesAndLinks([
+    { id: 'plain', type: 'node' },
+    { id: 'a', type: 'node' },
+    { id: 'orphan', type: 'link', id1: 'a', id2: 'ghost', parentId: 'plain' },
+  ], {}, {}, {}));
+}
+
+/* ============================================= chartOptions: mutation round two ============================================= */
+{
+  // THE WHOLE PUBLIC DEFAULT STATE, IN ONE PIECE. The blocks above check defaults one factory at a
+  // time and always against the factory itself (`defaultOverview().size`), so nudging a default moves
+  // both sides of the comparison and nothing fails. A literal snapshot is the only thing that pins
+  // the actual values, and it covers the twelve options that have no validator at all.
+  const fresh = createChartOptions(() => {}, () => 100);
+  assert.deepStrictEqual(fresh.getChartOptions(), {
+    aggregateLinks: false,
+    arrows: 'normal',
+    backColour: undefined,
+    backgroundAlpha: 0.2,
+    bands: { bands: [], bottom: false, top: true },
+    combos: { shape: 'circle' },
+    controlColour: DEFAULT_CONTROL_COLOUR,
+    controlTheme: 'light',
+    defaultStyles: undefined,
+    drag: { links: false, panAtBoundary: true },
+    dragPan: true,
+    fontFamily: 'sans-serif',
+    gradient: undefined,
+    handMode: false,
+    hover: 150,
+    iconFontFamily: 'sans-serif',
+    imageAlignment: {},
+    labelOffset: 0,
+    linkEnds: { spacing: 'tight', avoidLabels: true },
+    linkStyle: { glyphs: 'horizontal', transition: 0.75, inline: false, path: 'direct' },
+    logo: undefined,
+    marqueeLinkSelection: 'centre',
+    maxItemZoom: undefined,
+    minZoom: 0.05,
+    navigation: { shown: true, p: 'nw', x: 0, y: 0 },
+    overview: { icon: true, p: 'se', shown: false, size: 100 },
+    selectedLink: undefined,
+    selectedNode: undefined,
+    selectionColour: undefined,
+    selectionFontColour: undefined,
+    selfLinks: false,
+    zoom: { adaptiveStyling: true },
+    truncateLabels: undefined,
+    watermark: { fb: true },
+    gestures: true,
+  });
+  // The `undefined` entries are PRESENT keys, which `cloneDeep` preserves — and `applyDefaults`
+  // elsewhere treats a present-but-undefined key differently from an absent one, so asserting the
+  // key set is as load-bearing as asserting the values.
+  assert.ok('backColour' in fresh.getChartOptions());
+  assert.ok('truncateLabels' in fresh.getChartOptions());
+}
+{
+  // A PRIVATE DEFAULT IS OBSERVABLE ONLY THROUGH THE NO-CHANGE PATH. `_linkSelection` never appears
+  // in the public view, so the way to pin its default is that setting it to `true` is not a change.
+  const { set, effects } = optionsRig();
+  set({ _linkSelection: true });
+  assert.deepStrictEqual([...effects()], [], 'already true, so not even a side-effect lookup happened');
+  set({ _linkSelection: false });
+  assert.strictEqual([...effects()].length, 1, 'whereas flipping it does register');
+}
+{
+  // A DATE AND AN ARRAY ARE NOT PLAIN OBJECTS. Both are `typeof 'object'`, so without those two
+  // exclusions `applyDefaults` would merge defaults onto them and hand the renderer a Date with
+  // a `top` property. Nothing above passed either shape.
+  const { set } = optionsRig();
+  assert.deepStrictEqual(set({ bands: new Date(0) }).bands, defaultBands());
+  assert.deepStrictEqual(set({ bands: [{ x: 5 }] }).bands, defaultBands());
+}
+{
+  // `controlColour` IS A COLOUR OPTION, so garbage is ignored and the previous value stands. The
+  // block above proved the rule for `backColour` and only checked that the SET contains
+  // `selectionColour`; membership of a set is not the same as the behaviour it produces.
+  const { set } = optionsRig();
+  assert.strictEqual(set({ controlColour: 'kind-of-grey' }).controlColour, DEFAULT_CONTROL_COLOUR);
+  assert.strictEqual(set({ controlColour: 'rgb(1,2,3)' }).controlColour, 'rgb(1,2,3)');
+  // And a nullish colour reaches the validator, which restores the default rather than clearing it.
+  assert.strictEqual(set({ controlColour: null }).controlColour, DEFAULT_CONTROL_COLOUR);
+}
+{
+  // THE NAMED SIDE-EFFECT TABLE, VERBATIM. The block above reads the effect name back out of the
+  // table it is testing, so renaming an entry passes. This asserts the table itself.
+  assert.deepStrictEqual(SIDE_EFFECTS_BY_OPTION, {
+    controlColour: 'updateControlColour',
+    controlTheme: 'updateControlColour',
+    imageAlignment: 'updateAlignmentRecords',
+    handMode: 'handMode',
+    _showShadowCanvas: 'toggleShadowCanvas',
+  });
+}
+{
+  // AN INHERITED PROPERTY IS NOT AN ARROW STYLE. `ARROW_SIZES['toString']` is a function: truthy,
+  // but not a number. That is exactly why the check is `isFiniteNumber` and not a truthiness test,
+  // and no fixture above could tell the two apart because every real size is a truthy number.
+  const { set } = optionsRig();
+  assert.strictEqual(set({ arrows: 'toString' }).arrows, 'normal');
+}
+{
+  // A SINGLE BAND MAY BE GIVEN WITHOUT AN ARRAY. `toArray` is what normalises that, and without it
+  // the per-band loop reads `undefined.length`, silently leaving the raw object in place.
+  const { set } = optionsRig();
+  const bands = set({ bands: { bands: { x: 10 } } }).bands;
+  assert.ok(Array.isArray(bands.bands));
+  assert.strictEqual(bands.bands.length, 1);
+  assert.strictEqual(bands.bands[0].w, 100, 'and it is filled from the band default');
+}
+{
+  // `defaultStyles` PASSES A NON-OBJECT STRAIGHT THROUGH, and a recognised key whose entry is the
+  // WRONG SHAPE is blanked even when that shape is `null`. Only `comboGlyph` may be null; the
+  // fixture above used exactly that key, which cannot see the `&&` become an `||`.
+  const { set } = optionsRig();
+  assert.strictEqual(set({ defaultStyles: 'nope' }).defaultStyles, 'nope');
+  const styles = set({ defaultStyles: { openCombos: null, comboGlyph: null } }).defaultStyles;
+  assert.ok('openCombos' in styles);
+  assert.strictEqual(styles.openCombos, undefined, 'null is only meaningful for comboGlyph');
+  assert.strictEqual(styles.comboGlyph, null);
+}
+{
+  // `drag` IS THE ONE VALIDATOR THAT KEEPS A TRUTHY NON-OBJECT VERBATIM, and its object path merges
+  // the caller's value ON TOP of the defaults rather than the other way round.
+  const { set } = optionsRig();
+  assert.strictEqual(set({ drag: 'yes' }).drag, 'yes');
+  const merged = set({ drag: { links: true } }).drag;
+  assert.strictEqual(merged.links, true, "the caller's value wins over the default");
+  assert.strictEqual(merged.panAtBoundary, true, 'and the unmentioned member is filled in');
+}
+{
+  // LINK STYLE, ON THE BOUNDARIES. The range is inclusive at both ends, and a non-numeric transition
+  // is rejected by the finiteness test alone — `'slow' < 0` and `'slow' > 1` are both false, so
+  // dropping that test lets a string through. `'vertical'` is the allow-list member nothing used.
+  const { set } = optionsRig();
+  assert.strictEqual(set({ linkStyle: { transition: 0 } }).linkStyle.transition, 0);
+  assert.strictEqual(set({ linkStyle: { transition: 1 } }).linkStyle.transition, 1);
+  assert.strictEqual(set({ linkStyle: { transition: 'slow' } }).linkStyle.transition, 0.75);
+  assert.strictEqual(set({ linkStyle: { path: 'vertical' } }).linkStyle.path, 'vertical');
+}
+{
+  // A NON-OBJECT OVERVIEW SETS ITS **ICON**, NOT ITS `shown`. Easy to misread, and the block above
+  // never passed one. `size: 0` is the clamp's lower boundary and is a usable size, distinguishable
+  // from the default only because the default is not 0.
+  const { set } = optionsRig({ maxOverview: 100 });
+  assert.strictEqual(set({ overview: false }).overview.icon, false);
+  assert.strictEqual(set({ overview: true }).overview.icon, true);
+  assert.strictEqual(set({ overview: { size: 0 } }).overview.size, 0);
+  assert.strictEqual(defaultOverview().size, 100, 'so 0 cannot be the default leaking back in');
+}
+{
+  // TRUNCATION MERGES THE CALLER'S VALUE OVER THE DEFAULT. The block above only checked the member
+  // that came FROM the default, which is satisfied by swapping the merge arguments.
+  const { set } = optionsRig();
+  assert.strictEqual(set({ truncateLabels: { maxLength: 5 } }).truncateLabels.maxLength, 5);
+}
+{
+  // THE WATERMARK'S FOREGROUND COLOUR IS VALIDATED TOO, not just its backing colour, and the key is
+  // kept so the renderer can tell "no colour" from "never mentioned".
+  const { set } = optionsRig();
+  const watermark = set({ watermark: { t: 'DRAFT', fc: 'nope' } }).watermark;
+  assert.ok('fc' in watermark);
+  assert.strictEqual(watermark.fc, undefined);
+}
+{
+  // `_rendering` IS UNDERSCORED, SO THE PUBLIC VIEW CANNOT SEE IT. The change callback receives the
+  // LIVE options object, which is the only way to assert on a private option — both that a
+  // non-object is stored verbatim and that an object is merged onto the defaults.
+  const { set, changes } = optionsRig();
+  set({ _rendering: 'diagnostics-off' });
+  assert.strictEqual(changes.at(-1).options._rendering, 'diagnostics-off');
+  set({ _rendering: { showTextAtlas: true } });
+  const rendering = changes.at(-1).options._rendering;
+  assert.strictEqual(rendering.showTextAtlas, true);
+  assert.strictEqual(rendering.canvasSkipItemsOutOfView, true, 'the rest comes from the defaults');
+}
+{
+  // THE INCOMING BATCH IS CLONED BEFORE ANYTHING TOUCHES IT. Several validators (`overview`,
+  // `watermark`, `defaultStyles`) normalise IN PLACE, so without the clone they would rewrite the
+  // caller's own object — and every assertion above reads the returned copy, which looks identical.
+  const { set } = optionsRig({ maxOverview: 100 });
+  const incoming = { overview: { size: 5000 } };
+  assert.strictEqual(set(incoming).overview.size, 99);
+  assert.strictEqual(incoming.overview.size, 5000);
+}
+{
+  // THE TWO EFFECT TABLES ARE NOT INTERCHANGEABLE. `fontFamily` is in both, so the block above
+  // cannot tell which table was consulted. `arrows` is redraw-only and `logo` is overlay-only; each
+  // needs its own effect ABSENT as well as the other present.
+  const { set, effects } = optionsRig();
+  set({ arrows: 'large' });
+  assert.ok(effects().has('markDirty'));
+  assert.ok(!effects().has('overlaysUpdated'), 'an arrow change needs no overlay rebuild');
+  set({ logo: 'logo.png' });
+  assert.ok(effects().has('overlaysUpdated'));
+  assert.ok(!effects().has('markDirty'), 'and a logo change needs no redraw');
+}
+{
+  // WHAT `setChartOptions` RETURNS IS ALSO A FILTERED COPY, on the same terms as `getChartOptions`.
+  // The block above pins the getter only, and the two share no code.
+  const { store, set } = optionsRig();
+  const view = set({ minZoom: 0.5, _showShadowCanvas: true });
+  assert.ok(!('_showShadowCanvas' in view));
+  assert.ok(!('_rendering' in view));
+  view.minZoom = 99;
+  assert.strictEqual(store.getChartOptions().minZoom, 0.5, 'mutating it does not reach the store');
+}
+
+/* ============================================= labelMetrics: mutation round two ============================================= */
+{
+  // ASYMMETRIC MARGINS. `top + bottom` and `left + right` are only distinguishable from `top + top`
+  // and `left + left` when the four edges differ — the block above uses a uniform margin of 2.
+  const margin = { top: 2, right: 7, bottom: 6, left: 3 };
+  const [label] = labelsFor([{ t: 'x', position: { vertical: 10, horizontal: 20 }, margin }]);
+  assert.strictEqual(remainingHeight(label, 0, 100, 5), 100 - 5 - 10 - (2 + 6));
+  assert.strictEqual(remainingWidth(label, 0, 100), 100 - 20 - (3 + 7));
+}
+{
+  // THE BACKWARD WALK COVERS `'inherit'` AS WELL AS `'next'`, and the group's HORIZONTAL comes from
+  // `getLastDefinedHorizontal()` rather than the raw position — an `'inherit'` horizontal is not a
+  // place either, and reading it raw would put the group at a keyword the bucketing does not know.
+  const chain = labelsFor([
+    { t: 'a', position: { vertical: 'top', horizontal: 'left' } },
+    { t: 'b', position: { vertical: 'inherit' } },
+    { t: 'c', position: { horizontal: 'inherit' } },
+  ]);
+  assert.strictEqual(chain[1].getPosition().vertical, 'inherit', 'raw');
+  assert.strictEqual(resolveLabelGroup([chain[1]]).position.vertical, 'top', 'resolved by the walk');
+  assert.strictEqual(chain[2].getPosition().horizontal, 'inherit', 'raw');
+  assert.strictEqual(resolveLabelGroup([chain[2]]).position.horizontal, 'left', 'resolved');
+}
+{
+  // A STACKED UNIT TAKES ITS TYPE FROM ITS FIRST GROUP. A homogeneous fixture cannot tell first from
+  // last, and the type decides whether the unit is measured at all.
+  assert.strictEqual(
+    toLabelLineGroup([{ type: 'inside', labels: [] }, { type: 'outside', labels: [] }]).type,
+    'inside',
+  );
+}
+{
+  // BOTH EDGE ANCHORS SUBTRACT THE BORDER, and it is the FIRST label's border. The block above used
+  // `'left'` with a single label, so it could see neither the `'right'` arm nor which label is read.
+  const bordered = labelsFor([
+    { t: 'aa', bw: 4, b: 'red', position: { vertical: 'top', horizontal: 'left' } },
+    { t: 'bb', bw: 9, b: 'red', position: { vertical: 'top', horizontal: 'next' } },
+  ]);
+  const bare = bordered[0].getLayoutSize().width + bordered[1].getLayoutSize().width;
+  assert.notStrictEqual(
+    bordered[0].toLabelDefinition({ x: 0, y: 0 }).border.width,
+    bordered[1].toLabelDefinition({ x: 0, y: 0 }).border.width,
+    'the two borders differ, so which one is read is observable',
+  );
+  const at = horizontal => groupWidth({ labels: bordered, position: { vertical: 'top', horizontal } });
+  assert.strictEqual(at('left'), bare - 4);
+  assert.strictEqual(at('right'), bare - 4, 'a right-anchored label overlaps the border too');
+  assert.strictEqual(at('centre'), bare, 'and a centred one does not');
+}
+{
+  // HEIGHT FILTERS, IT DOES NOT TRUNCATE, and an empty result is 0 even when the group has a numeric
+  // OFFSET. The block above used labels of equal height and a group whose offset was 0, so a
+  // truncating height and an offset-returning empty case both passed.
+  const [tall, short] = labelsFor([{ t: 'a', fs: 40 }, { t: 'b', fs: 10 }]);
+  assert.notStrictEqual(tall.getLayoutSize().height, short.getLayoutSize().height);
+  const group = { labels: [tall, short], position: { vertical: 5, horizontal: 7 } };
+  assert.strictEqual(
+    groupHeight(group, label => label === short), short.getLayoutSize().height + 5,
+    'the taller NON-matching label is excluded, not merely sliced around',
+  );
+  assert.strictEqual(
+    groupHeight(group, () => false), 0,
+    'and no match means 0 — neither the offset nor maxOf([]) + offset',
+  );
+}
+{
+  // STRETCH IS READ FROM THE FIRST LABEL OF THE FIRST LINE. Three unit shapes, each differing from
+  // the others in exactly one position, because a unit of one line of one label pins nothing.
+  const [stretched, plain] = labelsFor([{ t: 'a', minWidth: 'stretch' }, { t: 'b' }]);
+  const line = labels => ({ labels, position: {} });
+  assert.strictEqual(stretchAnchorOf({ labelLines: [line([stretched, plain])] }), 'stretch');
+  assert.strictEqual(stretchAnchorOf({ labelLines: [line([plain, stretched])] }), 'top');
+  assert.strictEqual(stretchAnchorOf({ labelLines: [line([stretched]), line([plain])] }), 'stretch');
+  assert.strictEqual(stretchAnchorOf({ labelLines: [line([plain]), line([stretched])] }), 'top');
+}
+{
+  // `continuesPreviousLine` READS THE FIRST LABEL OF THE LINE. The block above passed single-label
+  // lines, which cannot tell `labels[0]` from `labels.at(-1)` — and a line's intent lives on the
+  // label that STARTS it, since the rest of the row chained onto that one horizontally.
+  const row = labelsFor([
+    { t: 'a', position: { vertical: 'next', horizontal: 'centre' } },
+    { t: 'b', position: { vertical: 'top', horizontal: 'next' } },
+  ]);
+  assert.strictEqual(continuesPreviousLine({ labels: [] }, { labels: row }), true);
+  assert.strictEqual(row.at(-1).getPosition().vertical, 'top', 'the last label says otherwise');
+}
+{
+  // THE BUCKET HELPERS READ THE FIRST LINE. Same gap: a one-line unit makes first and last the same.
+  const unit = {
+    labelLines: [
+      { labels: [], position: { vertical: 'middle', horizontal: 'left' } },
+      { labels: [], position: { vertical: 'bottom', horizontal: 'right' } },
+    ],
+  };
+  assert.strictEqual(verticalBucketOf(unit), 'middle');
+  assert.strictEqual(horizontalBucketOf(unit), 'left');
+}
+{
+  // A LEFT-ANCHORED ROW: THE PUSH DISTANCE TRUNCATES, THE WIDTH DOES NOT. One label pushing
+  // horizontally and one not is the whole point of the predicate, and a single-label fixture cannot
+  // express it. The full six-field object is compared, because getting the right TOTAL in the wrong
+  // FIELD is the failure mode these measurements have.
+  const row = labelsFor([
+    { t: 'aaaa', position: { horizontal: 'left' } },
+    { t: 'bb', position: { vertical: 'top', horizontal: 'next' } },
+  ]);
+  assert.deepStrictEqual(row.map(l => l.getPushContent()), ['horizontal', 'vertical']);
+  const [a, b] = row.map(l => l.getLayoutSize());
+  assert.deepStrictEqual(measureLabelBounds(row), {
+    left: a.width,
+    right: 0,
+    bottom: 0,
+    top: 0,
+    width: a.width + b.width,
+    height: Math.max(a.height, b.height),
+  });
+}
+{
+  // THE SAME ON THE RIGHT. The `'left'` and `'right'` buckets are separate expressions reading
+  // separate constants, so one fixture cannot cover both.
+  const row = labelsFor([
+    { t: 'ccccccc', position: { horizontal: 'right' } },
+    { t: 'd', position: { vertical: 'top', horizontal: 'next' } },
+  ]);
+  const [c, d] = row.map(l => l.getLayoutSize());
+  assert.deepStrictEqual(measureLabelBounds(row), {
+    left: 0,
+    right: c.width,
+    bottom: 0,
+    top: 0,
+    width: c.width + d.width,
+    height: Math.max(c.height, d.height),
+  });
+}
+{
+  // A TWO-LINE UNIT AT THE TOP. `top` counts only the vertically-pushing line, while `height` sums
+  // BOTH lines — so the push predicate and the unit sum are separately visible. The second label's
+  // font size is deliberately larger, so a dropped predicate cannot coincide with the right number.
+  const stack = labelsFor([
+    { t: 'ee', position: { vertical: 'top', horizontal: 'centre' } },
+    { t: 'f', fs: 30, position: { horizontal: 'next' } },
+  ]);
+  assert.deepStrictEqual(stack.map(l => l.getPushContent()), ['vertical', 'horizontal']);
+  const [e, f] = stack.map(l => l.getLayoutSize());
+  assert.ok(f.height > e.height, 'asymmetric heights');
+  assert.deepStrictEqual(measureLabelBounds(stack), {
+    left: 0,
+    right: 0,
+    bottom: 0,
+    top: e.height,
+    width: Math.max(e.width, f.width),
+    height: e.height + f.height,
+  });
+}
+{
+  // A BOTTOM-ANCHORED ROW, with the same asymmetry. Nothing above measured a `'bottom'` group at
+  // all, so the bottom bucket and its push predicate were both unexercised — and `minHeight:
+  // 'stretch'` is what makes the second label a non-pusher while still chaining into the row.
+  const row = labelsFor([
+    { t: 'ggg', fs: 20, position: { vertical: 'bottom', horizontal: 'centre' } },
+    { t: 'hhhh', fs: 40, minHeight: 'stretch', position: { vertical: 'bottom', horizontal: 'next' } },
+  ]);
+  assert.deepStrictEqual(row.map(l => l.getPushContent()), ['vertical', 'none']);
+  const [g, h] = row.map(l => l.getLayoutSize());
+  assert.deepStrictEqual(measureLabelBounds(row), {
+    left: 0,
+    right: 0,
+    bottom: g.height,
+    top: 0,
+    width: g.width + h.width,
+    height: Math.max(g.height, h.height),
+  });
+}
+{
+  // TOP AND BOTTOM AT ONCE, WITH DIFFERENT HEIGHTS. This is what tells the two buckets apart, and
+  // what stops the returned `top` and `bottom` being swappable.
+  const both = labelsFor([
+    { t: 'ee', fs: 10, position: { vertical: 'top', horizontal: 'centre' } },
+    { t: 'ggg', fs: 30, position: { vertical: 'bottom', horizontal: 'centre' } },
+  ]);
+  const [t, b] = both.map(l => l.getLayoutSize());
+  assert.ok(b.height > t.height);
+  assert.deepStrictEqual(measureLabelBounds(both), {
+    left: 0,
+    right: 0,
+    bottom: b.height,
+    top: t.height,
+    width: Math.max(t.width, b.width),
+    height: t.height + b.height,
+  });
+}
+{
+  // TWO UNITS, ONE OF THEM STACKED. `top` MAXIMISES over units and SUMS within a unit; the two are
+  // opposite operations one call apart, and a single-unit fixture makes them interchangeable. The
+  // taller single-line unit is deliberately shorter than the two-line stack's total, so max and sum
+  // give different answers.
+  const units = labelsFor([
+    { t: 'aaa', fs: 10, position: { vertical: 'top', horizontal: 'centre' } },
+    { t: 'bbb', fs: 10, position: { vertical: 'next', horizontal: 'centre' } },
+    { t: 'ccccc', fs: 20, position: { vertical: 'top', horizontal: 'centre' } },
+  ]);
+  const [p, q, r] = units.map(l => l.getLayoutSize());
+  assert.ok(p.height + q.height > r.height, 'the stack is taller than the lone line');
+  assert.ok(r.width > Math.max(p.width, q.width), 'but the lone line is wider');
+  assert.deepStrictEqual(measureLabelBounds(units), {
+    left: 0,
+    right: 0,
+    bottom: 0,
+    top: p.height + q.height,
+    width: r.width,
+    height: p.height + q.height,
+  });
+}
+{
+  // A MIDDLE-ANCHORED STACK OF THREE, with all three line heights different. The block above
+  // compared middle against top and only asserted an inequality, which cannot see whether the FIRST
+  // line is doubled too, or whether the rest are summed or maximised. Three distinct heights and an
+  // exact expression settle all three.
+  const middle = labelsFor([
+    { t: 'aaa', fs: 10, position: { vertical: 'middle', horizontal: 'centre' } },
+    { t: 'bb', fs: 20, position: { vertical: 'next', horizontal: 'centre' } },
+    { t: 'c', fs: 30, position: { vertical: 'next', horizontal: 'centre' } },
+  ]);
+  const [one, two, three] = middle.map(l => l.getLayoutSize());
+  assert.strictEqual(new Set([one.height, two.height, three.height]).size, 3);
+  assert.deepStrictEqual(measureLabelBounds(middle), {
+    left: 0,
+    right: 0,
+    bottom: 0,
+    top: 0,
+    width: Math.max(one.width, two.width, three.width),
+    height: one.height + 2 * (two.height + three.height),
+  });
+}
+{
+  // THREE HORIZONTAL ANCHORS IN ONE STRETCH GROUP. `width` SUMS across the left/centre/right buckets
+  // via `centredExtent`, and that only happens because the units are bucketed by STRETCH first and by
+  // horizontal anchor second. Bucketing by horizontal twice collapses the sum to a maximum, and the
+  // three widths are deliberately unequal so the centred term is the winner.
+  const spread = labelsFor([
+    { t: 'aaaa', fs: 10, position: { vertical: 'top', horizontal: 'left' } },
+    { t: 'bb', fs: 10, position: { vertical: 'top', horizontal: 'centre' } },
+    { t: 'cccccccc', fs: 10, position: { vertical: 'top', horizontal: 'right' } },
+  ]);
+  const [l, c, r] = spread.map(x => x.getLayoutSize());
+  assert.ok(r.width > l.width && l.width > c.width, 'three distinct widths, widest on the right');
+  const bounds = measureLabelBounds(spread);
+  assert.strictEqual(bounds.width, c.width + 2 * Math.max(l.width, r.width));
+  assert.ok(bounds.width > l.width + c.width + r.width, 'the centred term beats end-to-end');
+  assert.strictEqual(bounds.left, 0, 'none of them pushes horizontally');
+  assert.strictEqual(bounds.top, l.height);
+}
+{
+  // A STRETCHED UNIT AND A PLAIN ONE. They land in different stretch groups, whose widths are
+  // MAXIMISED — summing them would double-count, and with only one group nothing could tell. The
+  // narrower label is the stretched one, so the maximum comes from the other group.
+  const mixed = labelsFor([
+    { t: 'aaaa', fs: 10, minWidth: 'stretch', position: { vertical: 'top', horizontal: 'centre' } },
+    { t: 'bbbbbbbbbb', fs: 10, position: { vertical: 'top', horizontal: 'centre' } },
+  ]);
+  assert.deepStrictEqual(mixed.map(l => l.hasStretchWidth()), [true, false]);
+  const [s, plain] = mixed.map(l => l.getLayoutSize());
+  assert.ok(plain.width > s.width);
+  assert.deepStrictEqual(measureLabelBounds(mixed), {
+    left: 0,
+    right: 0,
+    bottom: 0,
+    top: Math.max(s.height, plain.height),
+    width: plain.width,
+    height: Math.max(s.height, plain.height),
+  });
+  // The width buckets are filled with 0 for the anchors nobody used. A non-zero filler would show up
+  // here, because `centredExtent` ADDS `left` and `right` to a centre-only measurement.
+  assert.strictEqual(measureLabelBounds(mixed).width, plain.width);
+}
+{
+  // A MIDDLE UNIT AND A TOP UNIT TOGETHER. `centredExtent` is symmetric in its `before`/`after`
+  // arguments but not in `centre`, so this is the fixture that pins WHICH argument the middle stack
+  // is passed as — with only one of the two anchors present, the roles are interchangeable.
+  const mixed = labelsFor([
+    { t: 'aa', fs: 10, position: { vertical: 'top', horizontal: 'centre' } },
+    { t: 'bbbb', fs: 40, position: { vertical: 'middle', horizontal: 'centre' } },
+  ]);
+  const [top, middle] = mixed.map(l => l.getLayoutSize());
+  const bounds = measureLabelBounds(mixed);
+  assert.strictEqual(bounds.height, middle.height + 2 * top.height);
+  assert.ok(
+    bounds.height > middle.height + top.height,
+    'the centred term wins, which is what makes the argument ORDER observable',
+  );
+  assert.strictEqual(bounds.top, top.height);
+  assert.strictEqual(bounds.width, Math.max(top.width, middle.width));
+}
+{
+  // `centredExtent` WITH NEGATIVE EXTENTS. The end-to-end candidate really does need its `centre`
+  // term: for POSITIVE inputs `before + centre + after` never beats `centre + 2 * max(before, after)`,
+  // so dropping `centre` from it is invisible — this was written down as a provable equivalence and a
+  // 14641-point differential sweep disproved it at negative values. Negative extents are reachable:
+  // `groupWidth` subtracts a border width, and both axes add a numeric position as a signed offset.
+  assert.strictEqual(centredExtent(-30, -7, -30, -7), -30);
+  assert.strictEqual(centredExtent(-100, -7, -30, -7), -44, 'and here the end-to-end candidate wins');
 }
 
 console.log('suite-items-chart: all assertions passed');

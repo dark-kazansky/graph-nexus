@@ -55,13 +55,13 @@ list in fan-in order.
 
 | | |
 |---|---|
-| Mutation testing | **6,547** mutants across the 83 modules whose runs are tabulated below, **96.5%** killed; 226 were proved equivalent or dead code. The other 169 covered modules have **not** been mutation-tested under the current protocol: some were tested under the earlier one, which deleted the suite afterwards and left its evidence as prose in `GAPS.md`, and the rest carry a suite but no mutation evidence. Nothing here can tell those two groups apart — treat the distinction as unknown per module |
+| Mutation testing | **7,664** mutants across the 92 modules whose runs are tabulated below, **96.7%** killed; 251 were proved equivalent or dead code. The other 160 covered modules have **not** been mutation-tested under the current protocol: some were tested under the earlier one, which deleted the suite afterwards and left its evidence as prose in `GAPS.md`, and the rest carry a suite but no mutation evidence. Nothing here can tell those two groups apart — treat the distinction as unknown per module |
 | Suites in the `npm test` chain | **97** |
 | Modules in `src/` | 252 (plus the `index.js` barrel) |
 | Exports from `src/index.js` | 1,300 |
 | Reconstructed source lines | 76,186 |
 | Artifact lines | 28,823 |
-| `GAPS.md` | 16,697 lines |
+| `GAPS.md` | 17,607 lines |
 | Audit scripts | 18, plus the `mutate.mjs` driver, the `build-mapping.mjs` generator, the `rank-unmeasured.mjs` queue and this script |
 
 <!-- END GENERATED STATUS -->
@@ -76,7 +76,7 @@ carries risk, not by size.
 
 | # | outstanding | scale | blocked on |
 |---|---|---|---|
-| 1 | Mutation-test the remaining second-wave modules | **99 of 132** | nothing — `npm run rank-unmeasured` gives the queue |
+| 1 | Mutation-test the remaining second-wave modules | **90 of 132** | nothing — `npm run rank-unmeasured` gives the queue |
 | ~~2~~ | ~~Unresolved mutants in `crossingSweep.js`~~ | **closed** | 5 killed, 2 swept equivalent |
 | ~~3~~ | ~~Five doc comments describing behaviour the code does not have~~ | **closed** | corrected |
 | ~~4~~ | ~~Four port deviations awaiting a decision~~ | **closed** | 2 confirmed, 1 confirmed-and-strengthened, 1 reversed as a third port error |
@@ -103,16 +103,26 @@ Item 3 was the cheap one and stayed cheap: five comments corrected, no behaviour
 is faithful, and both are now pinned from both sides by mutants that die, so a reader who believes an old
 comment cannot quietly act on it.
 
-**1. Mutation evidence is the only real risk left.** 83 modules measured, 169 not. Of the unmeasured, **99** are
+**1. Mutation evidence is the only real risk left.** 92 modules measured, 160 not. Of the unmeasured, **90** are
 second-wave modules whose suite has never been mutated at all; the rest were measured under the earlier protocol
 that deleted the suite afterwards, leaving prose in `GAPS.md`. Method, expected failure modes and the banner
 argument are in `## Next` item 9 — read it before starting, it will save a batch.
 
-The thirty-three done so far cost roughly **1,800 new assertions**, and the trend across batches is the argument
+The forty-two done so far cost roughly **2,400 new assertions**, and the trend across batches is the argument
 for continuing *and* the reason it gets cheaper: the first batch killed about 40% on the first pass, the packing
-batch killed **96%**, because its fixtures had already been built with the earlier lessons in view. The lessons
-are in `GAPS.md` at the head of the mutation sections; the one-line version is **make every quantity in a
-fixture different from every other**.
+batch killed **96%**, and one layered-layout batch came in at **95%** on modules whose suite had already been
+strengthened by an interrupted earlier run. The lessons are in `GAPS.md` at the head of the mutation sections;
+the one-line version is **make every quantity in a fixture different from every other**.
+
+Two rules that have each cost a batch to learn, and are worth taking on trust:
+
+- **A differential sweep needs a control mutant that diverges.** One sweep cleared eleven survivors over
+  105,841 configurations with a model stub whose `distances()` had the wrong shape and which had no
+  `neighbours()` at all — so the layout could not traverse the graph and most of the code under test never ran.
+  The corrected harness turned one of those eleven into 2,232 differing configurations. Reuse the suite's own
+  doubles rather than writing fresh ones; they are the ones already known to drive the module.
+- **Never read the expected value out of the code under test.** `… === defaultOverview().size` let twenty
+  `chartOptions` default-value mutants live. A literal snapshot of the whole option state replaced it.
 
 ### `npm run coverage` — because "referenced by a suite" turned out not to mean "exercised"
 
@@ -337,6 +347,15 @@ so that two runs never edited the same file. `npm run rank-unmeasured` derives t
 | `comboQueries.js` | 1 | `suite-combos.mjs` | 67, 1 equivalent |
 | `comboPendingChanges.js` | 1 | `suite-combos.mjs` | 153, 6 equivalent |
 | `comboLinkRouting.js` | 1 | `suite-combos.mjs` | 87, 5 equivalent |
+| `itemNormalizer.js` | 1 | `suite-items-chart.mjs` | 139, 4 equivalent |
+| `chartOptions.js` | 0 (entry point) | `suite-items-chart.mjs` | 118, 1 equivalent |
+| `labelMetrics.js` | 2 | `suite-items-chart.mjs` | 108, 1 equivalent |
+| `layoutDispatcher.js` | 2 | `suite-layout-infra.mjs` | 110, 2 equivalent |
+| `hierarchyLayout.js` | 1 | `suite-layout-infra.mjs` | 137, 11 equivalent |
+| `sequentialSpacing.js` | 1 | `suite-layout-infra.mjs` | 117, 0 survived |
+| `marqueeDragger.js` | 2 | `suite-draggers.mjs` | 99, 1 equivalent |
+| `nodeMoveDragger.js` | 2 | `suite-draggers.mjs` | 122, 2 equivalent |
+| `resizeDragger.js` | 2 | `suite-draggers.mjs` | 167, 3 equivalent |
 
 `crossingSweep.js` carried the project's only **unresolved** survivors for a while, and closing them is worth
 reading as a method note. Seven mutants in its round-scoring bookkeeping were neither killed nor provably
