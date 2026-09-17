@@ -289,7 +289,76 @@ const SWEEP = Array.from({ length: 2001 }, (unused, index) => index / 2000);
   }
 }
 
-// --- the flat-slope fallback ----------------------------------------------------------------------
+// --- the epsilon is exactly 1/(200 * duration), measured at its boundary ---------------------------
+{
+  // The epsilon has an upper bound asserted above -- the solved x is never further from the target than
+  // `1 / (200 * duration)`. That bound is satisfied by any FINER solver too, so on its own it pins only
+  // the direction. This case pins the constant from below, by finding a target the tolerance of 0.005
+  // accepts and a tolerance of 0.0025 would not.
+  //
+  // On the identity curve at target 0.005 the first Newton pass computes `x(0.005) = 7.475e-5`, whose
+  // distance from the target is 0.004925 -- inside 0.005 by a whisker. So the solver returns its initial
+  // guess and the answer is `y(0.005)`, three orders of magnitude below the input. Halve the epsilon and
+  // that same pass fails, Newton iterates, and the answer becomes ~0.005. The two are not close.
+  const barelyAccepted = cubicBezierEase(0.005, 0, 0, 1, 1, 1);
+  assert.ok(Math.abs(barelyAccepted - 7.475e-5) < 1e-9,
+    `the initial guess is returned unsolved at duration 1; got ${barelyAccepted}`);
+  assert.ok(barelyAccepted < 1e-3, 'nowhere near the requested 0.005');
+  // Duration 2 halves the epsilon to 0.0025 and the same target IS solved -- which is what makes the
+  // assertion above a statement about the constant rather than about this particular target.
+  assert.ok(Math.abs(cubicBezierEase(0.005, 0, 0, 1, 1, 2) - 0.005) < 3e-4,
+    'at half the epsilon the same target is solved properly');
+}
+
+// --- the flat-slope fallback, and the bisection it hands over to -----------------------------------
+{
+  // `cubic-bezier(0, y1, 0, y2)` has `x(t) = t^3` exactly -- `cx` and `bx` both vanish, leaving `ax = 1`.
+  // Its slope `3t^2` is below the module's 1e-6 threshold for any `t` under 5.8e-4, and its initial
+  // Newton guess is the target itself, so a small target starts Newton at a point where it cannot make
+  // progress: the flat guard breaks out and BISECTION ACTUALLY RUNS. That is the branch no other curve
+  // in this file reaches.
+  //
+  // `cubic-bezier(0, y, 1, y)` was chosen earlier for having `x'(0) = 0`, but at fraction 0 the error is
+  // zero too, so Newton returns on its first pass BEFORE ever consulting the slope -- the guard is
+  // stepped over rather than reached. That is why everything below the Newton loop was untested.
+  //
+  // The oracle is a closed form, written out here and owned by the test: with `x(t) = t^3` the parameter
+  // is `cbrt(fraction)`, and `cubic-bezier(0, 0, 0, 1)` has `y(t) = 3t^2 - 2t^3`. Nothing about it comes
+  // from the module.
+  const cubed = fraction => {
+    const t = Math.cbrt(fraction);
+    return 3 * t * t - 2 * t * t * t;
+  };
+  for (const fraction of [0.001, 0.005, 0.01, 0.05, 0.2]) {
+    const eased = cubicBezierEase(fraction, 0, 0, 0, 1, 10000);
+    assert.ok(Math.abs(eased - cubed(fraction)) < 1e-5,
+      `t^3 curve at ${fraction}: got ${eased}, closed form ${cubed(fraction)}`);
+  }
+  // And the answer is a long way from the unsolved one, so this genuinely distinguishes "bisection
+  // converged" from "the initial guess came back" -- at 0.01 the solved value is 0.119 and the initial
+  // guess would yield 3e-4.
+  assert.ok(Math.abs(cubicBezierEase(0.01, 0, 0, 0, 1, 10000) - 0.119) < 1e-3);
+  assert.ok(Math.abs(cubed(0.01) - 3e-4) > 0.1, 'the two candidate answers are far apart');
+}
+{
+  // THE DOMAIN GUARDS, which sit between the Newton loop and the bisection loop and are reachable only
+  // when Newton BROKE OUT with a parameter outside the curve's domain. Both need a flat slope at a
+  // target outside 0..1, which is a narrow window: the flat curves above have `3t^2` under 1e-6 only
+  // just outside zero, so the target has to be small AND negative.
+  //
+  // Below zero: `x(t) = t^3` at target -5e-4 has slope 7.5e-7, Newton breaks, and `t < 0` clamps to the
+  // LOW end -- so the curve starts at its beginning rather than at its end.
+  assert.strictEqual(cubicBezierEase(-5e-4, 0, 0, 0, 1, 10000), 0,
+    'a flat-slope target below the domain clamps to 0, not to 1');
+  // Above one: the mirror curve `cubic-bezier(1, y1, 1, y2)` is `x(t) = 1 - (1 - t)^3`, whose slope
+  // `3(t - 1)^2` is flat just ABOVE t = 1. Target 1.0005 breaks out there and clamps to the HIGH end.
+  assert.strictEqual(cubicBezierEase(1.0005, 1, 0, 1, 1, 10000), 1,
+    'and a flat-slope target above the domain clamps to 1, not to 0');
+  // Without the guards the bisection loop runs with `t` outside its own bracket, which terminates
+  // immediately on a reversed bracket and returns that out-of-domain `t` -- so the guards are what keep
+  // the result inside the unit interval, not a happy accident of the loop.
+  assert.strictEqual(cubicBezierEase(-5e-4, 0, 0, 0, 1, 10000) >= 0, true);
+}
 {
   // THE BISECTION FALLBACK. Newton needs a slope; where `x(t)` is nearly flat it stalls, and the module
   // hands over to bisection below a slope of 1e-6. `cubic-bezier(0, y, 1, y)` has `x'(0) = 0` exactly,
@@ -373,8 +442,18 @@ const SWEEP = Array.from({ length: 2001 }, (unused, index) => index / 2000);
   assert.ok(cubicBezierEase(1.5, 0.42, 0, 0.58, 1, 1) < cubicBezierEase(1.1, 0.42, 0, 0.58, 1, 1));
   // `defaultEase`, by contrast, clamps its INPUT before solving -- an explicit guard, not a consequence
   // of the solver's domain.
+  //
+  // AND THE VALUES MATTER. At -99 and 99 the raw solver happens to return 0 and 1 anyway, so those two
+  // cannot see the guard at all; they are the arguments a reader reaches for precisely because they look
+  // extreme. Just outside the interval is where the guard earns its keep: unclamped, the default curve
+  // eases -0.5 to +0.61 and 1.5 DOWN to 0.89.
   assert.strictEqual(defaultEase(-99), 0);
   assert.strictEqual(defaultEase(99), 1);
+  assert.strictEqual(defaultEase(-0.5), 0);
+  assert.strictEqual(defaultEase(1.5), 1);
+  assert.ok(Math.abs(cubicBezierEase(-0.5, 0.25, 0.01, 0.25, 1, 1) - 0.613) < 0.01,
+    'which is what the guard is protecting callers from');
+  assert.ok(Math.abs(cubicBezierEase(1.5, 0.25, 0.01, 0.25, 1, 1) - 0.886) < 0.01);
 }
 
 // --- defaultEase ----------------------------------------------------------------------------------

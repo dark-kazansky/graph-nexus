@@ -57,6 +57,30 @@
  * count while addressing it by group id.** That is safe, because group ids are themselves vertex indices and
  * so cannot exceed the vertex count, but it over-allocates for a graph with few groups.
  *
+ * ### Four spellings that no fixture can distinguish, and why no fixture is attempted
+ * Recorded here so a reader does not mistake them for gaps:
+ *
+ *  - **`fixedLookup[item.id] !== undefined` versus a bare truthiness test.** `toIdLookup`
+ *    (coreUtils.js) stores the literal `true` for every id it is given and nothing else, so the only
+ *    values the lookup can yield are `true` and `undefined`. The two tests agree on both.
+ *  - **`sizes.box(...) ?? fallback` versus `||`.** The two differ only for a left operand that is falsy
+ *    but not nullish. The sizer's `box` is `createNodeMetrics.box` (nodeMetrics.js:252), which returns
+ *    either `null` -- for an id the chart no longer holds -- or the object `nodeBox` builds, never `0`,
+ *    `''`, `false` or `NaN`. Unreachable, so `??` and `||` are the same function here.
+ *  - **`fixed.pinOptions?.pinTo` versus a plain member read.** Only `organic` and `pack` read it, and in
+ *    both `fixed` is `resolveFixed(request)`, which builds `const pinOptions = {}` unconditionally and
+ *    always returns it. The optional chain can never short-circuit. (`reduceOverlaps` and `lens` build a
+ *    `fixed` with no `pinOptions` at all -- but neither of them reads `pinTo`, which is the point.)
+ *  - **Copying the fixed positions, and pushing each group onto `groupsSeen` only once.**
+ *    `buildPropertyBagFrom` (propertyBags.js) applies each property's `map` EAGERLY as it drains the
+ *    iterator, so `centreOf` has consumed the point array before the bag is returned: no reference to a
+ *    live item outlives the call, and the copy cannot be observed through the bag. (The copy is still
+ *    load-bearing documentation, and the "moving the item does not move the pin" case below pins the
+ *    behaviour whether or not the copy is what achieves it.) By the same eagerness, a duplicated entry
+ *    in `groupsSeen` writes the same slot twice from the same point array, so the second write stores a
+ *    deep-equal centre over the first -- and since `count` is passed explicitly, the iterator's length
+ *    never reaches the bag either.
+ *
  * Run: node core-layout-factory.mjs   (also run by `npm test`)
  */
 import assert from 'node:assert';
@@ -69,9 +93,18 @@ import { LayoutProperty } from '../src/layoutCommon.js';
 import { LayoutName, AdaptiveProxy } from '../src/layoutRunner.js';
 import { ComponentGroups } from '../src/connectedComponents.js';
 
-/** A sizer that answers every question, with level-dependent circles so the two are distinguishable. */
+/**
+ * A sizer that answers every question, with level-dependent boxes AND circles so the two detail
+ * levels are distinguishable.
+ *
+ * `DETAIL.EVERYTHING` is 2 and `DETAIL.WITH_LABELS` is 1 (nodeMetrics.js), and the real sizer's boxes
+ * genuinely differ between them -- level 1 drops glyphs and disjoint labels. A `box` that ignored its
+ * level, as this one first did, makes the bag's choice of level invisible.
+ */
 const sizerOf = ({ box, circle, bodyRadius } = {}) => ({
-  box: box || (() => ({ x1: -1, y1: -2, x2: 3, y2: 4 })),
+  box: box || ((id, level) => (level === 2
+    ? { x1: -1, y1: -2, x2: 3, y2: 4 }
+    : { x1: -0.25, y1: -0.5, x2: 0.75, y2: 1 })),
   circle: circle || ((id, level) => ({ x: 0, y: 0, r: level === 2 ? 7 : 5 })),
   bodyRadius: bodyRadius || (() => 9),
 });
@@ -131,6 +164,26 @@ const runToCompletion = runner => {
   assert.deepStrictEqual(properties[LayoutProperty.boundingBox].get(0), {
     tl: { x: -1, y: -2 }, br: { x: 3, y: 4 },
   });
+  // AND IT IS THE LEVEL-2 BOX. `boundingBox` is for overlap removal, so it wants the full extent
+  // INCLUDING labels and glyphs; the level-1 box is the smaller one the sizer offers. Asserted as a
+  // difference rather than a value, because the level is an argument no other assertion can see.
+  assert.notDeepStrictEqual(properties[LayoutProperty.boundingBox].get(0), {
+    tl: { x: -0.25, y: -0.5 }, br: { x: 0.75, y: 1 },
+  }, 'the level-2 box, not the level-1 one');
+
+  // THE ANALYSIS PROPERTIES STAY LAZY. `analysisProps` installs enumerable GETTERS, so degree, kcore
+  // and the rest cost nothing for a layout that never reads them -- and the final merge is
+  // `Object.assign(withAnalysis, groupPinning)`, the analysed bag FIRST, precisely so those getters
+  // survive into the result. Reversing the two operands produces the same key set with the same
+  // values, so nothing about the contents can tell them apart; what it destroys is the laziness,
+  // because `Object.assign` reads every getter it copies.
+  for (const key of [
+    LayoutProperty.degree, LayoutProperty.kcore, LayoutProperty.avgNeighbourDegree,
+  ]) {
+    const descriptor = Object.getOwnPropertyDescriptor(properties, key);
+    assert.strictEqual(typeof descriptor.get, 'function', `${key} is still a getter`);
+    assert.strictEqual('value' in descriptor, false, `${key} was not forced`);
+  }
 }
 {
   // `position2d` MAPS EACH ITEM TO ITSELF. No copy: the item already has `x` and `y`, so it doubles as
@@ -203,6 +256,20 @@ const runToCompletion = runner => {
   assert.strictEqual(
     forced[LayoutProperty.group].get(0), forced[LayoutProperty.group].get(1),
     'and now one group');
+
+  // AN EXPLICIT `null` GROUPS ARGUMENT MUST NOT BE INSTALLED. The guard is `if (groups)`, and the
+  // difference between guarding and assigning unconditionally is only visible for a groups argument
+  // that is falsy but NOT undefined -- which `reduceOverlaps` supplies, since it forwards whatever its
+  // caller passed. Assigning `null` would defeat `defineLazyProperty`, whose presence test is
+  // `target[key] !== undefined`: `null` reads as present, so the derived grouping would never be
+  // installed at all and every layout would see no groups. `undefined`, by contrast, is invisible to
+  // that test, which is why the omitted-argument fixtures above cannot reach this.
+  const explicitNullGroups = buildLayoutProperties(state, sizerOf(), null, null);
+  assert.strictEqual(explicitNullGroups[LayoutProperty.group] === null, false,
+    'null was not installed as the group property');
+  assert.notStrictEqual(
+    explicitNullGroups[LayoutProperty.group].get(0), explicitNullGroups[LayoutProperty.group].get(1),
+    'the derived grouping survived: still two components');
 }
 
 // --- buildFixedGroupProperties: the box centre, not the mean ---------------------------------------
@@ -271,12 +338,35 @@ const runToCompletion = runner => {
   );
   assert.deepStrictEqual(Object.keys(groupProperties).sort(),
     [LayoutProperty.groupCenter, LayoutProperty.groupSpeed].sort());
+  // THE OVER-ALLOCATION IS EXACTLY ONE SLOT PER VERTEX -- not one more, not one fewer. `.size` is the
+  // only place the count is visible, and it is worth pinning at the exact value rather than merely
+  // "enough": the bag is addressed by group id, group ids are vertex indices, so `vertexMap.size`
+  // slots is precisely the bound that makes the addressing safe. A count of `size + 1` would be just
+  // as safe and just as wrong, and nothing about a `get` could tell.
+  assert.strictEqual(groupProperties[LayoutProperty.groupCenter].size, state.vertexMap.size);
+  assert.strictEqual(groupProperties[LayoutProperty.groupSpeed].size, state.vertexMap.size);
+  assert.strictEqual(state.vertexMap.size, 10, 'ten vertices, so ten slots');
   // Both named groups are pinned; the rest default to free.
   const groupOf = id => properties[LayoutProperty.group].get(state.vertexMap.getUniqueInverse(id));
   assert.strictEqual(groupProperties[LayoutProperty.groupSpeed].get(groupOf('n0')), 0);
   assert.strictEqual(groupProperties[LayoutProperty.groupSpeed].get(groupOf('n3')), 0);
   assert.strictEqual(groupProperties[LayoutProperty.groupSpeed].get(groupOf('n7')), 1);
   assert.strictEqual(groupProperties[LayoutProperty.groupCenter].get(groupOf('n7')), null);
+  // POSITIONS ARE LOOKED UP BY VERTEX INDEX, NOT BY POSITION IN THE FIXED LIST. Every fixture above
+  // fixes a PREFIX of the node list in order, where the loop counter and the vertex index coincide, so
+  // reading `positions.get(at)` instead of `positions.get(vertex)` would give the same answer. This one
+  // fixes two nodes from the middle, out of order: `at` is 0 and 1 while the vertices are n7's and n2's.
+  // The graph is disconnected, so each node is its own group and each centre is that node's own point.
+  const scrambled = buildFixedGroupProperties(
+    state, properties[LayoutProperty.position2d], properties[LayoutProperty.group], ['n7', 'n2'],
+  );
+  assert.deepStrictEqual(scrambled[LayoutProperty.groupCenter].get(groupOf('n7')), { x: 7, y: 0 });
+  assert.deepStrictEqual(scrambled[LayoutProperty.groupCenter].get(groupOf('n2')), { x: 2, y: 0 });
+  // And the nodes whose positions `at` would have picked up instead are NOT pinned at all, so the
+  // wrong-lookup build cannot even accidentally agree by pinning the same set.
+  assert.strictEqual(scrambled[LayoutProperty.groupCenter].get(groupOf('n0')), null);
+  assert.strictEqual(scrambled[LayoutProperty.groupCenter].get(groupOf('n1')), null);
+
   // An empty fixed list produces a bag of nothing but defaults, rather than an empty object -- so a
   // caller reading it still gets sensible answers.
   const none = buildFixedGroupProperties(
@@ -707,6 +797,74 @@ const snapshotOf = (nodes, edges = []) => ({ vertices: verticesOf(nodes), edges 
     buildAnalysisGraph(nodes, []), sizerOf(), null,
   );
   assert.notStrictEqual(derived[LayoutProperty.group].get(0), derived[LayoutProperty.group].get(1));
+}
+{
+  // LENS IS THE ONE LAYOUT THAT SUPPLIES AN INITIAL BATCH SIZE, AND IT IS 2.
+  //
+  // `initialBatchSize` is the number of iterations the timed driver attempts before it has any timing
+  // data to size a batch from; `SetTimeoutRunner` defaults it to 1. Lens passes 2 because its iterations
+  // are cheap. Three separate things are invisible without this case: lens passing the constant at all,
+  // `makeRunner` forwarding it to the driver, and its value.
+  //
+  // None of it is reachable through `runLayoutSync`, which takes `(layout, properties)` and has no third
+  // parameter -- and every other case in this file is synchronous. It is also invisible for a real layout
+  // under a 100ms budget, because `work` loops until the budget is spent: the first batch is
+  // `initialBatchSize` iterations but the second is sized from the measurement and swallows the rest, so
+  // the TOTAL is the same whatever the initial size was.
+  //
+  // So the observation seam is a stand-in layout whose single iteration costs MORE than the whole batch
+  // budget. Then the do-while exits after one batch and the run count IS the initial batch size. It is
+  // installed through the adaptive slot, which is a legitimate seam: `makeRunner` hands the driver
+  // whatever the slot holds. 2, 1 (the default) and 3 all give different counts here.
+  const makeBatchSpy = costMs => ({
+    runs: 0,
+    resets: 0,
+    reset(labels, layout) { this.resets++; this.inner = layout; },
+    // Never finishes, so nothing else can stop the batch; the run is cancelled below.
+    progress() { return 0.5; },
+    initialize() {},
+    run() {
+      this.runs++;
+      const until = Date.now() + costMs;
+      while (Date.now() < until) { /* burn more than the 100ms batch budget */ }
+    },
+  });
+
+  const nodes = [{ id: 'a', x: 0, y: 0 }, { id: 'b', x: 100, y: 100 }];
+  const spy = makeBatchSpy(120);
+  const factory = createLayoutFactory(snapshotOf(nodes), sizerOf(), { [LayoutName.lens]: spy });
+  const runner = factory.lens({ klOpts: {} }, false);      // the TIMED driver: the only one that reads it
+  let completed = false;
+  runner(() => { completed = true; });
+  runner.cancel();
+
+  assert.strictEqual(spy.resets, 1, 'the slot\'s occupant was reset onto the new run, not replaced');
+  assert.strictEqual(completed, false, 'a layout that never finishes has not completed');
+  assert.strictEqual(spy.runs, 2,
+    `the first batch was LENS_INITIAL_BATCH iterations, not ${spy.runs}`);
+}
+{
+  // Every other layout leaves the initial batch size unset, so the driver's own default of 1 applies.
+  // Asserted against the same seam, so the contrast with lens is a measured difference and not an
+  // assumption about which layouts pass the argument.
+  const makeBatchSpy = costMs => ({
+    runs: 0,
+    progress() { return 0.5; },
+    initialize() {},
+    reset() {},
+    run() {
+      this.runs++;
+      const until = Date.now() + costMs;
+      while (Date.now() < until) { /* as above */ }
+    },
+  });
+  const nodes = [{ id: 'a', x: 0, y: 0 }, { id: 'b', x: 10, y: 0 }];
+  const spy = makeBatchSpy(120);
+  const factory = createLayoutFactory(snapshotOf(nodes), sizerOf(), { [LayoutName.organic]: spy });
+  const runner = factory.organic({ klOpts: {} }, false);
+  runner(() => {});
+  runner.cancel();
+  assert.strictEqual(spy.runs, 1, 'organic passes no initial batch size, so the default 1 applies');
 }
 {
   // `adaptiveState` IS NORMALISED to null, so a caller can test it directly. Only reachable by OMITTING

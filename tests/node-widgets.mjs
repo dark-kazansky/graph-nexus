@@ -724,4 +724,490 @@ const GLYPH_STEPS = 3;
   );
 }
 
+// ==================================================================================================
+// Cases the fixtures above could not reach
+// ==================================================================================================
+
+// --- truncation needs `type` on the item ----------------------------------------------------------
+{
+  // `truncateAndSplitLines` gates on `item.type === 'node' || item.type === 'link'`, so an item with no
+  // `type` is never truncated however the option is set. Almost every fixture above omits it, which made
+  // `options.truncateLabel` unobservable in four separate places. With it present, the option bites.
+  const tr = builderWith({ truncateLabels: { enabled: true, maxLength: 6 } });
+  const node = { id: 'n', type: 'node', c: 'red', w: 100, h: 100, t: 'abcdefghij' };
+  assert.strictEqual(tr.getWidgets(node).labels[0].content[0].text, 'abc...',
+    'six characters, three of them the ellipsis');
+  assert.strictEqual(tr.getWidgets(node, true).labels[0].content[0].text, 'abcdefghij',
+    'and `showFullLabel` overrides it');
+  assert.strictEqual(B.getWidgets(node).labels[0].content[0].text, 'abcdefghij',
+    'with no truncation option the text is untouched');
+  // The same option is echoed onto the shape, which is what the glyph and label layers read.
+  assert.strictEqual(tr.getWidgets(node).labels[0].content[0].text.length, 6);
+}
+{
+  // A SELECTED node is drawn with the truncation still applied: `showFullLabel` is
+  // `hovered && ...`, so selection alone does not reveal a truncated label. Dropping the `hovered &&`
+  // conjunct, or passing `true` for `showFullLabel` on the selected path, both show the full text here.
+  const tr = builderWith({ truncateLabels: { enabled: true, maxLength: 6 } });
+  const node = { id: 'n', type: 'node', c: 'red', w: 100, h: 100, t: 'abcdefghij' };
+  assert.strictEqual(tr.getTransientWidgets(node, true, false).labels[0].content[0].text, 'abc...',
+    'selection is not a reveal');
+  // ...while selected AND hovered is.
+  assert.strictEqual(tr.getTransientWidgets(node, true, true).labels[0].content[0].text, 'abcdefghij',
+    'hovering a selected node does reveal it');
+}
+{
+  // `getLabelLayoutInfo` measures the TRUNCATED text, so a caller laying out around a node sees the size
+  // the label will actually occupy rather than the size of its full text.
+  const tr = builderWith({ truncateLabels: { enabled: true, maxLength: 6 } });
+  const item = { id: 'n', type: 'node', t: 'abcdefghijklmnopqrst' };
+  const truncated = tr.getLabelLayoutInfo(item);
+  const full = B.getLabelLayoutInfo(item);
+  assert.ok(truncated.width < full.width,
+    'the truncated label is narrower than the full one');
+  assert.strictEqual(truncated.width, 2 * BASE_RADIUS, 'and here it is floored to the minimum');
+  assert.strictEqual(full.width, 69, 'while the full one is measured from the whole text');
+}
+{
+  // An AUTO-SIZED node likewise sizes from the truncated text.
+  const tr = builderWith({ truncateLabels: { enabled: true, maxLength: 6 } });
+  const item = { id: 'n', type: 'node', c: 'red', w: 'auto', h: 'auto', t: 'abcdefghijklmnopqrst' };
+  assert.ok(tr.getWidgets(item).nodeSize.width < B.getWidgets(item).nodeSize.width,
+    'truncating shrinks the node');
+  assert.strictEqual(B.getWidgets(item).nodeSize.width, 69);
+  assert.strictEqual(tr.getWidgets(item).nodeSize.width, 2 * BASE_RADIUS);
+}
+{
+  // And a HALF-OPEN COMBO interpolates from a closed size that is itself computed from the truncated
+  // labels -- which is the one place `autoSizeFromLabels` is reached from.
+  const tr = builderWith({ truncateLabels: { enabled: true, maxLength: 6 } });
+  const combo = {
+    id: 'c', type: 'node', t: 'abcdefghijklmnopqrst',
+    _combo: { open: true, comboScale: 0.5 }, oc: { w: 400, h: 400, c: 'f' },
+    w: 'auto', h: 'auto',
+  };
+  assert.notStrictEqual(tr.getWidgets(combo).nodeSize.width, B.getWidgets(combo).nodeSize.width,
+    'the closed end of the interpolation is measured with truncation applied');
+  assert.strictEqual(B.getWidgets(combo).nodeSize.width, 234.5, '(69 + 400) / 2');
+  assert.strictEqual(tr.getWidgets(combo).nodeSize.width, 227, '(54 + 400) / 2');
+}
+{
+  // The BUBBLE's text is truncated by the same option.
+  const tr = builderWith({ truncateLabels: { enabled: true, maxLength: 6 } });
+  // Note the `type` has to be on the BUBBLE, not on the node: `buildBubbleDescriptor` measures
+  // `item.bu` and `truncateAndSplitLines` gates on the type of whatever it is handed. So a bubble on a
+  // typed node is NOT truncated unless the bubble itself is typed -- transcribed, and asserted both ways
+  // because it looks like the node's own type ought to govern it.
+  const plainBubble = { id: 'n', type: 'node', c: 'red', w: 100, h: 100, bu: { t: 'abcdefghij' } };
+  assert.strictEqual(tr.getWidgets(plainBubble).bubble.textContent[0].content.text, 'abcdefghij',
+    "the node's type does not reach the bubble");
+  const typedBubble = {
+    id: 'n', type: 'node', c: 'red', w: 100, h: 100, bu: { t: 'abcdefghij', type: 'node' },
+  };
+  assert.strictEqual(tr.getWidgets(typedBubble).bubble.textContent[0].content.text, 'abc...',
+    'while a typed bubble is truncated by the option this module passes down');
+  assert.strictEqual(B.getWidgets(typedBubble).bubble.textContent[0].content.text, 'abcdefghij',
+    'and with no truncation option it is not');
+}
+
+// --- autoSizeFromLabels' own guards ---------------------------------------------------------------
+{
+  // `autoSizeFromLabels` falls back to a default-diameter circle unless BOTH dimensions are usable. A
+  // combo with only a width has nothing to auto-size from, so its closed size is the default diameter --
+  // and the interpolation starts from there rather than from its labels.
+  const oneDim = {
+    id: 'c', type: 'node', t: 'abcdefghijklmnopqrst',
+    _combo: { open: true, comboScale: 0.5 }, oc: { w: 400, h: 400, c: 'f' }, w: 60,
+  };
+  assert.strictEqual(B.getWidgets(oneDim).nodeSize.width, 227,
+    'the closed end is 2 * baseRadius = 54, so (54 + 400) / 2');
+  // Both usable, and the labels are wider than the default: now the labels decide the closed end.
+  const bothDims = { ...oneDim, w: 'auto', h: 'auto' };
+  assert.strictEqual(B.getWidgets(bothDims).nodeSize.width, 234.5, '(69 + 400) / 2');
+  // The `e` multiplier scales the fallback diameter, which is the other half of that branch.
+  const scaled = { ...oneDim, e: 2 };
+  assert.strictEqual(B.getWidgets(scaled).nodeSize.width, 254, '(2 * 54 + 400) / 2');
+}
+{
+  // Only ONE dimension `'auto'`: the other keeps its explicit value, so the closed size is not square.
+  // With the `||` in `'auto' === height || 'auto' === width` turned into `&&`, the auto axis would be left
+  // as the string `'auto'` and the interpolation would produce NaN.
+  const combo = {
+    id: 'c', type: 'node', t: 'abcdefghijklmnopqrst',
+    _combo: { open: true, comboScale: 0.5 }, oc: { w: 400, h: 200, c: 'f' },
+    w: 'auto', h: 80,
+  };
+  const rect = builderWith({ combos: { shape: 'rectangle' } });
+  const size = rect.getWidgets(combo).nodeSize;
+  assert.strictEqual(size.width, 234.5, 'the auto width came from the labels: (69 + 400) / 2');
+  assert.strictEqual(size.height, 140, 'and the explicit height was used as given: (80 + 200) / 2');
+  assert.ok(Number.isFinite(size.width) && Number.isFinite(size.height));
+}
+{
+  // A NON-RECT half-open combo mirrors its width onto its height AFTER interpolating, rather than
+  // interpolating the height separately. With `oc.h` different from `oc.w` the two give different answers.
+  const combo = {
+    id: 'c', type: 'node', t: 'ab',
+    _combo: { open: true, comboScale: 0.5 }, oc: { w: 400, h: 100, c: 'f' }, w: 'auto', h: 'auto',
+  };
+  const round = B.getWidgets(combo).nodeSize;
+  assert.strictEqual(round.height, round.width, 'a circle stays round at every scale');
+  const rect = builderWith({ combos: { shape: 'rectangle' } }).getWidgets(combo).nodeSize;
+  assert.notStrictEqual(rect.height, rect.width, 'while a rectangle interpolates the two independently');
+  assert.strictEqual(rect.width, round.width, 'the width is the same either way');
+}
+
+// --- showsResizeHandles -------------------------------------------------------------------------
+{
+  // FALSE, not undefined or '': the value is `Boolean(...)`-wrapped, and a caller storing it in a
+  // serialized state would see the difference.
+  assert.strictEqual(B.getWidgets({ id: 'n', c: 'red', w: 10, h: 10 }).resizeHandles, false);
+  assert.strictEqual(B.getWidgets({ id: 'n', c: 'red' }).resizeHandles, false,
+    'and for a node with no resolvable size either');
+  assert.strictEqual(builderWith({ legacyShapeNodeBehaviour: true })
+    .getWidgets({ id: 'n', c: 'red', w: 10, h: 10, re: true }).resizeHandles, true,
+  'true only with the legacy option, a resolvable size AND `re`');
+  assert.strictEqual(builderWith({ legacyShapeNodeBehaviour: true })
+    .getWidgets({ id: 'n', c: 'red', w: 10, h: 10 }).resizeHandles, false, 'no `re`, no handles');
+}
+{
+  // A fully open combo consults `re` on its `oc` style, FILLED IN from the open-combo defaults where
+  // `re` is `false`. So a combo that does not ask for handles does not get them -- which is what
+  // separates "reads oc.re through applyDefaults" from "ignores re entirely".
+  const withRe = { id: 'c', _combo: { open: true, comboScale: 1 }, oc: { w: 200, h: 200, c: 'f', re: true } };
+  const withoutRe = { id: 'c', _combo: { open: true, comboScale: 1 }, oc: { w: 200, h: 200, c: 'f' } };
+  const reFalse = { ...withRe, oc: { ...withRe.oc, re: false } };
+  assert.strictEqual(B.getWidgets(withRe).resizeHandles, true);
+  assert.strictEqual(B.getWidgets(withoutRe).resizeHandles, false,
+    'the default is false, so an unstated `re` means no handles');
+  assert.strictEqual(B.getWidgets(reFalse).resizeHandles, false);
+  // An EMPTY `oc` takes the whole default style, so it too has no handles. (A combo with `oc` entirely
+  // absent cannot be drawn at all: `labelSpecs` reads `item.oc.t` and throws first, so the `|| {}` arm of
+  // `applyDefaults(item.oc || {}, ...)` is unreachable through `getWidgets`.)
+  assert.strictEqual(
+    B.getWidgets({ id: 'c', _combo: { open: true, comboScale: 1 }, oc: {} }).resizeHandles, false);
+}
+
+// --- styleFor and isOpenComboIn: the comboMode contract -------------------------------------------
+{
+  // `'open'` forces the open-combo STYLE even on a combo that is currently closed, which is how a combo
+  // animates open: the caller asks for the finished appearance before the model has changed.
+  const closedCombo = {
+    id: 'c', c: 'nodeFill', w: 60, h: 60,
+    _combo: { open: false, comboScale: 1 }, oc: { w: 200, h: 200, c: 'comboFill' },
+  };
+  assert.strictEqual(B.getWidgets(closedCombo).body.fill, 'nodeFill', 'closed by default');
+  assert.strictEqual(B.getWidgets(closedCombo, false, 'open').body.fill, 'comboFill',
+    "'open' switches the style even though `_combo.open` is false");
+  assert.deepStrictEqual(B.getWidgets(closedCombo, false, 'open').nodeSize,
+    { width: 200, height: 200 }, 'and the size with it');
+}
+{
+  // ANY mode other than `'open'` is treated as closed -- the test is `'open' === comboMode`, not
+  // `'closed' !== comboMode`, so an unrecognised string does not accidentally open the combo.
+  const combo = {
+    id: 'c', c: 'own', w: 60, h: 60,
+    _combo: { open: true, comboScale: 1 }, oc: { w: 200, h: 200, c: 'ocFill' },
+  };
+  for (const mode of ['closed', 'weird', 'OPEN']) {
+    const size = B.getWidgets(combo, false, mode).nodeSize;
+    assert.deepStrictEqual(size, { width: 60, height: 60 }, `mode ${JSON.stringify(mode)} is closed`);
+  }
+  // A FALSY mode is no mode at all -- the guard is `item._combo && comboMode`, so an empty string does not
+  // override the model the way `'closed'` does. Pinned as written: it is the kind of asymmetry a caller
+  // passing a computed mode would trip over.
+  for (const falsy of ['', undefined, null, 0, false]) {
+    assert.deepStrictEqual(B.getWidgets(combo, false, falsy).nodeSize, { width: 200, height: 200 },
+      `mode ${JSON.stringify(falsy)} defers to the model`);
+  }
+  assert.deepStrictEqual(B.getWidgets(combo, false, 'open').nodeSize, { width: 200, height: 200 });
+  assert.deepStrictEqual(B.getWidgets(combo).nodeSize, { width: 200, height: 200 },
+    'and no mode at all follows the model');
+}
+
+// --- bodyContent on an open combo -----------------------------------------------------------------
+{
+  // An open combo shows its CHILDREN, so it never draws content -- even when the item carries an image or
+  // a font icon. The guard is at the top of `bodyContent`, before either is looked at.
+  const withImage = {
+    id: 'c', _combo: { open: true, comboScale: 1 }, oc: { w: 200, h: 200, c: 'f' }, u: 'pic.png',
+  };
+  assert.strictEqual(B.getWidgets(withImage).body.content, undefined, 'no image on an open combo');
+  const withIcon = {
+    id: 'c', _combo: { open: true, comboScale: 1 }, oc: { w: 200, h: 200, c: 'f' },
+    fi: { t: 'A', c: 'red' },
+  };
+  assert.strictEqual(B.getWidgets(withIcon).body.content, undefined, 'nor a font icon');
+  // The same items CLOSED do draw their content, which is the control.
+  assert.ok(B.getWidgets({ ...withImage, _combo: { open: false, comboScale: 1 } }).body.content);
+}
+
+// --- an icon on a node whose size is NOT resolvable but is not square -----------------------------
+{
+  // `iconContent`'s size is `hasResolvableSize(item) ? Math.min(width, height) : width`. Reaching the
+  // `width` arm with `width !== height` needs a node that fails `hasResolvableSize` -- no usable `w`/`h`
+  // and not an open combo -- yet still gets a non-square size, which happens only when `comboMode` opens a
+  // CLOSED combo: `isOpenComboIn` then reports open and `nodeSize` takes the `oc` dimensions, while
+  // `hasResolvableSize` looks at `isOpenCombo` and sees a closed one.
+  const combo = {
+    id: 'n', _combo: { open: false, comboScale: 1 }, oc: { w: 200, h: 100 }, fi: { t: 'A', c: 'red' },
+  };
+  const rect = builderWith({ combos: { shape: 'rectangle' } });
+  const content = rect.getWidgets(combo, false, 'open').body.content;
+  assert.strictEqual(content.isFontIcon, true);
+  assert.strictEqual(content.size, 100,
+    'the half-WIDTH, not the smaller half-extent, because hasResolvableSize is false here');
+  assert.strictEqual(content.fontFamily, 'Icons', 'the icon font, not the text font');
+  // And with usable dimensions the other arm takes the smaller of the two.
+  const sized = rect.getWidgets({ id: 'n', w: 200, h: 100, fi: { t: 'A', c: 'red' } });
+  assert.strictEqual(sized.body.content.size, 50, 'min(100, 50)');
+}
+
+// --- getLabels with no canvas ---------------------------------------------------------------------
+{
+  // The guard returns an empty list rather than measuring against nothing. Driven with an item that DOES
+  // have a label, since an item with none produces an empty list either way -- which is why the existing
+  // no-canvas case could not see the guard removed.
+  const bare = createNodeWidgetBuilder(unicode);
+  assert.deepStrictEqual(bare.getLabels({ id: 'n', type: 'node', t: 'hello' }, false), [],
+    'no canvas, no labels -- and no attempt to measure');
+  assert.deepStrictEqual(bare.getLabels({ id: 'n', type: 'node', t: 'hello' }, false, true), []);
+  // With a canvas the same item produces one.
+  assert.strictEqual(B.getLabels({ id: 'n', type: 'node', t: 'hello' }, false).length, 1);
+}
+
+// --- the style overlay does not touch the caller's item -------------------------------------------
+{
+  // `styleOverItem` clones before it writes, so selecting a node does not restyle the model's copy of it.
+  const node = { id: 'n', type: 'node', c: 'red', w: 100, h: 100, fc: 'own', t: 'hi' };
+  const before = JSON.stringify(node);
+  const selected = B.getTransientWidgets(node, true, false);
+  assert.strictEqual(node.fc, 'own', "the item's own font colour is untouched");
+  assert.strictEqual(node._noHalos, undefined, 'and no overlay field is left on it');
+  assert.strictEqual(JSON.stringify(node), before, 'nothing at all changed');
+  assert.strictEqual(selected.labels[0].content[0].colour, 'selFont',
+    'while the overlay did get the selection colour');
+}
+{
+  // The clone SKIPS the caller's `d` data object, sharing it by reference. That is why a cyclic `d` --
+  // which a caller can easily produce, since `d` is arbitrary -- does not blow the stack.
+  const node = { id: 'n', type: 'node', c: 'red', w: 100, h: 100, d: {} };
+  node.d.self = node.d;
+  node.d.item = node;
+  assert.doesNotThrow(() => B.getTransientWidgets(node, true, false),
+    'a cyclic data object is shared, not recursed into');
+  // A large plain `d` is likewise not copied, which is the performance half of the same decision.
+  const withData = { id: 'n', type: 'node', c: 'red', w: 100, h: 100, d: { list: [1, 2, 3] } };
+  assert.doesNotThrow(() => B.getTransientWidgets(withData, true, false));
+}
+
+// --- _noHalos is carried across only for the DEFAULT overlay --------------------------------------
+{
+  // A caller-supplied selected style decides its own halos, so `_noHalos` is only propagated when the
+  // overlay is the built-in one. The two cases produce different halo lists, which is the only way to see
+  // it -- and `undefined` versus `[]` is the distinction, so a truthiness check would miss it.
+  const node = { id: 'n', type: 'node', c: 'red', w: 100, h: 100, _noHalos: true, ha: [{ r: 40, c: 'h' }] };
+  assert.strictEqual(B.getTransientWidgets(node, true, false).halos, undefined,
+    'the default overlay carries _noHalos across, so no halos are described');
+  const custom = builderWith({ selectedNode: { fc: 'customFont' } });
+  assert.deepStrictEqual(custom.getTransientWidgets(node, true, false).halos, [],
+    'a caller-supplied style does NOT, so the halo pass runs and finds none it wants');
+  // A node without `_noHalos` gets its halos either way, which is the control.
+  const haloed = { id: 'n', type: 'node', c: 'red', w: 100, h: 100, ha: [{ r: 40, c: 'h' }] };
+  assert.deepStrictEqual(B.getTransientWidgets(haloed, true, false).halos, [],
+    'nothing is suppressed when the item does not ask for it');
+}
+
+// --- the self-link anchor when the glyph layer supplies one ---------------------------------------
+{
+  // With `selfLinks` on, the glyph layer returns its own anchor and the synthesised one is not used at
+  // all. The synthesised anchor has `w: true` and `y: 0`; the supplied one does not, so the two are
+  // distinguishable without knowing the exact coordinates.
+  const withSelfLinks = builderWith({ selfLinks: true });
+  const supplied = withSelfLinks.getWidgets({ id: 'n', type: 'node', c: 'red', w: 100, h: 100, t: 'lbl' })._sl;
+  assert.strictEqual(supplied.w, false, "the glyph layer's own anchor, which does not set `w`");
+  assert.notStrictEqual(supplied.y, 0, 'and which offsets vertically as well');
+  assert.strictEqual(supplied.x, -47);
+  assert.strictEqual(supplied.y, -47);
+  // With `selfLinks` off there is no supplied anchor, so the synthesised one is used.
+  const synthesised = B.getWidgets({ id: 'n', type: 'node', c: 'red', w: 100, h: 100, t: 'lbl' })._sl;
+  assert.strictEqual(synthesised.w, true);
+  assert.strictEqual(synthesised.y, 0, 'the synthesised anchor is purely horizontal');
+  assert.strictEqual(synthesised.e, 1);
+  assert.ok(synthesised.x < 0, 'and sits to the LEFT of the first label');
+  assert.strictEqual(synthesised.x, -20,
+    'half the laid-out label width, plus a default glyph radius and the border steps');
+}
+
+// --- an open combo's shape fields feed the glyph layer --------------------------------------------
+{
+  // `shape.openCombo` carries the combo's own half-extents and its MEAN radius -- `(w + h) / 4`, which is
+  // the average of the two half-extents rather than of the two extents. The glyph layer places glyphs
+  // around it, so the figures are observable through where the glyphs land.
+  const combo = {
+    id: 'c', _combo: { open: true, comboScale: 1 },
+    oc: { w: 400, h: 200, c: 'f', g: [{ p: 'ne', c: 'g' }] },
+  };
+  const rect = builderWith({ combos: { shape: 'rectangle' } });
+  const glyphs = rect.getWidgets(combo).glyphs;
+  assert.ok(glyphs && glyphs.length === 1, 'one glyph on the combo');
+  const round = B.getWidgets(combo).glyphs;
+  assert.ok(round && round.length === 1);
+  // The circular combo mirrors its width, so its glyph sits further out than the rectangular one's.
+  assert.notStrictEqual(round[0].y, glyphs[0].y,
+    'the two shapes place the same glyph differently, so the half-extents are read');
+  // Doubling the combo's height moves the glyph, which is what pins `halfHeight` and `meanRadius`.
+  const taller = { ...combo, oc: { ...combo.oc, h: 400 } };
+  assert.notStrictEqual(rect.getWidgets(taller).glyphs[0].y, glyphs[0].y);
+  assert.notStrictEqual(rect.getWidgets(taller).glyphs[0].r, glyphs[0].r,
+    'and the mean radius, which sizes it');
+}
+
+// --- the font defaults are handed to the glyph layer in the right slots ---------------------------
+{
+  // `{ text, icon }`, not `{ icon, text }`. A glyph with a font icon renders in the ICON family and a
+  // glyph with text in the TEXT family, so swapping the two is visible on a node carrying both.
+  const node = {
+    id: 'n', type: 'node', c: 'red', w: 100, h: 100,
+    g: [{ p: 'ne', t: 'A', c: 'g' }, { p: 'sw', fi: { t: 'B' }, c: 'g' }],
+  };
+  const distinct = builderWith({ fontFamily: 'TEXTFONT', iconFontFamily: 'ICONFONT' });
+  const [textGlyph, iconGlyph] = distinct.getWidgets(node).glyphs;
+  assert.strictEqual(textGlyph.content.text, 'A');
+  assert.strictEqual(textGlyph.content.isFontIcon, undefined, 'a plain text glyph');
+  assert.strictEqual(textGlyph.content.fontFamily, 'TEXTFONT',
+    'a text glyph renders in the TEXT family');
+  assert.strictEqual(iconGlyph.content.text, 'B');
+  assert.strictEqual(iconGlyph.content.isFontIcon, true);
+  assert.strictEqual(iconGlyph.content.fontFamily, 'ICONFONT',
+    'and a font-icon glyph in the ICON family -- so the two slots are not interchangeable');
+  // The node's own body content uses the icon family too, which is the third reader of the pair.
+  assert.strictEqual(
+    distinct.getWidgets({ id: 'n', w: 200, h: 100, fi: { t: 'A', c: 'red' } }).body.content.fontFamily,
+    'ICONFONT');
+  assert.strictEqual(
+    distinct.getWidgets({ id: 'n', type: 'node', c: 'red', w: 100, h: 100, t: 'x' })
+      .labels[0].content[0].fontFamily,
+    'TEXTFONT');
+}
+
+// --- setOptions' font fallbacks -------------------------------------------------------------------
+{
+  // Both families fall back to the same shipped default when the chart does not name one, and they fall
+  // back INDEPENDENTLY -- the icon family does not borrow the text family.
+  const neither = createNodeWidgetBuilder(unicode);
+  neither.setOptions({ ...CHART_OPTIONS, fontFamily: undefined, iconFontFamily: undefined });
+  neither.setCanvas(ctx);
+  assert.strictEqual(
+    neither.getWidgets({ id: 'n', type: 'node', c: 'red', w: 100, h: 100, t: 'x' })
+      .labels[0].content[0].fontFamily,
+    'sans-serif', 'the shipped fallback, not undefined');
+
+  const textOnly = createNodeWidgetBuilder(unicode);
+  textOnly.setOptions({ ...CHART_OPTIONS, fontFamily: 'Georgia', iconFontFamily: undefined });
+  textOnly.setCanvas(ctx);
+  assert.strictEqual(
+    textOnly.getWidgets({ id: 'n', w: 200, h: 100, fi: { t: 'A', c: 'red' } }).body.content.fontFamily,
+    'sans-serif', 'the icon family does NOT borrow the text family');
+  assert.strictEqual(
+    textOnly.getWidgets({ id: 'n', type: 'node', c: 'red', w: 100, h: 100, t: 'x' })
+      .labels[0].content[0].fontFamily,
+    'Georgia', 'while the text family is the one that was given');
+}
+
+// --- the bubble's placement, as exact coordinates -------------------------------------------------
+{
+  // The existing bubble cases assert that the three clearances DIFFER from one another, which is true of
+  // any three distinct wrong answers. These pin the actual numbers, which is what makes the sign of each
+  // offset, the fixed horizontal 2, the `+ 4` gap and the font-size fallback load-bearing.
+  const box = item => {
+    const { bubble } = B.getWidgets(item);
+    return { x1: bubble.x1, y1: bubble.y1 };
+  };
+  const bu = { t: 'note' };
+
+  // 1. A BODIED node clears its half-height, and only that: doubling the height doubles the clearance.
+  assert.deepStrictEqual(box({ id: 'n', type: 'node', c: 'red', w: 100, h: 100, bu }),
+    { x1: 2.5, y1: -93.5 });
+  assert.deepStrictEqual(box({ id: 'n', type: 'node', c: 'red', w: 100, h: 200, bu }),
+    { x1: 2.5, y1: -143.5 }, 'fifty more of clearance for fifty more of half-height');
+  // The horizontal offset is a fixed 2 regardless -- a bubble is always above or below, never beside.
+  assert.strictEqual(box({ id: 'n', type: 'node', c: 'red', w: 400, h: 100, bu }).x1, 2.5,
+    'a much wider node does not move the bubble sideways');
+
+  // 2. A BODYLESS node with labels clears the labels plus a gap of 4.
+  assert.deepStrictEqual(box({ id: 'n', type: 'node', w: 100, h: 100, t: 'label', bu }),
+    { x1: 2.5, y1: -54.5 });
+
+  // 3. With neither, it clears ONE FONT SIZE -- the item's own if it has one.
+  assert.deepStrictEqual(box({ id: 'n', type: 'node', w: 100, h: 100, bu }),
+    { x1: 2.5, y1: -57.5 }, 'the default font size');
+  assert.deepStrictEqual(box({ id: 'n', type: 'node', w: 100, h: 100, fs: 30, bu }),
+    { x1: 2.5, y1: -73.5 }, "and the item's own font size when it has one, not the default");
+}
+{
+  // `'s'`-PREFIXED positions hang BELOW, and the test is on the first character -- so `'se'` and `'sw'`
+  // hang below as well as `'s'`, while `'ne'` does not. Three positions, three exact answers.
+  const y1 = position => B.getWidgets({
+    id: 'n', type: 'node', w: 100, h: 100, t: 'label', bu: { t: 'note', p: position },
+  }).bubble.y1;
+  assert.ok(Math.abs(y1('s') - 27.62) < 1e-9, 'due south hangs below');
+  assert.ok(Math.abs(y1('se') - 27.62) < 1e-9, 'and so does south-east, by the first character');
+  assert.ok(Math.abs(y1('sw') - 27.62) < 1e-9);
+  assert.strictEqual(y1('ne'), -54.5, 'while north-east sits above');
+  assert.strictEqual(y1('n'), -54.5);
+  assert.strictEqual(y1(undefined), -54.5, 'and no position at all is above');
+  // Above and below are on opposite sides of the anchor, which is the whole point of the distinction.
+  assert.ok(y1('se') > 0 && y1('ne') < 0);
+}
+{
+  // The bubble's fonts come from the same `{text, icon}` pair as everything else, in the same slots.
+  const distinct = builderWith({ fontFamily: 'TXT', iconFontFamily: 'ICO' });
+  const textBubble = distinct.getWidgets({
+    id: 'n', type: 'node', c: 'red', w: 100, h: 100, bu: { t: 'note' },
+  }).bubble;
+  assert.strictEqual(textBubble.textContent[0].content.fontFamily, 'TXT',
+    'the bubble text renders in the TEXT family');
+}
+
+{
+  // `e: 0` on a node with no usable dimensions: the FALLBACK DIAMETER uses `item.e || 1`, so a zero scale
+  // gives the default circle rather than a zero-sized one, and `scaleFactorToApply` likewise reports 1.
+  // (The `shape.e` field beside it is `item.e ?? 1` and has no reader -- see the survivor note.)
+  const zeroed = B.getWidgets({ id: 'n', type: 'node', c: 'red', e: 0 });
+  assert.deepStrictEqual(zeroed.nodeSize, { width: 2 * BASE_RADIUS, height: 2 * BASE_RADIUS },
+    'the default circle, whatever `e` says -- the size is fixed and `e` is applied downstream');
+  assert.strictEqual(zeroed.scaleFactorToApply, 1, 'and a zero scale factor reads as unset here');
+  const doubled = B.getWidgets({ id: 'n', type: 'node', c: 'red', e: 2 });
+  assert.deepStrictEqual(doubled.nodeSize, { width: 2 * BASE_RADIUS, height: 2 * BASE_RADIUS },
+    'the size does not change');
+  assert.strictEqual(doubled.scaleFactorToApply, 2, 'while a real scale factor is reported');
+}
+
+// --- the donut's shape probe is asked about the node's ACTUAL restriction --------------------------
+{
+  // `donutFor` passes `hasResolvableSize(item)` to `resolveNodeShape` as its `restricted` argument, and
+  // that argument changes the answer: a node whose size is NOT resolvable is drawn as a circle and so keeps
+  // its donut, while the same node with a resolvable auto size and `sq` set becomes a box and loses it.
+  const donut = { w: 5, bw: 1, b: 'x', c: ['a', 'b'], v: [1, 1] };
+  assert.notStrictEqual(B.getWidgets({ id: 'n', c: 'red', h: 60, donut }).donut, undefined,
+    'one usable dimension is not a resolvable size, so this is a circle and keeps its ring');
+  assert.strictEqual(
+    B.getWidgets({ id: 'n', c: 'red', w: 'auto', h: 'auto', sq: true, donut }).donut, undefined,
+    'while a resolvable size with `sq` makes it a box, whose ring is drawn as arcs instead');
+}
+
+// --- the selection outline keeps the body's corner radii ------------------------------------------
+{
+  // A rectangular selection border repeats the body's own corners, so it hugs a rounded node instead of
+  // squaring it off.
+  const rounded = B.getTransientWidgets(
+    { id: 'n', type: 'node', c: 'red', w: 100, h: 60, borderRadius: [5, 6, 7, 8] }, true, false,
+  );
+  assert.deepStrictEqual(rounded.selectionBorder[0].cornerRadii, [5, 6, 7, 8]);
+  const square = B.getTransientWidgets({ id: 'n', type: 'node', c: 'red', w: 100, h: 60 }, true, false);
+  assert.strictEqual(square.selectionBorder[0].cornerRadii, undefined,
+    'and a square node gets none, rather than a default set');
+}
+
 console.log('MODULE: all assertions passed');

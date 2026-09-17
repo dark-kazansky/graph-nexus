@@ -255,7 +255,8 @@ const captureOf = () => ({ minX: 0, minY: 0, tiles: new Map() });
 {
   // Each tile's offset is its own transform on top of its container's on top of the pane's, so the three
   // levels compose. Distinct numbers at every level, or a missing level would be invisible.
-  const tile = tileOf('a.png', 'translate(3px, 4px)');
+  // Non-square again, for the same reason: the placement records width and height separately.
+  const tile = tileOf('a.png', 'translate(3px, 4px)', 256, 128);
   const { container, wrapper } = tileContainerOf(0, 'translate(10px, 20px)', [tile]);
   const pane = elementOf({ children: [wrapper] });
   const capture = captureOf();
@@ -267,7 +268,7 @@ const captureOf = () => ({ minX: 0, minY: 0, tiles: new Map() });
   assert.strictEqual(placement.x, 113, 'pane 100 + container 10 + tile 3');
   assert.strictEqual(placement.y, 224);
   assert.strictEqual(placement.width, 256);
-  assert.strictEqual(placement.height, 256);
+  assert.strictEqual(placement.height, 128, 'the tile\'s own height, not its width');
   // Registered for loading, and the record is deliberately discarded -- this is a preload and
   // `captureMapLayers` waits afterwards.
   assert.deepStrictEqual(store.requested, ['a.png']);
@@ -279,7 +280,9 @@ const captureOf = () => ({ minX: 0, minY: 0, tiles: new Map() });
   // DOM order and draw order disagree -- which is what makes the sort observable.
   const lowTile = tileOf('low.png', 'translate(0px, 0px)');
   const highTile = tileOf('high.png', 'translate(0px, 0px)');
-  const high = tileContainerOf(5, '', [highTile]);
+  // A z-index of 9 rather than 5: `parseInt('9', 8)` is NaN, so the explicit radix of 10 is load-bearing
+  // and an octal read would collapse this container to 0 and reverse the order.
+  const high = tileContainerOf(9, '', [highTile]);
   const low = tileContainerOf(1, '', [lowTile]);
   const pane = elementOf({ children: [high.wrapper, low.wrapper] });
   const capture = captureOf();
@@ -409,6 +412,25 @@ const mapOf = ({ tilePane, overlayPane }) => ({
   captureOverlays(mapOf({ overlayPane }), { x: 0, y: 0, scale: 3 }, imageStoreOf(), capture,
     chartCanvas, true);
   assert.strictEqual(capture.tiles.get(chartCanvas).scale, 3);
+  // The recorded size is the BACKING size, width and height separately -- and they differ here, so they
+  // cannot be swapped. Every other canvas fixture is square or checks only the scale.
+  assert.strictEqual(capture.tiles.get(chartCanvas).width, 800);
+  assert.strictEqual(capture.tiles.get(chartCanvas).height, 600);
+}
+{
+  // AN EMPTY MAP leaves the corner at the ORIGIN. `captureMapLayers` seeds `minX`/`minY` at 0 and
+  // `captureTiles` overwrites them from the first tile -- so with no tiles at all the seed is the answer,
+  // and it is the only input that can see what the seed is. A non-zero seed would shift every export of a
+  // map whose basemap has not loaded yet.
+  const store = imageStoreOf();
+  let captured;
+  captureMapLayers(
+    mapOf({ tilePane: elementOf({ children: [] }), overlayPane: elementOf({ children: [] }) }),
+    null, true, store, result => { captured = result; });
+  assert.strictEqual(captured.minX, 0, 'the seeded corner, since no tile replaced it');
+  assert.strictEqual(captured.minY, 0);
+  assert.strictEqual(captured.tiles.size, 0);
+  assert.deepStrictEqual(store.requested, [], 'and nothing was preloaded');
 }
 {
   // `includeChartCanvas` false SKIPS the chart canvas, which is how a basemap-only capture is taken -- and
@@ -505,7 +527,9 @@ const canvasOf = ({ taint = false, uri = 'data:image/png;base64,AAAA' } = {}) =>
 {
   // The happy path: the chart is drawn into the target first, then every captured placement is composited,
   // then the URI is handed to the callback.
-  const tile = tileOf('tile.png', 'translate(20px, 30px)', 256, 256);
+  // A NON-SQUARE tile: 256 by 128. A square one cannot see width and height swapped, which is the
+  // plainest form of a fixture whose values agree.
+  const tile = tileOf('tile.png', 'translate(20px, 30px)', 256, 128);
   const { wrapper } = tileContainerOf(0, '', [tile]);
   const tilePane = elementOf({ children: [wrapper] });
   const overlayPane = elementOf({ children: [] });
@@ -531,7 +555,7 @@ const canvasOf = ({ taint = false, uri = 'data:image/png;base64,AAAA' } = {}) =>
   assert.strictEqual(x, 20);
   assert.strictEqual(y, 30);
   assert.strictEqual(width, 256, 'width x scale, with scale 1');
-  assert.strictEqual(height, 256);
+  assert.strictEqual(height, 128, 'and the height is its own, not the width');
   // THE SOURCE IS THE IMAGE STORE'S COPY, not the DOM element -- the element may be cross-origin and would
   // taint the canvas, whereas the store has already resolved that through its CORS ladder.
   assert.notStrictEqual(source, tile);
@@ -556,7 +580,11 @@ const canvasOf = ({ taint = false, uri = 'data:image/png;base64,AAAA' } = {}) =>
     () => {},
     () => imageStoreOf({
       records: {
-        'missing.png': { isMissing: true, im: null },
+        // A truthy `im` on the MISSING record, so the `isMissing` test is the only thing that can
+        // exclude it. With `im: null` the tile is skipped by the `if (source)` guard instead, and the
+        // isMissing branch is never the reason -- a fixture that agrees with the code for the wrong
+        // reason.
+        'missing.png': { isMissing: true, im: { source: 'a stale placeholder' } },
         'present.png': { isMissing: false, im: { source: 'present.png' } },
       },
     }),
@@ -650,12 +678,145 @@ const canvasOf = ({ taint = false, uri = 'data:image/png;base64,AAAA' } = {}) =>
 }
 
 // --- drawCapturedMapLayers ------------------------------------------------------------------------
+/*
+ * This function needs no view. It reads exactly one thing from each of its two view arguments --
+ * `settings().zoom` -- and writes to a `drawPrimitive` sink. Everything else is arithmetic over a placement
+ * map. So the honest doubles below are complete rather than stubs, and the earlier judgement that "pinning a
+ * stub of it would be worse than pinning nothing" left the whole function unmeasured: its zoom ratio, both
+ * origin terms, the image-store substitution, the missing-tile skip, the tag dispatch and every coordinate
+ * of the emitted rectangle.
+ *
+ * The two views are given DIFFERENT zooms and the capture a NON-ZERO corner, because the interesting terms
+ * all vanish at a ratio of 1 or a corner of the origin.
+ */
+const viewOfZoom = zoom => ({ settings: () => ({ zoom }) });
+/** A renderer that records the primitives it is handed. */
+const rendererOf = () => {
+  const drawn = [];
+  return { drawn, drawPrimitive: primitive => drawn.push(primitive) };
+};
+const PRIMITIVE_TYPES = { image: 'IMAGE_PRIMITIVE' };
+
 {
-  // Exported alongside the capture pipeline and reachable from the export view. Asserted only for its
-  // presence and arity here: its behaviour belongs to the export suite that drives a real view, and pinning
-  // a stub of it would be worse than pinning nothing.
   assert.strictEqual(typeof drawCapturedMapLayers, 'function');
   assert.strictEqual(drawCapturedMapLayers.length, 6);
+}
+{
+  // ONE IMAGE TILE, with every term non-trivial, checked as a full snapshot of the emitted primitive.
+  //
+  // The arithmetic, worked out independently here: ratio = 6 / 2 = 3. The capture corner is (10, 20), so
+  // `origin` is `{ x: -10, y: -20, scaledX: 30, scaledY: 60 }` -- note `x`/`y` are NEGATED and
+  // `scaledX`/`scaledY` are NOT. For a placement at (50, 70):
+  //   x1 = (50 - (-10)) * 3 - 30 = 180 - 30 = 150
+  //   y1 = (70 - (-20)) * 3 - 60 = 270 - 60 = 210
+  //   x2 = 150 + 8 * 3 = 174     (width 8)
+  //   y2 = 210 + 4 * 3 = 222     (height 4)
+  // The width and height differ, so they cannot be swapped; the two coordinates differ, so nor can they.
+  const tile = elementOf({ tagName: 'IMG', src: 'tile.png' });
+  const capture = { minX: 10, minY: 20, tiles: new Map([[tile, { x: 50, y: 70, width: 8, height: 4 }]]) };
+  const store = imageStoreOf();
+  const renderer = rendererOf();
+  drawCapturedMapLayers(
+    viewOfZoom(2), viewOfZoom(6), store, capture, renderer, PRIMITIVE_TYPES);
+
+  assert.strictEqual(renderer.drawn.length, 1);
+  assert.deepStrictEqual(renderer.drawn[0], {
+    type: 'IMAGE_PRIMITIVE',
+    src: { type: 'html', el: { source: 'tile.png' } },
+    specifier: null,
+    x1: 150,
+    y1: 210,
+    x2: 174,
+    y2: 222,
+    alpha: 1,
+  });
+  // THE RATIO IS EXPORT OVER SOURCE, not the other way up. Stated separately because the snapshot above
+  // would also be satisfied by the reciprocal if the two zooms were equal, and 3 versus 1/3 is the
+  // difference between an export at the right size and one a ninth of it.
+  assert.strictEqual(renderer.drawn[0].x2 - renderer.drawn[0].x1, 24, 'the width was scaled UP by 3');
+
+  // THE SOURCE IS THE IMAGE STORE'S COPY, not the DOM element -- the element may be tainted by
+  // cross-origin restrictions and the store has already resolved that.
+  assert.notStrictEqual(renderer.drawn[0].src.el, tile);
+  assert.deepStrictEqual(store.requested, ['tile.png']);
+}
+{
+  // A RATIO OF 1 with a non-zero corner isolates the two origin terms from each other. At ratio 1 the
+  // placement should come through shifted by exactly nothing: `(x + 10) * 1 - 10` is `x`. That is the
+  // identity the two origin terms exist to produce, and it fails if either is negated or unscaled.
+  const tile = elementOf({ tagName: 'IMG', src: 'a.png' });
+  const capture = { minX: 10, minY: 20, tiles: new Map([[tile, { x: 50, y: 70, width: 8, height: 4 }]]) };
+  const renderer = rendererOf();
+  drawCapturedMapLayers(
+    viewOfZoom(4), viewOfZoom(4), imageStoreOf(), capture, renderer, PRIMITIVE_TYPES);
+  assert.strictEqual(renderer.drawn[0].x1, 50, 'at ratio 1 the placement is unchanged');
+  assert.strictEqual(renderer.drawn[0].y1, 70);
+  // And the corner's x and y are not interchangeable: they differ here, and using one for the other
+  // would shift the tile by 10 in the wrong axis.
+  assert.notStrictEqual(capture.minX, capture.minY);
+}
+{
+  // A MISSING TILE IS SKIPPED ENTIRELY -- no primitive at all, so a basemap gap stays a gap rather than
+  // becoming a broken-image mark. The missing record still carries a truthy `im`, so the skip is what
+  // excludes it rather than an absent source falling through some other guard.
+  const present = elementOf({ tagName: 'IMG', src: 'ok.png' });
+  const missing = elementOf({ tagName: 'IMG', src: 'gone.png' });
+  const capture = {
+    minX: 0,
+    minY: 0,
+    tiles: new Map([
+      [present, { x: 0, y: 0, width: 4, height: 4 }],
+      [missing, { x: 8, y: 8, width: 4, height: 4 }],
+    ]),
+  };
+  const store = imageStoreOf({
+    records: { 'gone.png': { im: { source: 'a stale placeholder' }, isMissing: true } },
+  });
+  const renderer = rendererOf();
+  drawCapturedMapLayers(viewOfZoom(1), viewOfZoom(1), store, capture, renderer, PRIMITIVE_TYPES);
+  assert.strictEqual(renderer.drawn.length, 1, 'only the present tile was drawn');
+  assert.deepStrictEqual(renderer.drawn[0].src.el, { source: 'ok.png' });
+}
+{
+  // THE TAG DISPATCH, all three arms. A CANVAS is drawn from the ELEMENT ITSELF -- it is already pixels
+  // and there is nothing to look up -- while anything that is neither IMG nor CANVAS is skipped rather
+  // than being drawn as whatever it happens to be. A DIV in the overlay pane is ordinary: Leaflet puts
+  // its own control containers there.
+  const canvas = elementOf({ tagName: 'CANVAS' });
+  const div = elementOf({ tagName: 'DIV' });
+  const capture = {
+    minX: 0,
+    minY: 0,
+    tiles: new Map([
+      [canvas, { x: 1, y: 2, width: 4, height: 6 }],
+      [div, { x: 3, y: 4, width: 4, height: 6 }],
+    ]),
+  };
+  const renderer = rendererOf();
+  drawCapturedMapLayers(viewOfZoom(1), viewOfZoom(1), imageStoreOf(), capture, renderer, PRIMITIVE_TYPES);
+  assert.strictEqual(renderer.drawn.length, 1, 'the canvas only');
+  assert.strictEqual(renderer.drawn[0].src.el, canvas, 'and by reference, not through the store');
+  assert.deepStrictEqual(
+    [renderer.drawn[0].x1, renderer.drawn[0].y1, renderer.drawn[0].x2, renderer.drawn[0].y2],
+    [1, 2, 5, 8], 'width 4 and height 6 are not interchangeable');
+}
+{
+  // THE ORDER OF THE PRIMITIVES FOLLOWS THE CAPTURE'S INSERTION ORDER, which is the z-order the capture
+  // pass established. A `Map` preserves it, and that is the only thing keeping the basemap under the
+  // overlays here -- so it is asserted rather than assumed.
+  const first = elementOf({ tagName: 'IMG', src: '1.png' });
+  const second = elementOf({ tagName: 'IMG', src: '2.png' });
+  const third = elementOf({ tagName: 'IMG', src: '3.png' });
+  const capture = {
+    minX: 0,
+    minY: 0,
+    tiles: new Map([first, second, third].map(
+      (element, at) => [element, { x: at, y: 0, width: 1, height: 1 }])),
+  };
+  const renderer = rendererOf();
+  drawCapturedMapLayers(viewOfZoom(1), viewOfZoom(1), imageStoreOf(), capture, renderer, PRIMITIVE_TYPES);
+  assert.deepStrictEqual(renderer.drawn.map(primitive => primitive.src.el.source),
+    ['1.png', '2.png', '3.png']);
 }
 
 console.log('MODULE: all assertions passed');

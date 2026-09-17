@@ -482,6 +482,69 @@ const link = (extra = {}) => ({ type: 'link', ...extra });
   assert.strictEqual(parseSubId(node(), 'third').type, undefined, 'and writes do not leak between calls');
 }
 {
+  // THE END-LABEL PATTERN IS ANCHORED AT BOTH ENDS. `t1` is an end label; `t1` followed by anything is not,
+  // and must not be read as one -- these strings come from callers, so a prefix match would silently accept
+  // `t1x` and hand back the wrong part of the link.
+  const decorated = link({ t1: 'first', t2: 'second' });
+  assert.deepStrictEqual(parseSubId(decorated, 't1'), { subId: 't1', linkEnd: 't1', type: 'label' });
+  for (const subId of ['t1x', 't1 ', 't12', 't2-', 't1-', 't2z']) {
+    assert.strictEqual(parseSubId(decorated, subId).type, undefined, `${subId} is not an end label`);
+    assert.strictEqual(parseSubId(decorated, subId).subId, undefined);
+  }
+}
+{
+  // THE OPEN-COMBO GLYPH SWITCH IS GATED ON THE ITEM BEING A NODE. `isOpenCombo` reads `_combo.open`, which
+  // nothing stops a link from carrying, so without the type check a link with an open `_combo` would be sent
+  // to `item.oc.g` -- which links do not have. Contrived, but the type test is otherwise dead: every fixture
+  // with a `_combo` is a node, so dropping it changes nothing.
+  const comboLink = link({
+    _combo: { open: true },
+    g: [glyph('n'), glyph('se')],
+    oc: { g: [glyph('w')] },
+  });
+  const resolved = parseSubId(comboLink, 'se');
+  assert.strictEqual(resolved.type, 'glyph');
+  assert.strictEqual(resolved.index, 1, "a link reads item.g, whatever its _combo says");
+  // `w` is only in the open-combo list, so on a link it resolves to nothing found.
+  assert.strictEqual(parseSubId(comboLink, 'w').index, undefined,
+    'the oc list was not consulted');
+  // The same shape as a NODE does take the open-combo list, which is the control that makes the assertion
+  // above about the type check rather than about `_combo` being ignored.
+  const comboNode = node({
+    _combo: { open: true },
+    g: [glyph('n'), glyph('se')],
+    oc: { g: [glyph('w')] },
+  });
+  assert.strictEqual(parseSubId(comboNode, 'w').index, 0, 'a node reads item.oc.g');
+  assert.strictEqual(parseSubId(comboNode, 'se').index, undefined);
+}
+{
+  // THE POSITION COMPARISON IS STRICT, on both halves. `glyph.p` is user data, so it can be any value; a
+  // loose `==` would match a non-primitive that stringifies to the sub-id, which is not a position.
+  const boxed = node({ g: [{ p: ['7'] }] });
+  assert.strictEqual(parseSubId(boxed, '7').index, undefined,
+    "['7'] loosely equals '7' but is not a glyph position");
+  assert.strictEqual(parseSubId(boxed, '7').type, 'glyph', 'reported as a glyph that is not there');
+  // A genuine string position at the same slot does match, so the fixture is not simply unresolvable.
+  const plain = node({ g: [{ p: '7' }] });
+  assert.strictEqual(parseSubId(plain, '7').index, 0);
+  // ...and so does a genuine numeric one, through the parsed-integer half of the same test.
+  const numeric = node({ g: [{ p: 7 }] });
+  assert.strictEqual(parseSubId(numeric, '7').index, 0);
+}
+{
+  // THE END-DECORATION GUARD REQUIRES `t1`/`t2` TO BE AN OBJECT, not merely truthy with a `g`. A string
+  // cannot carry a `g`, so the only value that passes `item.t1.g` and fails `typeof === 'object'` is a
+  // function -- which is what this fixture uses. Without it the `typeof` clause is dead.
+  const withCallableEnd = link({ t1: Object.assign(() => {}, { g: [{}, {}, {}] }) });
+  assert.strictEqual(parseSubId(withCallableEnd, '0-t1').type, undefined,
+    'a callable end decoration is not an object, so its glyphs are not addressable');
+  // The object form of the same thing resolves, which is the control.
+  const withObjectEnd = link({ t1: { g: [{}, {}, {}] } });
+  assert.deepStrictEqual(parseSubId(withObjectEnd, '0-t1'),
+    { subId: '0-t1', linkEnd: 't1', index: 2, type: 'glyph' });
+}
+{
   // A spread of malformed and hostile sub-ids, none of which should match and none of which should throw.
   const items = [node(), link(), node({ g: [glyph('n')], donut: [{}] }), link({ t1: 'a', a1: true })];
   const subIds = ['', ' ', 'T', 'N', 'NE', 'label', '-1', '1-', 'do', 'ha-1', 't1-t2',

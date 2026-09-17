@@ -67,6 +67,30 @@ const lookupOf = items => Object.fromEntries(items.map(item => [item.id, item]))
   assert.deepStrictEqual(reversed[0].vertices, ['b0', 'a0']);
 }
 {
+  // EDGES ACCUMULATE ACROSS COMPONENTS TOO, and that needs two components both contributing edges at the
+  // SAME level -- otherwise `pooled[level].edges.concat(...)` and a bare `[].concat(...)` give the same
+  // answer, because there is never anything already there to preserve. Every other fixture here either has
+  // one component or gives edges to only one of two.
+  const items = [node('a0'), node('a1'), node('b0'), node('b1')];
+  const edgeA = { id: 'ea', id1: 'a0', id2: 'a1' };
+  const edgeB = { id: 'eb', id1: 'b0', id2: 'b1' };
+  const pooled = poolLevelsAcrossComponents(['A', 'B'], {
+    A: [{ vertices: ['a0'], edges: [edgeA] }],
+    B: [{ vertices: ['b0'], edges: [edgeB] }],
+  }, lookupOf(items));
+  assert.strictEqual(pooled.length, 1);
+  assert.deepStrictEqual(pooled[0].edges, [edgeA, edgeB],
+    'both components\' edges survive at the shared level, in component order');
+  assert.deepStrictEqual(pooled[0].vertices, ['a0', 'b0']);
+  // Three components, so the accumulation is not merely a two-element special case.
+  const third = poolLevelsAcrossComponents(['A', 'B', 'C'], {
+    A: [{ vertices: [], edges: [edgeA] }],
+    B: [{ vertices: [], edges: [edgeB] }],
+    C: [{ vertices: [], edges: [{ id: 'ec', id1: 'a0', id2: 'b0' }] }],
+  }, lookupOf(items));
+  assert.deepStrictEqual(third[0].edges.map(edge => edge.id), ['ea', 'eb', 'ec']);
+}
+{
   // COMPONENTS OF DIFFERENT DEPTHS pool to the depth of the deepest, and the shallower one simply
   // contributes nothing to the levels it does not reach -- rather than padding them or truncating the
   // result.

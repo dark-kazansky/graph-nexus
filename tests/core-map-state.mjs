@@ -154,6 +154,29 @@ const chartOf = items => {
   state.recordNodeState(node('tricky', { pos: trickyArray }));
   assert.strictEqual('tricky' in state.getPositions(), false,
     'an array is rejected even when it carries the coordinates');
+
+  // A DATE carrying lat/lng is likewise rejected, and this is the only fixture that makes the explicit
+  // `instanceof Date` test load-bearing: a plain `new Date()` has no `lat`, so it would be rejected by the
+  // coordinate checks anyway and the Date check would be dead. Only a Date with the properties on it
+  // separates "rejected because it is a Date" from "rejected because it has no coordinates".
+  const trickyDate = new Date();
+  trickyDate.lat = 51.5;
+  trickyDate.lng = -0.1;
+  state.recordNodeState(node('tricky-date', { pos: trickyDate }));
+  assert.strictEqual('tricky-date' in state.getPositions(), false,
+    'a Date is rejected even when it carries the coordinates');
+  assert.strictEqual(state.isHiddenOnMap('tricky-date'), true);
+
+  // And a FUNCTION carrying lat/lng, which is what makes `typeof === 'object'` load-bearing rather than
+  // merely `!== 'undefined'`: a function is not null, not a Date, not an array, and its properties are
+  // readable, so every other clause in the predicate passes it.
+  const trickyFn = () => {};
+  trickyFn.lat = 51.5;
+  trickyFn.lng = -0.1;
+  state.recordNodeState(node('tricky-fn', { pos: trickyFn }));
+  assert.strictEqual('tricky-fn' in state.getPositions(), false,
+    'the test is for an object specifically, not for anything that is not undefined');
+  assert.strictEqual(state.isHiddenOnMap('tricky-fn'), true);
 }
 {
   // A position with EXTRA properties is accepted -- the test is for the two coordinates, not for an exact
@@ -346,6 +369,22 @@ const chartOf = items => {
   state.recordState();
   assert.deepStrictEqual(state.getHiddenOnMapIds(), [], 'the stale hidden ids were cleared');
   assert.deepStrictEqual(Object.keys(state.getPositions()).sort(), ['a', 'b']);
+  // The open-combo list is the store that PROVES the clear, because it is the only one `recordNodeState`
+  // does not also reset per node: hidden ids and positions are deleted and re-added for every node
+  // visited, so they look clean either way, while combo ids are only ever pushed. Without the leading
+  // `clearState` this reads ['b', 'b'].
+  assert.deepStrictEqual(state.getOpenCombos(), ['b'], 'combo ids do not accumulate across calls');
+  // And a node that leaves the chart between calls must not leave a stale position behind -- which only
+  // the leading clear can guarantee, since nothing visits the departed node to delete its entry.
+  const shrinking = [node('stays', { pos: geo(1, 2) }), node('goes', { pos: geo(3, 4) })];
+  const shrinkChart = chartOf(shrinking);
+  const shrinkState = createMapState(shrinkChart);
+  shrinkState.recordState();
+  assert.deepStrictEqual(Object.keys(shrinkState.getPositions()).sort(), ['goes', 'stays']);
+  shrinking.pop();
+  shrinkState.recordState();
+  assert.deepStrictEqual(Object.keys(shrinkState.getPositions()), ['stays'],
+    'the departed node left no position behind');
 }
 {
   // THE LINK PASS IN `recordState` CONSULTS `hiddenOnMap` rather than resolving endpoints itself. So it
@@ -488,9 +527,20 @@ const chartOf = items => {
   assert.deepStrictEqual(restored.getOpenCombos(), original.getOpenCombos());
   assert.deepStrictEqual(restored.getPositions(), original.getPositions());
   assert.strictEqual(restored.anyOpenCombos(), original.anyOpenCombos());
-  // And the restored state is INDEPENDENT of the snapshot, so keeping the snapshot around is safe.
+  // And the restored state is INDEPENDENT of the snapshot, so keeping the snapshot around is safe. All
+  // three stores, not just the positions: `deserialize` clones the combo list as well, and a snapshot
+  // reloaded twice must not carry the first load's edits into the second.
   restored.getPositions().located.x = 999;
   assert.strictEqual(snapshot.positions.located.x, 5);
+  const combosBefore = [...snapshot.openCombos];
+  restored.getOpenCombos().push('injected');
+  assert.deepStrictEqual(snapshot.openCombos, combosBefore,
+    'the combo list was cloned on the way in, not aliased');
+  const reloaded = createMapState(chartOf([]));
+  reloaded.deserialize(snapshot);
+  assert.deepStrictEqual(reloaded.getOpenCombos(), combosBefore,
+    'so a second load of the same snapshot is unaffected by the first');
+  assert.notStrictEqual(reloaded.getOpenCombos(), snapshot.openCombos);
 }
 {
   // MISSING FIELDS DEFAULT rather than throwing, so a snapshot from an older version, or a partial one,

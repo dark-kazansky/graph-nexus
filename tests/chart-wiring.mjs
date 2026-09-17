@@ -193,7 +193,115 @@ const argsOf = (calls, name) => {
   assert.strictEqual(bag.view, undefined, 'the view is reached through a thunk, never held directly');
   assert.strictEqual(typeof bag.getView, 'function');
   assert.strictEqual(bag.getView(), made.createViewport);
+  // The service bag is EXACTLY these nine members. An extra one would be a second route to a
+  // collaborator that the thunk exists to avoid.
+  assert.deepStrictEqual(Object.keys(bag).sort(), [
+    'controller', 'events', 'getView', 'imageManager', 'interactionsController', 'legacyEvents',
+    'model', 'overlays',
+  ]);
   void wired;
+}
+{
+  // The returned collaborator bag: what the facade keeps in its shared `state`. Every entry is checked
+  // by identity against the object its factory produced, because they are all distinct objects and a
+  // transposed pair here would hand the facade the wrong collaborator under the right name.
+  const { wired, made, calls } = buildWiring();
+  assert.deepStrictEqual(Object.keys(wired).sort(), [
+    'controller', 'element', 'iconAlignment', 'imageExporter', 'interactions', 'itemGenerator',
+    'mapFacade', 'model', 'normalizer', 'overlays', 'pointerInput', 'services', 'viewport',
+    'widgetBuilder',
+  ], 'fourteen collaborators, named as the facade expects them');
+  assert.strictEqual(wired.element.__made, 'element', 'the element came from privateGetElement');
+  assert.strictEqual(wired.iconAlignment, made.createIconAlignmentStore);
+  assert.strictEqual(wired.itemGenerator, made.createItemGenerator);
+  assert.strictEqual(wired.normalizer, made.createItemNormalizer);
+  assert.strictEqual(wired.widgetBuilder, made.createNodeWidgetBuilder);
+  assert.strictEqual(wired.model, made.createInteractionController);
+  assert.strictEqual(wired.mapFacade, made.createMapFacade);
+  assert.strictEqual(wired.viewport, made.createViewport);
+  assert.strictEqual(wired.overlays, made.createOverlayManager);
+  assert.strictEqual(wired.controller, made.createController);
+  assert.strictEqual(wired.interactions, made.createInteractionsController);
+  assert.strictEqual(wired.imageExporter, made.createImageExporter);
+  assert.strictEqual(wired.pointerInput, made.createPointerInput);
+  // The `services` returned is the very bag the three second-pass calls received, not a copy.
+  assert.strictEqual(wired.services, argsOf(calls, 'controller.setServices')[0]);
+  assert.strictEqual(wired.services.getView(), made.createViewport);
+}
+{
+  // The exporter is built AFTER the bag has been distributed, and is given the bag itself -- not the
+  // controller, and not a fresh object. Position and identity, since the two are separate claims.
+  const { calls, order, made } = buildWiring();
+  assert.deepStrictEqual(argsOf(calls, 'createImageExporter'),
+    [argsOf(calls, 'controller.setServices')[0]], 'exactly one argument: the bag');
+  assert.ok(orderOf(order, 'mapFacade.setDependencies') < orderOf(order, 'createImageExporter'),
+    'the facade knows its dependencies before the exporter that may drive it exists');
+  assert.ok(orderOf(order, 'interactions.setServices') < orderOf(order, 'createImageExporter'));
+  void made;
+}
+{
+  // The whole ordered log, as one literal. A bucketed check of "these all happened" has no position, so
+  // it cannot see two adjacent calls transposed; this can.
+  const { order } = buildWiring();
+  assert.deepStrictEqual(order, [
+    'privateGetElement',
+    'createIconAlignmentStore',
+    'createItemGenerator',
+    'createItemNormalizer',
+    'createNodeWidgetBuilder',
+    'createInteractionController',
+    'createMapFacade',
+    'createViewport',
+    'createOverlayManager',
+    'createController',
+    'createInteractionsController',
+    'controller.setServices',
+    'interactions.setServices',
+    'mapFacade.setDependencies',
+    'createImageExporter',
+    'createPointerInput',
+    'wireInputHandlers',
+  ], 'the construction order IS the behaviour of this module');
+}
+{
+  // The canvas2d path: `webglRenderer` is null when WebGL is unavailable, and it is passed through
+  // rather than defaulted or omitted, so the controller sees the absence and can choose canvas2d.
+  const order = [];
+  const calls = {};
+  const note = (name, args) => { order.push(name); (calls[name] ??= []).push(args); };
+  const internalApi = {
+    privateGetAncestryIds: () => 'ANCESTRY',
+    privateFirstVisibleNodeInAncestry: () => 'FIRST_VISIBLE',
+  };
+  const factories = {
+    createIconAlignmentStore: () => ({ __made: 'ia' }),
+    createItemGenerator: () => ({ __made: 'ig' }),
+    createItemNormalizer: () => ({ __made: 'inz' }),
+    createNodeWidgetBuilder: () => ({ __made: 'nwb' }),
+    createInteractionController: () => ({ __made: 'model' }),
+    createMapFacade: () => ({ internalUse: { setDependencies: () => {} } }),
+    createViewport: () => ({ __made: 'vp' }),
+    createOverlayManager: () => ({ __made: 'ov' }),
+    createController: (...a) => { note('createController', a); return { setServices: () => {}, hittest: () => 'H' }; },
+    createInteractionsController: () => ({ setServices: () => {} }),
+    createImageExporter: () => ({ __made: 'ie' }),
+    createPointerInput: () => ({ __made: 'pi' }),
+    wireInputHandlers: () => {},
+  };
+  wireChartServices({
+    internalApi,
+    events: { privateOn: () => {} },
+    legacyEvents: {},
+    imageManager: {},
+    canvasApi: { privateGetElement: () => ({}) },
+    webglRenderer: null,
+    graphemes: {},
+    validatorTables: {},
+    factories,
+  });
+  assert.strictEqual(calls.createController[0][6], null,
+    'null, at position 6, not undefined and not dropped from the list');
+  assert.strictEqual(calls.createController[0].length, 10, 'and the arity is unchanged');
 }
 
 // --- hover is not hit-tested ----------------------------------------------------------------------
@@ -344,10 +452,90 @@ function buildHelpers(o = {}) {
   assert.strictEqual(options.type, 'pdf', 'and its type is lowercased in place');
 }
 {
-  // A doc passed with a non-pdf type is dropped rather than confusing the exporter.
+  // A doc passed with a non-pdf type is dropped rather than confusing the exporter. Note what the
+  // module actually computes: `'pdf' === raw.type && raw.doc` is `false`, and `if (pdfDoc)` then skips
+  // the put-back -- so the option is absent, not present-and-false.
   const { helpers, log } = buildHelpers();
   await helpers.exportImage({ type: 'png', doc: { __made: 'pdfDoc' } });
-  assert.strictEqual(log.find(l => 'exportImage' === l[0])[1].doc, undefined);
+  const [, opts] = log.find(l => 'exportImage' === l[0]);
+  assert.strictEqual(opts.doc, undefined);
+  assert.strictEqual('doc' in opts, false, 'absent, not present and false');
+}
+{
+  // `type: null` is checked for EXPLICITLY alongside undefined, because `null.toLowerCase()` throws.
+  // A truthiness guard would behave the same here and differently for the empty string below, so the
+  // two cases together are what pin the exact test.
+  const { helpers, log } = buildHelpers();
+  await helpers.exportImage({ type: null });
+  assert.strictEqual(log.find(l => 'exportImage' === l[0])[1].type, 'png',
+    'null becomes undefined and the default fills it in');
+}
+{
+  // `type: ''` is NOT null or undefined, so it is lowercased -- to '' -- and survives applyDefaults.
+  // This is the case a `raw.type ? ... : undefined` guard gets wrong: it would report 'png'.
+  const { helpers, log } = buildHelpers();
+  await helpers.exportImage({ type: '' });
+  assert.strictEqual(log.find(l => 'exportImage' === l[0])[1].type, '',
+    'an empty type is a value, not a missing one');
+}
+{
+  // The defaults are the SECOND argument: the caller's own values win over them.
+  const { helpers, log } = buildHelpers();
+  await helpers.exportImage({ type: 'JPG', extents: 'world' });
+  const [, opts] = log.find(l => 'exportImage' === l[0]);
+  assert.strictEqual(opts.type, 'jpg', 'not overwritten by the png default');
+  assert.strictEqual(opts.extents, 'world', 'nor the view default');
+}
+{
+  // An empty array maps to an empty array rather than falling into the single-id branch.
+  const { helpers, log } = buildHelpers();
+  assert.deepStrictEqual(helpers.getAggregateInfo([]), []);
+  assert.strictEqual(log.length, 0, 'and the model is not consulted at all');
+}
+{
+  // A FALSY doc. `if (raw.doc)` is a truthiness test, so `doc: null` skips the lift-and-delete entirely
+  // and the null is left on the options for applyDefaults to walk -- it survives onto the resolved
+  // options as null. This is the only case that separates the guard from `if (true)`, since with a
+  // truthy doc both behave alike and with no doc key at all the delete is a no-op.
+  const { helpers, log } = buildHelpers();
+  const options = { type: 'pdf', doc: null };
+  await helpers.exportImage(options);
+  const [, opts] = log.find(l => 'exportImage' === l[0]);
+  assert.strictEqual('doc' in opts, true, 'the key was never lifted out, so applyDefaults carried it');
+  assert.strictEqual(opts.doc, null);
+  assert.strictEqual('doc' in options, true, 'and it was not deleted from the caller either');
+}
+{
+  // Every collaborator is read from `state` at CALL time, not at build time. The docstring is explicit
+  // about why: in the artifact these three are function declarations closing over bindings that are
+  // assigned later, so a build-time capture would see undefined. Here the whole `state` bag is swapped
+  // out after the helpers exist, which no build-time read could follow.
+  const first = buildHelpers({ hit: 'x', itemsById: { x: { id: 'x' } } });
+  const second = buildHelpers({ hit: 'y', itemsById: { y: { id: 'y' } } });
+  // Repoint the first helpers' state at the second harness's collaborators, one member at a time.
+  first.state.model = second.state.model;
+  first.state.controller = second.state.controller;
+  first.state.internalApi = second.state.internalApi;
+  first.state.imageExporter = second.state.imageExporter;
+
+  assert.strictEqual(first.helpers.getAggregateInfo('q'), 'AGG:q');
+  assert.deepStrictEqual(second.log.at(-1), ['getAggregateInfo', 'q'],
+    'the replaced model is the one consulted');
+  assert.strictEqual(first.log.length, 0, 'and the original model was never called');
+
+  assert.strictEqual(first.helpers.getItemInfoAt(1, 2).id, 'y',
+    'the replaced controller decides the hit');
+  await first.helpers.exportImage({ type: 'png' });
+  assert.ok(second.log.some(l => 'update' === l[0]), 'the replaced internal api is flushed');
+  assert.ok(second.log.some(l => 'exportImage' === l[0]), 'and the replaced exporter captures');
+  assert.strictEqual(first.log.length, 0, 'nothing at all reached the build-time collaborators');
+}
+{
+  // The promise resolves with whatever the exporter hands to the callback, and only when it does.
+  const { helpers } = buildHelpers();
+  const pending = helpers.exportImage({ type: 'png' });
+  assert.ok(pending instanceof Promise, 'a promise, not a callback signature');
+  assert.strictEqual(await pending, 'EXPORTED');
 }
 
 console.log('MODULE: all assertions passed');

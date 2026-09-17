@@ -120,6 +120,195 @@ const capturingWarnings = action => {
   return warnings;
 };
 
+/**
+ * A facade with a LIVE LEAFLET MAP behind it.
+ *
+ * Everything above reaches the facade before map mode is up, which leaves a large part of the module
+ * unreachable: `viewCoordinates`, `mapCoordinates`, `setBackgroundColour`, `serialize`'s populated branch,
+ * `changeTilesLayer`'s real path, and the geographic arm of `preSetItem`/`preMergeNode` all need
+ * `controller.getLeafletMap()` to answer. The controller only assigns `map` inside `createMap`, and the only
+ * way in from outside is an injected transition callback — `restoreMapMode`, which `loadUp({show: true})`
+ * calls and which hands `createMap` to the injection. So this builds the DOM and Leaflet stubs `createMap`
+ * needs and drives the facade through `loadUp`.
+ *
+ * The stubs are deliberately NOT identity functions. Leaflet's coordinate conversions are what
+ * `viewCoordinates` and `mapCoordinates` exist to delegate to, and if `latLngToContainerPoint` and
+ * `containerPointToLatLng` returned their inputs unchanged then no assertion could see the two axes
+ * transposed or the two directions confused. Each is given a distinct, asymmetric fingerprint.
+ */
+const INTERACTION_NAMES = ['doubleClickZoom', 'dragging', 'keyboard', 'scrollWheelZoom', 'touchZoom'];
+
+const styleBag = () => ({});
+const elementOf = (tag) => {
+  const element = {
+    tag,
+    style: styleBag(),
+    classList: { names: [], add(name) { this.names.push(name); } },
+    childNodes: [],
+    firstChild: null,
+    previousSibling: null,
+    clientWidth: 400,
+    clientHeight: 300,
+    offsetTop: 11,
+    width: 0,
+    height: 0,
+    getContext: () => ({ tag: 'ctx' }),
+    insertBefore(node, reference) {
+      node.parentNode = this;
+      const at = reference ? this.childNodes.indexOf(reference) : this.childNodes.length;
+      this.childNodes.splice(-1 === at ? this.childNodes.length : at, 0, node);
+      this.firstChild = this.childNodes[0] || null;
+      return node;
+    },
+  };
+  return element;
+};
+
+const liveLeafletOf = () => {
+  const namespace = leafletOf();
+  namespace.Util.extend = (target, source) => Object.assign(target, source);
+  namespace.Draggable = { include: () => {} };
+  namespace.Browser = { ie3d: false };
+  namespace.DomUtil.setPosition = () => {};
+  namespace.DomUtil.setTransform = () => {};
+  namespace.Layer.extend = proto => function ChartLayer() { Object.assign(this, proto); };
+  namespace.Control.extend = proto => function OverlayControl() { Object.assign(this, proto); };
+  // A tile layer that reports `loading` as soon as anything listens, which is what a cached tile does. The
+  // chart layer is only added once that fires, so a tile layer that never loads leaves `isMapLoaded` false
+  // and half the module still out of reach.
+  namespace.TileLayer = function TileLayer(url, tileOptions) {
+    this.url = url;
+    this.options = tileOptions;
+    this.on = (name, handler) => { if ('loading' === name) handler(); };
+    this.off = () => {};
+  };
+  // A Leaflet map that actually converts. The two directions are NOT inverses of each other and neither
+  // is symmetric in its arguments, so a transposed pair or a confused direction cannot pass.
+  namespace.Map = function LeafletMap(container, mapOptions) {
+    this.container = container;
+    this.options = { ...mapOptions, maxBounds: null, zoomAnimation: false };
+    this.calls = [];
+    this.centre = { lat: 51, lng: -1 };
+    this.zoomLevel = 7;
+    for (const name of INTERACTION_NAMES) {
+      this[name] = { on: false, enable() { this.on = true; }, disable() { this.on = false; } };
+    }
+    this.dragging.enabled = function enabled() { return this.on; };
+    this.getSize = () => ({ x: 640, y: 480 });
+    this.addControl = control => this.calls.push(['addControl', control]);
+    this.removeControl = control => this.calls.push(['removeControl', control]);
+    this.addLayer = layer => this.calls.push(['addLayer', layer]);
+    this.removeLayer = layer => this.calls.push(['removeLayer', layer]);
+    this.on = () => {};
+    this.off = () => {};
+    this.invalidateSize = () => {};
+    this.getCenter = () => this.centre;
+    this.getZoom = () => this.zoomLevel;
+    this.getMinZoom = () => 1;
+    this.getMaxZoom = () => 19;
+    this.setZoom = next => { this.zoomLevel = next; };
+    this.setView = (center, next) => { this.calls.push(['setView', center, next]); this.zoomLevel = next; };
+    this.getBounds = () => ({ toBBoxString: () => '-2,50,0,52' });
+    this.panBy = () => {};
+    this.panInsideBounds = () => {};
+    this.fitBounds = () => {};
+    this.zoomIn = () => {};
+    this.zoomOut = () => {};
+    this.getBoundsZoom = () => this.zoomLevel;
+    this._limitCenter = center => center;
+    this._getCenterOffset = () => ({ floor: () => ({ x: 0, y: 0 }) });
+    this.project = point => ({
+      x: point.lng, y: point.lat,
+      add(other) { return { x: this.x + other.x, y: this.y + other.y, divideBy: this.divideBy }; },
+      divideBy(by) { return { x: this.x / by, y: this.y / by }; },
+    });
+    this.unproject = point => ({ lat: point.y, lng: point.x });
+    // (lat, lng) -> container point. Distinct multipliers per axis, and the y term is the LATITUDE, so a
+    // transposed argument pair changes the answer.
+    this.latLngToContainerPoint = ([lat, lng]) => ({ x: lng * 3 + 1, y: lat * 5 + 2 });
+    // (x, y) -> lat/lng. NOT the inverse of the above, so using one where the other belongs is visible.
+    this.containerPointToLatLng = ([x, y]) => ({ lat: y * 7 + 3, lng: x * 11 + 4 });
+    this.containerPointToLayerPoint = () => ({ x: 0, y: 0 });
+    this.getZoomScale = () => 1;
+    this._getMapPanePos = () => ({ x: 0, y: 0 });
+  };
+  namespace.Map.prototype = {};
+  return namespace;
+};
+
+/**
+ * Builds a facade, brings the map up through `loadUp`, and returns both.
+ *
+ * `document` is installed as a global for the duration, because `hostCanvas` and `createOverlay` call
+ * `document.createElement` directly rather than through an injected seam.
+ */
+const liveFacadeOf = ({ nodes = [], mapOptions, ...rest } = {}) => {
+  const canvas = elementOf('canvas');
+  const parent = elementOf('div');
+  parent.insertBefore(canvas, null);
+  const chart = {
+    lock: () => false,
+    hide: () => Promise.resolve(),
+    zoom: () => {},
+    getItem: id => nodes.find(node => node.id === id),
+    setProperties: () => {},
+    privateIsLayingOut: () => false,
+    privateOn: () => {},
+    privateOff: () => {},
+    privateCanvasApi: {
+      privateGetElement: () => canvas,
+      privateGetContainer: () => parent,
+    },
+    privateEach(query, visit) {
+      for (const node of nodes) {
+        if (query.type && node.type !== query.type) continue;
+        if (query.items === 'toplevel' && node.parentId) continue;
+        visit(node);
+      }
+    },
+  };
+  const previousDocument = globalThis.document;
+  globalThis.document = { createElement: elementOf };
+  const originalWarn = console.warn;
+  console.warn = () => {};
+  let facade;
+  try {
+    facade = createMapFacade({
+      chart,
+      events: { fire: () => {}, privateFire: () => {} },
+      legacyEvents: { trigger: () => {} },
+      leaflet: liveLeafletOf(),
+      controllerDependencies: {
+        compareVersions: (a, b) => (a === b ? 0 : (a < b ? -1 : 1)),
+        createPointerInput: () => ({ on: () => {}, off: () => {}, destroy: () => {} }),
+        initializeCanvas: () => {},
+        transitions: {
+          // The erased transition, standing in for the artifact's corrupt restore path: build the map and
+          // finish. That is all the surviving code around it asks of the callback.
+          restoreMapMode: ({ center, createMap, finish }) => createMap(center, finish),
+        },
+      },
+      ...rest,
+    });
+    facade.internalUse.setDependencies({
+      controller: { setOverlayContext: () => {}, hittest: () => undefined },
+    });
+    // `view` is what `latLngToWorldCoordinates` needs alongside the map. Distinct multipliers again.
+    facade.internalUse.setView({
+      worldCoordinates: (x, y) => ({ x: x * 2, y: y * 4 }),
+      offsetX: () => {},
+      offsetY: () => {},
+    });
+    if (mapOptions) facade.api.options(mapOptions);
+    facade.internalUse.loadUp({ show: true, lat: 51, lng: -1, zoom: 7 }, () => {});
+  } finally {
+    console.warn = originalWarn;
+    if (previousDocument === undefined) delete globalThis.document;
+    else globalThis.document = previousDocument;
+  }
+  return { facade, canvas, parent, chart };
+};
+
 // --- the two-object surface -----------------------------------------------------------------------
 {
   const { facade } = facadeOf();
@@ -657,13 +846,57 @@ const capturingWarnings = action => {
   // possible, since a mis-wiring here would be invisible in behaviour until the map was up -- and identity is
   // what a re-wiring would break.
   const { facade } = facadeOf();
-  for (const name of [
-    'convertPos', 'enableDragging', 'getMapContainer', 'getMaxZoom', 'getMinZoom', 'getZoom',
-    'isMapLoaded', 'isTransitioning', 'lock', 'pan', 'panBy', 'setDependencies', 'setHandMode',
-    'setSize', 'setView', 'setZoom', 'zoom',
-  ]) {
-    assert.strictEqual(typeof facade.internalUse[name], 'function', name);
+  // Identity against the collaborators is not reachable from outside -- the navigation and the controller are
+  // built inside the factory and never handed out. But every one of them is a named function or a property
+  // holding a named arrow, so `Function.prototype.name` is a per-member fingerprint that a transposition
+  // cannot preserve. `typeof === 'function'` alone is true of all twenty-five and so cannot see
+  // `getMaxZoom`/`getMinZoom` swapped, or `pan` wired to `panBy`.
+  const expectedNames = {
+    convertPos: 'convertPos',
+    enableDragging: 'enableDragging',
+    getDefaultBackgroundColour: 'getDefaultBackgroundColour',
+    getMapContainer: 'getMapContainer',
+    getMaxZoom: 'getMaxZoom',
+    getMinZoom: 'getMinZoom',
+    getZoom: 'getZoom',
+    isMapLoaded: 'isMapLoaded',
+    isTransitioning: 'isTransitioning',
+    loadUp: 'loadUp',
+    // RENAMED ON THE WAY OUT: the controller calls it `lockEvents` and the facade exposes it as `lock`.
+    lock: 'lockEvents',
+    pan: 'pan',
+    panBy: 'panBy',
+    preMerge: 'preMerge',
+    preMergeNode: 'preMergeNode',
+    preSetItem: 'preSetItem',
+    serialize: 'serialize',
+    setBackgroundColour: 'setBackgroundColour',
+    setDependencies: 'setDependencies',
+    setHandMode: 'setHandMode',
+    setSize: 'setSize',
+    setView: 'setView',
+    setZoom: 'setZoom',
+    toDataURL: 'toDataURL',
+    zoom: 'zoom',
+  };
+  for (const [member, fnName] of Object.entries(expectedNames)) {
+    assert.strictEqual(typeof facade.internalUse[member], 'function', member);
+    assert.strictEqual(facade.internalUse[member].name, fnName,
+      `internalUse.${member} is wired to the wrong collaborator method`);
   }
+  // And the public side, where two members are likewise renamed and two are wrapped.
+  assert.strictEqual(facade.api.leafletMap.name, 'getLeafletMap',
+    'exposed unwrapped, which is why it answers without Leaflet');
+  assert.strictEqual(facade.api.options.name, 'mapOptions');
+  assert.strictEqual(facade.api.viewCoordinates.name, 'viewCoordinates');
+  assert.strictEqual(facade.api.mapCoordinates.name, 'mapCoordinates');
+  assert.strictEqual(facade.api.isShown.name, 'isShown');
+  // `show` and `hide` are the two that go through `promiseAction`, so they are ANONYMOUS arrows rather than
+  // the controller's own methods -- which is the observable difference between a wrapped and an unwrapped
+  // member, and the reason they reject instead of throwing.
+  assert.strictEqual(facade.api.show.name, '', 'wrapped, not passed through');
+  assert.strictEqual(facade.api.hide.name, '');
+  assert.notStrictEqual(facade.api.show, facade.api.hide, 'and wrapped separately');
   // The state predicates answer before map mode is entered, since the chart asks them unconditionally.
   assert.strictEqual(facade.internalUse.isMapLoaded(), false);
   assert.strictEqual(facade.internalUse.isTransitioning(), false);
@@ -678,6 +911,347 @@ const capturingWarnings = action => {
   const { facade } = facadeOf();
   assert.throws(() => facade.internalUse.setBackgroundColour('#fff'), TypeError);
   assert.throws(() => facade.internalUse.setBackgroundColour(), TypeError);
+}
+
+// ==================================================================================================
+// With a live Leaflet map
+// ==================================================================================================
+{
+  // First, that the harness really did bring map mode up -- otherwise every assertion below would be
+  // vacuously satisfied by the same "no map" failure the cases above pin.
+  const { facade } = liveFacadeOf();
+  assert.ok(facade.api.leafletMap(), 'the controller has a Leaflet map');
+  assert.strictEqual(facade.api.isShown(), true);
+  assert.strictEqual(facade.internalUse.isMapLoaded(), true);
+  assert.ok(facade.internalUse.getMapContainer(), 'and a container');
+  // The recovered view getters now answer from the map rather than throwing.
+  assert.strictEqual(facade.internalUse.getZoom(), 7);
+  assert.strictEqual(facade.internalUse.getMinZoom(), 1);
+  assert.strictEqual(facade.internalUse.getMaxZoom(), 19);
+}
+{
+  // `viewCoordinates` and `mapCoordinates` are the two conversions the chart's own API forwards while map
+  // mode is on. Each takes its pair in a fixed order and repacks the result under fixed keys, and the
+  // double's conversions are asymmetric in both their arguments and their axes so that a transposition
+  // anywhere in the four is visible.
+  //
+  // latLngToContainerPoint([lat, lng]) -> {x: lng * 3 + 1, y: lat * 5 + 2}. For (lat 10, lng 20) that is
+  // {x: 61, y: 52}.
+  const { facade } = liveFacadeOf();
+  assert.deepStrictEqual(facade.api.viewCoordinates(10, 20), { x: 61, y: 52 },
+    'lat first, and the container point repacked as x/y in that order');
+  // Transposing the arguments would give {x: 31, y: 102}; transposing the result {x: 52, y: 61}.
+  assert.notDeepStrictEqual(facade.api.viewCoordinates(20, 10), { x: 61, y: 52 });
+  // Only x and y come back -- the Leaflet point's own extra members are dropped.
+  assert.deepStrictEqual(Object.keys(facade.api.viewCoordinates(1, 2)), ['x', 'y']);
+
+  // containerPointToLatLng([x, y]) -> {lat: y * 7 + 3, lng: x * 11 + 4}. For (x 10, y 20) that is
+  // {lat: 143, lng: 114}. Note this is NOT the inverse of the conversion above, which is what makes using
+  // one where the other belongs detectable rather than a round trip.
+  assert.deepStrictEqual(facade.api.mapCoordinates(10, 20), { lat: 143, lng: 114 },
+    'x first, and the lat/lng repacked in that order');
+  assert.deepStrictEqual(Object.keys(facade.api.mapCoordinates(1, 2)), ['lat', 'lng']);
+  // The two are genuinely different functions and not each other.
+  assert.notDeepStrictEqual(
+    Object.keys(facade.api.viewCoordinates(1, 2)), Object.keys(facade.api.mapCoordinates(1, 2)));
+}
+{
+  // `setBackgroundColour`'s three branches, on the container the controller built. An explicit colour wins;
+  // a gradient is used only when there is no colour; and with neither, the default `#ddd` is written --
+  // which is the branch a caller reaches by clearing the option.
+  const withColour = liveFacadeOf().facade;
+  withColour.internalUse.setBackgroundColour('#ff0000');
+  assert.strictEqual(withColour.internalUse.getMapContainer().style.background, '#ff0000');
+
+  const withDefault = liveFacadeOf().facade;
+  withDefault.internalUse.setBackgroundColour();
+  assert.strictEqual(withDefault.internalUse.getMapContainer().style.background, '#ddd',
+    'the default, and the same value getDefaultBackgroundColour reports');
+  assert.strictEqual(withDefault.internalUse.getMapContainer().style.background,
+    withDefault.internalUse.getDefaultBackgroundColour());
+
+  // A GRADIENT with no colour takes the middle branch, which writes a CSS gradient rather than a plain
+  // colour -- so the container ends up with a `background` that is not the default and not a bare colour.
+  const stops = [{ c: '#ff0000', r: 0 }, { c: '#0000ff', r: 1 }];
+  const withGradient = liveFacadeOf().facade;
+  withGradient.internalUse.setBackgroundColour(undefined, { stops });
+  // The exact CSS, so the OPACITY ARGUMENT is pinned as well as the branch. `applyCssGradient` folds the
+  // opacity into each stop colour, so an opacity of 1 leaves the hex colours alone and anything less turns
+  // them into `rgba(...)` -- which is the only way the third argument is visible from here.
+  assert.strictEqual(withGradient.internalUse.getMapContainer().style.background,
+    'linear-gradient(#ff0000 0%,#0000ff 100%)',
+    'painted at full opacity: the map background is not translucent');
+  assert.doesNotMatch(withGradient.internalUse.getMapContainer().style.background, /rgba/);
+  // Only `stops` is passed -- the gradient object's other members do not reach the painter.
+  const extra = liveFacadeOf().facade;
+  extra.internalUse.setBackgroundColour(undefined, { stops, angle: 45, ignored: true });
+  assert.strictEqual(extra.internalUse.getMapContainer().style.background,
+    'linear-gradient(#ff0000 0%,#0000ff 100%)');
+  // A colour AND a gradient: the colour wins, so the gradient is not painted.
+  const both = liveFacadeOf().facade;
+  both.internalUse.setBackgroundColour('#00ff00', { stops });
+  assert.strictEqual(both.internalUse.getMapContainer().style.background, '#00ff00');
+}
+{
+  // `serialize`'s POPULATED shape -- the third of the three, and the only one that carries coordinates. It
+  // is assembled in two `Object.assign` passes: the map's own view, then the saved chart state under
+  // DIFFERENT key names (`positions` becomes `restoreXY`), which is the pairing `loadUp` has to undo.
+  const nodes = [{ id: 'placed', type: 'node', pos: { lat: 1, lng: 2 }, x: 30, y: 40 }];
+  const { facade } = liveFacadeOf({ nodes });
+  facade.internalUse.preSetItem({ id: 'unplaced', type: 'node' });
+  facade.internalUse.preSetItem(nodes[0]);
+  const state = facade.internalUse.serialize();
+  assert.strictEqual(state.show, true);
+  assert.strictEqual(state.lat, 51, "the map's centre latitude");
+  assert.strictEqual(state.lng, -1);
+  assert.strictEqual(state.zoom, 7);
+  assert.strictEqual(state.bounds, '-2,50,0,52', 'the bounds as a bbox string, not as an object');
+  assert.deepStrictEqual(state.hiddenOnMap, ['unplaced']);
+  assert.deepStrictEqual(state.openCombos, []);
+  // `restoreXY` is the map state's `positions`, renamed. A serialize that put `hiddenOnMap` here instead
+  // would still produce a plausible-looking object, which is why the contents are asserted and not just
+  // the key.
+  assert.deepStrictEqual(state.restoreXY, { placed: { id: 'placed', x: 30, y: 40 } });
+  assert.deepStrictEqual(Object.keys(state).sort(),
+    ['bounds', 'hiddenOnMap', 'lat', 'lng', 'openCombos', 'restoreXY', 'show', 'zoom']);
+}
+{
+  // `options({tiles})` goes through the controller's TILE SWAP rather than resolving synchronously, and with
+  // a live map that swap is observable: the old tile layer is removed and a new one added.
+  const { facade } = liveFacadeOf();
+  const map = facade.api.leafletMap();
+  const before = map.calls.length;
+  await facade.api.options({ tiles: { url: 'https://example.test/{z}/{x}/{y}.png' } });
+  const after = map.calls.slice(before).map(([name]) => name);
+  assert.ok(after.includes('removeLayer'), 'the previous tile layer was removed');
+  assert.ok(after.includes('addLayer'), 'and a replacement added');
+  // An options call WITHOUT tiles touches no layers at all -- the two paths out of `mapOptions` really are
+  // different work, not just different promises.
+  const quiet = map.calls.length;
+  await facade.api.options({ padding: 3 });
+  assert.deepStrictEqual(map.calls.slice(quiet), []);
+}
+{
+  // `options({tiles: null})` -- a FALSY tiles value. The test is `'tiles' in nextOptions`, so a null still
+  // counts as configuring tiles: it suppresses the warning and goes through the swap. A truthiness test
+  // would take the other branch for both. Asserted on the swap, since the warning suppression is asserted
+  // separately above.
+  const { facade } = liveFacadeOf();
+  const map = facade.api.leafletMap();
+  const before = map.calls.length;
+  await facade.api.options({ tiles: null });
+  assert.ok(map.calls.slice(before).some(([name]) => 'removeLayer' === name),
+    'a null tiles value is still a tiles change');
+}
+{
+  // THE GEOGRAPHIC ARM of `preSetItem`, reachable at last. A node with usable coordinates is PLACED --
+  // `latLngToWorldCoordinates` converts through the map and then the chart view -- and is NOT hidden.
+  //
+  // latLngToContainerPoint([1, 2]) -> {x: 7, y: 7}; view.worldCoordinates(7, 7) -> {x: 14, y: 28}. The two
+  // multipliers differ, so x and y cannot be swapped anywhere along the chain.
+  const { facade } = liveFacadeOf();
+  const node = { id: 'n', type: 'node', pos: { lat: 1, lng: 2 } };
+  facade.internalUse.preSetItem(node);
+  assert.strictEqual(node.x, 14);
+  assert.strictEqual(node.y, 28);
+  assert.strictEqual(node.hi, undefined, 'placed, so not hidden');
+  // Zero coordinates are placed too, on both axes -- the same trap as the other two copies of the predicate.
+  for (const pos of [{ lat: 0, lng: 0 }, { lat: 0, lng: 5 }, { lat: 5, lng: 0 }]) {
+    const zeroed = { id: 'z', type: 'node', pos };
+    liveFacadeOf().facade.internalUse.preSetItem(zeroed);
+    assert.strictEqual(zeroed.hi, undefined, `${JSON.stringify(pos)} was placed`);
+    assert.strictEqual(typeof zeroed.x, 'number');
+  }
+}
+{
+  // The clauses of the inline predicate that only a value passing every OTHER clause can witness. An array
+  // and a function carrying `lat`/`lng` are rejected or accepted according to the two clauses under test:
+  // this copy rejects the array (`!Array.isArray`) and rejects the function (`typeof === 'object'`), and --
+  // unlike its two siblings -- ACCEPTS a Date, because it omits the `instanceof Date` clause.
+  const withCoords = (base) => Object.assign(base, { lat: 1, lng: 2 });
+  const trickyArray = withCoords([]);
+  const trickyFn = withCoords(() => {});
+  const trickyDate = withCoords(new Date());
+
+  const arrayNode = { id: 'n', type: 'node', pos: trickyArray };
+  liveFacadeOf().facade.internalUse.preSetItem(arrayNode);
+  assert.strictEqual(arrayNode.hi, true, 'an array is rejected, so hidden');
+  assert.strictEqual(arrayNode.x, undefined, 'and not placed');
+
+  const fnNode = { id: 'n', type: 'node', pos: trickyFn };
+  liveFacadeOf().facade.internalUse.preSetItem(fnNode);
+  assert.strictEqual(fnNode.hi, true, 'a function is rejected -- the typeof clause does it');
+  assert.strictEqual(fnNode.x, undefined);
+
+  // THE DIVERGENCE between the three copies, now visible as a placement rather than as a throw.
+  const dateNode = { id: 'n', type: 'node', pos: trickyDate };
+  liveFacadeOf().facade.internalUse.preSetItem(dateNode);
+  assert.strictEqual(dateNode.hi, undefined,
+    'this copy ACCEPTS a Date with coordinates, where mapState.js and mapNavigation.js reject it');
+  assert.strictEqual(dateNode.x, 14, 'and places it');
+}
+{
+  // `!= null` rather than `!== null`: a `lat` of `undefined` is rejected by the loose test as well, so the
+  // single comparison covers both holes. A strict `!== null` would accept `undefined` and then place the
+  // node at NaN, which is the failure this pins.
+  const loose = [
+    ['undefined lat', { lat: undefined, lng: 2 }],
+    ['undefined lng', { lat: 1, lng: undefined }],
+    ['missing lat', { lng: 2 }],
+    ['missing lng', { lat: 1 }],
+  ];
+  for (const [label, pos] of loose) {
+    const node = { id: 'n', type: 'node', pos };
+    liveFacadeOf().facade.internalUse.preSetItem(node);
+    assert.strictEqual(node.hi, true, `${label}: hidden`);
+    assert.strictEqual(node.x, undefined, `${label}: and NOT placed at NaN`);
+  }
+}
+{
+  // `preSetItem` does NOT overwrite a truthy non-boolean `hi`. `else if (!item.hi) item.hi = true` leaves a
+  // caller's own marker in place, where an unguarded `item.hi = true` would replace it with a boolean. Only
+  // a truthy value that is not `true` can tell the two apart.
+  const { facade } = liveFacadeOf();
+  const marked = { id: 'n', type: 'node', hi: 'hidden-by-user' };
+  facade.internalUse.preSetItem(marked);
+  assert.strictEqual(marked.hi, 'hidden-by-user', 'the caller\'s own value survives');
+  const numeric = { id: 'n', type: 'node', hi: 1 };
+  facade.internalUse.preSetItem(numeric);
+  assert.strictEqual(numeric.hi, 1);
+}
+{
+  // `preSetItem` RECORDS NODE STATE before it decides, and the record is what `preMergeNode` later restores
+  // from. Driven through the restore, since the map state is not exposed: a placed node's original screen
+  // position is saved, and a later merge that does not mention x/y gets it back.
+  const existing = { id: 'n', type: 'node' };
+  const { facade } = liveFacadeOf({ nodes: [existing] });
+  facade.internalUse.preSetItem({ id: 'n', type: 'node', pos: { lat: 1, lng: 2 }, x: 70, y: 80 });
+  const merged = facade.internalUse.preMergeNode({ id: 'n', type: 'node' });
+  assert.strictEqual(merged.x, 70, 'the saved screen position came back');
+  assert.strictEqual(merged.y, 80, 'and x and y did not change places');
+}
+{
+  // `preMergeNode` restores `hi: false` for a node the MAP hid, and `existing.hi` for one it did not -- two
+  // different sources for one field. The distinction is only visible on the geographic arm, because the
+  // non-geographic arm overwrites `hi` on its way out.
+  const existing = { id: 'n', type: 'node', pos: { lat: 1, lng: 2 }, hi: 'hidden-by-user' };
+  const { facade } = liveFacadeOf({ nodes: [existing] });
+  // Not claimed by the map, so the caller's own marker is restored and survives the placement arm.
+  const untouched = facade.internalUse.preMergeNode({ id: 'n', type: 'node' });
+  assert.strictEqual(untouched.hi, 'hidden-by-user',
+    "`'hi' in existing` copies the value, whatever it is");
+  assert.strictEqual(untouched.x, 14, 'and the restored pos put it on the placement arm');
+
+  // Now claim it for the map, by recording it with no position, and merge again.
+  const claimed = liveFacadeOf({ nodes: [existing] }).facade;
+  claimed.internalUse.preSetItem({ id: 'n', type: 'node' });
+  const restored = claimed.internalUse.preMergeNode({ id: 'n', type: 'node' });
+  assert.strictEqual(restored.hi, false,
+    "the map's own hiding is the map's to undo, so it restores to false rather than to the caller's value");
+  assert.strictEqual(restored.x, 14, 'still placed');
+}
+{
+  // `'hi' in existing` is a KEY TEST, not a truthiness test: an existing `hi: false` is copied onto the
+  // restore as `false`, which is a different thing from leaving the field absent. Visible on the placement
+  // arm, where nothing overwrites it.
+  const existing = { id: 'n', type: 'node', pos: { lat: 1, lng: 2 }, hi: false };
+  const { facade } = liveFacadeOf({ nodes: [existing] });
+  const merged = facade.internalUse.preMergeNode({ id: 'n', type: 'node' });
+  assert.strictEqual('hi' in merged, true, 'the key was carried over');
+  assert.strictEqual(merged.hi, false);
+  // ...and an existing node with NO `hi` leaves the field absent rather than inventing one.
+  const bare = { id: 'm', type: 'node', pos: { lat: 1, lng: 2 } };
+  const bareFacade = liveFacadeOf({ nodes: [bare] }).facade;
+  const bareMerged = bareFacade.internalUse.preMergeNode({ id: 'm', type: 'node' });
+  assert.strictEqual('hi' in bareMerged, false, 'no key invented');
+}
+{
+  // `if (existing.pos) restored.pos = existing.pos` is GUARDED, so an existing node with no position does
+  // not acquire a `pos: undefined` key -- which would then be handed to `preSetItem` as a present-but-empty
+  // position. Asserted as key absence, since the value is undefined either way.
+  const existing = { id: 'n', type: 'node' };
+  const { facade } = liveFacadeOf({ nodes: [existing] });
+  const merged = facade.internalUse.preMergeNode({ id: 'n', type: 'node' });
+  assert.strictEqual('pos' in merged, false, 'no empty pos key was created');
+  assert.strictEqual(merged.hi, true, 'so it is hidden, as a node with no position should be');
+}
+{
+  // `preMerge` RECORDS LINK STATE for anything that came out as a link, and the record is observable through
+  // a later restore: a link both of whose endpoints are unplaceable is claimed by the map, and a subsequent
+  // merge of an item under the link's own id therefore restores `hi: false` rather than the caller's value.
+  const existing = { id: 'l', type: 'node', pos: { lat: 1, lng: 2 }, hi: 'hidden-by-user' };
+  const { facade } = liveFacadeOf({ nodes: [existing] });
+  facade.internalUse.preMerge([{ id: 'l', type: 'link', id1: 'nope', id2: 'nor-this' }]);
+  const merged = facade.internalUse.preMergeNode({ id: 'l', type: 'node' });
+  assert.strictEqual(merged.hi, false, 'the link was recorded as hidden-on-map');
+
+  // A link whose endpoints ARE placeable is not claimed, so the caller's value survives -- which is the
+  // control that makes the assertion above a claim about `recordLinkState` and not about the merge.
+  const placeable = [
+    { id: 'a', type: 'node', pos: { lat: 1, lng: 2 } },
+    { id: 'b', type: 'node', pos: { lat: 3, lng: 4 } },
+    { id: 'l', type: 'node', pos: { lat: 1, lng: 2 }, hi: 'hidden-by-user' },
+  ];
+  const clean = liveFacadeOf({ nodes: placeable }).facade;
+  clean.internalUse.preMerge([{ id: 'l', type: 'link', id1: 'a', id2: 'b' }]);
+  assert.strictEqual(clean.internalUse.preMergeNode({ id: 'l', type: 'node' }).hi, 'hidden-by-user');
+}
+{
+  // `loadUp` with a state saying map mode WAS on, and the map already up: it deserializes the saved state,
+  // re-centres, and updates node positions -- rather than going through `restoreMapMode` again. The
+  // deserialization is observable through a later restore, and the re-centring through the map.
+  const existing = { id: 'n', type: 'node' };
+  const { facade } = liveFacadeOf({ nodes: [existing] });
+  const map = facade.api.leafletMap();
+  const before = map.calls.length;
+  facade.internalUse.loadUp({
+    show: true, lat: 40, lng: 5, zoom: 12,
+    hiddenOnMap: [], openCombos: ['c'], restoreXY: { n: { id: 'n', x: 90, y: 100 } },
+  }, () => {});
+  assert.deepStrictEqual(map.calls.slice(before).find(([name]) => 'setView' === name),
+    ['setView', [40, 5], 12], 'centred on the saved view, not on the current one');
+  // `positions` comes from `restoreXY` -- a different key on each side, which is the pairing with
+  // `serialize` and the one thing here a reader could get backwards.
+  const merged = facade.internalUse.preMergeNode({ id: 'n', type: 'node' });
+  assert.strictEqual(merged.x, 90, 'the restored position, read back through the merge');
+  assert.strictEqual(merged.y, 100);
+}
+{
+  // `requireLeaflet` DECIDES ONCE. Removing Leaflet from the namespace after construction changes nothing --
+  // the guarded methods were already bound to the real implementations. This is the assertion the suite's
+  // own comment describes and did not make: without it, moving the check to call time is invisible.
+  const leaflet = leafletOf();
+  const { facade } = facadeOf({ leaflet });
+  assert.doesNotThrow(() => facade.api.options(), 'usable while Leaflet is present');
+  delete leaflet.Map;
+  delete leaflet.version;
+  assert.doesNotThrow(() => facade.api.options(),
+    'and still usable afterwards -- the substitution happened at construction');
+  assert.strictEqual(facade.api.options().padding, 5);
+
+  // The converse, which is the behaviour the comment says is intended: a namespace that becomes usable
+  // LATER does not start working, because the throwing stand-in is already installed.
+  const late = leafletOf({ withMap: false });
+  const { facade: lateFacade } = facadeOf({ leaflet: late });
+  assert.throws(() => lateFacade.api.options(), /Leaflet was not found/);
+  late.Map = function LeafletMap() {};
+  late.Map.prototype = {};
+  assert.throws(() => lateFacade.api.options(), /Leaflet was not found/,
+    'a page that loads Leaflet late does not start working');
+}
+{
+  // `promiseAction` passes `resolve` INTO the action, so the promise settles when the controller says the
+  // work is done rather than immediately. With no map `hideMap` completes at once, but it must still be
+  // *given* the resolver: an action called with no argument leaves the promise pending forever.
+  const { facade } = facadeOf();
+  // `hide` emits the once-only default-tiles warning; captured so the suite prints nothing of its own.
+  let pending;
+  capturingWarnings(() => { pending = facade.api.hide().then(() => 'resolved'); });
+  const raced = await Promise.race([
+    pending,
+    new Promise(resolve => { setTimeout(() => resolve('never settled'), 50); }),
+  ]);
+  assert.strictEqual(raced, 'resolved', 'the resolver reached the controller');
 }
 
 console.log('MODULE: all assertions passed');

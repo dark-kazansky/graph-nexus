@@ -78,6 +78,49 @@ const build = (o = {}) => assembleChartApi({
   assert.strictEqual(publicApi.legacyOnly, undefined, 'but not published');
 }
 
+{
+  // THE EVENT BUS IS PICKED OVER, NOT SPREAD. Only the three `private*` members are taken, so the modern
+  // bus's own public surface -- `on`, `off`, `fire` -- does NOT leak into the internal API under those
+  // names. It reaches callers through `publicMethods` instead, which is where the documented API lives.
+  // A `...events` spread would put all of it here and the difference would be invisible against a bus
+  // double carrying only the three members the module reads.
+  const events = {
+    privateOn: () => 'ON', privateOff: () => 'OFF', privateFire: () => 'FIRE',
+    on: () => 'PUBLIC_ON', off: () => 'PUBLIC_OFF', fire: () => 'PUBLIC_FIRE',
+    privateRemoveAll: () => 'EXTRA',
+  };
+  const { internal } = build({ events, publicMethods: {} });
+  assert.strictEqual(internal.api.privateOn(), 'ON');
+  assert.strictEqual(internal.api.on, undefined, "the bus's public surface is not spread in");
+  assert.strictEqual(internal.api.off, undefined);
+  assert.strictEqual(internal.api.fire, undefined);
+  assert.strictEqual(internal.api.privateRemoveAll, undefined,
+    'nor is anything else it happens to carry');
+  // Exactly three members come from the bus.
+  const fromBus = Object.keys(internal.api).filter(name => name.startsWith('private'));
+  assert.deepStrictEqual(fromBus.sort(),
+    ['privateEach', 'privateFire', 'privateIsLayingOut', 'privateOff', 'privateOn'],
+    'the three bus members, the default private method, and the privateIsLayingOut placeholder');
+}
+{
+  // THE THREE BUS MEMBERS ARE DECLARED AFTER `...privateMethods`, so the bus wins over a private member of
+  // the same name. Without a fixture that collides, their position in the literal is unobservable.
+  const events = { privateOn: () => 'BUS', privateOff: () => 'OFF', privateFire: () => 'FIRE' };
+  const { internal } = build({
+    events,
+    privateMethods: { privateOn: () => 'PRIVATE_METHODS', privateEach: () => 'EACH' },
+  });
+  assert.strictEqual(internal.api.privateOn(), 'BUS',
+    'the bus is wired after the private members, so it replaces a collision');
+  assert.strictEqual(internal.api.privateEach(), 'EACH', 'and the rest of them survive');
+  // ...while a PUBLIC member of the same name still wins over the bus, since the public spread is later.
+  const { internal: withPublic } = build({
+    events,
+    publicMethods: { privateOn: () => 'PUBLIC' },
+  });
+  assert.strictEqual(withPublic.api.privateOn(), 'PUBLIC');
+}
+
 // --- RULE 3: spread order decides who wins -------------------------------------------------------
 {
   // A public member of the same name replaces the no-op draw hook.

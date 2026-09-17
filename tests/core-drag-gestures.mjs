@@ -55,17 +55,24 @@ import { viewPanDragger } from '../src/viewPanDragger.js';
  */
 const busOf = ({ triggerResults = {} } = {}) => {
   const fired = [];
+  // `fire` and `privateFire` are different channels -- one reaches consumer handlers, the other does
+  // not -- so the double records WHICH was used. Left indistinguishable, as it first was, a redraw
+  // request could be promoted to a public event without any assertion noticing.
+  const channels = [];
   return {
     fired,
+    channels,
     names: () => fired.map(([name]) => name),
+    channelOf: name => channels.filter(([fired_]) => fired_ === name).map(([, via]) => via),
     trigger(name, ...args) {
       fired.push([name, ...args]);
+      channels.push([name, 'trigger']);
       return Object.prototype.hasOwnProperty.call(triggerResults, name)
         ? triggerResults[name]
         : undefined;
     },
-    fire(name, ...args) { fired.push([name, ...args]); },
-    privateFire(name, ...args) { fired.push([name, ...args]); },
+    fire(name, ...args) { fired.push([name, ...args]); channels.push([name, 'fire']); },
+    privateFire(name, ...args) { fired.push([name, ...args]); channels.push([name, 'privateFire']); },
   };
 };
 
@@ -280,6 +287,10 @@ const linkDragFixture = ({ legacyResults, target = { id: 'target', x: 50, y: 50 
     chart.model.log.filter(([kind]) => kind === 'setDirty'),
     [['setDirty', 'placeholder'], ['setDirty', 'placeholder-link']]);
   assert.deepStrictEqual(chart.events.fired, [['redraw', 2]]);
+  // ON THE PRIVATE CHANNEL. A redraw request is internal plumbing, not something a consumer handler
+  // should see; `privateFire` is what keeps it off the public bus. The name and argument alone cannot
+  // tell the two channels apart, which is why the double records which was used.
+  assert.deepStrictEqual(chart.events.channelOf('redraw'), ['privateFire']);
 
   // AND ONLY ONCE. A second move does not re-suspend or re-request a redraw, which would be a redraw
   // per frame for the whole gesture.
@@ -354,6 +365,16 @@ const linkDragFixture = ({ legacyResults, target = { id: 'target', x: 50, y: 50 
   assert.strictEqual(overId, 'target', 'the item id, without the suffix');
   assert.strictEqual(subId, 't', 'and the sub-id passed separately');
   assert.strictEqual(dragger.getLastProps().id, 'target✄t', 'the props keep the raw id');
+
+  // AND THE DROP STRIPS IT TOO. `endDrag` re-derives `targetId` from the raw props id, so without the
+  // strip the model lookup would miss -- a link dropped on a node's glyph would silently create
+  // nothing. Only reachable by ending a drag whose stashed id carries a suffix, which no other case
+  // does: the `afterDraw` assertions above stop before the drop.
+  dragger.endDrag(false);
+  assert.strictEqual(chart.controller.merged.length, 1, 'a link was created despite the suffix');
+  assert.strictEqual(chart.controller.merged[0].id2, 'target', 'retargeted at the bare id');
+  const suffixComplete = chart.legacyEvents.fired.find(([name]) => name === 'dragcomplete');
+  assert.strictEqual(suffixComplete[2], 'target');
 }
 
 // --- endDrag: the commit path ---------------------------------------------------------------------
@@ -416,6 +437,22 @@ const linkDragFixture = ({ legacyResults, target = { id: 'target', x: 50, y: 50 
   okDragger.endDrag(false);
   const okComplete = succeeded.chart.legacyEvents.fired.find(([name]) => name === 'dragcomplete');
   assert.strictEqual(okComplete[2], 'target');
+  // The WHOLE argument list, as a snapshot: gesture name, target, and the drop coordinates in that
+  // order. `[2]` alone cannot see the two coordinates transposed, and they are asymmetric here.
+  const positioned = linkDragFixture();
+  const positionedDragger = createLinkDragger(
+    positioned.chart, positioned.placeholderLink, pointerOf({ x: 11, y: 22 }));
+  positionedDragger.afterDraw(() => 'target');
+  positionedDragger.endDrag(false);
+  assert.deepStrictEqual(
+    positioned.chart.legacyEvents.fired.find(([name]) => name === 'dragcomplete'),
+    ['dragcomplete', 'dummy', 'target', 11, 22]);
+  // `dragend` is the veto point, and it is handed the same four things -- so a handler can decide on
+  // the basis of where the drop landed. Snapshotted for the same reason: its return value is the only
+  // part of it any other assertion touches, which leaves its arguments entirely unchecked.
+  assert.deepStrictEqual(
+    positioned.chart.legacyEvents.fired.find(([name]) => name === 'dragend'),
+    ['dragend', 'dummy', 'target', 11, 22]);
 }
 
 // --- endDrag: every way a drop can be refused ------------------------------------------------------
@@ -555,6 +592,31 @@ const linkDragFixture = ({ legacyResults, target = { id: 'target', x: 50, y: 50 
   const nullKeeps = viewPanDragger(
     chartOf({ legacyResults: { dragstart: { x: null } } }), pointerOf(), () => {});
   assert.strictEqual(nullKeeps.direction.horizontalMovement, true, 'null leaves the default');
+  // BOTH AXES, separately. The two lines are independent, and asserting the `??` on `x` alone leaves
+  // the `y` line free to be a `||` -- a copy-paste pair where only one was written correctly is exactly
+  // the failure this catches.
+  const zeroNarrowsY = viewPanDragger(
+    chartOf({ legacyResults: { dragstart: { y: 0 } } }), pointerOf(), () => {});
+  assert.strictEqual(zeroNarrowsY.direction.verticalMovement, 0, 'a falsy y is taken as given');
+  assert.strictEqual(zeroNarrowsY.direction.horizontalMovement, true, 'and x is untouched');
+  const nullKeepsY = viewPanDragger(
+    chartOf({ legacyResults: { dragstart: { y: null } } }), pointerOf(), () => {});
+  assert.strictEqual(nullKeepsY.direction.verticalMovement, true);
+  // AND THE TWO ARE NOT CROSSED. `{ x: false }` must narrow the HORIZONTAL axis. With both keys given
+  // distinct falsy values the crossing is visible; with only one key present it is not, because the
+  // absent one falls back to the default the crossed read would have produced anyway.
+  const distinct = viewPanDragger(
+    chartOf({ legacyResults: { dragstart: { x: 0, y: false } } }), pointerOf(), () => {});
+  assert.strictEqual(distinct.direction.horizontalMovement, 0, 'x came from x');
+  assert.strictEqual(distinct.direction.verticalMovement, false, 'and y from y');
+}
+{
+  // THE `dragstart` TRIGGER'S ARGUMENTS, as a snapshot. The gesture name is `'hand'` -- not `'pan'`,
+  // which is the dragger's `type` and a plausible substitution -- there is no item id, and the START
+  // coordinates follow in x, y order. Asymmetric numbers, so a transposition cannot pass.
+  const chart = chartOf();
+  viewPanDragger(chart, pointerOf({ startX: 3, startY: 9 }), () => {});
+  assert.deepStrictEqual(chart.legacyEvents.fired, [['dragstart', 'hand', null, 3, 9, null]]);
 }
 
 // --- the dragger's shape --------------------------------------------------------------------------
@@ -664,6 +726,35 @@ const linkDragFixture = ({ legacyResults, target = { id: 'target', x: 50, y: 50 
   // Total travel is 30 pixels, and the offset reflects exactly that despite three rebaselines.
   assert.strictEqual(view.state.offsetX, 30);
 }
+{
+  // REBASELINING HAPPENS ONCE PER ZOOM, NOT ONCE PER FRAME -- and `baseZoom = zoom` is what makes the
+  // difference. Leaving `baseZoom` stale re-baselines on every subsequent frame, which produces exactly
+  // the same offsets while the drag continues: resetting the origin to the last pointer each frame and
+  // adding the one-frame delta accumulates to the same total as measuring from a fixed origin. So no
+  // amount of `dragMove` can see it.
+  //
+  // What can see it is CANCELLING. The rewind is `applyOffsets(view, 0, 0)`, i.e. back to `baseOffset`,
+  // so the meaning of "rewind" is "undo everything since the last baseline". Rebaselining every frame
+  // shrinks that to the last frame alone. This case pans, zooms, pans twice more and cancels: the whole
+  // post-zoom pan must come back, not just the final frame's 50 pixels.
+  const view = viewOf({ offsetX: 0, offsetY: 0, zoom: 1 });
+  const chart = chartOf({ view });
+  const dragger = viewPanDragger(chart, pointerOf({ startX: 0, startY: 0 }), () => {});
+
+  dragger.dragMove(pointerOf({ x: 100, y: 0 }));
+  view.state.zoom = 2;
+  dragger.dragMove(pointerOf({ x: 100, y: 0 }));   // the rebaselining frame: offset stays at 100
+  assert.strictEqual(view.state.offsetX, 100);
+  dragger.dragMove(pointerOf({ x: 150, y: 0 }));
+  dragger.dragMove(pointerOf({ x: 200, y: 0 }));
+  assert.strictEqual(view.state.offsetX, 200, 'the pan continued past the zoom');
+
+  dragger.endDrag(true);
+  assert.strictEqual(view.state.offsetX, 100,
+    'rewound to the ZOOM\'s baseline -- the whole post-zoom pan, not merely the last frame');
+  // Note what this does NOT claim: the pre-zoom offset of 0 is gone for good, because the zoom's
+  // rebaseline deliberately discards it. A cancel after a zoom returns to where the zoom left the view.
+}
 
 // --- THE PRESERVED DEVIATION: `started` is read from the initial props ----------------------------
 {
@@ -723,6 +814,21 @@ const linkDragFixture = ({ legacyResults, target = { id: 'target', x: 50, y: 50 
   vetoed.dragMove(pointerOf({ x: 60, y: 70 }));
   vetoed.endDrag(false);
   assert.deepStrictEqual([vetoedView.state.offsetX, vetoedView.state.offsetY], [100, 200]);
+
+  // THE REWIND GUARD SUMS BOTH AXES. A pan that moved on ONE axis only still has to be rewound, so
+  // `Math.abs(panX) + Math.abs(panY)` cannot be reduced to either term. Both single-axis pans are
+  // exercised, since the case above moves on both and could not see either term dropped.
+  for (const [dx, dy] of [[0, 70], [60, 0]]) {
+    const oneAxis = viewOf({ offsetX: 100, offsetY: 200 });
+    const oneAxisChart = chartOf({ view: oneAxis });
+    const oneAxisDragger = viewPanDragger(
+      oneAxisChart, pointerOf({ startX: 0, startY: 0 }), () => {});
+    oneAxisDragger.dragMove(pointerOf({ x: dx, y: dy }));
+    assert.deepStrictEqual([oneAxis.state.offsetX, oneAxis.state.offsetY], [100 + dx, 200 + dy]);
+    oneAxisDragger.endDrag(true);
+    assert.deepStrictEqual([oneAxis.state.offsetX, oneAxis.state.offsetY], [100, 200],
+      `a pan on one axis only (${dx}, ${dy}) is still rewound`);
+  }
 }
 {
   // THE REWIND IS GUARDED on the view having actually moved, so cancelling a pan that never panned does

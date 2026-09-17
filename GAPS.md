@@ -26350,3 +26350,1827 @@ Eleven survivors, all EQUIVALENT by a reachability or containment argument. **No
    `assignLegacyRadii`'s `includeLabels` only at one value. Added scales of 2, 0.5 and 0 (with the
    defaulted `bw` of 4 scaled too, giving 8), and a `legacyRadius` double that returns different radii
    for `true` and `false`.
+
+## Item A waves 4-6 — 34 first-wave modules, a tenth port error, and 41 new `unresolved`
+
+1,853 mutants over thirty-four modules, 1,748 killed, 64 proved equivalent, **41 recorded `unresolved`**. Six new
+test files (`core-primitive-renderers.mjs`, `core-circle-packing.mjs`, `core-label-object.mjs`,
+`core-webgl-scene.mjs`, `core-api-handle.mjs`, plus the earlier `core-glyph-widgets.mjs`). Eight modules left on
+the queue.
+
+**The tenth port error is the most consequential defect found in this project by user-visible effect.**
+`chartApi.js` built its `caches` bag with **one** member where `chartLifecycleApi.destroy` calls **six**. The
+artifact runs all six in order at 23634-23640, and the lifecycle slice had transcribed all six correctly — only
+the bag that supplies them was short. So `caches.clearBidiCache()`, the *first* call in the sequence, threw a
+`TypeError`; `destroy()` never reached the model teardown, the `disableAllMethods` calls, or the nulling of
+`state`; and **a destroyed chart kept its model, kept working methods, and kept a live `state.controller`.**
+
+Worth dwelling on why it survived this long. It is not subtle code and it is not a rare path — it is
+`destroy()`. It survived because **two halves of one contract were transcribed from different places and never
+compared**: the caller was faithful, the supplier was short, and nothing in the project had ever asked whether
+the set of members `destroy` calls equals the set the bag provides. That is a mechanically checkable property.
+This is the same shape as the fourth and fifth port errors (a missing `gl.bindBuffer`, a missing pan
+accumulator) — three of ten are now *absent* things rather than wrong things, and absence is what assertions
+and doubles are worst at representing.
+
+### The `unresolved` count went from 0 to 41, and that needs stating plainly
+Thirty-one are in `labelObject.js` and ten in `labelWidgets.js` — the two largest modules in the batch, at 763
+and 515 lines, and by far the least-covered code left. Every one carries a specific missing input rather than a
+cost estimate, which is the standard the previous sweep established. But the honest reading is that these two
+modules are **under-tested, not merely under-argued**, and the count is a measurement of that rather than a
+finding about the mutants. `labelObject.js` scored 42 of 161 through `label-layout.mjs`, which uses `createLabel`
+as a *fixture builder* rather than as a subject, and 130 of 161 through the dedicated `core-label-object.mjs`
+written for it — so the dedicated file trebled the kill rate and still leaves 31 open. They go back on the list.
+
+### Ownership by alphabetical default: five waves, no exceptions
+Every module whose owner the queue picked alphabetically has needed a different home. This batch added five
+more, and two of the reasons are sharper than the usual "imports one symbol as a collaborator":
+
+- **`core-draw-loop.mjs` used `createUnboundedViewport(1)` as its viewport double, where `x`, `y`, `w`, `sw`,
+  `scale` and `worldToViewDistance` are ALL the identity function.** Every viewport read yields the same number
+  as every other, so no assertion in it could see one method being swapped for another. `suite-rendering.mjs`
+  drives the primitive renderers the same way. The dedicated file gives each method a distinct fingerprint
+  (`x: v*10+1`, `y: v*10+2`, `worldToViewDistance: v*2`, `w: v*5`, `sw: v*7`, `scale: v*3`), which is the only
+  reason fourteen mutants including `text-originY-via-x` and `tri-borderwidth-swap` die at all. **A double whose
+  methods all return the same thing is a filter on the observable surface**, same family as the stub with no
+  `panBy` and the `measureText` that ignored `this.font`.
+- **`regression.mjs` is the wrong home for a stronger reason than being incidental.** Its header states it holds
+  *only* assertions that mutation testing proved load-bearing elsewhere. Piling characterisation into it would
+  destroy the one property that makes it worth having. Recorded because the queue will keep nominating it — it
+  is alphabetically first among importers for a lot of modules.
+
+One deliberate exception, and the reasoning is sound: `bidiTypes.js` stayed in `core-bidi.mjs` because it is
+pure constants, so a separate file would have been forty lines of scaffolding against nothing.
+
+### The 13 inherited survivors, and what killed them
+An aborted attempt left `layoutFactory` with 4 survivors and `layoutProperties` with 9. All 13 resolved: 8
+killed, 5 equivalent. Two are worth keeping:
+
+- Three `layoutFactory` survivors (`driver-batch-dropped`, `lens-no-initial-batch`, `lens-initial-batch-const`)
+  all fell to **one** new fixture: a stand-in layout whose single iteration outlasts the 100 ms budget. Until
+  then every case passed `synchronous: true`, and `runLayoutSync` takes only two parameters, so the initial
+  batch size was structurally unobservable — and through a real layout the second batch absorbs whatever the
+  first did not do. **A batch size is only visible when a batch is not enough.**
+- `box-level-1` is the fixtures-whose-values-agree failure in a new dress: the suite's sizer **ignored its level
+  argument** while its circles *were* level-dependent, so the level was live in one path and dead in the other.
+  A half-agreeing fixture is as blind as a fully agreeing one, and harder to spot.
+
+### Four defects pinned rather than fixed
+`applyTo`'s returned radius under-reports the layout's true extent (38.667 against a measured 39); the
+relaxation edge buffer silently truncates on an exact focal-distance tie, losing an edge outright;
+`resolveAlignment` rewrites a `'next'` horizontal to `'inherit'` unconditionally; and `marginOffset` is called
+with the padding rather than the margin.
+
+### And one place the "sibling implementation" rule resolved the other way
+Two `circlePacking.js` candidates looked like port errors and are not. `signOf` returning −1 for zero is the
+artifact's own behaviour: `rl` and `Re` are two *different* artifact functions, and the difference between them
+is load-bearing rather than accidental. Worth recording because the rule that found two port errors — a second
+implementation inside the artifact settles intent — can equally settle that a difference is deliberate. It is
+evidence, not a presumption of error.
+# First-wave mutation batch 4 — 21 modules
+
+Half of the 42-module first-wave queue as derived by `npm run rank-firstwave -- --by-file`. The list was
+confirmed against that command before starting; nothing outside the assigned table and the concurrent
+wave's table was touched.
+
+## Driver
+
+```
+node tests/mutate.mjs <target-src-file> <test-file> "$(cat /tmp/fw22/<module>.json)"
+```
+
+Every suite below prints the driver's default banner, `MODULE: all assertions passed`, so no fourth
+argument is needed. Mutant sets live in `/tmp/fw22/<module>.json`. Every `find` was verified to occur
+exactly once in the target before running — a SKIP tests nothing.
+
+## Test file and banner per module
+
+| module | test file | banner |
+|---|---|---|
+| `drawLoop.js` | `tests/core-draw-loop.mjs` | `MODULE: all assertions passed` |
+| `primitiveRenderers.js` | `tests/core-primitive-renderers.mjs` **(new)** | `MODULE: all assertions passed` |
+
+## New files, and why
+
+- **`tests/core-primitive-renderers.mjs`** — `core-draw-loop.mjs` is the alphabetical nominee for
+  `primitiveRenderers.js`, but it imports exactly one symbol, `createUnboundedViewport`, and uses it as a
+  comparison oracle for the world-space viewport `drawLayers` builds. That is a collaborator, not a
+  subject: nothing in that file asserts anything about `renderText`, `renderTriangle`, `renderPrimitive`
+  or the dispatch table. `suite-rendering.mjs` does exercise the module, but as one stage of the
+  end-to-end build-and-replay chain, and it is owned by the domain-suite wave. So a dedicated file.
+
+  The design decision worth recording: `suite-rendering.mjs` drives these renderers through
+  `createUnboundedViewport(1)`, where `x`, `y`, `w`, `sw`, `scale` and `worldToViewDistance` are **all the
+  identity function**. Every viewport read yields the same number as every other, so no assertion there
+  can see one being swapped for another. The new file's `view` double gives each method a distinct
+  fingerprint (`x: v*10+1`, `y: v*10+2`, `worldToViewDistance: v*2`, `w: v*5`, `sw: v*7`, `scale: v*3`),
+  which is what lets `text-originY-via-x`, `tri-borderwidth-swap`, `text-cull-right-unscaled` and eleven
+  others die at all.
+
+## Counts
+
+| module | test file | run | killed | survivors |
+|---|---|---|---|---|
+| `drawLoop.js` | `core-draw-loop.mjs` | 39 | 38 | 1 |
+| `primitiveRenderers.js` | `core-primitive-renderers.mjs` | 101 | 97 | 4 |
+
+## Survivors
+
+### `drawLoop.js`
+
+1. **`activeviewport-init-world`** — `let activeViewport = viewport;` → `let activeViewport = undefined;`.
+   **EQUIVALENT, reachability.** `activeViewport` is read in exactly one place, the `activeRenderer` call
+   at the foot of `drawOne`. Every path to that call passes `if (layer.bg) backgroundPending = true;`
+   first, and `layer` is assigned only in `onLayerChange`, which also assigns `activeViewport`
+   unconditionally on its last line. So a `drawOne` that reads the initialiser is a `drawOne` running
+   before any `onLayerChange`, which throws on `layer.bg` under the original and under the mutant alike —
+   pinned by the `orphan` case. The initialiser is dead.
+
+### `primitiveRenderers.js`
+
+1. **`tiny-threshold-strict`** — `fontSize <= TINY_FONT_SIZE` → `fontSize < TINY_FONT_SIZE`.
+   **EQUIVALENT, value containment.** The only value on which the two differ is `fontSize === 5`, and at
+   5 the branch body is a no-op: `fadeScale = Math.max(0, 5 - 3) / 2` is exactly `1`, so
+   `if (fadeScale === 0) return;` does not fire, `textStyle.opacity *= 1` leaves the opacity alone, and
+   the backing's `layerOpacity * fadeScale` is `layerOpacity`. `fadeScale` has no other reader. Entering
+   the branch at 5 and skipping it at 5 produce identical output. The threshold's *value* is not
+   equivalent, which `const-tiny-6` (killed) shows.
+
+2. **`tri-angle-no-anchor-gate`** — `(shape.anchorIndex > -1 && triangleScratch[2]) || undefined` →
+   `triangleScratch[2] || undefined`. **EQUIVALENT, reachability.** `renderTriangle`'s first statement is
+   `transformPointByAnchor(triangleScratch, 0, 0, shape.itemPrimitives, shape.anchorIndex)`, whose first
+   three statements write `out[0]`, `out[1]` and `out[2] = 0` unconditionally
+   (`anchorTransforms.js:159-161`). `out[2]` is overwritten only after both `slot <= NO_ANCHOR` and
+   `offset <= NO_ANCHOR` have been passed. So whenever `shape.anchorIndex <= -1`,
+   `triangleScratch[2] === 0` by construction, and `0 && x`, `false && x` and `0` are all falsy — the
+   conjunction's value is unchanged on exactly the inputs where the gate could differ. The gate is
+   redundant with the scratch's own reset.
+
+3. **`tri-angle-gate-inclusive`** — same expression, `> -1` → `>= -1`. **EQUIVALENT**, by the same
+   argument: the two differ only at `anchorIndex === -1`, where `triangleScratch[2]` is 0 by the
+   reset above, so both sides evaluate to `undefined`.
+
+4. **`rp-noconfig-drop-primitives-guard`** — `!isShadow || (shape.shadowColour && primitives && primitives.isHitTested)`
+   → `!isShadow || (shape.shadowColour && primitives.isHitTested)`. **EQUIVALENT, reachability.**
+   `primitives` is `shape.itemPrimitives`, and `renderPrimitive`'s second statement is
+   `if (primitives.hiddenByGenerator) return;` — an unguarded dereference. A falsy `primitives` therefore
+   throws before either version of this expression is evaluated, so the `primitives &&` guard can never
+   be the thing that short-circuits. It is unreachable as a guard.
+# First-wave mutation testing, batch 5
+
+Nineteen modules, plus the two the aborted wave-4 attempt left with coverage written and counts
+unresolved (`layoutFactory`, `layoutProperties`). `drawLoop` and `primitiveRenderers` were finished and
+recorded by that attempt and are not repeated here.
+
+Driver, for every module:
+
+```
+node tests/mutate.mjs <target-src-file> <test-file> "$(cat /tmp/fw23/<module>.json)" '<banner>'
+```
+
+Mutant sets live in `/tmp/fw23/`. Every `find` was checked to occur exactly once in the target before
+running, as the driver requires.
+
+Every module's suite prints the driver's default banner, `MODULE: all assertions passed`, so the fourth
+argument is omitted throughout. `npm test --silent` passes the whole chain in **10.1s**; the two new files
+add **0.06s** between them.
+
+## New files created
+
+| file | for | why |
+|---|---|---|
+| `tests/core-circle-packing.mjs` | `circlePacking.js` (558 lines) | The nominated `core-disk-packing.mjs` is a suite for `diskPacking.js`. It imports one symbol, `Solver`, and uses it as a collaborator — one case calls `.build(...)` on three collinear points to localise the *layout's* abandonment path to the solver — and its header disclaims the rest outright: "NOT covered here, and deliberately: the circle-packing solver's numerics". |
+| `tests/core-label-object.mjs` | `labelObject.js` (763 lines) | The nominated `label-layout.mjs` is a suite for `buildLabelWidgets` and uses `createLabel` as a **fixture builder**. Measured through it, `labelObject.js` scored 42 of 161; a label object is a stateful measuring instrument and has to be driven directly. Through the new file it scores 130 of 161. |
+
+Both are wired into the single `&&`-joined `"test"` script — `core-circle-packing.mjs` after
+`core-disk-packing.mjs`, `core-label-object.mjs` after `label-layout.mjs` — with `test:circlepacking` and
+`test:labelobject` scripts alongside their neighbours.
+
+**Ownership kept where the queue put it, with one judgement worth stating.** `bidiTypes.js` is nominated
+to `core-bidi.mjs`, a suite for `bidi.js`, which imports `BidiClass` as a collaborator — normally the
+signal for a new file. It was kept there deliberately: `bidiTypes.js` is pure constants, so the only
+claims worth making are that its numbers are the artifact's and that its three class sets have the right
+members, and the second is meaningless away from the resolver those sets drive. A separate file would
+have been forty lines of constants compared against nothing. Every other nominated file is already a
+dedicated suite for its module.
+
+## Counts
+
+| module | test file | run | killed | survivors |
+|---|---|---|---|---|
+| `layoutFactory.js` | `core-layout-factory.mjs` | 71 | 70 | 1 |
+| `layoutProperties.js` | `core-layout-factory.mjs` | 54 | 50 | 4 |
+| `viewPanDragger.js` | `core-drag-gestures.mjs` | 43 | 42 | 1 |
+| `createLinkDragger.js` | `core-drag-gestures.mjs` | 57 | 57 | 0 |
+| `bezierEasing.js` | `core-bezier-easing.mjs` | 50 | 45 | 5 |
+| `onceEvent.js` | `core-bezier-easing.mjs` | 7 | 7 | 0 |
+| `circlePacking.js` | `core-circle-packing.mjs` (new) | 172 | 163 | 9 |
+| `mapTileCapture.js` | `core-map-tile-capture.mjs` | 97 | 92 | 5 |
+| `labelObject.js` | `core-label-object.mjs` (new) | 161 | 130 | 31 |
+| `labelWidgets.js` | `label-layout.mjs` | 117 | 104 | 13 |
+| `deferredCallbacks.js` | `core-deferred-callbacks.mjs` | 20 | 15 | 5 |
+| `comboHelpers.js` | `core-deferred-callbacks.mjs` | 27 | 27 | 0 |
+| `layoutMath.js` | `core-layout-math.mjs` | 29 | 29 | 0 |
+| `sequentialAlignment.js` | `core-sequential-alignment.mjs` | 42 | 41 | 1 |
+| `itemLayerScope.js` | `core-item-layer-scope.mjs` | 40 | 39 | 1 |
+| `componentOrdering.js` | `core-component-ordering.mjs` | 54 | 49 | 5 |
+| `drawScheduler.js` | `core-draw-scheduler.mjs` | 49 | 49 | 0 |
+| `anchorBuffer.js` | `core-anchor-buffer.mjs` | 29 | 27 | 2 |
+| `bidiTypes.js` | `core-bidi.mjs` | 41 | 41 | 0 |
+| `brandingStrings.js` | `core-branding-strings.mjs` | 19 | 18 | 1 |
+| **total** | **19 test files** | **1179** | **1095** | **84** |
+
+Kill rate 92.9%. Of the 84 survivors, **43 are argued equivalent** by a containment or reachability
+argument and **41 are recorded unresolved** with the specific missing input — 31 of those in
+`labelObject.js` and 10 in `labelWidgets.js`, the two largest modules in the batch. No unresolved reason
+is a cost estimate.
+
+**`src/` is clean of my changes.** `git status --porcelain src/` reports one modified file,
+`src/chartApi.js`, which is **not mine**: it is the concurrent wave's proven port-error fix (a `caches`
+bag holding one of six members that `chartLifecycleApi.destroy` calls, with artifact lines 23634-23640
+quoted). Left untouched. I found **no port error** in my own targets, including the two flagged largest
+modules — the two candidates in `circlePacking.js` are recorded in its section with the evidence that
+settles each as the artifact's own.
+
+## The 13 inherited survivors, by label
+
+The aborted wave-4 attempt left `layoutFactory` with 4 survivors and `layoutProperties` with 9. All 13 are
+resolved: **8 killed** by new coverage, **5 argued equivalent**. Every label accounted for.
+
+| label | module | resolution |
+|---|---|---|
+| `driver-batch-dropped` | `layoutFactory` | **KILLED.** `initialBatchSize` dropped from the `runLayoutSync`/`runLayoutAsync` call. Unreachable because every case passed `synchronous: true` and `runLayoutSync` takes only two parameters — and unreachable through a real layout too, since `work` loops until the 100ms budget is spent and the second batch absorbs whatever the first did not. Killed by a stand-in layout, installed through the adaptive slot, whose single iteration outlasts the budget: then the first batch's size *is* the run count. |
+| `lens-no-initial-batch` | `layoutFactory` | **KILLED** by the same case — `lens` stops passing `LENS_INITIAL_BATCH`, so the driver's default of 1 applies and the spy records 1 run instead of 2. |
+| `lens-initial-batch-const` | `layoutFactory` | **KILLED** by the same case — `2` → `3` gives 3 runs. The three values are three different numbers only under that seam. |
+| `pinto-no-optional-chain` | `layoutFactory` | **EQUIVALENT** (containment). `fixed.pinOptions?.pinTo` has two readers, `organic` and `pack`; in both, `fixed` is `resolveFixed(request)`, which opens `const pinOptions = {}` and returns it on every path. The chain can never short-circuit. |
+| `box-level-1` | `layoutProperties` | **KILLED.** `sizes.box(item.id, 2)` → level 1. The suite's sizer ignored its level argument while its *circles* were level-dependent — a fixture whose values agree. Fixed by giving level 1 a distinct, smaller box and asserting the difference. |
+| `box-fallback-or` | `layoutProperties` | **EQUIVALENT** (containment). `??` and `||` differ only for a falsy-non-nullish left operand; the production supplier `createNodeMetrics.box` (`nodeMetrics.js:252`) returns `null` or the object `nodeBox` builds, never `0`, `''`, `false` or `NaN`. |
+| `speed-truthy-test` | `layoutProperties` | **EQUIVALENT** (containment). `toIdLookup` (`coreUtils.js:386`) writes only the literal `true`, so the lookup yields `true` or `undefined` and the two tests agree on both. Notable because the sibling `indexById` stores indices, where index 0 would have made the truthy test wrong. |
+| `groups-installed-always` | `layoutProperties` | **KILLED.** The `if (groups)` guard removed. Only an explicitly falsy-but-present `groups` distinguishes it, and `reduceOverlaps` forwards whatever its caller passed. The consequence is severe: `defineLazyProperty` tests `target[key] !== undefined`, so an installed `null` reads as present and the derived grouping is never installed at all. Killed with `buildLayoutProperties(state, sizer, null, null)`. |
+| `final-assign-reversed` | `layoutProperties` | **KILLED.** `Object.assign(withAnalysis, groupPinning)` reversed. The key sets are disjoint so the contents are identical either way, and every key assertion was `.sort()`ed. The substantive difference is that reversing **reads** `withAnalysis`'s getters and forces the analysis eagerly. Killed by asserting the property *descriptors* stay accessors. |
+| `fgp-count-plus-one` | `layoutProperties` | **KILLED.** `vertexMap.size + 1`. The over-allocation was described in prose and called "recorded", but only `.get(...)` was read — identical for any count large enough. `.size` is the one place the count is visible. |
+| `fgp-position-by-index` | `layoutProperties` | **KILLED.** `positions.get(vertex)` → `positions.get(at)`. Every fixture fixed a prefix of the node list in order, where the loop counter and the vertex index coincide. Killed with `['n7', 'n2']`. |
+| `fgp-position-not-copied` | `layoutProperties` | **EQUIVALENT** (containment). `buildPropertyBagFrom` applies each `map` eagerly while draining the iterator, so `centreOf` consumes the point array before the bag returns and no reference to a live item outlives the call. |
+| `fgp-groupsseen-unconditional` | `layoutProperties` | **EQUIVALENT** (containment). A duplicated group writes the same slot twice from the same point array, and `count` is passed explicitly so the iterator's length never reaches the bag. |
+
+## Survivors, module by module
+
+### `layoutFactory.js`
+
+**`pinto-no-optional-chain`** — EQUIVALENT (containment).
+`pinTo: fixed.pinOptions?.pinTo` → `pinTo: fixed.pinOptions.pinTo` (organic's occurrence).
+The optional chain has exactly two readers, `organic` and `pack`, and in both `fixed` is the return of
+`resolveFixed(request)`, which opens with `const pinOptions = {};` and closes with
+`return { nodeIds, absolute, pinOptions }` — unconditionally, on every path. So `fixed.pinOptions` is
+never nullish at either reader and the chain can never short-circuit. `reduceOverlaps` and `lens` do
+build a `fixed` with no `pinOptions` key (`{ absolute: false, nodeIds: [] }`), but neither of them emits
+`pinTo`, so that object never reaches this expression.
+
+### `layoutProperties.js`
+
+**`box-fallback-or`** — EQUIVALENT (containment).
+`sizes.box(item.id, 2) ?? createUniformBox(...)` → `|| createUniformBox(...)`.
+`??` and `||` differ only for a left operand that is falsy but not nullish: `0`, `-0`, `NaN`, `''`,
+`false`, `0n`. The production supplier of `sizes.box` is `createNodeMetrics` (`src/nodeMetrics.js:252`,
+`box: (id, mode) => withNode(id, node => nodeBox(node, mode))`), whose `withNode` returns `null` for an
+unknown id and otherwise the object `nodeBox` builds — `nodeBox` returns `createUniformBox(0)` or a
+union of boxes, always an object. No falsy-non-nullish value is producible, so the two operators are the
+same function at this call site.
+
+**`speed-truthy-test`** — EQUIVALENT (containment).
+`fixedLookup[item.id] !== undefined ? PINNED : FREE` → `fixedLookup[item.id] ? PINNED : FREE`.
+`fixedLookup` is `toIdLookup(...)`, and `toIdLookup` (`src/coreUtils.js:386`) reduces to an object whose
+every write is `lookup[idWithoutSuffix(id)] = true`. The only two values the lookup can yield are `true`
+and `undefined`, and the two tests agree on both. (Worth noting because the sibling helper `indexById`
+stores indices, where index 0 would have made the truthy test wrong — the fact that this one stores
+`true` is what makes the mutant equivalent rather than a bug.)
+
+**`fgp-position-not-copied`** — EQUIVALENT (containment).
+`push({ x: position.x, y: position.y })` → `push(position)`.
+The point arrays are consumed by `centreOf` inside `buildPropertyBagFrom`, which is **eager**: its final
+loop drains the pair iterator and evaluates `property.buffer[index | 0] = property.map(value)` before
+returning (`src/propertyBags.js`). So every centre is computed while the bag is being built, and no
+reference to a live item survives the call. Nothing an outside caller can read afterwards depends on
+whether the point was copied. The copy is still the right code — it documents that `position` is the
+live item the layout is about to move — and the "moving the item does not move the pin" case in the
+suite pins the behaviour either way.
+
+**`fgp-groupsseen-unconditional`** — EQUIVALENT (containment).
+The `if (!positionsByGroup.has(group))` block is replaced by an unconditional `groupsSeen.push(group)`
+plus a conditional `set`, so a group with two fixed nodes appears in `groupsSeen` twice.
+Two reasons the duplicate cannot be observed. First, `buildPropertyBagFrom` writes by slot index:
+`buffer[index | 0] = map(value)`, so a repeated `[group, points]` pair writes the same slot from the same
+`points` array and the second write stores a deep-equal centre over the first. Second, the duplicate
+cannot leak through the iterator's length either, because `buildFixedGroupProperties` passes `count`
+explicitly (`vertexCount`) and `buildPropertyBagFrom` then never reads `pairs.size`.
+
+## What the tests were doing wrong
+
+1. **The box sizer ignored its detail level.** `box: box || (() => ({ x1: -1, y1: -2, x2: 3, y2: 4 }))`
+   — a fixture whose values all agree, in the `createUnboundedViewport(1)` shape: `boundingBox` asks for
+   level 2 and the double answers the same box for every level, so the level is an argument no assertion
+   could see. The circles in the same helper were already level-dependent, which made the omission
+   look deliberate. Fixed by giving level 1 a distinct, smaller box, and asserting the difference.
+2. **`groups` was only ever passed as `undefined` or as a real object,** never as an explicit `null` —
+   so the `if (groups)` guard was never reached with a falsy-but-present value, which is the only input
+   that distinguishes it from an unconditional assignment. It is not a hypothetical input:
+   `reduceOverlaps` forwards whatever its caller passed. And the consequence is severe, not cosmetic —
+   `defineLazyProperty` tests `target[key] !== undefined`, so an installed `null` reads as present and
+   the derived grouping is never installed at all.
+3. **Every key-set assertion was sorted.** `assert.deepStrictEqual(Object.keys(properties).sort(), ...)`
+   discards insertion order, and with it the only visible trace of which way round the final
+   `Object.assign` runs. Sorting was not the real fix, though: the substantive difference is that
+   `Object.assign(groupPinning, withAnalysis)` **reads** `withAnalysis`'s getters and so forces the
+   analysis eagerly, where the real direction leaves them lazy. Now asserted as a property descriptor.
+4. **Every `buildFixedGroupProperties` fixture fixed a prefix of the node list, in order** — `['a','b','c','d']`,
+   `['n0','n3']`, `['a']` — where the loop counter and the vertex index coincide. Good assertions over a
+   fixture that could not reach the distinction: `positions.get(at)` and `positions.get(vertex)` return
+   the same thing for all of them. Fixed with `['n7','n2']`.
+5. **The over-allocated bag was described in prose but never measured.** The header comment explains that
+   the bag is sized by vertex count while addressed by group id, and the case called it "recorded" — but
+   it only read `.get(...)` values, which are identical for any count large enough. `.size` is the one
+   place the count is visible.
+6. **Every case but one passed `synchronous: true`.** `initialBatchSize` is threaded from `lens` through
+   `makeRunner` into the driver, and `runLayoutSync` has no third parameter — so lens's one distinguishing
+   engine argument was unreachable from the whole suite. It is also unreachable through a real layout,
+   because `work` loops until the 100ms budget is spent and the second batch absorbs whatever the first
+   did not do; the total is the same for any initial size. Fixed with a stand-in layout, installed
+   through the adaptive slot, whose single iteration outlasts the budget — then the first batch's size
+   *is* the run count, and 1, 2 and 3 are three different numbers.
+
+---
+
+## `viewPanDragger.js` + `createLinkDragger.js` — `tests/core-drag-gestures.mjs`
+
+Banner: `MODULE: all assertions passed`. **No new file.** The nominated suite is already dedicated to
+exactly these two modules and imports nothing else, so this is one of the rare cases where the
+alphabetical owner is the right owner: the file exists because the two gestures share every fixture and
+because the contrast between how they read the same legacy `dragstart` return is the point.
+
+| module | test file | run | killed | survivors |
+|---|---|---|---|---|
+| `viewPanDragger.js` | `core-drag-gestures.mjs` | 43 | 42 | 1 |
+| `createLinkDragger.js` | `core-drag-gestures.mjs` | 57 | 57 | 0 |
+
+### Survivors
+
+**`isplainish-null-check-dropped`** (`viewPanDragger`) — EQUIVALENT (containment).
+`&& legacyRequest !== null` → `&& true`.
+The entire `isPlainish` computation is inside `if (legacyRequest)`, so `legacyRequest` has already been
+established truthy and cannot be `null`. The check is dead where it stands. It is the right code to
+write — `typeof null === 'object'` is the classic trap and the reader should not have to reconstruct the
+enclosing guard to know it was considered — but no input reaches it.
+
+### What the tests were doing wrong
+
+1. **`fire` and `privateFire` were the same function on the event-bus double.** Both pushed
+   `[name, ...args]` onto one array, so `events.privateFire('redraw', 2)` and `events.fire('redraw', 2)`
+   produced byte-identical evidence and `assert.deepStrictEqual(chart.events.fired, [['redraw', 2]])`
+   could not tell a private redraw request from a public event. The double now records the channel.
+2. **`dragstart`'s arguments were asserted for the link dragger and not for the pan.** The pan suite
+   only ever read the trigger's *return value*, through `legacyResults` — so the gesture name `'hand'`,
+   the null item id and the start coordinates were unchecked, and `'hand'` versus the dragger's own
+   `type` of `'pan'` is a one-word substitution. Same omission for `dragend` on the link side, where
+   every case read its return and none read its arguments.
+3. **The `??` on the axis constraints was tested on `x` only.** `assert.strictEqual(zeroNarrows.direction.horizontalMovement, 0)`
+   covered one of two independent, adjacent, copy-pasted lines. Nor could any fixture see the two
+   crossed, because every one supplied a single key and the absent one fell back to the default that a
+   crossed read would have produced anyway. Now `{ x: 0, y: false }`, with distinct falsy values.
+4. **Every rewind fixture panned on both axes.** `dragger.dragMove(pointerOf({ x: 60, y: 70 }))` — so
+   `Math.abs(panX) + Math.abs(panY) > 0` could be reduced to either term alone and still pass. A
+   single-axis pan is not an exotic input; it is what an axis-locked pan always is.
+5. **Nothing cancelled a pan after a zoom.** `rebaseline` was well covered for the no-jump property, and
+   the no-jump property cannot see `baseZoom = zoom` at all: re-baselining on *every* frame produces
+   the same offsets during the drag, because resetting the origin to the last pointer and adding one
+   frame's delta accumulates to the same total as measuring from a fixed origin. The line is only
+   load-bearing at the rewind, which is defined as "back to `baseOffset`" — one stale `baseZoom` shrinks
+   that from the whole post-zoom pan to the last frame. Good assertions over a fixture that could not
+   reach the branch, in its purest form: the branch was reached on every frame and its *effect* was not.
+6. **The sub-id case stopped before the drop.** `afterDraw(() => 'target✄t')` checked that `dragover`
+   reported a stripped id and a separate sub-id, and that the props kept the raw one — but never called
+   `endDrag`, which re-derives `targetId` from that raw props id. So `idWithoutSuffix` in `endDrag` was
+   a second, independent call site with no coverage, and dropping it means a link dropped on a node's
+   glyph silently creates nothing.
+
+---
+
+## `bezierEasing.js` + `onceEvent.js` — `tests/core-bezier-easing.mjs`
+
+Banner: `MODULE: all assertions passed`. **No new file.** The nominated suite is dedicated to both and
+already explains why the twelve-line `onceEvent` shares it.
+
+| module | test file | run | killed | survivors |
+|---|---|---|---|---|
+| `bezierEasing.js` | `core-bezier-easing.mjs` | 50 | 45 | 5 |
+| `onceEvent.js` | `core-bezier-easing.mjs` | 7 | 7 | 0 |
+
+### Survivors — all five equivalent, and all five in the solver
+
+The four solver survivors share one root cause, so it is worth stating once. **The Newton loop has no
+persistent effect unless it returns.** Immediately after the loop the code resets `t = target`, so every
+iterate Newton computed is discarded on the `break` path. That single line is what makes most of the
+solver's internal wiring unobservable from outside, and it is the containment argument three of these
+four rest on.
+
+**`min-slope-wider`** (`MIN_SLOPE` 1e-6 → 1e-3) and **`min-slope-zero`** (→ 0) — EQUIVALENT (containment).
+Changing the threshold changes only *when* Newton hands over, and by the reset above that matters only
+if the original would have `return`ed on a pass the mutant breaks out of, or vice versa. From an iterate
+with slope `s` and error `e`, the next iterate sits at distance `|e| / s`; and `|e| >= epsilon`, or the
+loop would already have returned on the line above. So a sub-threshold slope forces a first step of at
+least `epsilon / s`, and a cubic's iterates contract toward the root by a factor of exactly 2/3 per pass
+far from it — eight passes cannot come back from a step of that size.
+The remaining question is whether some curve puts the slope in the band *and* keeps `|e| / s` small. It
+cannot: for `x` control points in 0..1, `x(t)` is a convex combination and therefore monotonic, so
+`x'(t) >= 0` on 0..1 and any zero of `x'` is a **double** root — the slope only enters the band
+tangentially, near a flat point. Near a cubic's flat point `x - x0 = c*u^3` and `x' = 3c*u^2`, so
+`|e| / s ~ 1 / (3*c*u)`, which grows without bound as the flat point is approached. The three flat-point
+configurations reachable with legal control points are `x1 = x2 = 0` (flat at t=0), `x1 = x2 = 1` (flat at
+t=1) and `x1 = 1, x2 = 0` (flat at t=0.5), and all three were checked directly against both mutants over
+targets from 1e-12 to 1e-2 either side of the flat point and durations to 1e9: no disagreement.
+Curves with `x` control points outside 0..1 make `x` non-monotonic and fall outside the module's domain;
+the suite pins only termination there, which both mutants preserve.
+
+**`bisection-restart-half`** (`t = target` → `t = 0.5` before the bisection loop) — EQUIVALENT (containment).
+Reachable only after a flat-slope break, and only with `t` already inside 0..1 — outside it, the two
+domain guards return first. Inside, `x` is monotonic (see above), so the seed's single comparison always
+brackets the unique root correctly and bisection converges to that same root from either seed. Both then
+return a `t` satisfying the loop's own exit test, `|x(t) - target| < epsilon`. Distinguishing them
+therefore means asserting a parameter to a precision finer than the epsilon the module declares — which
+is not a property of this module but a claim about which of two answers inside its stated tolerance it
+happens to produce.
+
+**`bisection-loop-le`** (`while (low < high)` → `while (low <= high)`) — EQUIVALENT (containment).
+The two differ only at exact equality, where the original returns and the mutant spins — and a spin
+would be reported as killed by the driver's timeout, so this survival is not a timeout in disguise. The
+state is unreachable: bisection is entered with `low = 0 < high = 1`, halves the bracket every pass, and
+`epsilon >= 1 / (200 * duration)` is strictly positive, so on a monotonic `x` whose range covers the
+target the exit test fires within about 53 passes — long before the bracket can collapse. Targets outside
+the range are intercepted by the domain guards.
+
+**`linear-bounds-inclusive`** (`< 0` → `<= 0` and `> 1` → `>= 1` in `linearEase`) — EQUIVALENT (proof).
+At `fraction === 0` the clamp returns `0` and the identity branch returns `0`; at `fraction === 1` both
+return `1`. The two boundary points are the only inputs on which the conditions differ, and on both the
+two arms return the same value. The suite already says as much in prose — "indistinguishable in the
+result, but it is the shape of the code" — and that prose is correct.
+
+### What the tests were doing wrong
+
+1. **The curve chosen to reach the flat-slope guard stepped over it.** The comment was explicit —
+   "`cubic-bezier(0, y, 1, y)` has `x'(0) = 0` exactly, so the very first Newton pass at fraction 0 hits
+   that guard" — and it is wrong in a way only a mutant finds: at fraction 0 the *error* is also zero, so
+   `if (Math.abs(error) < epsilon) return t` fires on the line above and the slope is never examined.
+   Everything below the Newton loop — the flat break, both domain guards, the bisection seed and the
+   bisection loop's own convergence test — was therefore unreached by a 2,001-point sweep across six
+   curves. Thirty of forty in one earlier wave, and eight of twelve here: a fixture that cannot reach the
+   branch, dressed as one that was designed to. `cubic-bezier(0, y1, 0, y2)`, where `x(t) = t^3`, reaches
+   it, because a small target starts Newton where the slope really is under 1e-6 *and* the error is not.
+2. **The two domain guards had no fixture at all**, and reaching them is narrow: Newton has to break out
+   *and* be outside 0..1, which needs a flat slope at an out-of-domain target. Small negative targets on
+   `x(t) = t^3` reach the low guard; the mirror curve `cubic-bezier(1, y1, 1, y2)`, flat just above t=1,
+   reaches the high one.
+3. **`defaultEase`'s input clamp was asserted at -99 and 99**, where the raw solver returns 0 and 1 of
+   its own accord — so `assert.strictEqual(defaultEase(-99), 0)` holds with the clamp deleted. The suite
+   had already measured that the interesting overshoot is *just* outside the interval, for a different
+   curve, and did not bring that back to this assertion: unclamped, the default curve eases -0.5 to +0.61
+   and 1.5 down to 0.89.
+4. **The epsilon was bounded from one side only.** `Math.abs(value - fraction) <= bound + 1e-9` is
+   satisfied by any *finer* solver, so `PRECISION_SCALE` could be raised freely. Pinning a constant needs
+   both sides: the added case finds a target that a tolerance of 0.005 accepts unsolved and 0.0025 does
+   not, which fixes the 200 rather than merely bounding it.
+
+---
+
+## `circlePacking.js` — `tests/core-circle-packing.mjs` (NEW FILE)
+
+Banner: `MODULE: all assertions passed`.
+
+**New file, and why.** The queue nominated `core-disk-packing.mjs`, a suite for `diskPacking.js`. It imports
+exactly one symbol from `circlePacking.js` — `Solver as PackingSolver` — and uses it as a collaborator:
+one case calls `.build(...)` on three collinear points to show the *layout's* abandonment path localises to
+the solver rather than to the layout. Its own header disclaims the rest in as many words: "NOT covered here,
+and deliberately: the circle-packing solver's numerics (`circlePacking.js`, its own module)". This is the
+alphabetical-owner problem the brief describes, so `circlePacking.js` got a dedicated file wired into the
+`&&` chain after `core-disk-packing.mjs`, plus a `test:circlepacking` script.
+
+**No port error found.** Two candidates were checked and both are the artifact's:
+
+ - The local `signOf` returns **-1 for zero**, where `coreUtils.sign` returns 0. This is the flagged
+   "second implementation settles intent" pattern — but it settles it the other way: they are two
+   *different* functions in the artifact (`rl` in this module's namespace, `Re` in `coreUtils`), so the
+   divergence is transcribed rather than introduced. And it is load-bearing: `positionRing` uses `signOf`
+   as a sweep-exhausted detector, so a circle landing exactly on the end angle keeps the initial sign and
+   is placed, where a zero-returning sign would reject it and leave a wedge in every evenly-dividing ring.
+   Pinned with a fixture constructed to land exactly on the boundary.
+ - `sizeRing` charges each circle `2r / radius` of angular budget while `positionRing` places that same
+   circle at `r + radius` and charges it `2r / (r + radius)`. The two formulas disagree, which looks like a
+   dropped term. It is not recoverable as one: the sizing pass is an estimate that consistently
+   over-charges, so a ring holds no *more* circles than its own sizing predicted, which is the safe
+   direction. Pinned as an inequality between the two costs rather than "fixed".
+
+| module | test file | run | killed | survivors |
+|---|---|---|---|---|
+| `circlePacking.js` | `core-circle-packing.mjs` (new) | 172 | 163 | 9 |
+
+### Survivors — all nine equivalent
+
+Four of them share one measured fact, so it is stated once. **`AdjacencyGraph.build` is idempotent over
+reversed and duplicated pairs, and it replaces rather than accumulates.** Measured directly: building
+`[[0,1],[1,2]]`, `[[1,0],[2,1]]`, `[[0,1],[1,0],[1,2],[2,1]]`, `[[0,1],[1,2],[0,0]]` and
+`[[0,1],[0,1],[1,2]]` over three vertices all give the identical adjacency `[[1],[0,2],[1]]` — and
+`countEdges() - countInvalidIncidence()` is 2 in every one of the five.
+
+**`build-pair-edge-crossed`** (`[[0, 1]]` → `[[1, 0]]` on the two-node path) — EQUIVALENT. The graph is
+constructed `new AdjacencyGraph('u', false)`, undirected, so the pair's order does not reach the adjacency.
+
+**`eop-far-guard-reversed`** (`far <= node` → `far >= node`) — EQUIVALENT. The bridged pair is offered from
+whichever end passes the guard; by undirectedness the resulting edge is the same. Reversing the guard
+swaps which end offers it, not whether it arrives.
+
+**`eop-far-guard-lt`** (`far <= node` → `far < node`) — EQUIVALENT. The relaxation now admits `far === node`,
+pushing a self-pair. A self-loop is dropped by `build` (counted as invalid incidence, absent from the
+adjacency), so no node ever appears as its own neighbour and no self-pair can reach `es`.
+
+**`eop-direct-pair-unconditional`** (dropping `if (node < neighbour)`) — EQUIVALENT. Each triangulation edge
+is offered twice instead of once; the rebuild deduplicates and the adjacency is unchanged.
+
+**`bre-valid-edges-unadjusted`** (`countEdges() - countInvalidIncidence()` → `countEdges()`) — EQUIVALENT.
+The two expressions differ only when `countInvalidIncidence() > 0`, and **it is always 0 at the point
+`buildRelaxationEdges` reads it**, on every path through `build`. Measured on the diamond fixture below,
+which does have an invalid incidence after triangulation (6 edges, 1 invalid) and **none** afterwards
+(5 edges, 0 invalid): because `graph.build` replaces, and `extraOverlapPairs` re-offers every triangulation
+edge exactly once via its unconditional `if (node < neighbour)` push, the second `graph.build` leaves a
+deduplicated graph. The `count === 2` path builds a single pair and the `count < 2` path builds nothing, so
+both are 0 as well. This one is worth spelling out because it *looked* unresolvable: the mutant's allocation
+is never smaller and `subarray(0, edgeCount)` hides a larger one, so the only route to observing it is a
+build that truncates — and the diamond fixture below does truncate, yet both allocations there are 10.
+
+**`signof-inverted`** (`value > 0 ? 1 : -1` → `? -1 : 1`) — EQUIVALENT (proof). Both call sites are the two
+operands of one equality: `initialSign` is itself `signOf(...)`, and the test is
+`initialSign !== signOf(...)`. Negating a function preserves equality between two of its outputs, so the
+predicate is unchanged for every input.
+
+**`build-scales-truthy-test`** (`scales != null` → `scales`) — EQUIVALENT (containment). The two differ only
+for a `scales` that is falsy but not nullish. The parameter is documented as a per-node property map and its
+only production callers (`diskPacking.js`, which passes an unstacked rank-1 tensor view, or nothing) supply
+an object or `undefined`. No falsy-non-nullish value is producible.
+
+**`pack-root-guard-dropped`** (`root >= 0` → `root >= -1`) — EQUIVALENT (containment). `root` is `-1` only
+when there are no nodes: `focalDistances` sets `nearest` for any node whose distance is below `Infinity`,
+which is every finite coordinate. With no nodes the tensor views have size 0, so measured directly:
+`ss.get(-1)` is `undefined`, `xs.set(-1, NaN)` writes nothing, and `pack()` returns 0 through the
+`count > 0 ? ... : 0` ternary in both builds.
+
+**`solve-loop-ignores-overlap`** (`while (--remaining > 0 && overlapping > 0)` → drop the second test) —
+EQUIVALENT (containment). If a pass ends with `overlapping === 0` then no `xs.set` or `ys.set` executed
+during it, because both are inside the branch that increments `overlapping`. So the state is a fixed point:
+every later pass reads identical inputs, takes identical branches, and ends with `overlapping === 0` again.
+The return value is the last pass's count, 0 either way. The mutant burns the remaining iterations and
+changes nothing else.
+
+### Two findings, pinned rather than fixed
+
+1. **The radius `applyTo` returns is a nesting radius, not a bounding radius, and it under-reports.**
+   `radius` advances by `2 * ring.meanRadius + padding`, so a ring whose largest circle exceeds the ring's
+   mean sticks out past the number reported. Measured on the twelve-circle fixture: the reported radius is
+   38.667 while the outermost circle reaches 39. A caller sizing a canvas from it would clip.
+2. **The relaxation edge buffer truncates on an exact focal-distance tie, silently.** It is allocated
+   `2 * validEdges` — one direction per edge — but the inward filter is a strict `>`, so an exact tie in
+   `distance + radius` records the edge from *both* ends. Four circles of radius 5 at `(±8, 0)` and
+   `(0, ±8)` all have `distance + radius` of exactly 13 (exactly, because axis-aligned coordinates make the
+   arithmetic representable — a regular polygon does *not* tie, since `cos`/`sin` differ in the last bits).
+   Twenty integers are offered into a ten-integer buffer and the surplus writes are dropped, because
+   writing past the end of an `Int32Array` is a no-op. Five pairs are kept, covering four distinct edges,
+   one of them twice; the edge between nodes 1 and 3 is lost outright. Nudging one node to break the tie
+   restores it. A symmetric grid is an ordinary input, so this is a real limitation, not a corner case.
+
+### What the tests were doing wrong
+
+There were no tests: this module had never been mutated and its numerics were explicitly out of scope
+everywhere they appeared. So the list below is what the *first draft of this suite* got wrong, which is the
+same list in a different key — 41 of 172 survived it.
+
+1. **`extraOverlapPairs` was unreachable, all eight of its mutants.** Every fixture's two-hop pairs were
+   already triangulation edges, so the bridge added nothing observable and its threshold, its
+   bridge-through-a-smaller-neighbour rule and its deduplication were all invisible. It needs a bowtie:
+   two big circles either side of a tiny one, with the flanking nodes *larger* than the big ones so they
+   cannot bridge either, positioned so Delaunay prefers the short cross-diagonal to the long direct edge.
+   Then the pair can only arrive through the bridge. Getting the flanking radii wrong the first time made
+   the "a bigger bridge node offers nothing" case pass for the wrong reason — the flanks were bridging.
+2. **Every `pack` fixture used strength 1 and scale 1**, where `strength * scale`, `strength` and `scale`
+   are the same number, so neither factor was observable. Fixed with 0.5 and 0.4, which are distinct from
+   each other and from their product.
+3. **Every tree was one node deep**, so `squaredError / count` and `squaredError` agreed. A three-node tree
+   with equal per-node errors distinguishes the mean from the sum.
+4. **All three `strength` defaults were unreachable** — `pack`, `packTowards` and `solve` each default to
+   0.5 and every call passed a value. Likewise both `InterleavingCircles` constructor defaults, `Solver`'s
+   `robust` (which every fixture set to `false`, so the retry-with-jitter path had no coverage at all), and
+   `build`'s scales default of 1. Six mutants, all of them "a default-valued option is a disabled branch".
+5. **`packTowards` was driven toward `(100, 100)`** — a target whose x equals its y, so the two axes could
+   be crossed freely.
+6. **The equal-scale branch of `overlapBias` used equal radii**, which cancels the radius terms out of the
+   numerator and makes it indistinguishable from a formula comparing bare focal distances.
+7. **The root's selection rule was tested with a fixture the mutant also passes.** The running minimum is
+   compared against a value stored as raw distance, so a build testing `distance + radius` against it still
+   picks the right node when that node comes *first*. The large circle has to be placed second for the
+   comparison to be reached at all.
+8. **The `distance + radius` ordering was only asserted over equal radii**, where it and raw distance agree.
+9. **`shouldRelax` was tested at 500 and at 8** — far outside and far inside — which leaves the factor of
+   two untested, since any threshold between them sorts those two the same way. Fixed with 19 and 25 either
+   side of the cutoff of 20, the far one still inside three times the separation.
+10. **The default slack was never the binding number.** Every shortfall dwarfed it, so `0.25 * padding`,
+    `padding` and `min(0.25 * padding, epsilon)` all behaved identically. Needs a padding of 8 and
+    shortfalls of 1 and 4, which bracket the quarter.
+11. **The `distance <= 0` guard was not reached by the case written for it.** Collapsing two nodes onto each
+    other after the build only works if that pair is the *first* the pass visits; otherwise an earlier pair
+    has already displaced one of them. The edge list had to be read to find which pair to collapse.
+12. **The zero-scale tree guard was tested with everything pinned**, where the *pair* filter rejects
+    everything first and `nearest` is never set — so `scale > SMALL_EPSILON` was never the reason anything
+    was excluded. One movable node among pinned ones is what reaches it.
+13. **`assert.ok(... > 1e-6, 'but the ring did')`** on the rotation case: a some-circle-moved test, true of
+    a build that rotated only one of a ring's two placement passes and sheared the ring. Now every ring
+    circle must rotate by exactly the same angle.
+14. **The last-ring branch had no positional assertion.** Ring membership, pairwise separation and the
+    reported radius are all identical whether the final ring sweeps backward from a full turn or forward
+    from a half turn — the same circles at the same distance, different bearings. Two mutants lived there.
+
+---
+
+## `mapTileCapture.js` — `tests/core-map-tile-capture.mjs`
+
+Banner: `MODULE: all assertions passed`. **No new file** — the suite is already dedicated to this module.
+
+| module | test file | run | killed | survivors |
+|---|---|---|---|---|
+| `mapTileCapture.js` | `core-map-tile-capture.mjs` | 97 | 92 | 5 |
+
+### Survivors
+
+**`translate-guard-length-only`** (`args && args.length` → `args`) — EQUIVALENT (proof). `args` is
+`parts[2]` from a `String.split`, so it is either `undefined` or a string. `args &&` already excludes
+`undefined` and the empty string, and every other string has `length >= 1`. The `.length` test cannot fail
+once the first has passed.
+
+**`translate-x-no-fallback`** (`values[0] || 0` → `values[0]`) — EQUIVALENT (containment). The guard above
+guarantees `args` is a non-empty string, and the code reaches `.map` only because `.match` returned a
+non-null array — so index 0 always exists and is a finite number. The `|| 0` can only matter for `0`, and
+`0 || 0` is `0`. Note this does **not** extend to `values[1]`: `translate(10px)` yields a one-element match,
+so `values[1]` is genuinely `undefined` there, which is why `translate-y-no-fallback` dies.
+
+**`overlays-img-no-return`** (dropping the `return` after the IMG branch) — EQUIVALENT (containment). The
+only code after it is `if (element.tagName === 'CANVAS')`, which is false for the element that just took the
+IMG branch. Control falls out of the callback either way.
+
+**`render-no-floor`** and **`render-ceil`** — EQUIVALENT (containment), and this is the second-order
+consequence the module's own comment predicts. `placement.x` and `placement.y` are sums of
+`accumulateTranslate` outputs, and that function's `/[-\d]+/g` pattern matches only digits and minus signs,
+so every parsed value is an integer; the base offset starts at `{x: 0, y: 0}` and only integers are ever
+added. So `Math.floor(x) === Math.ceil(x) === x` for every reachable placement. The floor is dead code that
+reads as load-bearing, and it becomes live the moment the fractional-parse defect is repaired — which is
+exactly what the module says. Recording it as equivalent is the finding, not a failure to reach it.
+
+### What the tests were doing wrong
+
+1. **`drawCapturedMapLayers` had no test at all**, and the suite said so on purpose: *"Asserted only for its
+   presence and arity here: its behaviour belongs to the export suite that drives a real view, and pinning a
+   stub of it would be worse than pinning nothing."* Eighteen of the 28 first-pass survivors were in that
+   one function — its zoom ratio, both origin terms and their signs, the image-store substitution, the
+   missing-tile skip, the three-way tag dispatch, and all four coordinates of the emitted rectangle.
+   The premise was wrong: the function reads exactly one thing from each view, `settings().zoom`, so
+   `viewOfZoom = zoom => ({ settings: () => ({ zoom }) })` is a *complete* double rather than a stub, and
+   `drawPrimitive` is a recording sink. `assert.strictEqual(typeof x, 'function')` and an arity check are
+   the emptiest assertions in this project's catalogue.
+2. **The new coverage needed non-trivial values throughout**, and getting them trivial is how the function
+   would have stayed unmeasured even with a test: at a zoom ratio of 1 the whole scaling vanishes, at a
+   capture corner of `(0, 0)` both origin terms vanish, and with `minX === minY` the two are
+   interchangeable. The cases use ratio 3 with a corner of `(10, 20)` — plus one deliberate ratio-1 case,
+   whose *purpose* is that `(x + 10) * 1 - 10 === x` is an identity only if both origin terms are right.
+3. **Tiles were 256 by 256.** The default in the suite's own `tileOf` helper is square, so every placement's
+   width and height were the same number and could be swapped freely — in `captureTiles`, in
+   `captureOverlays` and in the composited draw. Changed to 256 by 128.
+4. **The missing-tile record carried `im: null`.** So the tile was skipped by the downstream `if (source)`
+   guard rather than by the `isMissing` test, and deleting the `isMissing` test changed nothing. A real
+   store keeps a placeholder image on a failed record; giving it a truthy `im` makes the guard under test
+   the only thing that can exclude it.
+5. **Container z-indices were 5 and 1**, both octal-safe, so `parseInt(..., 10)`'s explicit radix was
+   untested. A z-index of 9 makes it load-bearing: `parseInt('9', 8)` is `NaN`, which the `|| 0` then
+   collapses to the bottom of the sort.
+6. **Nothing captured an empty map.** `minX` and `minY` are seeded at 0 in `captureMapLayers` and
+   overwritten from the first tile, so a map with no tiles is the only input that can observe the seed —
+   and it is a real state, since a chart can be exported before the basemap has loaded.
+
+---
+
+## `brandingStrings.js`, `anchorBuffer.js`, `itemLayerScope.js`, `bidiTypes.js`
+
+Banner for all four: `MODULE: all assertions passed`. **No new files.**
+
+| module | test file | run | killed | survivors |
+|---|---|---|---|---|
+| `brandingStrings.js` | `core-branding-strings.mjs` | 19 | 18 | 1 |
+| `anchorBuffer.js` | `core-anchor-buffer.mjs` | 29 | 27 | 2 |
+| `itemLayerScope.js` | `core-item-layer-scope.mjs` | 40 | 39 | 1 |
+| `bidiTypes.js` | `core-bidi.mjs` | 41 | 41 | 0 |
+
+**Ownership.** Three of the four nominated files are dedicated suites for their module and were kept.
+`bidiTypes.js` is the judgement call: `core-bidi.mjs` is a suite for `bidi.js` (630 lines) and imports
+`BidiClass` as a collaborator, which is the pattern that usually calls for a new file. It was kept anyway,
+and deliberately. `bidiTypes.js` is pure constants, so the only claims worth making about it are that its
+numbers are the artifact's and that its three class sets have the right members — and the second is
+meaningless away from the resolver those sets drive. A separate file would have been forty lines of
+constants compared against nothing. The section added to `core-bidi.mjs` says so at its head.
+
+### Survivors
+
+**`identifiers-wrong-key`** (`brandingStrings`) — EQUIVALENT (containment). The mutant passes a key
+truncated by one character to the *fill* decode. `decodeShifted` loops `at < offsets.length` and reads only
+`key.charCodeAt(at)`, and `EVALUATION_FILL_OFFSETS` has 16 entries, so only the key's first 16 characters
+are ever read. Removing its 22nd character is unobservable. This is a real property of the module rather than
+a weak test — each offset array reads only a prefix of the key — but it does make my own mutant a no-op,
+which is a fair criticism of the mutant.
+
+**`scan-from-zero`** (`anchorBuffer`, loop starts at `at = 1` → `at = 0`) — EQUIVALENT (proof).
+`dimension` is seeded to `TEXTURE_DIMENSIONS[0]`, so the extra iteration assigns `TEXTURE_DIMENSIONS[0]`
+over the identical value and the loop condition is then re-evaluated at exactly the state the original
+starts from. The two differ only in one redundant assignment.
+
+**`grow-guard-strict`** (`usedSize + FLOATS_PER_ANCHOR > data.length` → `>=`) — EQUIVALENT (proof).
+The two differ only when `usedSize + 3 === data.length`. `data.length` is always `d * d` for `d` a member of
+`TEXTURE_DIMENSIONS`, every one of which is a power of two — so `data.length` is a power of four, and every
+power of four is congruent to 1 (mod 3). Meanwhile `usedSize` is only ever incremented by
+`FLOATS_PER_ANCHOR = 3`, so `usedSize + 3` is congruent to 0 (mod 3). The equality is arithmetically
+impossible for every reachable state.
+
+**`original-path-read-late`** (`itemLayerScope`, swapping the two initial reads) — EQUIVALENT (containment).
+`layers.getLayerPath()` and `layers.getLayer()` are independent accessors; neither writes, and neither reads
+state the other could have changed. Their relative order is unobservable in any output. Only a double that
+recorded call ordering could see it, and call *order* between two pure reads is not a property of this
+module.
+
+### What the tests were doing wrong
+
+1. **Every bidi class assertion was the code under test used as its own oracle** — 23 of `bidiTypes`'s 41
+   mutants survived the first pass on this alone, and it is the third time this project has found the shape.
+   `bidiClassOf` returns entries straight out of `BIDI_CLASS_RANGES`, and `src/data/bidiTables.js` is a
+   generated file whose first line is `import { BidiClass, JoiningType } from '../bidiTypes.js'` — so its
+   entries are `BidiClass.BN`, `BidiClass.S`, and so on. The assertion
+   `assert.strictEqual(bidiClassOf('a'), BidiClass.L)` compares `BidiClass.L` to `BidiClass.L`, and holds
+   under *every* renumbering of the enum: change `L` to 2 and both sides move together. The module's own
+   docstring names the property this leaves untested — "Numeric values match the bundle so the generated
+   lookup tables stay valid" — and internal consistency is automatic precisely because the tables are
+   generated from the enum. Only literals can pin the external agreement. Fixed by asserting all nineteen
+   values as a literal snapshot, and by re-checking one representative character per class against the
+   **number** rather than against the enum member, so the table and the enum are compared to a third thing.
+2. **Nothing asserted that any of the six frozen objects was frozen.** All four `Object.freeze` calls could
+   be deleted. That matters here more than usual: the values index into a thousand-line generated table, so
+   a consumer assigning to one would silently invalidate every lookup rather than fail.
+3. **The three class sets had no assertions at all** — not their members, not their order, not the two
+   exclusions that make the rules well defined (NSM must *not* be an explicit formatting class, since a
+   non-spacing mark has to survive into resolution; and the neutral and directional sets must be disjoint).
+
+---
+
+## `deferredCallbacks.js`, `comboHelpers.js`, `layoutMath.js`, `sequentialAlignment.js`, `componentOrdering.js`, `drawScheduler.js`
+
+Banner for all: `MODULE: all assertions passed`. **No new files** — all four nominated suites are
+dedicated to their modules.
+
+| module | test file | run | killed | survivors |
+|---|---|---|---|---|
+| `deferredCallbacks.js` | `core-deferred-callbacks.mjs` | 20 | 15 | 5 |
+| `comboHelpers.js` | `core-deferred-callbacks.mjs` | 27 | 27 | 0 |
+| `layoutMath.js` | `core-layout-math.mjs` | 29 | 29 | 0 |
+| `sequentialAlignment.js` | `core-sequential-alignment.mjs` | 42 | 41 | 1 |
+| `componentOrdering.js` | `core-component-ordering.mjs` | 54 | 49 | 5 |
+| `drawScheduler.js` | `core-draw-scheduler.mjs` | 49 | 49 | 0 |
+
+### Survivors
+
+`deferredCallbacks` — all five equivalent, and worth reading together, because they are the *defensive*
+half of a protocol whose load-bearing half is fully killed. The three-phase drain (collect, remove,
+invoke) is the point of the module, and all three mutants that fuse or reorder the invoke phase
+(`runall-invoke-before-remove`, `runall-remove-and-invoke-fused`, `runall-invoke-fused-before-delete`)
+die. What survives is everything *around* that:
+
+- **`nextid-initial`** (`0` → `1`) — EQUIVALENT. `nextId` is used only as `entry.id`, which is used only
+  as the `Map` key and in `queued.delete(entry.id)`. Nothing exposes it, so any injective sequence works.
+- **`push-truthy-only`** (dropping `callback &&`) — EQUIVALENT (proof). No falsy value has
+  `typeof === 'function'`, so the second test implies the first.
+- **`push-id-increment-after-set`** — EQUIVALENT. `entry.id` is already captured in the object literal, so
+  the increment's position relative to the `set` is unobservable.
+- **`runall-empty-guard-dropped`** — EQUIVALENT (proof). `queued.size === 0` implies `draining` is empty,
+  so all three loops are no-ops and the return value is `undefined` either way. A pure fast path.
+- **`runall-clears-everything`** (per-id deletes → `queued.clear()`) — EQUIVALENT. At that point
+  `draining` was just populated from `queued.forEach` with no user code in between, so the two sets are
+  identical. The id-keyed removal is only *necessary* if something could add an entry between the collect
+  and remove phases, and nothing can — which is a fair description of the design as defensive.
+
+**`shifted-sink-of-self`** (`sequentialAlignment`) — EQUIVALENT (proof). `itemsById[vertex.root].sink`
+→ `itemsById[vertex.id].sink`. The function opens with `if (vertex.root !== vertex.id) return x;`, so
+below that line `vertex.root` and `vertex.id` are the same value on every path.
+
+`componentOrdering` — five equivalent:
+
+- **`scan-guard-le`** and **`scan-guard-dropped`** — EQUIVALENT. The guard
+  `orderedComponents.length < components.length` is documented as an optimisation ("only worth scanning
+  when the seeds did not cover everything") and is exactly that: when the lengths are equal every
+  component key has been claimed, since `orderedComponents` holds distinct keys, so the scan pushes
+  nothing.
+- **`scan-not-claimed`** — EQUIVALENT, resting on the invariant the module states: `components` is an
+  array indexed by its own keys, `components[k].c === k`, so no key repeats and the write is never read.
+- **`sorted-in-place`** (dropping `.slice()`) — EQUIVALENT. `incomingIndex` is built eagerly before the
+  sort, `partitioned` is local, and the returned array's *contents* are the same either way.
+- **`sort-both-undefined-zero`** (returning 0 instead of the incoming-index difference) — EQUIVALENT.
+  `Array.prototype.sort` has been required to be stable since ES2019, so returning 0 preserves the
+  relative order the comparator was reconstructing by hand. Which makes `incomingIndex` defensive — and
+  correctly so, since the reversed variant of the same comparator **does** die.
+
+### What the tests were doing wrong
+
+1. **`mergeInto`'s argument order was never checked against its side effect.** Swapping it produces the
+   right *content* — the union is the same either way — while writing every other component's vertices
+   into the first component's object. Only an assertion about the **inputs after the call** can see it,
+   and every assertion was about the output.
+2. **Every component-ordering fixture gave its components the same node count**, so a mean and a total
+   sort identically and a total seeded at 1 shifts every score by the same amount. Three formulas,
+   indistinguishable. Fixed with one node at 100 against three averaging 50, and with a one-node
+   component against a ten-node one whose means are within a tenth.
+3. **Two components never both contributed edges at the same level**, so
+   `pooled[level].edges.concat(...)` and a bare `[].concat(...)` agreed — there was never anything
+   already there to preserve.
+4. **The quality floor was only exercised above it.** Every `redraw` in the scheduler suite asked for a
+   quality of 1 or more, so `Math.max(..., 0)` and `Math.max(..., 1)` never differed. A `redraw(0)`
+   after a served frame is what separates them.
+5. **The `remaining < 0` boundary in `sizeRing` was never hit exactly**, because every budget was derived
+   from PI. A budget of exactly 3.0 against six circles costing 0.5 each reaches it.
+
+---
+
+## `labelObject.js` + `labelWidgets.js` — `tests/label-layout.mjs` and `tests/core-label-object.mjs` (NEW FILE)
+
+Banner for both: `MODULE: all assertions passed`.
+
+**New file, and why.** `label-layout.mjs` is a suite for `buildLabelWidgets`, and it characterises
+`labelWidgets.js` well — 104 of 117 mutants die there. It imports `createLabel` as a **fixture builder**:
+`labelsFor` builds a chain of label objects so the widget builder has something to lay out, and every
+assertion is about the definitions that come out the far end. Measured through it, `labelObject.js`
+scored **42 of 161**. Its font resolution, all three memoisation caches, the padding and margin scaling,
+the text-run offsets, both `getLastDefined*` walks, `isOutside`'s inheritance arms and eleven of its
+nineteen interface methods were unobserved. A label object is a stateful measuring instrument and has to
+be driven directly, so `tests/core-label-object.mjs` does that: same score rose to **130 of 161**.
+
+Both modules' headers already carried mutation records from an earlier wave ("84 mutants killed" and "91
+mutants killed"). Those sets are not in the repository and the queue counts both modules unmeasured, so
+these are fresh sets rather than re-runs, and the survivor lists overlap the headers' only in part.
+
+| module | test file | run | killed | survivors |
+|---|---|---|---|---|
+| `labelWidgets.js` | `label-layout.mjs` | 117 | 104 | 13 |
+| `labelObject.js` | `core-label-object.mjs` (new) | 161 | 130 | 31 |
+
+### `labelWidgets.js` survivors
+
+**Equivalent, and documented as such in the module's own header:**
+
+- **`place-group-horizontal-override-dropped`**, **`place-group-horizontal-only`** —
+  `{ ...alignment, horizontal: groupHorizontal }`. `horizontalLabelOffset` is reached only for a row's
+  **first** label (labels 2..n have `horizontal: 'next'` and take the early branch), and a row's first
+  label is exactly the one `resolveLabelGroup` derived the group's horizontal from. So the override
+  substitutes a value for itself.
+- **`shift-union-fallback-dropped`** (`|| createUniformBox()`) — the arms that read `union` run only when
+  there is exactly one definition, so `unionBoxList` is never handed an empty list and never returns null.
+  The same containment the header records for the union being single-membered.
+- **`layout-size-without-margin`** — reachable only where a label has a non-default margin; every fixture
+  leaves the margin at the box default, which is what makes this a *reachability* survivor rather than an
+  equivalence. See unresolved below.
+
+**Unresolved**, with the specific missing input in each case. These are recorded rather than argued
+because I could not close a containment argument and did not construct the fixture:
+
+| label | mutation | what input is missing |
+|---|---|---|
+| `anchorsize-string-test-dropped` | the `typeof` pair restructured into two per-axis tests | a label whose vertical is a *number* and whose horizontal is an `outside-*` string. The current shape requires **both** axes to be strings before either is examined; the mutant examines them independently. No fixture mixes a numeric axis with an outside one. |
+| `anchorsize-corner-width-only` | the corner `sqrt(2)` divide applied to width only | a non-rectangular node with a label outside on **both** axes, where the height term is separately observable. Every non-rect fixture is outside on one axis. |
+| `layout-height-budget-epsilon-strict` | `<= epsilon` → `< epsilon` | a line whose height budget lands on exactly `STYLE.epsilon`. Needs `remainingHeight` to return that value precisely, which means solving backwards through the border allowances. |
+| `layout-size-without-margin` | `addPaddingToSize(size, margin)` → `size` | any label with a non-default margin in a multi-label row, so the margin changes where the next label starts. |
+| `shift-legacy-flag-loose` | `true === options.legacyShapeNodeBehaviour` → `!!` | `legacyShapeNodeBehaviour` set to a truthy non-`true` value (`1`, `'yes'`). Every fixture passes `false`. |
+| `shift-legacy-w-h-or` | the `w`/`h` conjunction → disjunction | the legacy path reached at all, which needs `legacyShapeNodeBehaviour: true` *and* an item with exactly one of `w`/`h` valid. No fixture enables the flag. |
+| `shift-glyph-bottom-no-gap` | `glyphBounds.bottom + lineGap + halfLabelHeight` → drop `lineGap` | a `glyphBounds.bottom` large enough that the `Math.max` selects the glyph term. Every glyph fixture is dominated by the body term. |
+| `shift-glyph-bottom-guard-dropped` | the `undefined !== glyphBounds?.bottom` guard folded into a `|| 0` | as above, plus a case with `glyphBounds` present but `bottom` absent. |
+| `shift-horizontal-arm-no-flag` | drop `horizontalWasUndefined` from the glyph arm | a body-less node with glyph bounds and an **explicitly positioned** horizontal, which must *not* be shifted. Every glyph fixture leaves the position unset. |
+| `position-flags-crossed` | `shiftForBody`'s two flag arguments swapped | a single label with exactly one axis unpositioned *and* a body-less glyph node, so the vertical and horizontal arms disagree about which flag they need. With both flags equal — which every single-label fixture has — the swap is invisible. |
+
+### `labelObject.js` survivors
+
+Six are argued; the rest are recorded unresolved. The argued ones:
+
+- **`fillsbox-outside-guard-and`**, **`fillsbox-both-term-or`** — EQUIVALENT, and the module's header
+  states both. `stretchFillsBox`'s only consumer is `stretchAxis`, which already returns `'none'` for an
+  outside axis at higher precedence, so the outside guard's result cannot be observed; and
+  `stretchHeight && stretchWidth` is subsumed, because if both axes stretch and neither single-axis term
+  fires then the vertical is `'middle'` and the horizontal `'centre'`, which makes the *first* term true.
+- **`disjoint-compass-guard-clause1`** — EQUIVALENT, also in the header. A compass position is the bare
+  string `'ne'`, so `position.horizontal` is `undefined` and never finite; the guard on clause 1 cannot
+  change the outcome. (The guard on clause **2** is load-bearing and is now tested, against all eight
+  compass directions.)
+- **`padding-default-or`** (`??` → `||`) — EQUIVALENT (containment). The two differ only for a
+  falsy-non-nullish `style.padding`, and padding is a `{left, right, top, bottom}` object or absent.
+- **`linewidths-cache-undefined-test`** (`null != cachedLineWidths` → `undefined !==`) — EQUIVALENT. The
+  cache holds either `undefined` or an array; it is never assigned `null`, so the two tests agree.
+- **`setavailable-identity-test`** and **`setavailable-guard-dropped`** — these are the *converse* of the
+  behaviour now tested. The suite pins that an equal-but-distinct size object does **not** invalidate,
+  which kills a guard that always invalidates on identity... but both mutants make the caches *more*
+  eager, and an eager cache returns the same answers as a correct one for every call that goes through
+  `setAvailableSize` first. Recorded as EQUIVALENT-in-result: the caches are a performance mechanism, and
+  the only observable difference is a stale value the correct code is careful never to expose.
+
+Recorded **unresolved**, grouped by the input each needs:
+
+1. **`isspecified-nan-arm-dropped`, `isspecified-null-arm-dropped`, `isspecified-truthy`.** `isSpecified`
+   reaches the outside world only through `getDisjoint`, and clause 1 already rejects `NaN` via
+   `Number.isFinite`. The arm is reachable only through **clause 2**, which asks
+   `!isSpecified(position.vertical)`: a chain whose first label is detached by coordinates and whose
+   second has `position: { vertical: NaN, horizontal: 'centre' }` separates them — correct treats the
+   `NaN` axis as unspecified and inherits the detachment, the mutant does not. Not written.
+2. **`fillsbox-centre-term-and`, `fillsbox-width-term-negation`, `fillsbox-height-term-negation`,
+   `fillsbox-minwidth-is-minheight`, `fillsbox-args-crossed`.** `stretchFillsBox`'s result is visible only
+   as `stretchAxis`'s `suppressed` argument, which short-circuits to `'none'`. So each term needs an
+   open-combo label whose stretch/position combination flips `fillsBox` while leaving the outside test
+   false — a four-way table over `{minWidth, minHeight} x {vertical, horizontal}` built `asOpenCombo`. One
+   such contrast is tested (the gate itself); the individual terms are not.
+3. **`available-size-initial-zero`, `applyscale-ignores-base`, `alignment-args-opencombo-dropped`.** Each
+   needs a call *before* `setAvailableSize` (for the initial value), or an open-combo item with `e` set
+   and a factor applied (to separate `baseScale * factor` from `factor`), or an open-combo label whose
+   `resolveAlignment` default differs — the third is the "default an unpositioned label to outside the
+   body" behaviour the module's note 5 describes.
+4. **`textwidth-no-clamp`, `textwidth-default-min`, `boundedsize-height-guard-uses-width`,
+   `boundedsize-no-padding`, `setavailable-no-autofont-clear`, `fontsize-auto-unbounded-and`,
+   `fontsize-auto-cache-ignored`, `wrapped-no-truncation-limit`, `linewidths-stale-operand-dropped`,
+   `scaledfont-icon-no-diagonal-fit`.** Ten arithmetic and caching details around the auto-font path and
+   the truncation limit. All need one of: a padding wider than the available width whose clamp result is
+   *read* (the crush case asserts only that it does not throw); a `maxLabelLength` other than `false`;
+   a `family` that is falsy so the stale `|| options` operand is selected; or a font icon whose
+   diagonal fit and box fit differ measurably under this measurement double.
+5. **`resolvingnext-axes-crossed`, `resolvingnext-walks-chain`, `isoutside-next-test-dropped`.** All three
+   need `positionResolvingNext` observed where the two axes carry *different* outside-ness — and the
+   horizontal axis cannot carry `'next'` at all, because `resolveAlignment` rewrites it to `'inherit'`
+   (measured, and now pinned). So the axis-crossing mutant needs a position that arrives already
+   resolved, which no ordinary style produces.
+
+### Two findings, pinned
+
+1. **`resolveAlignment` rewrites a `'next'` HORIZONTAL to `'inherit'` unconditionally**, with or without a
+   previous label, while leaving a `'next'` vertical alone. Measured directly. So `'next'` never reaches
+   this module on the horizontal axis and the horizontal walk's `'next'` arm is only reachable through a
+   pre-resolved position. Asserted so the asymmetry is on the record.
+2. **`marginOffset` is called with the padding, not the margin** —
+   `marginOffset(style.textAlignment, padding())` — so the `marginDx`/`marginDy` terms in the text runs
+   are driven by the box padding and an asymmetric *margin* does not move the runs at all. The names
+   disagree with the argument; a reader "correcting" the call to pass `getMargin()` would change every
+   padded label. Both directions asserted.
+
+### What the tests were doing wrong
+
+1. **`createLabel` was only ever a fixture builder.** 119 of 161 mutants survived `label-layout.mjs`,
+   whose every assertion is about `buildLabelWidgets`'s output. The label object's own contract — build,
+   `setAvailableSize`, `getSize` — was never exercised as a contract.
+2. **The measurement double returned a width independent of the font size.**
+   `measureText: text => ({ width: String(text).length * 6 })` — so the font size, the bold flag and the
+   whole resolution chain behind them could not reach any assertion. The new double parses `context.font`
+   and makes the per-character width `size / 2`, bold a tenth wider.
+3. **Multi-line fixtures used lines of equal length.** `'aa\nbb'` makes the maximum, the minimum, the sum
+   and the first line the same number, so `Math.max(...lineWidths)` was unpinned. `'aaaa\nbb'` separates
+   them.
+4. **The text-run offsets were asserted as a difference, not as values.** The half-padding lift shifts
+   every line equally, so `runs[1].dy - runs[0].dy` cannot see it at all — the exact term the module's
+   comment calls out as "the other half of the padding". Now both `dy` values are literals.
+5. **A call-count probe on the measurement context does not observe these caches**, because `measureText`
+   memoises on text and font at module scope: the second measurement of the same string never reaches the
+   context whether the label cleared its caches or not. The working probe is a **mutated style** — the
+   caller owns the style object — asked again with and without an intervening `setAvailableSize`.
+6. **`textWrap: true` does not wrap.** `wrapLines` tests `wrapMode !== 'normal'` and returns the lines
+   untouched, so a boolean reads as "no wrapping" and the whole wrap path was unreached by a fixture
+   written to reach it.
+7. **The border fixtures set `bc`.** `hasVisibleBorder` reads `b`, so no fixture had a visible border and
+   the padding-grows-by-the-border-width behaviour, plus `getBorderWidth`'s zero case, were untested.
+8. **`isOutside`'s inheritance arm was tested with an `outside-top` predecessor**, whose `'next'`
+   successor resolves its own vertical to `'outside-top'` — so the **direct** arm fires and the
+   inheritance arm can be deleted with nothing noticing. An `outside-left` predecessor leaves the
+   successor's resolved axes both inside, so only the inheritance arm can explain the answer.
+9. **`getPushContent` was assumed to return `'none'` for an ordinary label.** It returns `'vertical'`;
+   `'none'` is reserved for the two suppression cases. Writing the assertion from the reading rather than
+   from the code would have pinned the wrong thing.
+
+---
+
+## What the tests were doing wrong — the patterns, across all nineteen modules
+
+The per-module sections above list every instance. This is the consolidated view, ordered by how many
+survivors each pattern accounted for.
+
+1. **Good assertions over fixtures that could not reach the branch — by far the largest cause.** Not weak
+   assertions: correct, specific, well-argued assertions whose fixture made the thing under test
+   unobservable. `extraOverlapPairs` (8 survivors) had every two-hop pair already present as a
+   triangulation edge. The whole of `bezierEasing`'s post-Newton machinery (8) was guarded by a curve
+   whose *error* was also zero at the fixture's fraction, so the flat-slope test was stepped over rather
+   than reached — and the comment said in as many words that this curve "hits that guard". The
+   `viewPanDragger` rewind-after-zoom path (1) was reached on every frame while its *effect* was only
+   observable at a cancel that no fixture performed. `labelWidgets`'s legacy-shape arm (2) was never
+   enabled at all.
+2. **Fixtures whose values all agree.** Square tiles in `mapTileCapture` (2), so every placement's width
+   and height were the same number; `packTowards` driven at `(100, 100)`; equal radii wherever
+   `circlePacking` ordered by `distance + radius`; equal-length lines in `labelObject`, making the
+   maximum, minimum, sum and first line one value; `strength` and `scale` both 1 in every `pack` fixture,
+   where `strength * scale`, `strength` and `scale` are indistinguishable; a one-node relaxation tree,
+   where a mean and a sum agree.
+3. **Defaults never exercised, i.e. disabled branches.** Six in `circlePacking` alone — both
+   `InterleavingCircles` constructor defaults, `Solver.robust` (so the retry-with-jitter path had no
+   coverage), the scales default, and all three `strength` defaults of 0.5. Also `lens`'s
+   `LENS_INITIAL_BATCH`, unreachable because every other case passed `synchronous: true` and
+   `runLayoutSync` has no third parameter.
+4. **The code under test used as its own oracle** — the third and fourth occurrences in this project.
+   Every bidi class assertion compared `BidiClass.L` with `BidiClass.L`, because
+   `src/data/bidiTables.js` is generated *importing* the enum; the whole table was a tautology under any
+   renumbering (23 survivors). And `label-layout.mjs`'s measurement double returned a width independent of
+   the font size, so the entire font-resolution chain could not reach an assertion.
+5. **`assert.strictEqual(typeof x, 'function')` and an arity check standing in for a test.**
+   `drawCapturedMapLayers` had exactly that, with a stated rationale — "pinning a stub of it would be
+   worse than pinning nothing" — and 18 of `mapTileCapture`'s 28 first-pass survivors were inside it. The
+   rationale was wrong: the function reads one thing from each of its two view arguments, so a complete
+   double is three lines.
+6. **One-sided bounds.** `Math.abs(value - fraction) <= bound + 1e-9` is satisfied by any *finer* solver,
+   so `PRECISION_SCALE` could be raised freely; pinning a constant needs a probe on each side of it. Same
+   shape as `assert.ok(x > 0)`, which the brief warns about.
+7. **Relational assertions where a snapshot belongs.** `assert.ok(... > 1e-6, 'but the ring did')` on the
+   ring-rotation case is true of a build that rotated one of a ring's two placement passes and sheared the
+   ring. Now every circle must rotate by the same angle. Similarly the text-run offsets were asserted as a
+   *difference*, which cannot see a lift that shifts both lines equally — the exact term the module's own
+   comment calls out.
+8. **Sorted key sets.** `Object.keys(properties).sort()` discards insertion order, and with it the only
+   visible trace of which way round a final `Object.assign` runs.
+9. **A double whose two channels were the same function.** `fire` and `privateFire` both pushed
+   `[name, ...args]` onto one array, so a redraw request could be promoted from the private channel to the
+   public bus with byte-identical evidence.
+10. **Fixture properties spelled from the reading rather than from the code.** `bc` for a border colour
+    where `hasVisibleBorder` reads `b`, so no fixture ever had a visible border; `textWrap: true` where
+    `wrapLines` tests `!== 'normal'`, so the wrap path was unreached by a case written to reach it;
+    `defaultEase(-99)` where the raw solver returns 0 of its own accord, so the clamp under test could be
+    deleted.
+11. **Half of a copy-pasted pair.** The `??` on the axis constraints was tested on `x` only, leaving the
+    adjacent `y` line free to be a `||`; and no fixture supplied distinct falsy values on both axes, so
+    the two could be crossed.
+12. **A guard tested with a fixture the mutant also passes.** `isOutside`'s inheritance arm used an
+    `outside-top` predecessor, whose `'next'` successor resolves its own vertical to `'outside-top'` — so
+    the *direct* arm fires and the inheritance arm can be deleted unnoticed. Same shape in
+    `focalDistances`, where the running minimum is compared against a raw distance, so a build testing
+    `distance + radius` against it still picks the right node when that node comes first.
+# First-wave mutation batch 6 — the chart facade, map mode, and assorted small modules
+
+Half of the remaining first-wave queue as derived by `npm run rank-firstwave -- --by-file`. The list was
+re-derived with that command before starting, and it had moved since the assignment snapshot: four of the
+nominated test files — `tests/core-leaflet-map-controller.mjs` aside — no longer own anything unmeasured.
+Specifically **`core-handler-registry.mjs`, `core-layout-drivers.mjs`, `core-layout-runner.mjs` and
+`core-svg-output.mjs` were already fully measured** and are not touched. `core-leaflet-map-controller.mjs`
+still owns `leafletMapController.js` (795 lines, fan-in 1). Nothing outside the assigned table and nothing
+from the concurrent wave's table was touched.
+
+## Driver
+
+```
+node tests/mutate.mjs <target-src-file> <test-file> "$(cat /tmp/fw24/<module>.json)"
+```
+
+Every suite in this batch prints the driver's default banner, `MODULE: all assertions passed` — checked at
+the foot of each file before starting — so the fourth argument is never needed. Mutant sets live in
+`/tmp/fw24/<module>.json`. Every `find` was verified to occur exactly once in the target *before* running,
+with `/tmp/fw24/check.mjs`; a SKIP tests nothing.
+
+## Test file and banner per module
+
+| module | test file | banner |
+|---|---|---|
+| `webglSceneState.js` | `tests/core-webgl-scene.mjs` **(new)** | `MODULE: all assertions passed` |
+| `webglCamera.js` | `tests/core-webgl-scene.mjs` **(new)** | `MODULE: all assertions passed` |
+| `chartWiring.js` | `tests/chart-wiring.mjs` | `MODULE: all assertions passed` |
+| `chartQueryHelpers.js` | `tests/chart-wiring.mjs` | `MODULE: all assertions passed` |
+| `mapState.js` | `tests/core-map-state.mjs` | `MODULE: all assertions passed` |
+| `mapNavigation.js` | `tests/core-map-navigation.mjs` | `MODULE: all assertions passed` |
+| `mapFacade.js` | `tests/core-map-facade.mjs` | `MODULE: all assertions passed` |
+| `subItemIds.js` | `tests/core-sub-item-ids.mjs` | `MODULE: all assertions passed` |
+| `chartApiSurface.js` | `tests/chart-surface.mjs` | `MODULE: all assertions passed` |
+| `apiHandle.js` | `tests/core-api-handle.mjs` **(new)** | `MODULE: all assertions passed` |
+| `callbackAdapter.js` | `tests/callback-adapter.mjs` | `MODULE: all assertions passed` |
+| `chartApi.js` | `tests/chart-api.mjs` | `MODULE: all assertions passed` |
+
+## New files, and why
+
+- **`tests/core-webgl-scene.mjs`** — the queue nominates `tests/regression.mjs` for both WebGL modules,
+  because it is the alphabetically-first importer. It is the wrong home, and for a stronger reason than the
+  usual one: `regression.mjs` is the project's regression file, and its header states that it holds *only*
+  assertions that mutation testing proved load-bearing elsewhere. Piling a module's characterisation into it
+  would destroy exactly the property that makes it worth having. The five existing WebGL checks in
+  `regression.mjs` were read and left untouched; the new file is the characterising home and is what both
+  modules are measured against. Wired into the `&&` chain after `core-webgl-quad-packing.mjs`, with a
+  `test:webglscene` alias alongside the other per-module aliases.
+
+- **`tests/core-api-handle.mjs`** — the queue nominates `tests/component-builder.mjs` for `apiHandle.js`. It
+  imports exactly one of the module's three exports, `readInternalApi`, and uses it as a **collaborator**: a
+  single line checks that the component builder wired the right internal API onto the handle it returns.
+  Nothing in those 850 lines says anything about the token, the `arguments` read, the camouflaged `toString`
+  or the property descriptor — which is the whole of the module. `regression.mjs` has four load-bearing
+  checks on it and is not a home for characterisation, for the reason given above. Wired into the chain after
+  `component-builder.mjs`, with a `test:apihandle` alias.
+
+## Counts
+
+| module | test file | run | killed | survivors |
+|---|---|---|---|---|
+| `webglSceneState.js` | `core-webgl-scene.mjs` | 44 | 44 | 0 |
+| `webglCamera.js` | `core-webgl-scene.mjs` | 39 | 39 | 0 |
+| `chartWiring.js` | `chart-wiring.mjs` | 54 | 53 | 1 |
+| `chartQueryHelpers.js` | `chart-wiring.mjs` | 42 | 42 | 0 |
+| `mapState.js` | `core-map-state.mjs` | 58 | 57 | 1 |
+| `mapNavigation.js` | `core-map-navigation.mjs` | 89 | 87 | 2 |
+| `mapFacade.js` | `core-map-facade.mjs` | 89 | 86 | 3 |
+| `subItemIds.js` | `core-sub-item-ids.mjs` | 59 | 57 | 2 |
+| `chartApiSurface.js` | `chart-surface.mjs` | 29 | 28 | 1 |
+| `apiHandle.js` | `core-api-handle.mjs` | 27 | 26 | 1 |
+| `callbackAdapter.js` | `callback-adapter.mjs` | 63 | 60 | 3 |
+| `chartApi.js` | `chart-api.mjs` | 81 | 74 | 7 |
+
+## Survivors
+
+### `webglSceneState.js`
+None. One mutant survived the first pass and was killed by strengthening:
+
+- **`isRebuild-gte`** — `const isRebuild = REBUILD_ALL === rebuildLevel;` → `rebuildLevel >= REBUILD_ALL`.
+  Survived because the only fixture reaching a level above 2 used an empty `allLayers`, so the visitor's
+  *own* re-test took the incremental branch and threw a `TypeError` under mutant and original alike. The
+  divergence is real and observable: with `allLayers` populated, a `>=` outer flag truncates
+  `scene.layersToDraw` and builds into a fresh array while the visitor still reuses descriptors by path,
+  silently dropping every layer not announced this frame. Added a level-3 case with a populated
+  `allLayers`, asserting the returned list, the untouched scene list, and `mayReuse === true`.
+
+### `webglCamera.js`
+None. Nine mutants survived the first pass, all in one class, and all nine were killed by one added block
+rather than declared equivalent — see item 3 in the list of test faults below.
+
+### `chartWiring.js`
+1. **`viewport-size-swap`** — `createViewport(INITIAL_VIEW_WIDTH, INITIAL_VIEW_HEIGHT, ...)` →
+   `createViewport(INITIAL_VIEW_HEIGHT, INITIAL_VIEW_WIDTH, ...)`. **EQUIVALENT, containment.**
+   `INITIAL_VIEW_WIDTH` and `INITIAL_VIEW_HEIGHT` are both module-scope `const`s initialised to the
+   literal `100`, and neither is reassigned or exported, so the two argument expressions evaluate to the
+   same value on every call and the swapped list is argument-for-argument identical. No test can separate
+   them without editing `src/`. The mutants that change either constant *individually* (`init-width`,
+   `init-height`) both die, so the suite does observe both positions.
+
+### `chartQueryHelpers.js`
+None. Two survived the first pass:
+
+- **`doc-guard-drop`** — `if (raw.doc) {` → `if (true) {`. Survived because every `doc` fixture was
+  truthy or absent, and in both of those cases the mutant is genuinely equivalent. A **falsy but present**
+  `doc` separates them: the original leaves the key on the options for `applyDefaults` to walk, the mutant
+  deletes it. Killed by a `{ type: 'pdf', doc: null }` case.
+- **`agg-state-at-build`** / **`state-snapshotted-at-build`** — hoisting `state.model` (and then the
+  whole `state` bag) into a build-time `const`. Survived because nothing swapped a collaborator after the
+  helpers were built, which is the entire point of reading `state` at call time — the artifact's three
+  functions close over bindings assigned *later*. Killed by repointing every member of `state` at a second
+  harness's collaborators after construction and asserting that nothing reaches the originals.
+
+### `mapState.js`
+1. **`link-endpoints-swapped`** — `const first = chart.getItem(link.id1); const second = chart.getItem(link.id2);`
+   → the two resolutions exchanged. **EQUIVALENT, containment.** `first` and `second` are read in exactly
+   one place, the disjunction `!first || !second || !hasGeoPosition(first) || !hasGeoPosition(second)`, and
+   nowhere else in the function or the module. That expression is symmetric under exchanging the two
+   bindings — it is a disjunction of the same two predicates applied to each — so it evaluates identically,
+   and its only effect is the single `hiddenOnMap.add(link.id)`, which mentions neither. No fixture can
+   separate them. The asymmetric mutants over the same expression (`link-second-existence-drop`,
+   `link-second-geo-drop`, `link-first-geo-drop`, `link-geo-pair-and`) all die, so both endpoints *are*
+   observed.
+
+Four others survived the first pass and were killed by strengthening — see items 14-16 below.
+
+### `mapNavigation.js`
+1. **`inflation-signs-swapped`** — the degenerate-bounds inflation
+   `[[north - 0.01, west - 0.01], [north + 0.01, east + 0.01]]` → `[[north + 0.01, west + 0.01], [north - 0.01, east - 0.01]]`.
+   **EQUIVALENT, containment.** The value is passed straight to `leaflet.latLngBounds`, whose contract is
+   the axis-aligned hull of the points it is given: `getNorth`/`getSouth` are the max and min of the
+   latitudes and `getEast`/`getWest` the max and min of the longitudes, so the result does not depend on
+   which of the two corners supplies which extreme. The mutation exchanges exactly that, and the branch is
+   only reachable when `north === south` and `west === east`, so the four values produced are the same
+   multiset — `{north ± 0.01}` and `{west ± 0.01}` — in both versions. The `bounds` object is the function's
+   only output and nothing else reads the array. `inflation-size`, `inflation-lat-only` and
+   `inflation-lng-only`, which change the multiset, all die.
+
+2. **`pan-selection-no-return`** — dropping the `return;` that ends the `direction === 'selection'` branch.
+   **EQUIVALENT, reachability.** Falling through reaches only
+   `const offsets = { up, down, left, right }; if (offsets[direction]) map.panBy(...)`. `offsets` is a fresh
+   object literal with exactly those four keys and no prototype entry named `selection`, and this path is
+   guarded by `direction === 'selection'`, so `offsets[direction]` is `undefined` and the guarded `panBy`
+   cannot run. Nothing else follows, and `pan` returns no value. `pan-direction-guard-drop` — removing that
+   guard, which is what would make the fall-through observable — dies.
+
+### `mapFacade.js`
+1. **`require-leaflet-per-call`** — `if (leafletLoaded) return action;` → `if (controller.isLeafletLoaded()) return action;`.
+   **EQUIVALENT, reachability.** `requireLeaflet` is called from exactly four places, and all four are
+   argument positions inside the object literal the factory returns (`viewCoordinates`, `mapCoordinates`,
+   `options`, and via `promiseAction` for `show`/`hide`). Every one of them therefore runs during
+   construction, before the factory returns, and `const leafletLoaded = controller.isLeafletLoaded();` is
+   evaluated a few lines earlier in the same synchronous run with nothing between them that could change the
+   answer. So the two expressions are evaluated at the same moment with the same result, always. The
+   *distinction the mutant is reaching for* — a per-call check — would require moving the call site, which
+   is a different mutation; the suite now pins the decided-once behaviour from both directions (Leaflet
+   removed after construction, and Leaflet added after construction) so that such a move would be caught.
+
+2. **`premerge-list-link-checks-source`** — `if (merged.type === 'link') mapState.recordLinkState(merged);`
+   → `if (item.type === 'link') mapState.recordLinkState(item);`. **EQUIVALENT, containment.** `merged` is
+   `item.type === 'node' ? preMergeNode(item) : item`, so for anything that is not a node — which is the only
+   way to reach a `type` of `'link'` — `merged` **is** `item`, by identity, and both the test and the argument
+   are unchanged. For a node, `merged` comes from `preMergeNode`, which returns either `item` itself or
+   `mergeInto(restored, item)` where `restored` is built from `hi`, `x`, `y` and `pos` only and never carries
+   a `type`; so `merged.type === item.type === 'node'` and both guards are false. There is no input on which
+   the two expressions differ. `premerge-list-link-record-drop` and `premerge-list-node-guard-invert`, which
+   change what is recorded rather than which reference is read, both die.
+
+3. **`api-isshown-no-guard`** — `isShown: () => controller && controller.isShown()` → `() => controller.isShown()`.
+   **EQUIVALENT, reachability.** `controller` is a `const` assigned the return value of
+   `createLeafletMapController(...)`, which ends in an object literal and so cannot return a falsy value; it
+   is never reassigned and the factory throws before this point if it is going to throw at all. The `&&` can
+   therefore never short-circuit. Retained in the transcription because the artifact has it, and noted here
+   as dead rather than removed.
+
+### `subItemIds.js`
+**The preserved repair is pinned from both sides.** Two mutants re-introduce the sharing the earlier port
+had wrongly added, and both die:
+
+- **`unknown-shared-const`** — `return { subId: undefined, type: undefined };` →
+  `return (parseSubId.UNKNOWN ??= { subId: undefined, type: undefined });`, i.e. one mutable object handed
+  out for every failed parse. Killed by `assert.notStrictEqual(first, second)` and by the write-through case
+  that follows it.
+- **`unknown-shared-frozen`** — the same hoist wrapped in `Object.freeze`, which is the shape the earlier
+  port's comment claimed ("frozen by convention", which it was not). Killed too, by a different mechanism:
+  the suite writes `first.type = 'annotated'`, which throws a `TypeError` in a module's strict mode. So a
+  future attempt to reintroduce the sharing fails whether or not it also freezes.
+
+Two survivors, both provable:
+
+1. **`end-decoration-end-three`** — `/^([0-9]|[1-9]\d+)-t(1|2)$/` → `...-t(1|2|3)$/`.
+   **EQUIVALENT, containment.** Widening the capture only lets `N-t3` reach the block. Inside it, the group
+   is used exactly twice, as `end === 1` and `end === 2`, and there is no `else`; with `end === 3` neither
+   guard fires, nothing is returned, and control falls through to the `END_LABEL` test — which is precisely
+   what happens under the original when the regex does not match at all. `parseInt` has no side effect, and
+   `N-t3` matches neither `END_LABEL` nor `RESIZE_HANDLE`, so both versions return the same fresh miss
+   object. The analogous mutant on the *outer* group would not be equivalent; that group feeds the reversed
+   index, and `end-glyph-t1-not-reversed` and `end-glyph-t2-off-by-one` both die.
+
+2. **`resize-before-glyphs`** — inserting a copy of the resize test above the halo test, ahead of its own
+   position. **EQUIVALENT, containment.** Reordering only matters if some sub-id matches both the moved test
+   and a test it now jumps ahead of. `RESIZE_HANDLE` is `^(n|s|w|e|ne|nw|se|sw)-resize$` and every branch it
+   would jump ahead of is either a disjoint language (`HALO` is `^ha[0-9]$`; `GLYPH_POSITION` accepts a bare
+   compass point or a bare number, never a `-resize` suffix) or gated on `item.type === 'link'` while the
+   resize test is gated on `'node'` (`END_DECORATION_GLYPH`, `END_LABEL`). So no input can reach the second
+   copy under the original and the first under the mutant with a different answer. The corresponding
+   *gating* mutant, `resize-any-item-type`, dies.
+
+### `chartApiSurface.js`
+1. **`internal-is-a-copy`** — `internal: { api: internalApi }` → `internal: { api: { ...internalApi } }`.
+   **EQUIVALENT, containment.** `internalApi` is a local `const` referenced in exactly one other place, the
+   return statement, so no caller can hold the original alongside the copy and no aliasing is observable. It
+   is built entirely from an object literal and spreads of the four parameter objects, so every property on
+   it is own, enumerable and already-evaluated — a spread reproduces all of them, string keys and symbol keys
+   alike, with the same `Object.prototype` prototype. There is no property a spread could drop and no getter
+   left to re-evaluate. The corresponding mutant on the *public* half, `public-is-not-a-copy`, is the one that
+   matters and it dies.
+
+### `apiHandle.js`
+1. **`fallback-string-literal`** — `: Object.prototype.toString();` → `: '[object Object]';`.
+   **EQUIVALENT, containment.** The call is **unbound** — it is a preserved quirk of the artifact, documented
+   in the module — so `this` is `Object.prototype` itself on every invocation, not the object the accessor was
+   installed on. `Object.prototype` is an ordinary object with no `Symbol.toStringTag`, so
+   `Object.prototype.toString()` returns the constant `'[object Object]'` for every call, on every receiver,
+   forever. The two expressions are the same value. Note this is only true *because* of the quirk: the mutant
+   `fallback-bound-to-public`, which fixes the binding, dies against the `Symbol.toStringTag` and array
+   fixtures, so the suite does distinguish the bound and unbound readings.
+
+### `callbackAdapter.js`
+1. **`enough-args-plain-threshold`** — `needsExtra ? args.length > 1 : args.length > 0` → `: args.length >= 0`.
+   **EQUIVALENT, containment.** The only consumer of `enoughArgs` is
+   `enoughArgs && typeof args[args.length - 1] === 'function'`. The mutation changes the answer for exactly
+   one input, `args.length === 0`, and on that input the second operand reads `args[-1]`, which for an
+   arguments array is always `undefined` and never of type `'function'`. So the conjunction is `false` either
+   way. `enough-args-predicate-threshold` and `enough-args-branches-swapped`, which change the answer for
+   non-empty argument lists, both die.
+
+2. **`create-finally-becomes-then`** — `.finally(() => callback(error, result));` → `.then(...)`.
+   **EQUIVALENT, containment.** `.then` and `.finally` differ only on a **rejected** promise, and the promise
+   this is attached to cannot reject: the immediately preceding link is `.catch(caught => { error = caught; })`,
+   whose handler is a single assignment that cannot throw and which therefore always returns a fulfilled
+   promise. They also differ in the value they pass through, and that is unobservable here because the
+   callback ignores its argument and the chain's own result is discarded — the enclosing function
+   `return undefined`. The behaviour the `.finally` is *documented* for — the callback firing exactly once on
+   either outcome — is preserved by the mutant for the same reason, and the mutant that actually breaks it,
+   `create-callback-only-on-success` (deleting the `.catch`), dies.
+
+3. **`method-values-single`** — `.then((...values) => { callback(...values); })` →
+   `.then(values => { callback(values); })`. **EQUIVALENT, containment.** A promise reaction is invoked by the
+   specification with exactly one argument, always, so the rest parameter is a one-element array and spreading
+   it passes that same single value — including when the value is `undefined`. There is no promise that
+   resolves with two values for a fixture to use. `method-callback-node-style`, which inserts an extra leading
+   `undefined`, dies, so the suite does count the callback's arguments.
+
+### `chartApi.js`
+Seven survivors, all provable. Eleven others survived the first pass and were killed by strengthening; the
+work that made most of them reachable also turned up a port error — see the section below.
+
+1. **`state-model-preset`** — `model: null` in the `state` initialiser → `model: {}`.
+   **EQUIVALENT, reachability.** The initialiser is dead. `state.model` is assigned unconditionally at
+   `state.model = collaborators.model;`, and between the two lines the only things that run are the
+   definitions of `impl`, `late` and `liveRef` (no reads), the two member literals (which install `late`
+   thunks and read nothing from `state`), `assembleChartApi`, and `wireChartServices`. The one place a
+   *caller* can execute code inside that window is a factory passed to `wireChartServices` — and the only
+   route from there to `state.model` is through a member on the internal API, every one of which is a
+   `late` thunk resolving against an `impl` that is still empty, so it throws the assembly error first.
+   That path is pinned by the mid-assembly case at the end of the suite.
+
+2. **`impl-has-prototype`** — `const impl = Object.create(null);` → `= {}`.
+   **EQUIVALENT, containment.** `impl` is only ever indexed by `late(name)` for `name` drawn from
+   `CHART_PUBLIC_MEMBERS`, `CHART_PRIVATE_MEMBERS` or `Object.keys(CHART_SEAMS)`, plus the literal
+   `privateChartId`. All three lists are frozen and asserted verbatim in the suite, and none of the
+   eighty-six names in them — nor `privateChartId` — is a property of `Object.prototype`
+   (`toString`, `valueOf`, `constructor`, `hasOwnProperty`, `isPrototypeOf`,
+   `propertyIsEnumerable`, `toLocaleString`, `__proto__`, `__defineGetter__` and friends). So the prototype
+   chain is never consulted and a null prototype is indistinguishable from `Object.prototype`.
+
+3. **`liveref-has-always-true`** — the proxy's `has` trap,
+   `(_target, property) => Boolean(state[field]) && property in state[field]`, → `() => true`.
+   **EQUIVALENT, reachability.** The trap only runs for `in`, `Reflect.has` or a `with` block. `liveModel`
+   and `liveView` are passed to exactly three places — `createChartItemsApi`'s `model` and `view`, and
+   `createChartViewportApi`'s `model` and `view` — and neither slice applies `in` or `Reflect.has` to
+   either parameter; both test them with plain truthiness (`model ? ... : null`), which reads no trap. So
+   nothing invokes it. The `get` trap's three behaviours are all pinned, and the mutants on them
+   (`liveref-no-bind`, `liveref-binds-to-proxy`, `liveref-guard-drop`, `liveref-reads-at-build`,
+   `livemodel-and-view-swapped`) all die.
+
+4. **`private-thunks-over-canvasapi`** — moving `privateCanvasApi: canvasApi` from before the
+   `CHART_PRIVATE_MEMBERS` loop to after it. **EQUIVALENT, containment.** The loop assigns exactly the
+   thirty names in `CHART_PRIVATE_MEMBERS`, which the suite asserts verbatim, and `privateCanvasApi` is not
+   among them — so the two writes never touch the same key and their order cannot matter. The related
+   mutant `canvasapi-as-thunk`, which wraps the value in a function, dies.
+
+5. **`registry-labelposition-from-viewport`** — `labelPosition: itemsApi.labelPosition` →
+   `viewportApi.labelPosition`. **EQUIVALENT, containment.** The two slices define the same function over
+   the same collaborators. `chartItemsApi.js:513` and `chartViewportApi.js:98` are character-for-character
+   `return model ? controller.labelPosition(itemId, view, labelIndex) : null;`, and `chartApi.js` hands both
+   slices the same three values: `model: liveModel`, `view: liveView`, `controller: collaborators.controller`.
+   So the two closures capture identical bindings and evaluate identically for every input. This is the one
+   genuine name collision in the registry and it happens to be a distinction without a difference. The
+   suite still pins that the member reaches *a* `labelPosition` and not a neighbour, and
+   `registry-hide-is-show`, `registry-each-is-filter` and nineteen other transpositions die.
+
+6. **`seams-installed-before-registry`** — `impl[name] = seams[name] || unsupplied(name);` guarded with
+   `if (!impl[name])`. **EQUIVALENT, containment.** The guard could only change anything if a seam name were
+   already a key on `impl`, i.e. if it appeared in the preceding `Object.assign(impl, {...})` block. None of
+   the fourteen does: the block's keys are the implemented members, and the seams are by definition the ones
+   with no implementation. Since `impl` is created with `Object.create(null)` there is no inherited key
+   either, so `impl[name]` is `undefined` for all fourteen and the guard always passes.
+   `seams-ignore-supplied` and `seams-truthy-to-nullish` both die.
+
+7. **`chartid-not-registered`** — deleting `impl.privateChartId = () => chartId;`.
+   **EQUIVALENT, reachability.** `privateChartId` is not in `CHART_PUBLIC_MEMBERS` or
+   `CHART_PRIVATE_MEMBERS`, so `assembleChartApi` builds no member for it and neither returned surface
+   exposes it — asserted directly. Nothing else in the module reads `impl.privateChartId`. Its only purpose
+   is documented in the source: to make `VI`'s first parameter demonstrably used rather than silently
+   dropped. It is dead by construction.
+
+## PORT ERROR FOUND AND FIXED — `src/chartApi.js`, the `caches` bag
+
+`chartLifecycleApi.destroy` calls **six** members of the `caches` bag it is given. `chartApi.js` supplied
+**one**. The artifact runs all six, in this order:
+
+```
+23634:      So();          -> clearBidiCache
+23635:      Si(n.id());    -> forgetContainerDirection(canvasApi.id())
+23636:      T();           -> removeComponentReference        (supplied separately, was fine)
+23637:      Dn();          -> clearColorCaches
+23638:      Mi();          -> clearTextMeasurementCaches
+23639:      bi();          -> clearAppliedFont
+23640:      Ow();          -> clearFontSizeCaches
+```
+
+`chartLifecycleApi.js:293-299` transcribes all six correctly; only the bag was short:
+
+```js
+    caches: { clearAppliedFont },
+```
+
+`caches.clearBidiCache()` is the **first** call in that sequence, so every `chart.destroy()` threw a
+`TypeError` on it and the rest of the teardown never ran: the grapheme service was not destroyed, the model
+was not destroyed, `disableAllMethods` was never applied to the public surfaces, the icon-alignment store
+was not cleared, and `state.controller`, `state.view`, `state.model`, `state.events` and
+`state.internalApi` were all left live. A "destroyed" chart kept working methods and a live controller.
+
+This is the third pattern the brief names — **a missing call is the defect that looks most like nothing** —
+in its collaborator-bag form. The five missing functions are all exported and were already reachable
+(`clearBidiCache` from `bidi.js`, `forgetContainerDirection` and `clearTextMeasurementCaches` from
+`textMeasurement.js`, `clearColorCaches` from `color.js`, `clearFontSizeCaches` from `autoFitFontSize.js`);
+only the imports and the bag entries were absent. Fixed, with the artifact lines quoted at the call site.
+`npm test` passes unchanged, so nothing depended on `destroy` throwing.
+
+**Why it had gone unnoticed:** the mutant `caches-back-to-one-member` reproduces the defect exactly, and it
+survived every assertion the suite had before this batch. `chart-api.mjs` never called `destroy()`, and
+`chart-lifecycle.mjs` — which does test `destroy` thoroughly — supplies its own complete `caches` double,
+because a slice suite has to. Neither file could see the gap between them. It took tracing every registry
+member from the facade, which is what this batch added.
+
+## What the tests were doing wrong
+
+1. **`regression.mjs` was the only home, and by design it characterises nothing.** Its five WebGL checks
+   are load-bearing — `'the framebuffer handoff lands on the LAST BACKGROUND layer'` is a genuinely
+   subtle pin — but they cover five behaviours out of a module with an eleven-field descriptor literal, a
+   three-valued framebuffer slot and two walk modes. `createWebglScene` had **no** assertion at all: the
+   alpha defaults, the `Map`-vs-object choice for `allLayers`, and the carried `stringSplitter` were all
+   unpinned, which is why `scene-alllayers-obj` and `scene-splitter-drop` were available to write.
+
+2. **Fixtures whose values all agree.** The `layer` factory in `regression.mjs` reads
+
+   ```js
+   const layer = (path, extra = {}) => ({
+     path, bg: false, isOverviewImage: false, shadowType: 0,
+     overview: false, useView: false, alwaysUpdate: false, ...extra,
+   });
+   ```
+
+   Five of the seven fields are `false` and the sixth is `0`. The rebuild branch copies each of them into a
+   separate descriptor slot, so with this fixture `overview: layer.useView` — and any other transposition
+   among those five — is undetectable, no matter how strong the assertion downstream. The new fixture gives
+   every field a value unique to it (`'IOI'`, `7`, `'OVERVIEW'`, `'USEVIEW'`, `'ALWAYSUPDATE'`) and adds an
+   `id` that is deliberately *not* the path, which is what makes `id-from-layer-id`, `overview-swap`,
+   `useview-swap`, `alwaysupdate-swap`, `overview-image-swap` and `shadowtype-zero` die.
+
+3. **A "provably dead" claim that the module's own public surface falsifies.** `webglCamera.js` documents
+   its off-diagonal and w-row multiplications as `PROVABLY DEAD, for every reachable state`, because they
+   start at zero and neither `zoom` nor `pan` can make them non-zero. That reasoning is correct about the
+   two mutators and incomplete about the module: `get` returns the **live** `Float32Array` — a fact the
+   suite already pins — so a caller can seed a shear or a perspective term and the next `zoom` or `pan`
+   runs the arithmetic on it. Nine mutations to those slots (`zoom-1-noop`, `zoom-2-noop`, `zoom-4-noop`,
+   `zoom-w-of-x-noop`, `zoom-z-basis-x-scales`, `pan-x-wrong-basis`, `pan-y-wrong-basis`, `pan-z-row-drop`,
+   `pan-w-row-drop`) survived every diagonal-only assertion. Seeding the basis
+   `[2,3,5,7, 11,13,17,19, 23,29,31,37, 0,0,0,1]` — no zero, no repeat, so reading the wrong slot cannot
+   coincide with reading the right one — then zooming and panning, kills all nine, with expected matrices
+   worked out by hand from the column-major layout rather than recomputed with the code under test. The
+   docstring's dead-slot list is also short by four: `transform[1]`, `[2]`, `[4]` and `[6]` are structurally
+   zero for the same reason as `[3]`, `[7]`, `[8]`, `[9]` and `[11]`. Recorded here rather than corrected,
+   since it is a comment in `src/` and not a port error.
+
+4. **Asserting only the slots that changed.** `regression.mjs` checks `at(m, 0, 0)` after a zoom. A camera
+   whose z diagonal also scaled would pass that, so `zoom-z-diag-scales` needed the whole sixteen-element
+   array as a literal to die — asserting the full matrix is what turns "these two entries are right" into
+   the claim the code is actually making, which is "columns 0 and 1 scale and column 2 does not".
+
+5. **A single framebuffer mode, so the third value of a three-valued slot was unreachable.** Every
+   framebuffer fixture ran with `walkState.bg` true. With it false, a background layer takes the
+   `currentLayer.drawFramebuffer = pendingFramebuffer` assignment while `pendingFramebuffer` is still
+   `null`, so the slot holds `null` rather than `''` or `'bg'`. That case is what kills
+   `pending-set-unguarded` and `drawfb-guard-invert`.
+
+6. **A foreground run of length one cannot see the documented `null` overwrite from both ends.** The
+   existing check uses two foreground layers and reads `['', 'bg', null, '']`. Extending the run to three
+   distinguishes "the last foreground layer keeps `''`" from "every foreground layer after the handoff gets
+   `null`", which is the actual shape of the preserved sloppiness.
+
+7. **`push` versus indexed assignment was invisible on the rebuild path**, where `primitives` starts empty
+   and the two agree. Only the incremental path, where the reused descriptor carries a stale tail behind the
+   counter, separates them — asserting `['n0', 's1', 's2']` and a length of 3 rather than just
+   `numOfPrimitives === 1`.
+
+8. **A returned object that was never asserted.** `chart-wiring.mjs` bound the result of
+   `wireChartServices` and then discarded it:
+
+   ```js
+   assert.strictEqual(bag.getView(), made.createViewport);
+   void wired;
+   ```
+
+   Fourteen collaborators are handed back for the facade to keep in its shared `state`, and not one of
+   them was checked. `return-drops-element`, `return-services-copy` and `return-viewport-is-facade` were
+   all available. Now every entry is checked by identity against the object its factory produced, and the
+   `services` entry is checked to be the very bag the three second-pass calls received rather than a copy.
+
+9. **Bucketed order checks with no position.** The order assertions were pairwise `<` comparisons over a
+   hand-picked subset, e.g.
+
+   ```js
+   assert.ok(orderOf(order, 'createMapFacade') < orderOf(order, 'createViewport'));
+   ```
+
+   A set of pairwise constraints leaves gaps: `setservices-order-swap` transposes two adjacent calls that
+   no pair mentioned. Replaced with the whole seventeen-entry log as one literal, which is the shape that
+   can see a transposition anywhere in it. The pairwise checks are kept as documentation of *why* each
+   constraint exists.
+
+10. **`webglRenderer: null` was never exercised.** The suite always passed a truthy renderer object, so
+    `controller-webgl-drop` — removing the argument from the list entirely — could only be caught by an
+    arity or position check that did not exist. The canvas2d path is the one the docstring calls out as
+    the reason the argument is passed through rather than defaulted, and it now has a fixture asserting
+    `null` at position 6 with an unchanged arity of 10.
+
+11. **The service bag's membership was open-ended.** Every member was checked individually and
+    `bag.view === undefined` pinned the absence of the one thing that mattered, but any *other* added
+    member would have passed. `getview-plus-view` dies on the `bag.view` check; a hypothetical
+    `bag.viewport` would not have. Now the key set is asserted exactly.
+
+12. **The exact `null`/`undefined` test on `type` was under-covered.** The suite exercised `'PNG'` and
+    `{}`, which are a truthy string and an absent key. Three different readings of that line —
+    `null === t || undefined === t`, `undefined === t`, and `t ? ... : undefined` — agree on both. Adding
+    `type: null` and `type: ''` separates all three: `null` must not reach `.toLowerCase()`, and `''` must
+    survive as a value rather than being replaced by the `'png'` default.
+
+13. **The defaults were only ever observed filling a gap.** `opts.extents === 'view'` proves the default
+    is applied but not that it is the *second* argument, so `applyDefaults(defaults, raw)` — which would
+    let `png` win over a caller's `jpg` — was invisible. A fixture supplying both `type` and `extents`
+    explicitly now pins the precedence.
+
+14. **Rejection fixtures that were rejected for the wrong reason.** `core-map-state.mjs` had an
+    exhaustive-looking list of non-geographic positions:
+
+    ```js
+    ['date', new Date()],
+    ['array', [51.5, -0.1]],
+    ```
+
+    and it did catch the array case, because the suite also built an array *carrying* `lat` and `lng`. It
+    did not do the same for `Date`. A bare `new Date()` has no `lat`, so it is rejected by the coordinate
+    clauses regardless, which makes `!(position instanceof Date)` dead against that fixture —
+    `geo-date-check-drop` survived. The same blind spot hid `geo-typeof-loosened`
+    (`typeof position === 'object'` → `!== 'undefined'`): every non-object fixture was a string, number or
+    boolean with no properties, so the loosened test rejected them at the coordinate clauses too. Fixed by
+    adding a `Date` and a **function** with `lat`/`lng` assigned onto them — a function is not null, not a
+    Date and not an array, so it passes every other clause in the predicate and only the `typeof` test
+    stops it.
+
+15. **A clear-first assertion checked the two stores that clear themselves.** The `recordState` re-entry
+    case asserted
+
+    ```js
+    assert.deepStrictEqual(state.getHiddenOnMapIds(), [], 'the stale hidden ids were cleared');
+    ```
+
+    but `recordNodeState` opens with `delete savedPositions[node.id]` and `hiddenOnMap.delete(node.id)`, so
+    both of those stores look clean after a second pass whether or not `clearState()` ran. `openComboIds` is
+    the only store that is *push-only*, so it is the one that witnesses the leading clear —
+    `record-no-clear` now dies on `getOpenCombos()` reading `['b', 'b']`. A second fixture covers the other
+    consequence: a node that leaves the chart between two `recordState` calls, whose position nothing
+    visits to delete.
+
+16. **`serialize`'s deep copy was checked on all three stores; `deserialize`'s was checked on one.** The
+    round-trip case asserted `snapshot.positions.located.x` was unaffected by writing through the restored
+    state, and stopped there, so `deserialize-combos-live` — dropping `cloneDeep` from the combo list —
+    survived. Now the restored combo list is mutated and the snapshot re-loaded into a *third* state
+    object, which is the consequence that matters: a snapshot is persisted across a chart reload and may be
+    loaded more than once.
+
+17. **A map double whose two decision probes could not disagree.** This was the single biggest source of
+    survivors in the batch: eleven of eighteen. `core-map-navigation.mjs` drove everything through one knob:
+
+    ```js
+    _getCenterOffset: () => ({ floor: () => (state.needsChange ? { x: 10, y: 0 } : { x: 0, y: 0 }) }),
+    getBoundsZoom: () => (state.needsChange ? state.zoom + 1 : state.zoom),
+    ```
+
+    The two probes are therefore perfectly correlated, and the code under test consults them in sequence
+    with an early return. With `needsChange` true the zoom comparison fires first and the centre offset is
+    never looked at; with it false the offset is zero. So the entire body of `centerNeedsChange` and
+    `boundsNeedChange` past their first lines — the `||` over the two offset axes, the projected midpoint,
+    the doubled padding, the `inside: false` argument — was unreachable. `center-offset-and`,
+    `center-offset-x-only`, `center-zoom-guard-drop`, `midpoint-not-halved`, `midpoint-no-add`,
+    `padding-probe-unscaled`, `padding-probe-no-default` and `boundszoom-inside` all survived, and not one
+    of them was a weak assertion. Split into two independent overrides, `boundsZoom` and `centerOffset`, so
+    a fixture can set the zooms equal and the offset non-zero; and `getBoundsZoom`, `_limitCenter`,
+    `project` and `unproject` now record their arguments, since the padding and the midpoint reach no
+    observable outcome otherwise.
+
+18. **`getBoundsZoom` and `_getCenterOffset` ignored their arguments entirely**, which is the "double whose
+    methods are all the identity" shape. The midpoint `boundsNeedChange` computes —
+    `unproject(project(SW).add(project(NE)).divideBy(2))` — was discarded by `_limitCenter: center => center`
+    and then by an offset that did not read it. With `_limitCenter` recording, the expected midpoint is
+    asserted as a literal worked out from the double's own projection (SW(10,20) and NE(30,40) project to
+    {2000,1000} and {4000,3000}, so the centre is {lat: 20, lng: 30}), and `divideBy(1)` and a missing
+    `.add` land at {lat: 40, lng: 60} and {lat: 5, lng: 10} — both outside the bounds.
+
+19. **`zoomIn`/`zoomOut` did not move the zoom**, so the suite's own comment —
+
+    ```js
+    // THE RETURN VALUE is the zoom as a fraction of the maximum, read AFTER the command has been issued
+    ```
+
+    — described something it could not observe: `map.getZoom()` returned the same number before and after
+    the command, so the assertion `=== 0.5` held either way. The double's `zoomIn` now steps the zoom as
+    Leaflet's does, the expectation becomes 0.55 for a map at 10 of 20 stepping by 1, and a mutant that
+    captures the fraction before issuing the command dies.
+
+20. **The geo predicate's explicit `Date`, array and `typeof` clauses were dead against every fixture** —
+    the same fault as in `mapState.js` (item 14), in what the suite itself calls "a third copy of the same
+    predicate". The rejection list held `new Date()` and `[51.5, -0.1]`, neither of which carries `lat`, so
+    all three clauses could be deleted and the values would still be turned away by the coordinate checks.
+    Now a `Date`, an array and a function each carrying `lat` and `lng` are driven through `zoom('fit')`.
+    The `item?.pos` optional chain was likewise untested: no fixture ever put a `null` in an item list.
+
+21. **A degenerate bounds was only ever degenerate on one axis in one direction.** The suite had a *column*
+    of nodes at one longitude and asserted it was not inflated, which is the right claim, but with only that
+    orientation the test `north === south && west === east` could be reduced to `north === south` and pass.
+    A *row* at one latitude is the case that separates them.
+
+22. **The preserved dropped-callback defect was pinned for `pan` and not for `zoom`.** The suite had the
+    `pan('sideways')` case, including the `listenerCount('moveend') === 1` detail that makes it damaging.
+    `zoom` with an unrecognised command is the other half named in the brief and had no fixture: it drops
+    the callback *and* registers nothing, because `onMoveEnd` sits inside the `in`/`out` arm rather than
+    above the dispatch, so the failure mode is the opposite internal state with the same symptom. Both are
+    now asserted from both sides, together with `pan('selection')` on an empty selection — where the
+    listener *is* registered and is then fired by an unrelated later move, which is the concrete harm. A
+    single "always call the callback" repair would break these in three different ways, which is the point
+    of pinning all three.
+
+23. **Half of `mapFacade.js` was unreachable because no fixture ever brought map mode up.** Twenty-four
+    mutants survived the first pass and roughly two thirds of them were reachability, not weak assertions.
+    `viewCoordinates`, `mapCoordinates`, `setBackgroundColour`, `serialize`'s populated branch,
+    `changeTilesLayer`'s real path and the whole geographic arm of `preSetItem`/`preMergeNode` all need
+    `controller.getLeafletMap()` to answer, and the suite's own comments said as much while treating it as a
+    fixed limit:
+
+    ```js
+    assert.throws(() => facade.internalUse.setBackgroundColour('#fff'), TypeError);
+    ```
+
+    The seam does exist. The controller assigns `map` only inside `createMap`, and `createMap` is handed to
+    an **injected transition callback** — `restoreMapMode`, which `loadUp({show: true})` calls and which the
+    suite was already exercising for its "throws when not injected" case. Injecting it, plus a `document`
+    stub for `hostCanvas`/`createOverlay` and a Leaflet double whose `Map`, `Control`, `Layer`, `TileLayer`
+    and `Util` are constructible, brings the map up and makes all of it reachable. The one non-obvious
+    detail: `isMapLoaded` is `Boolean(map && chartLayer)` and the chart layer is only added once the tile
+    layer reports `loading`, so a tile-layer double whose `on` is a no-op leaves the map half-built.
+
+24. **A conversion double that was the identity would have hidden all four transposition mutants.** The two
+    Leaflet conversions `mapFacade` delegates to are near-inverses of each other, so a stub returning its
+    input, or a symmetric one, could not distinguish `latLngToContainerPoint([lat, lng])` from
+    `([lng, lat])`, nor `{x: point.x, y: point.y}` from `{x: point.y, y: point.x}`, nor the two directions
+    from one another. The doubles are `([lat, lng]) => ({x: lng * 3 + 1, y: lat * 5 + 2})` and
+    `([x, y]) => ({lat: y * 7 + 3, lng: x * 11 + 4})` — deliberately *not* inverses, with a distinct
+    multiplier per axis — and `view.worldCoordinates` is `(x, y) => ({x: x * 2, y: y * 4})` so the second
+    stage of the placement chain is asymmetric too.
+
+25. **A gradient asserted only by `assert.match(css, /gradient/)`.** That is true of every opacity, so
+    `applyCssGradient(container, gradient.stops, 1)` → `..., 0)` survived. It is also true of a *wrong*
+    gradient: the fixture passed `[[0, '#000'], [1, '#fff']]` while `applyCssGradient` reads `stop.c` and
+    `stop.r`, so every stop rendered as `undefinedNaN%` and the assertion still passed. Replaced with the
+    exact CSS string over correctly-shaped stops, which is the only place the opacity argument is visible:
+    at 1 the hex colours pass through, and below 1 they become `rgba(...)`.
+
+26. **Twenty-five delegated members asserted only as `typeof === 'function'`.** That is the
+    `assert.ok(x)`-on-a-collection-member shape: it is true of all of them, so no assertion could see
+    `getMaxZoom` wired to `navigation.getMinZoom`, `pan` to `panBy`, or `setZoom` to `navigation.zoom`.
+    Identity against the collaborators is not reachable — the navigation and the controller are built inside
+    the factory and never handed out — but every member is a named function or a property holding a named
+    arrow, so `Function.prototype.name` is a per-member fingerprint. Asserting it also documents the two
+    members that are **renamed** on the way out (`lock` is the controller's `lockEvents`, `api.leafletMap` is
+    its `getLeafletMap`) and distinguishes the wrapped members from the passed-through ones: `show` and `hide`
+    go through `promiseAction` and so have an empty `name`, which is exactly why they reject where the others
+    throw.
+
+27. **"Decided once, at construction" was asserted only by not testing the alternative.** The suite's header
+    explains why `requireLeaflet` must not re-check per call — "a page that loaded Leaflet late would start
+    working, which is not the behaviour" — and no fixture changed the Leaflet namespace after construction.
+    Two now do, in both directions. The mutant that moves the *expression* still survives, provably (see the
+    survivor note above), but the mutant that would move the *call site* no longer could.
+
+28. **Hostile-input fixtures asserted only that nothing threw.** `core-sub-item-ids.mjs` ran seventeen
+    malformed sub-ids past four items and checked
+
+    ```js
+    assert.doesNotThrow(() => parseSubId(item, subId), ...);
+    assert.strictEqual(typeof result, 'object');
+    ```
+
+    Every wrong answer is also an object that does not throw, so `end-label-unanchored` — dropping the `$`
+    from `/^t(1|2)$/` — survived: `'t1x'` was not in the list, and the strings that were happened not to
+    reach that branch. The malformed list now includes near-misses of each pattern (`t1x`, `t12`, `t2-`),
+    asserted on `type` and `subId` being undefined rather than on the result merely existing.
+
+29. **Three guards were dead against every fixture because no fixture had the shape they exist to reject.**
+    The same pattern as items 14 and 20, in a third module:
+    - `item.type === 'node' && isOpenCombo(item)` — every `_combo` fixture was a node, so the type test was
+      unreachable. A **link** carrying `_combo: {open: true}` and both a `g` and an `oc.g` separates them.
+    - `typeof item.t1 === 'object'` — a string end-decoration has no `.g` and so is turned away by the next
+      clause anyway. The only value that passes `item.t1.g` and fails the `typeof` test is a **function**,
+      which is what the new fixture uses.
+    - `glyph.p === subId` — every fixture gave `p` a string or a number, for which `==` and `===` agree. A
+      `p` of `['7']` is loosely equal to `'7'` and strictly equal to nothing, which is what makes the
+      strictness load-bearing; `glyph.p` is user data, so the shape is reachable.
+
+30. **A bus double carrying exactly the members the module reads.** `chart-surface.mjs` built its event bus as
+
+    ```js
+    events: { privateOn: () => 'ON', privateOff: () => 'OFF', privateFire: () => 'FIRE' }
+    ```
+
+    which is the three members `assembleChartApi` picks out by name — so replacing those three picks with
+    `...events` produced an identical result and `events-spread-whole` survived. The distinction is a real
+    boundary decision: the modern bus's *public* surface (`on`, `off`, `fire`) must reach callers through
+    `publicMethods`, not by leaking into the internal API under its own names. The bus double now carries
+    those three plus a `privateRemoveAll`, and their absence from the internal API is asserted.
+
+31. **Spread order was tested for four of the five positions.** The suite had public-beats-noop,
+    legacy-beats-public, noop-beats-private and public-beats-private, and nothing that collided with the three
+    bus members — so their position in the literal was unobservable and reordering them ahead of
+    `...privateMethods` survived. Two fixtures now collide a `privateOn` from `privateMethods` and from
+    `publicMethods` against the bus, pinning it as losing to the public spread and winning over the private
+    one.
+
+32. **`apiHandle.js` had no characterising home at all**, only four regression checks. Those four are good and
+    two of them are subtle (`toString.length === 0`, and `readInternalApi({})` returning `undefined`), but the
+    property descriptor was entirely unpinned: `enumerable: false` was never checked, and neither was the fact
+    that `writable` and `configurable` default to `false` — which the module's docstring calls "a lock, not an
+    oversight". Four mutants targeted exactly that, including one that replaces the whole `defineProperty`
+    call with a plain assignment. The new suite asserts the descriptor's three flags together and then the
+    three things the lock forbids, each of which throws in a module's strict mode, plus the consequence that
+    matters: installing twice throws rather than silently replacing the accessor.
+
+33. **`assert.ok(String(fn).includes('[native code]'))`** — the shape the regression check uses. It is true of
+    a partial camouflage job: returning `'function toStringOrInternalApi() { [native code] }'` leaks the real
+    name and still passes. The new suite asserts the exact string and, separately, that it equals
+    `Object.prototype.toString.toString()`, which is the claim the module is actually making.
+
+34. **Three method lists spot-checked for membership, never pinned.** `callback-adapter.mjs` asserted things
+    like
+
+    ```js
+    assert.ok(CHART_METHODS.includes('toDataURL'));
+    assert.ok(!NESTED_ASYNC_METHODS.includes('toDataURL'));
+    ```
+
+    which is the right *kind* of assertion — it separates the two lists — but it cannot see any of the other
+    nineteen entries removed. These lists are the adapter's contract: a name missing from one is a method
+    that silently stays promise-based under `graphvizs.callbacks()`, and the module's own docstring notes they
+    are the source of every corrupted string literal in the artifact, which makes their exact contents and
+    order evidence. All three are now asserted verbatim, together with the four-name overlap between the two
+    method lists, the emptiness of the overlap with the factory list, and the absence of duplicates. A second
+    block drives *every* name in each list end to end, so a name that is in the list but not actually applied
+    is caught too.
+
+35. **`const original = target[name]` was never distinguished from `adapted[name]`.** They are equal for
+    every name in the three shipped lists, because the only member the earlier `create` step rewrites is
+    `create` and no list contains it. But `withCallbacks` is exported and takes the list as a parameter, so a
+    caller can put `create` in it — and then the two readings differ visibly: reading the original gives a
+    plain one-argument method wrapper over an *unadapted* chart, reading the copy double-wraps and hands back
+    an adapted one. Pinned with that fixture.
+
+36. **The registry — seventy-one hand-written member-to-slice mappings — was entirely unpinned.** This is
+    the largest single gap in the batch. `chart-api.mjs` checked that every member *exists* and that a few
+    resolve at all, but nothing checked *which* slice function each one resolves to. Twenty-four
+    transposition mutants were available (`hide` wired to `show`, `layout` to `arrange`, `export` to
+    `toDataURL`, `setProperties` to `setItem`, `clear` to `destroy`, `privateSetAllDirty` to
+    `setAllLinksDirty`, and so on) and identity assertions cannot see any of them, because each member is
+    its own `late` thunk. The fix is a **trace table**: each slice function drives the controller, the model
+    or the viewport in a way no other does, so the ordered sequence of collaborator calls it makes is a
+    per-member fingerprint. Twenty-six of them are now recorded as literals, each against a freshly built
+    chart so the table is order-independent.
+
+37. **Collaborator doubles that answered every call with `undefined`.** The `recorder` proxy is the right
+    idea — it lets a facade suite ignore the slices — but three of its answers were load-bearing and wrong:
+    - **`controller.combo`** was a function, where the slices need an object with `internalUse` and `api` on
+      it. Without it `hide` and `show` both rejected inside their promise executors and left *no trace at
+      all*, which is why they were indistinguishable; and `destroy` threw half way through, which is what
+      made the entire post-destroy state — including the nulled `state.model` and `state.view`, the only
+      place `liveRef`'s null guard is reachable — unreachable.
+    - **`viewport.settings`** returned `undefined`, so every member that reads the viewport's dimensions
+      stopped at the first property access. `arrange`'s trace was `['viewport1.settings']` and nothing more;
+      with a real settings object it is `['controller.arrange']`, a far better fingerprint, and `toDataURL`
+      gets far enough to stand up its export controller — which is where `export-createcanvas-captured`
+      finally dies.
+    - **`createDrawScheduler`** ignored its three arguments, so the wiring could be handed the model instead
+      of the controller and nothing would notice.
+
+38. **`this`-insensitive doubles could not see the proxy's binding.** `liveRef`'s getter does
+    `value.bind(current)`, and that binding is the difference between a slice calling
+    `view.worldToViewX(x)` with the real viewport as its receiver and with the *proxy* as its receiver. The
+    viewport and model doubles used arrow functions, which ignore `this` entirely, so
+    `liveref-no-bind` and `liveref-binds-to-proxy` both survived. `worldToViewX`, `worldToViewY`,
+    `contains` and `allParentsOpen` are now methods that check `this === <the double>` and return a sentinel
+    otherwise.
+
+39. **`load`'s model rebuild was never exercised.** The suite asserted `models.length === 1` at
+    construction and stopped there, so nothing checked that `load` builds a second model, that the rebuild
+    reproduces the original six-argument construction, or that the items slice follows the replacement. The
+    viewport half of the same property *was* tested (via `privateInit`), which is presumably why the model
+    half looked covered. `items-gets-static-model`, `items-gets-static-view`, `createmodel-arg-order` and
+    `registry-allparentsopen-static` all lived in that gap. Note the argument-order check has to be by
+    **identity**: the two buses are both objects, so a type-based assertion cannot see them swapped.
+
+40. **`assert.match(error.message, /erased from the source artifact/)`** on all fourteen seams. That is
+    true of a message that has dropped the seam's own description — the artifact binding it stands for,
+    which is the evidence for calling it destroyed rather than merely unported. Each message is now checked
+    to contain its full `CHART_SEAMS` entry, and two are spelled out so that assertion cannot be satisfied
+    by an empty description.
+
+41. **`destroy()` was never called.** The single most consequential omission in the batch: it is the reason
+    the `caches` port error survived. `chart-api.mjs` had no `destroy` case at all, and `chart-lifecycle.mjs`
+    supplies its own complete `caches` double because a slice suite must. The gap was exactly between the
+    two files, where neither could see it.

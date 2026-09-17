@@ -224,6 +224,13 @@ const targetWebgl = (webglCanvas = canvasOf()) => ({ webgl: true, canvas: null, 
   scheduler.redraw(1);
   scheduler.update(3000);
   assert.strictEqual(renders[2].quality, 1, 'so a low request after a served frame really is low');
+  // AND THE FLOOR REALLY IS 0, not 1. That is only visible for a request of quality 0 made after a served
+  // frame has consumed the pending value: `Math.max(0, 0)` is 0 while `Math.max(1, 0)` is 1, and every
+  // other request in this file is for a quality above 1, where the floor cannot be seen at all.
+  scheduler.redraw(0);
+  scheduler.update(4000);
+  assert.strictEqual(renders[3].quality, 0,
+    'a quality-0 request survives as 0 rather than being floored up');
 }
 {
   // Animation-driven redraws carry whatever quality is pending, so a frame that repaints because of an

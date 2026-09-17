@@ -29,7 +29,10 @@
  */
 import assert from 'node:assert';
 import { resolveBidi, clearBidiCache, bidiClassOf } from '../src/bidi.js';
-import { BidiClass } from '../src/bidiTypes.js';
+import {
+  BidiClass, DirectionOverride, JoiningType,
+  EXPLICIT_FORMATTING_CLASSES, DIRECTIONAL_CLASSES, NEUTRAL_CLASSES,
+} from '../src/bidiTypes.js';
 import { BIDI_CLASS_RANGES, MAX_EMBEDDING_DEPTH } from '../src/data/bidiTables.js';
 
 /** Splits a string into graphemes the way callers do. */
@@ -73,6 +76,162 @@ const RLO = '\u202e';
       `bound at ${at} must exceed the previous one, or the scan short-circuits early`);
   }
 }
+/* ============================================================ src/bidiTypes.js
+ *
+ * `bidiTypes.js` (78 lines, 2 importers) is nominated to this file by the queue and it belongs here rather
+ * than in one of its own: it is pure constants, so the only things worth asserting about it are that its
+ * numbers are the artifact's and that its three class sets have the right members — and the second half of
+ * that only means anything beside the resolver those sets drive. A file of constants compared against
+ * nothing would be the emptiest kind of suite.
+ *
+ * ### The circularity these assertions exist to break
+ * Every class assertion in this file was **the code under test used as its own oracle**, in the exact
+ * documented form. `bidiClassOf` returns entries straight out of `BIDI_CLASS_RANGES`, and
+ * `src/data/bidiTables.js` is a generated file whose first line is
+ * `import { BidiClass, JoiningType } from '../bidiTypes.js'` — so its entries are `BidiClass.BN`,
+ * `BidiClass.S` and so on, not literals. `assert.strictEqual(bidiClassOf('a'), BidiClass.L)` therefore
+ * compares `BidiClass.L` with `BidiClass.L`. It holds for *every* renumbering of the enum: change `L` to 2
+ * and both sides become 2 together.
+ *
+ * The module's own docstring names the property that leaves untested — "Numeric values match the bundle so
+ * the generated lookup tables stay valid". Internal consistency is automatic, because the tables are
+ * generated from the same enum; only literals can pin the external agreement with the artifact. So the
+ * values are written out below as literals, transcribed from the bundle.
+ */
+{
+  // UAX #9 table 4 order, as the bundle numbers it. Written as one snapshot rather than nineteen
+  // assertions, so an added, removed or reordered member fails too.
+  assert.deepStrictEqual({ ...BidiClass }, {
+    L: 0,
+    R: 1,
+    EN: 2,
+    AN: 3,
+    ON: 4,
+    B: 5,
+    S: 6,
+    AL: 7,
+    WS: 8,
+    CS: 9,
+    ES: 10,
+    ET: 11,
+    NSM: 12,
+    LRE: 13,
+    RLE: 14,
+    PDF: 15,
+    LRO: 16,
+    RLO: 17,
+    BN: 18,
+  });
+  // FROZEN, and this is not decoration: the values index into a thousand-line generated table, and a
+  // consumer that assigned to one would silently invalidate every lookup. ES modules are strict, so a
+  // write to a frozen object throws rather than failing quietly.
+  assert.throws(() => { BidiClass.L = 99; }, TypeError, 'BidiClass is frozen');
+  assert.strictEqual(BidiClass.L, 0, 'and the write did not take');
+  assert.strictEqual(Object.isFrozen(BidiClass), true);
+}
+{
+  // The override state pushed by LRO/RLO. `Neutral` must be 0 because `push` seeds the stack with it and
+  // the resolver tests `current.override !== DirectionOverride.Neutral` to decide whether an override is
+  // in force; Ltr and Rtl must be distinct from it and from each other, since the resolver maps Rtl to R
+  // and everything else to L.
+  assert.deepStrictEqual({ ...DirectionOverride }, { Neutral: 0, Ltr: 1, Rtl: 2 });
+  assert.throws(() => { DirectionOverride.Neutral = 9; }, TypeError);
+  assert.strictEqual(Object.isFrozen(DirectionOverride), true);
+}
+{
+  // Arabic joining classes. These match the `t` field of the shaping table, which is the same generated
+  // file — so the same circularity applies and the same literals break it. Note there is no 0: the values
+  // start at 1, which matters because the table's absent entries read as undefined rather than as a class.
+  assert.deepStrictEqual({ ...JoiningType }, {
+    RightJoining: 1,
+    DualJoining: 2,
+    JoinCausing: 3,
+    NonJoining: 4,
+    Transparent: 5,
+  });
+  assert.strictEqual(JoiningType.RightJoining !== 0 && JoiningType.DualJoining !== 0, true,
+    'no class is 0, so an absent table entry cannot pass for one');
+  assert.throws(() => { JoiningType.DualJoining = 9; }, TypeError);
+  assert.strictEqual(Object.isFrozen(JoiningType), true);
+}
+{
+  // THE THREE CLASS SETS, as ordered snapshots of literals. Order is not semantically load-bearing --
+  // every use is `.includes` -- but a snapshot catches an added or removed member, which is, and the
+  // membership of these three sets is the whole of what the resolver's rules X9, N1 and N2 read.
+  //
+  // The explicit formatting codes are the ones stripped before resolution: the four embedding/override
+  // introducers, their pop, and BN.
+  assert.deepStrictEqual([...EXPLICIT_FORMATTING_CLASSES], [18, 14, 13, 17, 16, 15]);
+  assert.deepStrictEqual([...EXPLICIT_FORMATTING_CLASSES], [
+    BidiClass.BN, BidiClass.RLE, BidiClass.LRE, BidiClass.RLO, BidiClass.LRO, BidiClass.PDF,
+  ], 'and the same set named, so the literals above are legible');
+  // NSM is deliberately NOT among them: a non-spacing mark takes the class of what it follows and so must
+  // survive into resolution. Stated as an exclusion because adding it would look like tidying.
+  assert.strictEqual(EXPLICIT_FORMATTING_CLASSES.includes(BidiClass.NSM), false);
+
+  // The strong and numeric classes -- what rule N1 counts as having a direction. ON, WS, B and S are
+  // excluded by construction: they are precisely the neutrals.
+  assert.deepStrictEqual([...DIRECTIONAL_CLASSES], [1, 7, 2, 3, 0]);
+  assert.deepStrictEqual([...DIRECTIONAL_CLASSES], [
+    BidiClass.R, BidiClass.AL, BidiClass.EN, BidiClass.AN, BidiClass.L,
+  ]);
+  assert.strictEqual(DIRECTIONAL_CLASSES.includes(BidiClass.ON), false, 'ON carries no direction');
+
+  // The neutrals, per N1/N2.
+  assert.deepStrictEqual([...NEUTRAL_CLASSES], [5, 6, 8, 4]);
+  assert.deepStrictEqual([...NEUTRAL_CLASSES], [
+    BidiClass.B, BidiClass.S, BidiClass.WS, BidiClass.ON,
+  ]);
+  // THE TWO SETS ARE DISJOINT, which is the invariant that makes the rules well defined -- a class in both
+  // would be resolved twice, by rules that disagree.
+  for (const neutral of NEUTRAL_CLASSES) {
+    assert.strictEqual(DIRECTIONAL_CLASSES.includes(neutral), false,
+      `class ${neutral} cannot be both neutral and directional`);
+  }
+  // All three are frozen, for the same reason as the enums: they are module-level singletons that every
+  // resolution reads.
+  for (const [name, set] of [
+    ['EXPLICIT_FORMATTING_CLASSES', EXPLICIT_FORMATTING_CLASSES],
+    ['DIRECTIONAL_CLASSES', DIRECTIONAL_CLASSES],
+    ['NEUTRAL_CLASSES', NEUTRAL_CLASSES],
+  ]) {
+    assert.strictEqual(Object.isFrozen(set), true, `${name} is frozen`);
+    assert.throws(() => { set.push(99); }, TypeError, `${name} cannot be appended to`);
+  }
+}
+{
+  // AND THE TABLE AGREES WITH THE LITERALS. This is the assertion the circular ones were trying to be:
+  // a representative character per class, checked against the NUMBER rather than against the enum member,
+  // so the generated table and the enum are compared to a third thing instead of to each other.
+  const byNumber = [
+    ['a', 0, 'latin is L'],
+    ['\u05d0', 1, 'hebrew is R'],
+    ['1', 2, 'ascii digit is EN'],
+    ['\u0663', 3, 'arabic-indic digit is AN'],
+    ['(', 4, 'bracket is ON'],
+    ['\n', 5, 'newline is B'],
+    ['\t', 6, 'tab is S'],
+    ['\u0627', 7, 'arabic letter is AL'],
+    [' ', 8, 'space is WS'],
+    ['\u060c', 9, 'arabic comma is CS'],
+    ['+', 10, 'plus is ES'],
+    ['$', 11, 'currency is ET'],
+    ['\u0300', 12, 'combining grave is NSM'],
+    ['\u202a', 13, 'LRE'],
+    ['\u202b', 14, 'RLE'],
+    ['\u202c', 15, 'PDF'],
+    ['\u202d', 16, 'LRO'],
+    ['\u202e', 17, 'RLO'],
+    ['\u0000', 18, 'NUL is BN'],
+  ];
+  for (const [character, expected, why] of byNumber) {
+    assert.strictEqual(bidiClassOf(character), expected, `${why} (${expected})`);
+  }
+  // Every one of the nineteen classes is covered above, so the snapshot and the table are compared
+  // member for member rather than at a sample.
+  assert.strictEqual(new Set(byNumber.map(([, value]) => value)).size, 19);
+}
+
 {
   const expectations = [
     ['a', BidiClass.L, 'latin lower'],

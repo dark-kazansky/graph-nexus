@@ -38,6 +38,57 @@ async function withSwallowedRejections(body) {
   }
 }
 
+// --- the three method lists, verbatim -------------------------------------------------------------
+{
+  // These lists ARE the adapter's contract: a name missing from one is a method that silently stays
+  // promise-based under `graphvizs.callbacks()`, and a name added is a method whose trailing function
+  // argument is eaten. They are also the source of every corrupted string literal in the artifact
+  // (GAPS.md section 2), which makes their exact contents and order evidence rather than housekeeping.
+  // Spot-checking membership cannot see a dropped entry; the full lists can.
+  assert.deepStrictEqual(CHART_METHODS, [
+    'arrange', 'createLink', 'filter', 'foreground', 'range', 'animateProperties', 'expand', 'export',
+    'hide', 'layout', 'load', 'merge', 'options', 'pan', 'ping', 'setItem', 'setProperties', 'show',
+    'toDataURL', 'viewOptions', 'zoom',
+  ], 'twenty-one chart methods, in the artifact\'s order');
+  assert.deepStrictEqual(NESTED_ASYNC_METHODS, [
+    'arrange', 'betweenness', 'close', 'closeness', 'combine', 'hide', 'transfer', 'open', 'options',
+    'show', 'uncombine',
+  ], 'one list for all four nested accessors: combo operations AND graph analyses together');
+  assert.deepStrictEqual(NESTED_FACTORIES, ['combo', 'getGraphEngine', 'graph', 'map']);
+
+  // The two lists overlap on exactly four names, which is why one list can serve a nested object without
+  // the chart list being a superset of it.
+  const shared = CHART_METHODS.filter(name => NESTED_ASYNC_METHODS.includes(name));
+  assert.deepStrictEqual(shared, ['arrange', 'hide', 'options', 'show']);
+  // No name is in both the factory list and either method list, which is what makes the two passes over
+  // the target independent in practice.
+  assert.deepStrictEqual(NESTED_FACTORIES.filter(name => CHART_METHODS.includes(name)), []);
+  assert.deepStrictEqual(NESTED_FACTORIES.filter(name => NESTED_ASYNC_METHODS.includes(name)), []);
+  // Every list is free of duplicates, so no method is wrapped twice.
+  for (const [label, list] of [['CHART_METHODS', CHART_METHODS],
+    ['NESTED_ASYNC_METHODS', NESTED_ASYNC_METHODS], ['NESTED_FACTORIES', NESTED_FACTORIES]]) {
+    assert.strictEqual(new Set(list).size, list.length, `${label} has no duplicate`);
+  }
+}
+{
+  // Each list is actually applied end to end, not merely exported. Every name in it, given a promise-
+  // returning method on the target, must accept a trailing callback -- which is the claim the lists make
+  // and which a membership assertion does not check.
+  for (const [list, label] of [[CHART_METHODS, 'chart'], [NESTED_ASYNC_METHODS, 'nested']]) {
+    const target = {};
+    for (const name of list) target[name] = (...args) => Promise.resolve(`${name}:${args.length}`);
+    const adapted = withCallbacks(target, list);
+    const seen = [];
+    for (const name of list) {
+      // `filter` and `foreground` need a leading argument before their trailing function is a callback.
+      adapted[name]({}, value => seen.push(value));
+    }
+    await tick();
+    assert.deepStrictEqual(seen.sort(), list.map(name => `${name}:1`).sort(),
+      `every ${label} method was adapted`);
+  }
+}
+
 // --- lastArgIsCallback: the predicate methods need one more argument ------------------------------
 {
   const fn = () => {};
@@ -189,6 +240,27 @@ async function withSwallowedRejections(body) {
   // `create` is only wrapped when it is a function.
   const adapted = withCallbacks({ create: 'not a function' }, NESTED_ASYNC_METHODS);
   assert.strictEqual(adapted.create, 'not a function');
+}
+{
+  // THE METHOD PASS READS `target[name]`, NOT `adapted[name]`, so it cannot pick up a wrapper an earlier
+  // step installed. `create` is the only name the earlier step touches, and none of the three shipped lists
+  // contains it -- but `withCallbacks` is exported and takes the list as a parameter, so a caller can put it
+  // there, and that is the one input on which the two readings differ.
+  //
+  // Reading from the original, `create` ends up wrapped as an ordinary async method: one resolved value to
+  // the callback, and the chart is NOT adapted. Reading from the copy would wrap the create wrapper, and the
+  // callback would receive an adapted chart instead.
+  const rawChart = { layout: () => Promise.resolve('L') };
+  const target = { create: () => Promise.resolve(rawChart) };
+  const adapted = withCallbacks(target, ['create']);
+  let received;
+  adapted.create({ id: 'c' }, (...args) => { received = args; });
+  await tick();
+  assert.strictEqual(received.length, 1,
+    'one argument, so this is the plain method wrapper and not the (error, result) one');
+  assert.strictEqual(received[0], rawChart,
+    'the RAW chart: the method pass wrapped target.create, which does not adapt its result');
+  assert.strictEqual(received[0].layout, rawChart.layout, 'unadapted, by identity');
 }
 
 // --- adaptChartResult handles one chart or many ----------------------------------------------------

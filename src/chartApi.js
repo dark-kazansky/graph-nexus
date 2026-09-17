@@ -63,7 +63,12 @@ import {
 } from './coreUtils.js';
 import { parseSubId } from './subItemIds.js';
 import { resolveContainer } from './canvasSizing.js';
-import { clearAppliedFont } from './textMeasurement.js';
+import {
+  clearAppliedFont, clearTextMeasurementCaches, forgetContainerDirection,
+} from './textMeasurement.js';
+import { clearBidiCache } from './bidi.js';
+import { clearColorCaches } from './color.js';
+import { clearFontSizeCaches } from './autoFitFontSize.js';
 import { assembleChartApi } from './chartApiSurface.js';
 import { wireChartServices, wireDrawScheduling } from './chartWiring.js';
 import { createChartQueryHelpers } from './chartQueryHelpers.js';
@@ -280,7 +285,29 @@ export function createChartController(chartId, imageManager, canvasApi, webglRen
     unwrapItems,
     disableAllMethods: itemsApi.disableAllMethods,
     publicApi: assembled.public,
-    caches: { clearAppliedFont },
+    // PORT ERROR FIXED. This bag held `{ clearAppliedFont }` alone, while `chartLifecycleApi.destroy`
+    // calls SIX members of it. The artifact's teardown runs all six, in this order, at 23634-23640:
+    //
+    //   23634:      So();          -> clearBidiCache
+    //   23635:      Si(n.id());    -> forgetContainerDirection(canvasApi.id())
+    //   23636:      T();           -> removeComponentReference   (supplied separately)
+    //   23637:      Dn();          -> clearColorCaches
+    //   23638:      Mi();          -> clearTextMeasurementCaches
+    //   23639:      bi();          -> clearAppliedFont
+    //   23640:      Ow();          -> clearFontSizeCaches
+    //
+    // With five of them missing, `caches.clearBidiCache()` — the FIRST call in the sequence — threw a
+    // TypeError, so `destroy()` never reached the model teardown, the `disableAllMethods` calls or the
+    // nulling of `state`. A destroyed chart therefore kept its model, kept working methods, and kept a
+    // live `state.controller`. The lifecycle slice transcribed all six correctly; only this bag was short.
+    caches: {
+      clearBidiCache,
+      forgetContainerDirection,
+      clearColorCaches,
+      clearTextMeasurementCaches,
+      clearAppliedFont,
+      clearFontSizeCaches,
+    },
   });
 
   const exportApi = createChartExportApi({

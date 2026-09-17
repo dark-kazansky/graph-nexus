@@ -74,10 +74,39 @@ const graphOf = spec => {
   return { components, itemsById, model, view: { vMap } };
 };
 
+/** A three-component fixture reused where the INPUTS have to be inspected after the call. */
+const partitionInputs = () => graphOf([[{ id: 'a' }, { id: 'b' }], [{ id: 'c' }], [{ id: 'd' }]]);
 /** The merged pseudo-component's vertex ids, sorted for comparison. */
 const blockVertices = packingComponents => Object.keys(packingComponents[0].vertices).sort();
 
 // --- partitionComponentsForPacking: the merged block ----------------------------------------------
+{
+  // THE COMPONENTS' OWN VERTEX OBJECTS ARE NOT MUTATED. `mergeInto(target, source)` copies source into
+  // TARGET and returns it, so the accumulator has to be the first argument -- with the two swapped the
+  // merge still produces the right *content*, because it is the same union either way, but it writes every
+  // other component's vertices into the FIRST component's object. The graph is corrupted and the returned
+  // block looks perfect.
+  //
+  // Only visible by inspecting the inputs afterwards, which no assertion about the output can do.
+  const { components, itemsById } = partitionInputs();
+  const before = components.map(component => Object.keys(component.vertices).sort());
+  const { packingComponents } = partitionComponentsForPacking(components, itemsById, []);
+  assert.deepStrictEqual(blockVertices(packingComponents), ['a', 'b', 'c', 'd'], 'the block is right');
+  assert.deepStrictEqual(components.map(component => Object.keys(component.vertices).sort()), before,
+    'and no component\'s own vertices were written to');
+  // Also on the seeded path, which merges through a different line.
+  const seeded = partitionInputs();
+  const seededBefore = seeded.components.map(component => Object.keys(component.vertices).sort());
+  partitionComponentsForPacking(seeded.components, seeded.itemsById, ['a', 'c']);
+  assert.deepStrictEqual(
+    seeded.components.map(component => Object.keys(component.vertices).sort()), seededBefore);
+  // And the block is not an alias of any component's vertices, which is the other way the same bug shows.
+  const aliased = partitionInputs();
+  const result = partitionComponentsForPacking(aliased.components, aliased.itemsById, []);
+  for (const component of aliased.components) {
+    assert.notStrictEqual(result.packingComponents[0].vertices, component.vertices);
+  }
+}
 {
   // With no seeds, EVERY component is ordered and the packing list holds nothing but the block. The
   // opposite of the natural reading -- "no seeds picks none" -- so it is asserted first and directly.
@@ -411,6 +440,40 @@ const blockVertices = packingComponents => Object.keys(packingComponents[0].vert
     'the unseeded component packs freely, whatever its position');
   assert.deepStrictEqual(blockVertices(packingComponents), ['a', 'b', 'c'],
     'and the block holds exactly the ordered group');
+}
+
+{
+  // THE SCORE IS A MEAN, not a total, and it starts from ZERO. Both are invisible while every component
+  // has the same number of countable nodes -- a total and a mean then differ by a constant factor and sort
+  // identically, and a seeded total shifts every score by the same amount. So these two fixtures give the
+  // components DIFFERENT node counts, which is the only thing that separates the three formulas.
+  //
+  // First: a mean versus a total. One node at 100 against three nodes averaging 50.
+  const totals = graphOf([
+    [{ id: 'p', x: 100 }],
+    [{ id: 'q', x: 50 }, { id: 'r', x: 50 }, { id: 's', x: 50 }],
+  ]);
+  assert.deepStrictEqual(
+    orderComponentsByPosition(totals.components, 'x', totals.itemsById, [], totals.model, totals.view)
+      .orderedComponents,
+    [1, 0], 'component 1 has the smaller MEAN (50 vs 100) though the larger total (150 vs 100)');
+
+  // Second: the accumulator's starting value. A total seeded at 1 shifts a one-node component's mean by a
+  // whole unit and a ten-node component's by a tenth, so two components whose means are within that gap
+  // swap places. Component 0 averages 10 over one node; component 1 averages 10.5 over ten.
+  const seeded = graphOf([
+    [{ id: 'one', x: 10 }],
+    Array.from({ length: 10 }, (unused, at) => ({ id: `m${at}`, x: at === 0 ? 15 : 10 })),
+  ]);
+  const meanOfSecond = (15 + 9 * 10) / 10;
+  assert.ok(Math.abs(meanOfSecond - 10.5) < 1e-12, 'component 1 averages 10.5');
+  assert.deepStrictEqual(
+    orderComponentsByPosition(seeded.components, 'x', seeded.itemsById, [], seeded.model, seeded.view)
+      .orderedComponents,
+    [0, 1], '10 sorts before 10.5');
+  // Seeded at 1 the two become 11 and 10.6, which is the other order -- so this fixture is the one that
+  // can tell them apart, and the margin is stated rather than assumed.
+  assert.ok(10 + 1 / 1 > meanOfSecond + 1 / 10, 'a seeded total really does flip these two');
 }
 
 console.log('MODULE: all assertions passed');

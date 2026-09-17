@@ -84,7 +84,16 @@ const leafletOf = () => ({
  * agrees with the current zoom, so the module concludes the map is already framed. That is the switch the two paths
  * through `fitMapToBounds` turn on.
  */
-const mapOf = ({ zoom = 5, minZoom = 0, maxZoom = 20, needsChange = true } = {}) => {
+const mapOf = ({
+  zoom = 5, minZoom = 0, maxZoom = 20, needsChange = true,
+  // Overrides for the two probes `boundsNeedChange` and `centerNeedsChange` consult. The `needsChange`
+  // shorthand drives both together, which is enough for the two coarse paths through `fitMapToBounds` and
+  // no use at all for the arithmetic *inside* the probes: with `needsChange` true the zoom comparison
+  // short-circuits before the centre offset is ever looked at, and with it false the offset is zero. So
+  // `boundsZoom` and `centerOffset` are separable, and the cases that reach the offset expression at all
+  // set `boundsZoom` equal to the current zoom.
+  boundsZoom, centerOffset,
+} = {}) => {
   const calls = [];
   const listeners = new Map();
   const state = { zoom, needsChange };
@@ -115,25 +124,47 @@ const mapOf = ({ zoom = 5, minZoom = 0, maxZoom = 20, needsChange = true } = {})
     getMinZoom: () => minZoom,
     getMaxZoom: () => maxZoom,
     setZoom(next, eventOptions) { calls.push(['setZoom', next, eventOptions]); state.zoom = next; },
-    zoomIn(step, animation) { calls.push(['zoomIn', step, animation]); },
-    zoomOut(step, animation) { calls.push(['zoomOut', step, animation]); },
+    // `zoomIn` and `zoomOut` MOVE THE ZOOM, as Leaflet's do. Without that the module's `return
+    // map.getZoom() / map.getMaxZoom()` reads the same value before and after the command, so the claim
+    // that it is read *after* the command was issued could not be tested at all.
+    zoomIn(step, animation) {
+      calls.push(['zoomIn', step, animation]);
+      state.zoom = Math.min(maxZoom, state.zoom + step);
+    },
+    zoomOut(step, animation) {
+      calls.push(['zoomOut', step, animation]);
+      state.zoom = Math.max(minZoom, state.zoom - step);
+    },
     fitBounds(bounds, eventOptions) { calls.push(['fitBounds', bounds, eventOptions]); },
     setView(center, next, eventOptions) { calls.push(['setView', center, next, eventOptions]); },
     panBy(offset, animation) { calls.push(['panBy', offset, animation]); },
     panInsideBounds(bounds, animation) { calls.push(['panInsideBounds', bounds, animation]); },
 
-    // The private Leaflet helpers `centerNeedsChange` reaches into. Recovered as part of the port.
-    _limitCenter: center => center,
-    _getCenterOffset: () => ({ floor: () => (state.needsChange ? { x: 10, y: 0 } : { x: 0, y: 0 }) }),
-    getBoundsZoom: () => (state.needsChange ? state.zoom + 1 : state.zoom),
-    project: (point, atZoom) => ({
+    // The private Leaflet helpers `centerNeedsChange` reaches into. Recovered as part of the port. Both
+    // RECORD their arguments: the centre `_limitCenter` receives is the midpoint `boundsNeedChange`
+    // computes, and it is the only place that arithmetic is observable.
+    _limitCenter(center, atZoom, maxBounds) {
+      calls.push(['_limitCenter', center, atZoom, maxBounds]);
+      return center;
+    },
+    _getCenterOffset(center) {
+      calls.push(['_getCenterOffset', center]);
+      const offset = centerOffset || (state.needsChange ? { x: 10, y: 0 } : { x: 0, y: 0 });
+      return { floor: () => offset };
+    },
+    getBoundsZoom(bounds, inside, padding) {
+      calls.push(['getBoundsZoom', bounds, inside, padding]);
+      if (boundsZoom !== undefined) return boundsZoom;
+      return state.needsChange ? state.zoom + 1 : state.zoom;
+    },
+    project: (point, atZoom) => (calls.push(['project', point, atZoom]), {
       x: point.lng * 100,
       y: point.lat * 100,
       atZoom,
       add(other) { return { x: this.x + other.x, y: this.y + other.y, divideBy: this.divideBy }; },
       divideBy(by) { return { x: this.x / by, y: this.y / by }; },
     }),
-    unproject: point => latLng(point.y / 100, point.x / 100),
+    unproject: point => (calls.push(['unproject', point]), latLng(point.y / 100, point.x / 100)),
     containerPointToLatLng: ([x, y]) => latLng(y / 10, x / 10),
   };
 };
@@ -287,6 +318,105 @@ const geoNode = (id, lat, lng, extra = {}) => ({ id, type: 'node', pos: latLng(l
   assert.deepStrictEqual(map.find('fitBounds')[2].padding, [0, 0]);
 }
 {
+  // THE PADDING GIVEN TO THE PROBE IS DOUBLE the padding given to `fitBounds`. Two different figures for
+  // one option, which reads like a mistake and is not: `fitBounds`'s `padding` is applied on each side, so
+  // the probe -- which asks "what zoom would frame this?" -- has to account for both sides at once. The
+  // probe argument is asserted directly, because it does not reach any observable outcome through the
+  // double and nothing downstream would notice if it were wrong.
+  const map = mapOf({ needsChange: true });
+  const { navigation } = navigationOf({ map, options: { padding: 7 } });
+  navigation.fitMapToBounds([latLng(51, -1), latLng(52, 1)], false);
+  const [, probedBounds, inside, probePadding] = map.find('getBoundsZoom');
+  assert.deepStrictEqual(probePadding, { x: 14, y: 14 }, 'twice the 7 given to fitBounds');
+  assert.deepStrictEqual(map.find('fitBounds')[2].padding, [7, 7], 'which is itself unscaled');
+  // The second argument is `inside: false` -- "the smallest zoom that CONTAINS the bounds", not "the
+  // largest that fits inside it". `true` would answer a different question and pick a closer zoom.
+  assert.strictEqual(inside, false);
+  assert.strictEqual(probedBounds, map.find('fitBounds')[1], 'the same bounds object it then fits');
+  // The zoom comparison SHORT-CIRCUITS: once the probe zoom disagrees with the current one there is nothing
+  // to learn from the centre, so neither corner is projected. Dropping that guard would reach the same
+  // answer -- `centerNeedsChange` re-tests the identical condition on its first line -- but would project
+  // two corners and unproject a midpoint to get there, every frame of a fit-on-update chart.
+  assert.strictEqual(map.names().includes('project'), false, 'no corner was projected');
+  assert.strictEqual(map.names().includes('unproject'), false);
+  assert.strictEqual(map.names().includes('_limitCenter'), false);
+
+  // With no padding option the probe gets 0, not NaN -- `2 * undefined` would be NaN and Leaflet rejects it.
+  const bare = mapOf({ needsChange: true });
+  const bareNav = navigationOf({ map: bare, options: {} });
+  bareNav.navigation.fitMapToBounds([latLng(51, -1), latLng(52, 1)], false);
+  assert.deepStrictEqual(bare.find('getBoundsZoom')[3], { x: 0, y: 0 });
+}
+{
+  // THE MIDPOINT. When the probe zoom AGREES with the current zoom, `boundsNeedChange` goes on to project
+  // both corners, average them and unproject the result, and hands that centre to `centerNeedsChange`. The
+  // double's `_limitCenter` records what it received, which is the only place that arithmetic is visible.
+  //
+  // Bounds SW(10, 20), NE(30, 40). The double projects to {x: lng * 100, y: lat * 100}, so SW is
+  // {x: 2000, y: 1000} and NE is {x: 4000, y: 3000}; the sum is {x: 6000, y: 4000}; halved it is
+  // {x: 3000, y: 2000}; unprojected that is {lat: 20, lng: 30} -- the true centre. Dividing by 1 instead
+  // would give {lat: 40, lng: 60} and omitting the second corner {lat: 5, lng: 10}, both off the bounds
+  // entirely.
+  const map = mapOf({ zoom: 6, boundsZoom: 6, centerOffset: { x: 0, y: 0 } });
+  const { navigation } = navigationOf({ map });
+  let called = 0;
+  navigation.fitMapToBounds([latLng(10, 20), latLng(30, 40)], false, () => { called += 1; });
+  const [, center, atZoom, maxBounds] = map.find('_limitCenter');
+  assert.deepStrictEqual(center, latLng(20, 30), 'the midpoint of the projected corners');
+  assert.strictEqual(atZoom, 6, 'probed at the zoom the bounds would need, not at some other zoom');
+  assert.strictEqual(maxBounds, null, "and the map's own maxBounds option is passed through");
+  assert.strictEqual(called, 1, 'a zero offset at a matching zoom means no move is needed');
+  assert.strictEqual(map.names().includes('fitBounds'), false);
+}
+{
+  // THE CENTRE OFFSET IS AN `||`, so a shift on EITHER axis alone means the map must move. Both axes are
+  // exercised separately: with `&&` the x-only case would report no change needed, and with an x-only test
+  // the y-only case would.
+  for (const offset of [{ x: 10, y: 0 }, { x: 0, y: 10 }, { x: 10, y: 10 }]) {
+    const map = mapOf({ zoom: 6, boundsZoom: 6, centerOffset: offset });
+    const { navigation } = navigationOf({ map });
+    let called = 0;
+    navigation.fitMapToBounds([latLng(10, 20), latLng(30, 40)], false, () => { called += 1; });
+    assert.ok(map.find('fitBounds'), `offset ${JSON.stringify(offset)} needs a move`);
+    assert.strictEqual(called, 0, 'so the callback waits for moveend');
+  }
+  // ...and a zero offset on both axes does not.
+  const still = mapOf({ zoom: 6, boundsZoom: 6, centerOffset: { x: 0, y: 0 } });
+  const stillNav = navigationOf({ map: still });
+  stillNav.navigation.fitMapToBounds([latLng(10, 20), latLng(30, 40)], false);
+  assert.strictEqual(still.names().includes('fitBounds'), false);
+}
+{
+  // `centerNeedsChange`'s OWN zoom guard, reached from the no-bounds branch where there is no outer guard to
+  // stand in for it. The map is at zoom 5 and the reset target is zoom 2, so the zoom alone forces the move
+  // even though the centre offset is zero. Without this fixture the guard is only ever reached with the
+  // zooms already equal, and dropping it entirely survives.
+  const map = mapOf({ zoom: 5, needsChange: false });
+  const { navigation } = navigationOf({ map });
+  let called = 0;
+  navigation.fitMapToBounds([], false, () => { called += 1; });
+  const setView = map.find('setView');
+  assert.ok(setView, 'a zoom mismatch alone forces the reset');
+  assert.strictEqual(setView[2], 2);
+  assert.strictEqual(called, 0, 'and the callback waits, rather than firing synchronously');
+  // The guard SHORT-CIRCUITS: it returns before touching Leaflet's private centre helpers at all, so a
+  // mismatched zoom costs no projection work.
+  assert.strictEqual(map.names().includes('_limitCenter'), false);
+  assert.strictEqual(map.names().includes('_getCenterOffset'), false);
+}
+{
+  // ...and with the zooms EQUAL the same branch does reach the helpers, which is what makes the assertion
+  // above a claim about the guard rather than about the helpers being unreachable from here.
+  const map = mapOf({ zoom: 2, needsChange: false });
+  const { navigation } = navigationOf({ map });
+  let called = 0;
+  navigation.fitMapToBounds([], false, () => { called += 1; });
+  assert.deepStrictEqual(map.find('_limitCenter')[1], latLng(0, 0), 'the reset centre was probed');
+  assert.strictEqual(map.find('_limitCenter')[2], 2, 'at the reset zoom');
+  assert.strictEqual(called, 1, 'already there, so the callback is synchronous');
+  assert.strictEqual(map.names().includes('setView'), false);
+}
+{
   // AN UNDEFINED CURRENT ZOOM forces the move without consulting `boundsNeedChange` at all -- the map has
   // not settled on a zoom yet, so there is nothing to compare against. That is the first-fit case.
   const map = mapOf({ needsChange: false });
@@ -330,6 +460,19 @@ const geoNode = (id, lat, lng, extra = {}) => ({ id, type: 'node', pos: latLng(l
   assert.strictEqual(bounds.getEast(), 20, 'not inflated');
   assert.strictEqual(bounds.getWest(), 20);
   assert.strictEqual(bounds.getNorth(), 30);
+}
+{
+  // ...and the OTHER axis, which is the case the fixture above cannot cover. A ROW of nodes at one latitude
+  // has a zero latitude span and a real longitude span, and is likewise not inflated. Both orientations are
+  // needed: with only the column case, reducing the test to `north === south` would pass.
+  const map = mapOf({ needsChange: true });
+  const { navigation } = navigationOf({ map });
+  navigation.fitMapToBounds([latLng(10, 20), latLng(10, 40)], false);
+  const [, bounds] = map.find('fitBounds');
+  assert.strictEqual(bounds.getNorth(), 10, 'not inflated');
+  assert.strictEqual(bounds.getSouth(), 10);
+  assert.strictEqual(bounds.getWest(), 20);
+  assert.strictEqual(bounds.getEast(), 40);
 }
 {
   // AN EMPTY POINT LIST has no bounds, so the map is RESET to (0,0) at zoom 2 -- a sensible "we have
@@ -418,6 +561,58 @@ const geoNode = (id, lat, lng, extra = {}) => ({ id, type: 'node', pos: latLng(l
   navigation.zoom('fit', false, undefined, [geoNode('n', 51, -1, { hi: true })], undefined, undefined);
   assert.strictEqual(map.names().includes('fitBounds'), false);
 }
+{
+  // The three rejections that a plain non-object fixture cannot witness, because a string, a number or a
+  // bare `Date` is turned away by the coordinate clauses anyway. Only a value that would pass EVERY OTHER
+  // clause makes the clause under test load-bearing, so each of these carries `lat` and `lng` on it.
+  const trickyDate = new Date();
+  trickyDate.lat = 51.5;
+  trickyDate.lng = -0.1;
+  const trickyArray = [];
+  trickyArray.lat = 51.5;
+  trickyArray.lng = -0.1;
+  const trickyFn = () => {};
+  trickyFn.lat = 51.5;
+  trickyFn.lng = -0.1;
+  const tricky = [
+    ['Date with coordinates', trickyDate],
+    ['array with coordinates', trickyArray],
+    ['function with coordinates', trickyFn],
+  ];
+  for (const [label, pos] of tricky) {
+    const map = mapOf({ needsChange: true });
+    const { navigation } = navigationOf({ map });
+    let called = 0;
+    navigation.zoom('fit', false, undefined, [{ id: 'n', type: 'node', pos }], undefined,
+      () => { called += 1; });
+    assert.strictEqual(map.names().includes('fitBounds'), false,
+      `${label} is still rejected -- the explicit clause is what does it`);
+    assert.strictEqual(called, 1, `${label}: and the callback fired synchronously`);
+  }
+}
+{
+  // `item?.pos` is OPTIONAL, so a null or undefined entry in the item list is skipped rather than throwing.
+  // A caller's selection or item list can contain a hole after a deletion, so this is a real state, and it
+  // is the only fixture that distinguishes `item?.pos` from `item.pos`.
+  const map = mapOf({ needsChange: true });
+  const { navigation } = navigationOf({ map });
+  assert.doesNotThrow(() => navigation.zoom(
+    'fit', false, undefined, [null, geoNode('a', 10, 20), undefined, geoNode('b', 30, 40)],
+    undefined, undefined,
+  ));
+  const [, bounds] = map.find('fitBounds');
+  assert.strictEqual(bounds.getSouth(), 10, 'the real nodes were still fitted');
+  assert.strictEqual(bounds.getNorth(), 30);
+  // And a list of nothing but holes is simply empty.
+  const empty = mapOf({ needsChange: true });
+  const emptyNav = navigationOf({ map: empty });
+  let called = 0;
+  assert.doesNotThrow(() => emptyNav.navigation.zoom(
+    'fit', false, undefined, [null, undefined], undefined, () => { called += 1; },
+  ));
+  assert.strictEqual(empty.names().includes('fitBounds'), false);
+  assert.strictEqual(called, 1);
+}
 
 // --- zoom: the commands ---------------------------------------------------------------------------
 {
@@ -464,14 +659,51 @@ const geoNode = (id, lat, lng, extra = {}) => ({ id, type: 'node', pos: latLng(l
 {
   // THE RETURN VALUE is the zoom as a fraction of the maximum, read AFTER the command has been issued --
   // so a caller gets the resulting position on the zoom scale rather than the previous one.
-  const map = mapOf({ zoom: 10, maxZoom: 20 });
+  // The double's `zoomIn` moves the zoom by the step, as Leaflet's does, so 10 becomes 11 out of a maximum
+  // of 20 -- and 0.55 rather than 0.5 is what shows the read happens after the command, not before.
+  const map = mapOf({ zoom: 10, maxZoom: 20, minZoom: 0 });
   const { navigation } = navigationOf({ map });
-  assert.strictEqual(navigation.zoom('in', false, undefined, undefined, undefined, undefined), 0.5);
-  // And it is returned on EVERY command, including an unrecognised one that does nothing.
-  assert.strictEqual(navigation.zoom('nonsense', false, undefined, undefined, undefined, undefined), 0.5);
+  assert.strictEqual(navigation.zoom('in', false, undefined, undefined, undefined, undefined), 0.55,
+    'the RESULTING position on the zoom scale, not the previous one');
+  // And it is returned on EVERY command, including an unrecognised one that does nothing -- which is now
+  // the way to read back the current fraction without moving.
+  assert.strictEqual(navigation.zoom('nonsense', false, undefined, undefined, undefined, undefined), 0.55);
   assert.strictEqual(map.names().filter(name => name === 'zoomIn').length, 1,
     'the unrecognised command really did nothing');
-  assert.strictEqual(navigation.zoom(undefined, false, undefined, undefined, undefined, undefined), 0.5);
+  assert.strictEqual(navigation.zoom(undefined, false, undefined, undefined, undefined, undefined), 0.55);
+  // ...and zooming out moves it back, so the divisor really is the maximum and the numerator really is live.
+  assert.strictEqual(navigation.zoom('out', false, undefined, undefined, undefined, undefined), 0.5);
+}
+{
+  // PRESERVED DEFECT: `zoom` DROPS THE CALLBACK on an unrecognised command. The artifact's `zoom` is a
+  // `switch` with no `default`, so a command it does not know falls out of the chain entirely -- and unlike
+  // `pan`, `onMoveEnd` sits *inside* the `in`/`out` arm rather than above the dispatch, so nothing is
+  // registered either. The caller is left holding a callback that will never be invoked, with no listener
+  // to explain why. Both halves are asserted, from both sides, so neither a "call it synchronously" fix nor
+  // a "register a listener anyway" fix can be applied without this failing first.
+  for (const command of ['nonsense', undefined, null, '', 'IN', 'Fit', 'zoomIn']) {
+    const map = mapOf();
+    const { navigation } = navigationOf({ map });
+    let called = 0;
+    navigation.zoom(command, false, 100, undefined, undefined, () => { called += 1; });
+    assert.strictEqual(called, 0,
+      `${JSON.stringify(command)}: the callback is dropped, not called synchronously`);
+    assert.strictEqual(map.listenerCount('moveend'), 0,
+      `${JSON.stringify(command)}: and no moveend listener is registered either`);
+    assert.strictEqual(map.names().includes('on'), false);
+    // Settling the map does not rescue it: there is nothing registered to fire.
+    map.settle();
+    assert.strictEqual(called, 0, 'still never called');
+  }
+  // The commands are matched by EXACT string equality, which is what makes the casing cases above land in
+  // the dropped-callback path rather than in a normalising branch that does not exist.
+  const control = mapOf();
+  const { navigation } = navigationOf({ map: control });
+  let controlCalls = 0;
+  navigation.zoom('in', false, 100, undefined, undefined, () => { controlCalls += 1; });
+  assert.strictEqual(control.listenerCount('moveend'), 1, 'a recognised command DOES register');
+  control.settle();
+  assert.strictEqual(controlCalls, 1);
 }
 {
   // `fitToExtents` converts a chart-space box to container points and then to lat/lng, so the chart's own
@@ -568,6 +800,30 @@ const geoNode = (id, lat, lng, extra = {}) => ({ id, type: 'node', pos: latLng(l
   assert.ok(bounds.getNorth() < 50, 'nowhere near the link\'s latitude');
 }
 {
+  // `height` EXCLUDES HIDDEN NODES too, through the same `collect` guard -- on both routes in. The hidden
+  // node is the northernmost in each fixture, so if it were counted it would dominate the bounds; the
+  // surviving node is alone, giving the ±0.01 degenerate inflation, which is the signature that says
+  // "one candidate".
+  const viaItems = mapOf({ needsChange: true });
+  const itemsNav = navigationOf({ map: viaItems });
+  itemsNav.navigation.zoom('height', false, undefined, [
+    geoNode('visible', 40, 1),
+    geoNode('hidden', 90, 2, { hi: true }),
+  ], undefined, undefined);
+  const [, itemBounds] = viaItems.find('fitBounds');
+  assert.ok(Math.abs(itemBounds.getNorth() - 40.01) < 1e-9, 'the hidden node at 90 was not counted');
+  assert.ok(Math.abs(itemBounds.getSouth() - 39.99) < 1e-9);
+
+  const viaChart = mapOf({ needsChange: true });
+  const chartNav = navigationOf({
+    map: viaChart,
+    chart: chartOf({ nodes: [geoNode('visible', 40, 1), geoNode('hidden', 90, 2, { hi: true })] }),
+  });
+  chartNav.navigation.zoom('height', false, undefined, undefined, undefined, undefined);
+  const [, chartBounds] = viaChart.find('fitBounds');
+  assert.ok(Math.abs(chartBounds.getNorth() - 40.01) < 1e-9, 'and on the chart-walk route as well');
+}
+{
   // No candidates at all calls back synchronously and touches nothing -- the same "nothing to show" handling
   // as an empty fit.
   const map = mapOf({ needsChange: true });
@@ -622,6 +878,28 @@ const geoNode = (id, lat, lng, extra = {}) => ({ id, type: 'node', pos: latLng(l
   const { navigation } = navigationOf({ map, chart: chartOf({ selection: [] }) });
   navigation.pan('selection', false, undefined, undefined);
   assert.strictEqual(map.names().includes('panInsideBounds'), false);
+}
+{
+  // PRESERVED DEFECT, the `pan` half. An empty selection pans nothing, but `onMoveEnd` is called ABOVE the
+  // dispatch, so a one-shot `moveend` listener has already been registered for a move that will never
+  // happen. The caller waits forever and the map carries a stale listener that will fire on the user's next
+  // unrelated pan and resolve the wrong gesture.
+  //
+  // The contrast with the `zoom` arm above is the reason both are pinned: same symptom for the caller,
+  // opposite internal state, so a single "always call the callback" repair would have to address both and
+  // would break these two assertions in different ways.
+  const map = mapOf();
+  const { navigation } = navigationOf({ map, chart: chartOf({ selection: [] }) });
+  let called = 0;
+  navigation.pan('selection', false, undefined, () => { called += 1; });
+  assert.strictEqual(map.names().includes('panInsideBounds'), false, 'nothing panned');
+  assert.strictEqual(called, 0, 'and the callback was not called synchronously');
+  assert.strictEqual(map.listenerCount('moveend'), 1,
+    'yet a one-shot listener is registered, waiting for a move that never comes');
+  // The stale listener resolves the NEXT move, whatever caused it -- which is the concrete harm.
+  navigation.panBy([1, 1], {});
+  map.settle();
+  assert.strictEqual(called, 1, 'fired by an unrelated later move');
 }
 {
   // ODDITY TWO, pinned as written. The bounds come from GEO points but the guard tests `selected.length` --
