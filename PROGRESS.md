@@ -61,7 +61,7 @@ list in fan-in order.
 | Exports from `src/index.js` | 1,300 |
 | Reconstructed source lines | 76,294 |
 | Artifact lines | 28,823 |
-| `GAPS.md` | 28,176 lines |
+| `GAPS.md` | 28,925 lines |
 | Audit scripts | 18, plus the `mutate.mjs` driver, the `build-mapping.mjs` generator, the `rank-unmeasured.mjs` queue and this script |
 
 <!-- END GENERATED STATUS -->
@@ -70,9 +70,24 @@ list in fan-in order.
 
 ## What is left to do
 
-Read this first. Everything below it is either detail or history. **Phase 1 is closed, Phase 2's coverage half
-is closed, and the second-wave mutation queue is now closed as well.** What follows is the current list; the
-five items after it are the previous list, kept because closing them is most of what this project has learned.
+Read this first. Everything below it is either detail or history.
+
+**Phase 1 is closed. Phase 2 is closed on both halves: 252 of 252 modules carry a standing suite, and 252 of 252
+now have mutation evidence under the current protocol** — 21,109 mutants, 96.8% killed, 664 proved equivalent,
+**2 unresolved**. Both queue scripts report nothing left, and `npm run rank-firstwave -- --audit` shows the two
+queues partition `src/` with nothing lost or double-counted. Ten port errors were found and repaired along the
+way; four of those came out of the first-wave queue, after the second wave was already finished.
+
+What is genuinely left is small, and none of it blocks anything:
+
+| # | outstanding | scale | blocked on |
+|---|---|---|---|
+| i | Two `unresolved` survivors — one in `nodeWidgetBuilder.js`, one in `textMeasurement.js` (`estimate-floor`) | 2 mutants | nothing; each has a named missing input. The `textMeasurement` one needs a width model where `ceil` and `floor` differ, which the current 2×-width family recovers from in every fixture tried. Left as the honest residue rather than folded into the equivalents |
+| ii | The pinned artifact defects have never been re-read as a set | ~40 findings | nothing. Each is pinned with an assertion and an artifact line, and several are load-bearing, but they were found module-by-module across sixteen batches and never cross-checked for the same defect appearing twice under different names |
+| iii | `GAPS.md` is 40k+ lines and append-only | organisational | nothing. Every batch appends a section and its fragments. It is complete and auditable but no longer readable front-to-back; an index derived from the batch headings would fix that without rewriting anything (past scripted rewrites destroyed ~80 lines, so it must be derived, not edited) |
+
+Everything above was the list before; the items below are the two lists that preceded it, kept because closing
+them is most of what this project has learned.
 
 | # | outstanding | scale | blocked on |
 |---|---|---|---|
