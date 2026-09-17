@@ -55,13 +55,13 @@ list in fan-in order.
 
 | | |
 |---|---|
-| Mutation testing | **14,877** mutants across the 186 modules whose runs are tabulated below, **96.5%** killed; 482 were proved equivalent or dead code, and **35 survived unexplained** — neither killed nor argued away, listed as `unresolved` in the rows below. The other 66 covered modules have **not** been mutation-tested under the current protocol: some were tested under the earlier one, which deleted the suite afterwards and left its evidence as prose in `GAPS.md`, and the rest carry a suite but no mutation evidence. Nothing here can tell those two groups apart — treat the distinction as unknown per module |
+| Mutation testing | **15,373** mutants across the 187 modules whose runs are tabulated below, **96.6%** killed; 488 were proved equivalent or dead code, and **32 survived unexplained** — neither killed nor argued away, listed as `unresolved` in the rows below. The other 65 covered modules have **not** been mutation-tested under the current protocol: some were tested under the earlier one, which deleted the suite afterwards and left its evidence as prose in `GAPS.md`, and the rest carry a suite but no mutation evidence. Nothing here can tell those two groups apart — treat the distinction as unknown per module |
 | Suites in the `npm test` chain | **97** |
 | Modules in `src/` | 252 (plus the `index.js` barrel) |
 | Exports from `src/index.js` | 1,300 |
 | Reconstructed source lines | 76,192 |
 | Artifact lines | 28,823 |
-| `GAPS.md` | 24,290 lines |
+| `GAPS.md` | 24,594 lines |
 | Audit scripts | 18, plus the `mutate.mjs` driver, the `build-mapping.mjs` generator, the `rank-unmeasured.mjs` queue and this script |
 
 <!-- END GENERATED STATUS -->
@@ -70,20 +70,29 @@ list in fan-in order.
 
 ## What is left to do
 
-Read this first. Everything below it is either detail or history. **Phase 1 is closed and Phase 2's coverage
-half is closed; what remains is strength of evidence and a short list of decisions.** Ordered by what actually
-carries risk, not by size.
+Read this first. Everything below it is either detail or history. **Phase 1 is closed, Phase 2's coverage half
+is closed, and the second-wave mutation queue is now closed as well.** What follows is the current list; the
+five items after it are the previous list, kept because closing them is most of what this project has learned.
 
 | # | outstanding | scale | blocked on |
 |---|---|---|---|
-| 1 | Mutation-test the remaining second-wave modules | **1, derived** | nothing — `npm run rank-unmeasured --by-suite` gives the queue |
+| A | Mutation-test the **first-wave** modules — the 65 that carry a suite but no evidence under the current protocol | 65 modules | nothing; needs a queue script that ranks them the way `rank-unmeasured.mjs` ranked the second wave. Some were measured under the earlier protocol, which deleted the suite afterwards and left only prose in `GAPS.md`, so their evidence cannot be re-checked. Treat the distinction as unknown per module until each is re-run |
+| B | The **32 `unresolved` survivors** — mutants neither killed nor argued away | 32 mutants across 9 modules | mostly cost, not mystery. 16 are named `itemGenerator` fixture gaps (glyph and inline-label options, link-bound merge geometry needing normaliser-produced endpoints, `normaliseLinkShape`'s unreported return payload, two constants); 4 are webgl atlas give-up-arm paths costing thousands of glyph placements per run; the rest are single boundaries needing a fixture that hits an exact value. `cr32` still needs a graph requiring exactly 101 improving rounds |
+| C | Decide whether the **`leafletInput` map-mode divergence** stands | 1 deviation | it is recorded and pinned but not adjudicated. Artifact 19654-19656/19673 registers `pointermove` ungated where every sibling is gated; the reconstruction gates it and also registers three gesture handlers the artifact never does. Repairing only the gate would match neither the artifact nor the module's stated design, so the decision is whether to restructure the module or accept the deviation permanently |
+
+The previous list, all five items closed:
+
+| # | outstanding | scale | blocked on |
+|---|---|---|---|
+| ~~1~~ | ~~Mutation-test the remaining second-wave modules~~ | **closed** | 0 left; `npm run rank-unmeasured --by-suite` reports the queue empty |
 | ~~2~~ | ~~Unresolved mutants in `crossingSweep.js`~~ | **closed** | 5 killed, 2 swept equivalent |
 | ~~3~~ | ~~Five doc comments describing behaviour the code does not have~~ | **closed** | corrected |
 | ~~4~~ | ~~Four port deviations awaiting a decision~~ | **closed** | 2 confirmed, 1 confirmed-and-strengthened, 1 reversed as a third port error |
 | ~~5~~ | ~~Two undetermined `labelMetrics` alternatives~~ | **closed** | both settled against the alternative |
 
-**Only item 1 remains.** Items 2 to 5 were closed in one pass, and three of the four closures changed what the
-project knows rather than merely ticking a box:
+**All five are now closed.** Item 1 took twelve waves and ran the mutant count from 10,729 to 15,373 across
+187 modules; the queue script reports nothing left. Items 2 to 5 were closed in one pass, and three of those
+four closures changed what the project knows rather than merely ticking a box:
 
 - **Item 4 found a third port error.** `textureAtlas.js` started its image bank index at 0 where the artifact
   starts at 4, and 4 is the *texture unit* of the first image bank — units 0-2 are the text atlas and 3 the
@@ -450,7 +459,7 @@ so that two runs never edited the same file. `npm run rank-unmeasured` derives t
 | `arrange.js` | 1 | `suite-packing.mjs` | 60, 7 equivalent + 1 unresolved |
 | `gridPlacement.js` | 1 | `suite-packing.mjs` | 48, 1 equivalent |
 | `linkAggregation.js` | 1 | `suite-links.mjs` | 60, 4 equivalent |
-| `timebarComponent.js` | 0 (entry point) | `suite-timebar.mjs` | 67, 2 equivalent + 3 unresolved |
+| `timebarComponent.js` | 0 (entry point) | `suite-timebar.mjs` | 67, 2 equivalent |
 | `layoutGraphBuilder.js` | 1 | `suite-layout-infra.mjs` | 32, 0 survived |
 | `componentInstantiation.js` | 0 (entry point) | `suite-layout-infra.mjs` | 33, 0 survived |
 | `componentFactory.js` | 1 | `suite-layout-infra.mjs` | 64, 1 equivalent |
@@ -476,6 +485,7 @@ so that two runs never edited the same file. `npm run rank-unmeasured` derives t
 | `webglRendererCore.js` | 1 | `suite-webgl.mjs` | 197, 3 equivalent |
 | `webglAtlasLayers.js` | 0 (entry point) | `suite-webgl.mjs` | 240, 4 equivalent + 4 unresolved |
 | `webglPrimitiveWriters.js` | 1 | `suite-webgl.mjs` | 252, 10 equivalent |
+| `timebarController.js` | 1 | `suite-timebar.mjs` | 496, 6 equivalent |
 
 `crossingSweep.js` carried the project's only **unresolved** survivors for a while, and closing them is worth
 reading as a method note. Seven mutants in its round-scoring bookkeeping were neither killed nor provably

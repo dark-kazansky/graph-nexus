@@ -24288,3 +24288,307 @@ nothing and its font strings leave no trace in the atlas it returns.
 test, the row-full test and the icon overflow test. Two were killable by choosing the texture size so the
 boundary lands exactly: 16 + 10 + 16 = 42 for the wrap, and 48 + 128 + 48 + 128 = 352 for the row. The
 third turned out to be equivalent, which is only knowable once the boundary value is in hand.
+
+## Mutation batch 16 — timebarController, and the second-wave queue closes
+
+496 mutants over one module, 490 killed, 6 proved equivalent by reachability or containment, **none
+unresolved**. `timebarController.js` was the last unmeasured second-wave module; with it, every module the
+protocol owns has mutation evidence. It also **retires three `unresolved` entries elsewhere**: the
+`timebarComponent` survivors `drawing-imagestore-drop`, `drawscheduler-arg-swap` and `redraw-event-name`, all
+three blocked on reaching a real render, now die against the component's own scheduler driven to completion.
+
+- **The wall-clock ground rule did not need changing, only reading precisely.** The rule forbids the *wall*
+  clock, not the `Date` constructor: `withPinnedClock` swaps `globalThis.Date` for a subclass answering one
+  fixed instant from its zero-argument constructor and restores the real one in a `finally`. No seam was added
+  to the module. Three modules' worth of "cannot be tested here, it calls `new Date()`" turned out to be a
+  fixture technique away. **A ground rule that blocks coverage is worth re-reading for what it actually
+  prohibits** before it is treated as a boundary on what can be measured.
+- **Reaching `privateInit` was only half the problem, and the other half was the instructive one.** With the
+  clock pinned, the harness still stubbed `drawing.generate`, so the layer stack was always **empty** — and
+  against an empty stack `drawToCanvas` never consults `isShadow`, `overviewOnly`, `imageStore` or the
+  custom-primitive table. Nine mutants lived in that shadow. **A stub that returns nothing does not just weaken
+  the assertions downstream of it; it deletes the branches that only run when there is something to iterate.**
+  The fix was to overturn the `createTimeBarDrawing` LIMITATION docblock and paint for real: `draw` end to end
+  against the actual drawing module and renderer through a `Proxy` 2D context, with a wrapper capturing the
+  layer stack. That is the only route to `layers.drawShadowCanvas`, and therefore the only way
+  `setShadowColourMap` and `setShadowCustomCanvasPrimitives` are observable at all. Sixth untestability claim
+  overturned in five batches.
+- **The port-error hunt came back empty here, and the report says how it looked.** Every model, settings and
+  imageStore method the controller calls is represented in the double, and no variable is assigned without
+  being read. The closest candidate — `doClickAction`'s `settings.playingExtend` pre-assignment — *is* read by
+  `play` listeners before `startPlaybackAnimation` overwrites it, and that ordering is now pinned. Recording
+  the near-miss matters: it is the same shape as the fifth port error, and next time the answer may differ.
+- **All six equivalents are guards or tables that cannot vary.** `u10` (`Math.round` → `floor`, reachable only
+  behind `Number.isInteger`), `y7` (two constant tables with identical key sets after `_tb` stripping, and the
+  loop writes a constant), `v2` and `g53` (falsy guards whose subject has no falsy key that resolves truthy),
+  `d12` (the pointer's sole consumer reads it synchronously and retains nothing), `g70` (both reachable
+  `getCursor` implementations are zero-parameter arrows). Note how many are the same finding as in earlier
+  batches: a zero-parameter callee makes argument order unobservable, and a constant table makes its own
+  lookup unfalsifiable.
+# `src/timebarController.js` — mutation evidence
+
+- **Module:** `src/timebarController.js` (1,469 lines)
+- **Suite:** `tests/suite-timebar.mjs` (6,032 lines; 775 lines added by this wave)
+- **Banner:** `suite-timebar: all assertions passed`
+- **Driver line:**
+
+```
+node tests/mutate.mjs src/timebarController.js tests/suite-timebar.mjs "$(cat /tmp/tb14/<part>.json)" 'suite-timebar: all assertions passed'
+```
+
+- **Mutant-set files** (`/tmp/tb14/`): `a-init.json`, `b-frame.json`, `c-range.json`, `d-zoom.json`,
+  `e-play.json`, `f-pointer.json`, `g-drag.json`, plus `x-component.json` for the three
+  `timebarComponent` retirements. Builder: `/tmp/tb14/build.mjs` (verifies every `find` occurs
+  exactly once, rejects duplicate labels and no-op replacements before writing a set).
+- **Note on provenance:** the suite already contained 1,626 lines from an aborted wave (commit
+  `1ff3174`), which produced no counts and no report. `a-init.json` and `b-frame.json` are that
+  run's mutant sets, recovered from `/tmp/tb13/` and re-verified against the current file text —
+  all 125 still matched exactly once. Areas C through G are new.
+- **Correction to the brief:** there is no leftover `console.log` in the suite. The only
+  `console.log` is the required banner on the final line; `git show 1ff3174 | grep '^+.*console\.'`
+  returns nothing, so the aborted run never added one. `npm test --silent` output contains no
+  debug printing.
+
+## Counts
+
+| area | run | killed | survivors |
+| --- | --- | --- | --- |
+| a-init — date conversion, constant tables, cursor table, `privateInit`, layer/shadow build, image preload, redraw | 68 | 65 | 3 |
+| b-frame — `draw`, `hittest`, `options`, `privateSetSize`, `destroy`, `setContainer` | 57 | 56 | 1 |
+| c-range — `range` validation, clamping, the range tween arithmetic, `setInnerRange`, `load`/`merge`/`removeItem` | 51 | 51 | 0 |
+| d-zoom — `pan`, `goToNextPage`, `zoom` dispatch, `zoomOnTimeSlot` arithmetic, `fit`, `midSlidersTime`, busy latches | 63 | 63 | 0 |
+| e-play — `play`, `pause`, playback animation, facade playback predicates | 53 | 53 | 0 |
+| f-pointer — `getPointerEventInfo` type/range/hit-point resolution, `notifyHoverChanged`, hover throttle | 75 | 75 | 0 |
+| g-drag — slider and scroll draggers, dragger table, `createDragger`, `stopDrag`, highlight, `doClickAction`, animated heights | 129 | 127 | 2 |
+| **total** | **496** | **490** | **6** |
+
+**Module total: 496 mutants run, 490 killed, 6 survivors — 0 unresolved.** All six survivors are
+classified EQUIVALENT by reachability or containment. This is the single figure for the
+`timebarController.js` row.
+
+Separately, three previously-`unresolved` `timebarComponent.js` mutants were re-run against the
+finished suite and all three are now killed (`/tmp/tb14/x-component.json`, 3 run, 3 killed). See
+below.
+
+## Survivors
+
+All six are EQUIVALENT. No sampling or generated inputs were used; each argument is a statement
+about which code can run or which values can reach an expression.
+
+**`u10` — `localDateToUtcTimestamp`: `Math.round(dateOrTimestamp)` → `Math.floor(...)`.**
+EQUIVALENT by reachability. `localDateToUtcTimestamp` has exactly two call sites, both in `range`,
+and both are reached only after `isDateOrTimestamp(dt1) && isDateOrTimestamp(dt2)` has passed. That
+predicate accepts a number only through `Number.isInteger(value)`. The `typeof === 'number'` branch
+is therefore reachable only with an integer, and `Math.round` and `Math.floor` agree on every
+integer. `range(JAN_01 + 0.5, ...)` is pinned as throwing, which is the same fact from the other
+side.
+
+**`y7` — `buildCursorTable`: `forEachValue(CONTROL_BAR_BUTTON_IDS, ...)` → `forEachValue(CONTROL_BAR_IMAGE_NAMES, ...)`.**
+EQUIVALENT by containment. The loop body writes the constant `'pointer'` under
+`buttonId.replace('_tb', '')`, so only the *key set* of the table can matter, not its values. The
+button ids strip to `{fit, next, pause, play, playextend, prev, zoomin, zoomout}`; the image-name
+keys are `{play, pause, next, prev, fit, playextend, zoomin, zoomout}` and contain no `_tb` prefix
+for `replace` to remove. The two sets are equal, so the resulting table is identical. (Verified as a
+set comparison over the two literals, not by sampling.)
+
+**`v2` — `setCursorByType`: `(type && cursorByType[type]) || 'auto'` → `cursorByType[type] || 'auto'`.**
+EQUIVALENT by containment. The `type &&` guard can only change the result when `type` is falsy *and*
+`cursorByType[type]` is truthy. `cursorByType` is a plain object whose own keys are `left`, `right`
+and the eight stripped button names; every falsy `type` coerces to one of the property names
+`'null'`, `'undefined'`, `''`, `'0'`, `'false'`, `'NaN'`, none of which is an own key and none of
+which resolves to a truthy value on `Object.prototype`. So the guard's only possible effect never
+occurs. (The one inherited key that *is* truthy, `'constructor'`, is itself truthy as a `type`, so
+both forms take the same branch.)
+
+**`d12` — `draw`: `drawing.generate(..., pointer, hoveredId)` → `..., { ...pointer }, ...`.**
+EQUIVALENT by containment. `pointer` is passed to exactly one callee, `generate`, which reads
+`pointer.x`/`pointer.y` in its own body and forwards the object to `drawHistogramBars` /
+`drawSmoothAreaHistogram`, both of which also only read the two fields. Nothing in
+`src/timebarDrawing.js` stores the object beyond the synchronous call — the closure holds no
+reference to it after `generate` returns — and no primitive built during the pass captures it. A
+shallow copy with equal `x`/`y` is therefore indistinguishable to every reader. Passing the live
+object matters only for identity, which no consumer tests.
+
+**`g53` — `createDragger`: `if (!draggableId || !DRAGGER_FACTORIES[draggableId]) return;` → drops `!draggableId`.**
+EQUIVALENT by containment. The first disjunct can only decide the outcome when `draggableId` is
+falsy, and in that case the second disjunct decides it the same way: `DRAGGER_FACTORIES` is an
+object literal whose keys are all `_tb…` strings, so a falsy `draggableId` coerces to a property
+name that is neither an own key nor a truthy inherited one, making `!DRAGGER_FACTORIES[draggableId]`
+true and the guard return regardless. The `!draggableId` term is redundant, not load-bearing.
+
+**`g70` — `createDragger`: `setCursor(activeDragger.getCursor(x, y))` → `getCursor(y, x)`.**
+EQUIVALENT by reachability. `activeDragger` on this line is whatever `DRAGGER_FACTORIES[draggableId]`
+returned, and the table has exactly two distinct factories: `createScrollDragger`, whose
+`getCursor` is `() => 'move'`, and `createSliderDragger`, whose `getCursor` is `() => 'ew-resize'`.
+Both are zero-parameter arrows that ignore every argument, and they are the only reachable callees —
+the third dragger, `createInertDragger`, is installed on the *other* branch and never reaches this
+line. Swapping arguments that no reachable implementation reads cannot change behaviour.
+
+## Making `privateInit` reachable
+
+**This was already solved by the aborted run, and it is a fixture technique, not a seam in the
+module.** `src/` is untouched (`git status --porcelain src/` is clean).
+
+The mechanism sits at `tests/suite-timebar.mjs` under the heading *THE GROUND RULE, RESTATED TO
+ALLOW A PINNED CLOCK*. `withPinnedClock(body)` swaps `globalThis.Date` for a subclass whose
+zero-argument constructor answers one fixed instant (`PINNED_NOW = Date.UTC(2020, 1, 20, 3, 4, 5, 6)`);
+every other constructor form and every static is inherited unchanged, and the real `Date` is restored
+in a `finally`. The restatement is sound: the rule exists so nothing in the suite depends on *when*
+it runs, and a pinned constant preserves that intent exactly — the suite gives the same answer at
+any moment, on any host, in any zone — whereas the stricter reading ("never let `new Date()`
+execute") made `privateInit` unreachable and with it `draw`, `privateSetSize`, `destroy`,
+`setContainer`, `hittest` and `options({_showShadowCanvas})`. The pin is itself asserted before
+use, including that `new Date(7)` still honours its argument and that `instanceof Date` still holds.
+
+The expectation for the seed range is computed by the suite's own `localFieldsAsUtc`, not by the
+module's `toUtcTimestamp`, so `privateInit`'s seed is not checked against the function under test.
+
+What this wave added on top of it is the *second* half of the problem. Reaching `privateInit` was
+not enough, because the harness stubbed `drawing.generate`, which left the layer stack **empty** —
+and against an empty stack `drawToCanvas` never consults `isShadow`, `overviewOnly`, `imageStore` or
+the custom-primitive table, and `layers.resetExtras()` has nothing to reset. Nine b-frame mutants
+survived on exactly that. The new *painting* fixture at the end of the suite runs `draw` end to end
+against the **real** `createTimeBarDrawing`, the real renderer and a `Proxy`-based 2D context that
+answers any method and records any property write, producing a ~500-operation frame. It also wraps
+the real drawing to capture the layer stack, which is the only way to reach
+`layers.drawShadowCanvas` and so the only way `setShadowColourMap` and
+`setShadowCustomCanvasPrimitives` become observable at all. This overturned the suite's own
+`createTimeBarDrawing` LIMITATION docblock.
+
+### The three `timebarComponent` unresolved survivors are now killable
+
+All three were recorded unresolved with the same reason — they need a live canvas target, hence
+`privateInit`, hence `new Date()`. With the pinned clock the component's own draw path can be driven
+end to end: `privateInit` a recording target on the real controller the component builds, fire
+`redraw` over the private bus, then step `drawScheduler.update(t)` with explicit timestamps.
+Re-run against the finished suite:
+
+| label | mutation | result |
+| --- | --- | --- |
+| `drawing-imagestore-drop` | `createTimeBarDrawing(imageStore)` → `createTimeBarDrawing(undefined)` | **killed** |
+| `drawscheduler-arg-swap` | `createDrawScheduler(controller.draw, controller.animate, …)` first two swapped | **killed** |
+| `redraw-event-name` | `events.privateOn('redraw', …)` → `'draw'` | **killed** |
+
+Each fails for its own reason once a frame is actually painted: the first throws inside `generate`
+where the drawing dereferences its absent image cache; the second calls `controller.animate` where
+`controller.draw` belongs, so nothing paints; the third never sets `needsRedraw`, so `update` takes
+the idle path and calls `draw(false)`. Three `unresolved` entries can be retired.
+
+## What the tests were doing wrong
+
+1. **An error-message pattern that matched both error messages.** The two `range` failures are
+   "…both dt1 and dt2 **dates must be passed**." and "…both dt1 and dt2 **must be dates, timestamps
+   or ranges**." The suite asserted
+
+   ```js
+   assert.throws(() => controller.range(JAN_01), /both dt1 and dt2/);
+   ```
+
+   which is a prefix of *both*. Deleting the missing-argument guard entirely therefore changed
+   nothing observable: `undefined` simply failed the type test instead and threw the other message.
+   Three mutants (`c4`, `c5`, `c6`) lived there. Fixed by comparing the exact message, and by
+   checking `dt1` and `dt2` **independently** — the guard tests them separately, and every existing
+   case put the bad value in `dt1`, so a one-sided guard passed too (`c10`).
+
+2. **A comment claiming an ordering the assertion could not see.** The `stopDrag` veto block said
+   "the rollback happens between drag-end and dragcomplete" and then checked
+
+   ```js
+   assert.deepStrictEqual(
+     vetoHarness.calls.filter(call => call[0] === 'offsetRanges'),
+     [['offsetRanges', -60]],
+     'the rollback happens between drag-end and dragcomplete, and unwinds the whole drag',
+   );
+   ```
+
+   The `filter` discards the interleaving, and the bus traffic was recorded into a *second* array,
+   so position was doubly unobservable. Moving `dragcomplete` before `endDrag` survived. Fixed by
+   recording both buses into the harness's own `calls` array and asserting the whole seven-step
+   script.
+
+3. **A termination boundary the block explicitly declined to check.** The range-tween block noted
+   "the queue is only observably empty on the frame after it" and then never ran that frame. So
+   `return remaining > 0` → `>= 0`, which keeps a settled tween queued forever and re-announces on
+   every later frame, survived. Fixed by stepping two further frames and asserting `animate`
+   returns `false` with an empty call script and no second callback.
+
+4. **Rounding assertions whose fixtures were all integral.** A block headed "Both ends are FLOORED,
+   and flooring a negative moves it AWAY from zero" used `setInner(0, 3)` with ratio `0.5`, where
+   both results are whole numbers — `Math.floor` could have been `ceil`, `round` or nothing at all.
+   Same for the scroll dragger, whose time rate of `2` makes every pixel delta integral. Fixed with
+   an odd span (`setInner(1000, 2001)`, ratio `0.5`) so the two ends land on `.25` and `.75` and
+   round in *opposite* directions relative to nearest, and a fractional time rate of `2.5` for the
+   dragger. Killed `d40`, `d44`, `g37`.
+
+5. **`assert.ok(x > 0)` on a count.** `assert.ok(modern.length > 0, 'the buses saw the playback
+   traffic')` is true of the right answer and of nearly every wrong one. Replaced with the exact
+   event names and the exact payloads, in order.
+
+6. **A callback recorded into a private array, so its position was invisible.** The `options` block
+   claimed "then a redraw, then the callback — and answer with the store's own options" but pushed
+   the callback into a separate `callbackArgs` list. Reordering `callSync(callback)` against
+   `settings.getOptions()` survived (`o13`). Fixed by recording the callback into the shared script.
+
+7. **A default-valued setting standing in for a disabled branch.** The fixture hardcoded
+   `hoverTime: 0`, which makes `throttle(notifyHoverChanged, settings.hoverTime)` and
+   `throttle(…, 0)` the same function — the setting was untested (`f75`). Fixed by making
+   `hoverTime` overridable and adding one block at `40`; under the pinned clock `Date.now()` does
+   not advance, so the suppression is deterministic rather than timing-dependent.
+
+8. **A fixture whose two derived values always moved together.** `notifyHoverChanged` compares
+   `hoveredRange.t1` and `.t2` independently, but every case moved the hovered range by
+   re-resolving at a different `x`, and the model double derives *both* ends from `x`. Dropping
+   either half of the comparison survived (`f59`, `f60`). Fixed by replacing `model.findRange` for
+   one block so one end can move while the other stands still.
+
+9. **An expectation that agreed with its input by accident.** The histogram payload asserted
+   `tooltipX: 30` for a pointer at `x: 30` — and the fixture's bar centre at that `x` is also 30, so
+   `tooltipX = hitPoint.x` could be deleted (`f45`). Fixed by hovering at `x: 25`, where the centre
+   is still 30. (In area mode the hit point genuinely returns `x` unchanged; that is now noted
+   rather than left looking like the same coincidence.)
+
+10. **A disjunction only ever entered through its first term.** `overBarArea()` is
+    `model.inMainBarOrHistogram(x, y) || (!!hoveredId && LINE_PATTERN.test(hoveredId))`, and every
+    case had `inBar: true`, so the second half never decided anything (`f2`). The real case is a
+    selection line hit *above* the bars. Same shape for the zoom and pan latches, which were only
+    ever established by `_tbzoomin` and `_tbnext`, leaving `_tbzoomout`'s and `_tbprev`'s own
+    `setBusy(true)` untested (`g117`).
+
+11. **A double that omitted the methods the code under test would call.** The canvas-target double
+    defined only `save`/`restore`/`setTransform`/`clearRect`/`getImageData`, and the image store
+    lacked a working `createImageLookup`. Neither omission could *witness* a call — with a stubbed
+    `drawing.generate` the layer stack was empty, so `drawToCanvas` never reached a primitive and
+    nine mutants (`d7`, `d16`, `d17`, `d20`, `d21`, `d24`, `z1`, `e2`, `e5`) had nothing to break.
+    Fixed with a `Proxy` context that answers *any* method, a real image store, and the real drawing
+    module. Related: the `{items}` wrapper on `load` is load-bearing — a bare array leaves
+    `model.hasItems()` false and the drawing module skips the entire histogram section, silently
+    removing the only primitive that reaches the custom handler table.
+
+12. **A docblock recording a limitation instead of testing through it.** The suite said of
+    `createTimeBarDrawing`: "Painting a whole frame needs a text-measuring context, a live model and
+    a control-bar image set, so LIMITATION: only the factory shape is pinned here." All three were
+    available once `privateInit` was reachable and the DOM globals installed later in the file were
+    used. That claim is now overturned, and with it the three `timebarComponent` `unresolved`
+    entries that rested on the same wall.
+
+13. **State asserted only after the call that overwrites it.** `doClickAction` sets
+    `settings.playingExtend` before calling `play`, and `startPlaybackAnimation` unconditionally
+    reassigns the same flag from its own argument — so reading the flag *after* `play` returns cannot
+    distinguish the pre-assignment from its absence (`g101`, `g102`, `g103` all survived). The two
+    lines are only observable to a `play` listener consulting the shared settings, which is what the
+    drawing module and the pointer bindings do. Fixed by observing from inside the handler. The same
+    technique killed `e9`: nothing inside `startPlaybackAnimation` touches a recorded double, so the
+    order of the two bus calls against the state change has no witness except a listener that reads
+    the controller back.
+
+## Behaviour pinned, not repaired
+
+- `_tbBar` is matched by the bar-line branch of `getPointerEventInfo` but **not** by `overBarArea`,
+  so outside the bar row it reports `type: 'bar'` with no range at all.
+- A drag-end payload's `type` is `null` even though the legacy `dragend` alongside it reports
+  `hand`, because the hit info is resolved from the dragger's last recorded props and a `dragmove`
+  payload carries no `id`.
+- A zero `ratio` in `zoomOnTimeSlot` falls back to `0.5` because the default is `||`, and a zero or
+  missing direction sign counts as zooming *out* because the test is `> 0`, not truthiness.
+- An animated public `range` clamps **twice**, so the ends that land are the clamp of the clamp.
+- The `_showShadowCanvas` test is `'in'`, so a `false` value still takes the branch.

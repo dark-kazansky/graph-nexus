@@ -77,6 +77,8 @@ import { PathCommand } from '../src/constants.js';
 import { scaleAlpha } from '../src/color.js';
 import { CATEGORY_PALETTE, TIME_UNIT, darkenPalette } from '../src/dateFormat.js';
 import { CURSOR_ASSETS } from '../src/cursorAssets.js';
+// `applyFont` is the only observer of the font cache `privateSetSize` clears; see the resize block.
+import { applyFont } from '../src/textMeasurement.js';
 
 /* ------------------------------------------------------------------ harness */
 
@@ -2489,14 +2491,41 @@ function createControllerHarness(harnessOptions) {
 {
   const { controller } = createControllerHarness();
   // Both ends are required, and both must be a valid Date or an INTEGER timestamp.
-  assert.throws(() => controller.range(JAN_01), /both dt1 and dt2/);
-  assert.throws(() => controller.range(JAN_01, null), /both dt1 and dt2/);
-  assert.throws(() => controller.range('2020-01-01', JAN_31), /must be dates, timestamps/);
-  assert.throws(() => controller.range(JAN_01 + 0.5, JAN_31), /must be dates, timestamps/);
-  assert.throws(() => controller.range(new Date(NaN), JAN_31), /must be dates, timestamps/);
-  // Passing an explicit undefined still takes the SETTER path, because the test is on
-  // `arguments.length`, not on the value.
-  assert.throws(() => controller.range(undefined, undefined), /both dt1 and dt2/);
+  //
+  // THE TWO MESSAGES MUST BE TOLD APART. `/both dt1 and dt2/` is a prefix of BOTH of them —
+  // "both dt1 and dt2 dates must be passed." and "both dt1 and dt2 must be dates, timestamps or
+  // ranges." — so it cannot see the missing/absent MISSING-ARGUMENT guard at all: with that guard
+  // deleted, `undefined` simply fails the type test instead and throws the other message. Every
+  // expectation below is anchored on the part of the message that differs.
+  const MISSING = /^range error: both dt1 and dt2 dates must be passed\.$/;
+  const WRONG_TYPE = /^range error: both dt1 and dt2 must be dates, timestamps or ranges\.$/;
+  // `assert.throws` matches a RegExp against `String(error)`, which carries the `Error: ` prefix,
+  // so the exact message is compared by hand rather than anchored in the pattern.
+  const throwsExactly = (pattern, body, what) => assert.throws(body, error => {
+    assert.ok(error instanceof Error, what);
+    assert.match(error.message, pattern, `${what}: wrong message: ${error.message}`);
+    return true;
+  }, what);
+  // The missing-argument guard tests dt1 and dt2 INDEPENDENTLY, so each end has to be checked on
+  // its own; a guard that only looks at the other end still passes a one-sided case.
+  [
+    [[JAN_01], 'dt2 omitted'],
+    [[JAN_01, null], 'dt2 null'],
+    [[JAN_01, undefined], 'dt2 explicitly undefined'],
+    [[null, JAN_31], 'dt1 null'],
+    [[undefined, JAN_31], 'dt1 explicitly undefined'],
+    // Passing an explicit undefined still takes the SETTER path, because the test is on
+    // `arguments.length`, not on the value.
+    [[undefined, undefined], 'both undefined'],
+    [[null, null], 'both null'],
+  ].forEach(([args, what]) => {
+    throwsExactly(MISSING, () => controller.range(...args), what);
+  });
+  // The type test is likewise two-sided: a bad dt1 with a good dt2, and a good dt1 with a bad dt2.
+  ['2020-01-01', JAN_01 + 0.5, new Date(NaN), true, {}, [JAN_01]].forEach(bad => {
+    throwsExactly(WRONG_TYPE, () => controller.range(bad, JAN_31), `bad dt1: ${String(bad)}`);
+    throwsExactly(WRONG_TYPE, () => controller.range(JAN_01, bad), `bad dt2: ${String(bad)}`);
+  });
 }
 {
   const { controller, model } = createControllerHarness();
@@ -2559,8 +2588,109 @@ function createControllerHarness(harnessOptions) {
   controller.pause();
   // An unknown id is silently ignored rather than throwing — the id set is a membership test.
   assert.doesNotThrow(() => controller.doClickAction('_tbnothing'));
-  assert.ok(modern.length > 0, 'the buses saw the playback traffic');
-  assert.ok(model.getInnerRange().t1 <= model.getInnerRange().t2);
+  // `assert.ok(modern.length > 0)` used to stand here, which is true of the right answer and of
+  // almost every wrong one. The bus traffic is asserted exactly instead.
+  const playback = modern.filter(entry => entry[0] !== 'redraw');
+  assert.deepStrictEqual(playback.map(entry => entry[0]),
+    ['play', 'pause', 'play', 'pause', 'play', 'pause', 'play', 'pause'],
+    'four starts and four stops, alternating, one pair per entry point');
+  assert.deepStrictEqual(playback.map(entry => entry[1]),
+    [{ type: 'normal' }, undefined, { type: 'extend' }, undefined,
+      { type: 'normal' }, undefined, { type: 'extend' }, undefined],
+    'and the start payloads carry the mode under `type`, `pause` carrying nothing');
+}
+{
+  // BOTH PREDICATES MUST BE FALSE WHILE STOPPED — which is the whole reason the pair splits on
+  // `playingExtend` rather than one of them simply BEING it. `settings.playingExtend` is on the
+  // SHARED settings object, written by the click actions and by the pointer bindings, so it can
+  // legitimately be true while the controller is not playing; the `playing &&` conjunct is what
+  // stops the extend button rendering as "pause" over a stopped bar.
+  const { controller, settings } = createControllerHarness();
+  settings.playingExtend = true;
+  assert.strictEqual(controller.isPlaying(), false);
+  assert.strictEqual(controller.isPlayingExtend(), false,
+    'stopped but with extend latched: still not playing-extend');
+  assert.strictEqual(controller.isPlayingFixed(), false, 'and not playing-fixed either');
+  // The same after a pause that the model, not the user, provoked.
+  controller.play({ extend: true });
+  assert.strictEqual(controller.isPlayingExtend(), true);
+  controller.pause();
+  settings.playingExtend = true;
+  assert.strictEqual(controller.isPlayingExtend(), false);
+}
+{
+  // THE ORDER OF `play`: BOTH BUSES ARE TOLD BEFORE PLAYBACK STATE CHANGES. Nothing inside
+  // `startPlaybackAnimation` touches a recorded double, so the ordering is invisible to a
+  // bucketed or call-shape assertion — the only witness is a listener that READS the controller
+  // at fire time. A `play` handler that saw `isPlaying()` already true could not distinguish a
+  // fresh start from a re-entrant one.
+  const harness = createControllerHarness();
+  const { controller } = harness;
+  const observed = [];
+  // `events.fire` is resolved at call time, so patching the double after construction works.
+  const realFire = harness.events.fire;
+  harness.events.fire = (name, payload) => {
+    observed.push([name, controller.isPlaying(), controller.isPlayingExtend()]);
+    return realFire.call(harness.events, name, payload);
+  };
+  const realTrigger = harness.legacyEvents.trigger;
+  harness.legacyEvents.trigger = (...args) => {
+    observed.push([`legacy:${args[0]}`, controller.isPlaying(), controller.isPlayingExtend()]);
+    return realTrigger.apply(harness.legacyEvents, args);
+  };
+  controller.play({ extend: true });
+  assert.deepStrictEqual(observed, [
+    ['legacy:play', false, false],
+    ['play', false, false],
+  ], 'both buses see the controller still STOPPED; the animation is installed afterwards');
+  assert.strictEqual(controller.isPlaying(), true, 'and it is playing once `play` returns');
+  observed.length = 0;
+  controller.pause();
+  assert.deepStrictEqual(observed, [
+    ['legacy:pause', false, false],
+    ['pause', false, false],
+  ], 'and `pause` clears the state BEFORE announcing, so a handler never sees a stale true');
+}
+{
+  // THE CLICK ACTIONS SET `settings.playingExtend` *BEFORE* CALLING `play`, and that is only
+  // observable to a listener, because `startPlaybackAnimation` unconditionally reassigns the same
+  // flag from its own argument a moment later. Reading the flag AFTER `play` returns therefore
+  // cannot distinguish the pre-assignment from its absence — both end on the same value — so the
+  // two lines in `doClickAction` look like dead stores until a `play` handler consults the shared
+  // settings, which is the object the drawing module and the pointer bindings both read.
+  const harness = createControllerHarness();
+  const { controller, settings } = harness;
+  const seen = [];
+  const realTrigger = harness.legacyEvents.trigger;
+  harness.legacyEvents.trigger = (...args) => {
+    if (args[0] === 'play') seen.push(['legacy', settings.playingExtend]);
+    return realTrigger.apply(harness.legacyEvents, args);
+  };
+  const realFire = harness.events.fire;
+  harness.events.fire = (name, payload) => {
+    if (name === 'play') seen.push(['modern', settings.playingExtend]);
+    return realFire.call(harness.events, name, payload);
+  };
+  controller.doClickAction('_tbplayextend');
+  assert.deepStrictEqual(seen, [['legacy', true], ['modern', true]],
+    '_tbplayextend has already latched the flag by the time the buses are told');
+  controller.pause();
+  seen.length = 0;
+  controller.doClickAction('_tbplay');
+  assert.deepStrictEqual(seen, [['legacy', false], ['modern', false]],
+    'and _tbplay has already cleared it');
+  // The reverse order proves the pre-assignment is what the listener sees, not a leftover: latch
+  // extend, stop, then a plain play — the flag is false at fire time even though the previous
+  // playback left it true.
+  controller.pause();
+  controller.doClickAction('_tbplayextend');
+  assert.strictEqual(settings.playingExtend, true);
+  controller.pause();
+  settings.playingExtend = true;
+  seen.length = 0;
+  controller.doClickAction('_tbplay');
+  assert.deepStrictEqual(seen, [['legacy', false], ['modern', false]],
+    '_tbplay clears a stale latch before announcing, not after');
 }
 {
   const { controller, model } = createControllerHarness();
@@ -2718,6 +2848,11 @@ function createStubController(overrides = {}) {
     dataRange: { t1: 1100, t2: 4900 },
     rangeForIds: { t1: 2200, t2: 2600 },
     hitBar: 'histogram',
+    // 0 by default so every hover assertion elsewhere sees an unthrottled pass-through. Overridden
+    // to a real interval in the one block that checks `settings.hoverTime` is actually the throttle
+    // period — with it hardcoded to 0 in the fixture, `throttle(fn, settings.hoverTime)` and
+    // `throttle(fn, 0)` are the same function and the setting is untested.
+    hoverTime: 0,
     ...overrides,
   };
   const events = {
@@ -2777,7 +2912,7 @@ function createStubController(overrides = {}) {
   };
   const settings = {
     // Distinct, non-equal and non-default, so no two of them can stand in for each other.
-    hoverTime: 0,
+    get hoverTime() { return state.hoverTime; },
     defaultPlaySpeed: 41,
     defaultAnimationTime: 700,
     fixedSideFactor: 0.25,
@@ -3027,15 +3162,24 @@ function createInitedStub(overrides) {
   const harness = createStubController();
   initController(harness);
   harness.calls.length = 0;
+  // The callback records into the SHARED script rather than a private array, so its position is
+  // observable. Held separately it could only be checked for "did it run", and the ordering claim in
+  // the comment above — callback BEFORE the answer is read — would go untested.
   const callbackArgs = [];
   assert.strictEqual(
-    harness.controller.options({ playSpeed: 30 }, (...args) => callbackArgs.push(args)),
+    harness.controller.options({ playSpeed: 30 }, (...args) => {
+      callbackArgs.push(args);
+      harness.calls.push(['callback', ...args]);
+    }),
     'the-options',
   );
   assert.deepStrictEqual(harness.calls, [
     ['setOptions', { playSpeed: 30 }],
     ['updateOptions'],
     ['privateFire', 'redraw'],
+    // THE CALLBACK RUNS BEFORE THE RETURN VALUE IS READ, so a callback that itself changes the
+    // options sees its own change reflected in what `options` answers.
+    ['callback', undefined],
     ['getOptions'],
   ], 'no debugCanvas call, because `_showShadowCanvas` was not among the keys');
   assert.deepStrictEqual(callbackArgs, [[undefined]],
@@ -3150,6 +3294,16 @@ function createInitedStub(overrides) {
     ['privateFire', 'redraw'],
   ], 'the final frame lands exactly on the target, announces, and only then repaints');
   assert.deepStrictEqual(seen, [undefined], 'the callback ran once, on the last frame');
+  harness.calls.length = 0;
+  // THE FRAME AFTER, WHICH IS WHERE TERMINATION IS ACTUALLY OBSERVABLE. The tween drops out of the
+  // queue by answering `remaining > 0` false, and the boundary matters: `>= 0` keeps a settled
+  // tween queued forever, re-applying the target and re-announcing on every later frame. Nothing
+  // above can see that, because every assertion there is about a frame the tween is still running.
+  assert.strictEqual(harness.controller.animate(350), false, 'the tween has left the queue');
+  assert.deepStrictEqual(harness.calls, [], 'and a settled tween neither re-applies nor re-announces');
+  assert.deepStrictEqual(seen, [undefined], 'nor does the callback run a second time');
+  assert.strictEqual(harness.controller.animate(350), false, 'still empty on the frame after that');
+  assert.deepStrictEqual(harness.calls, []);
   // Overshooting the duration clamps at the target rather than running past it.
   const over = createStubController();
   over.controller.animateInnerTo(2000, 8000, { time: 100 });
@@ -3281,6 +3435,23 @@ function createInitedStub(overrides) {
     ['setInner', 2208, 2588],
     ['triggerTimeBarChanged', 'range'],
   ], 'the ids go to getRangeForIds whole, not one at a time');
+  // THE CALLBACK ON THE *SUCCESSFUL* PATH. Below, the callback is only checked on the nothing-to-fit
+  // branch, where `fit` calls it directly — so `fit` could drop the callback entirely from the call
+  // to `range` and nothing would notice. On this path it travels fit -> range -> setInnerRange and
+  // is invoked by `callSync` there, so it has to be asserted here too, in both id modes.
+  const fitCallbacks = [];
+  const cbHarness = createStubController();
+  cbHarness.controller.zoom('fit', { animate: false }, () => fitCallbacks.push('data'));
+  cbHarness.controller.zoom('fit', { id: 'q', animate: false }, () => fitCallbacks.push('ids'));
+  assert.deepStrictEqual(fitCallbacks, ['data', 'ids'],
+    'the callback reaches the setter through `range` on the fitted path as well');
+  // And on the ANIMATED default it arrives on the closing frame, not synchronously.
+  const animated = createStubController();
+  const late = [];
+  animated.controller.zoom('fit', undefined, () => late.push('done'));
+  assert.deepStrictEqual(late, [], 'not yet — the fitted range is being tweened');
+  animated.controller.animate(700);
+  assert.deepStrictEqual(late, ['done'], 'and it fires once the tween settles');
   // NOTHING TO FIT TO: the callback still runs, and nothing is set. Both an absent data range and
   // an absent id range take this path.
   const seen = [];
@@ -3363,12 +3534,28 @@ function createInitedStub(overrides) {
   harness.calls.length = 0;
   harness.controller.zoomOnTimeSlot(1, 3000, 0, { animate: false });
   assert.deepStrictEqual(harness.calls[1], ['setInner', 2000, 4000]);
-  // Both ends are FLOORED, and flooring a negative moves it AWAY from zero — pinned because
-  // rounding instead would nudge the anchored edge off.
-  harness.model.setInner(0, 3);
+  // BOTH ENDS ARE FLOORED — and this needs a fixture whose arithmetic is NOT already integral.
+  // Every case above lands on a whole number, so `Math.floor` could be `Math.ceil`, `Math.round`
+  // or nothing at all and not one of them would change a single expected value. An odd span with a
+  // half ratio puts a genuine .25/.75 fraction on each end, which is the only way the choice of
+  // rounding function is observable at all.
+  //
+  // span 1001, ratio 0.5 -> scaledSpan 500.5, so the span shrinks by 500.5; the anchor sits at
+  // exactly half, so each end moves 250.25: t1 = floor(1250.25) = 1250, t2 = floor(1750.75) = 1750.
+  // Note the two ends round in OPPOSITE directions relative to nearest, which also rules out
+  // `Math.round`.
+  harness.model.setInner(1000, 2001);
   harness.calls.length = 0;
-  harness.controller.zoomOnTimeSlot(-1, 1, 0.5, { animate: false });
-  assert.deepStrictEqual(harness.calls[1], ['setInner', -1, 5]);
+  harness.controller.zoomOnTimeSlot(1, 1500.5, 0.5, { animate: false });
+  assert.deepStrictEqual(harness.calls[1], ['setInner', 1250, 1750],
+    'both ends floored, from a fractional intermediate on each side');
+  // And flooring a NEGATIVE moves it away from zero, which `Math.trunc` would not.
+  harness.model.setInner(-1000, 1);
+  harness.calls.length = 0;
+  harness.controller.zoomOnTimeSlot(-1, -499.5, 0.5, { animate: false });
+  // span 1001, zoom out -> scaledSpan 2002, grows by 1001; anchor exactly half, 500.5 each side.
+  assert.deepStrictEqual(harness.calls[1], ['setInner', -1501, 501],
+    'floor(-1500.5) = -1501, away from zero');
 }
 {
   // THE OUTER-RANGE TWEEN IS A SEPARATE PATH: no clamp, and it writes through `setOuter`. Reached
@@ -3556,6 +3743,26 @@ function createInitedStub(overrides) {
   latched.calls[0][3]();
   latched.controller.doClickAction('_tbzoomout');
   assert.strictEqual(latched.calls.length, 2, 'released');
+  // THE LATCH IS SET BY *EITHER* BUTTON. Above, only `_tbzoomin` ever establishes it, so
+  // `_tbzoomout`'s own `setZoomBusy(true)` could be deleted and the sequence would still hold —
+  // the second press there is blocked by the latch the FIRST press set. Starting from `_tbzoomout`
+  // is what tests its half.
+  const outFirst = createStubController();
+  outFirst.controller.doClickAction('_tbzoomout');
+  outFirst.controller.doClickAction('_tbzoomout');
+  outFirst.controller.doClickAction('_tbzoomin');
+  assert.deepStrictEqual(outFirst.calls.map(call => [call[0], call[1]]),
+    [['applyZoomStep', -1]], 'zoomout latches too, and the latch blocks BOTH buttons');
+  outFirst.calls[0][3]();
+  outFirst.controller.doClickAction('_tbzoomin');
+  assert.deepStrictEqual(outFirst.calls.map(call => [call[0], call[1]]),
+    [['applyZoomStep', -1], ['applyZoomStep', 1]], 'and its callback releases the shared latch');
+  // The same for the pan latch, which `_tbprev` must set as well as `_tbnext`.
+  const prevFirst = createStubController();
+  prevFirst.controller.doClickAction('_tbprev');
+  prevFirst.controller.doClickAction('_tbnext');
+  assert.deepStrictEqual(prevFirst.calls.filter(call => call[0] === 'nextPage'),
+    [['nextPage', 'back']], 'prev latches, so the following next is swallowed');
   // `_tbfit` has NO latch: it is idempotent, so a repeat press is harmless.
   const fit = createStubController();
   fit.controller.doClickAction('_tbfit');
@@ -3780,16 +3987,19 @@ function createInitedStub(overrides) {
   assert.strictEqual(payload.tooltipY, 9);
   // A LEGACY VETO OF THE DROP ROLLS THE DRAG BACK. Isolated with a bus that vetoes `dragend` only,
   // because a bus that vetoes everything would have made the drag inert at `dragstart`.
-  const vetoCalls = [];
+  // The buses record into the harness's OWN `calls` array rather than a second one, so the model
+  // traffic and the bus traffic interleave in a single ordered script. Two separate arrays, or a
+  // `filter` down to one call name, cannot see WHERE the rollback happens — and "between drag-end
+  // and dragcomplete" is precisely the claim being made. A bucket has no position.
   const vetoHarness = createStubController({ inBar: false });
   const vetoing = createTimebarController(
     {
-      fire: (name, load) => vetoCalls.push(['fire', name, load]),
-      privateFire: name => vetoCalls.push(['privateFire', name]),
+      fire: (name, load) => vetoHarness.calls.push(['fire', name, load]),
+      privateFire: name => vetoHarness.calls.push(['privateFire', name]),
     },
     {
       trigger: (...args) => {
-        vetoCalls.push(['legacy', ...args]);
+        vetoHarness.calls.push(['legacy', ...args]);
         return args[0] === 'dragend';
       },
     },
@@ -3798,17 +4008,44 @@ function createInitedStub(overrides) {
   );
   vetoing.createDragger({ id: '_tbMain', x: 50, y: 5 });
   vetoing.getActiveDragger().dragMove({ x: 20, y: 9 });
-  vetoCalls.length = 0;
   vetoHarness.calls.length = 0;
   vetoing.stopDrag();
-  assert.deepStrictEqual(vetoCalls.map(call => `${call[0]}:${call[1]}`), [
-    'legacy:dragend', 'fire:drag-end', 'legacy:dragcomplete',
-  ]);
-  assert.deepStrictEqual(
-    vetoHarness.calls.filter(call => call[0] === 'offsetRanges'),
-    [['offsetRanges', -60]],
-    'the rollback happens between drag-end and dragcomplete, and unwinds the whole drag',
-  );
+  assert.deepStrictEqual(vetoHarness.calls, [
+    ['legacy', 'dragend', 'hand', 20, 9],
+    ['inMainBarOrHistogram', 20, 9],
+    ['inMainBarOrHistogram', 20, 9],
+    ['fire', 'drag-end', vetoHarness.calls[3][2]],
+    // THE ROLLBACK, strictly after the modern event and strictly before `dragcomplete`.
+    ['getInnerRange'],
+    ['offsetRanges', -60],
+    ['legacy', 'dragcomplete', 'hand', 20, 9],
+  ], 'the rollback sits between drag-end and dragcomplete, and unwinds the whole drag');
+}
+{
+  // THE SCROLL OFFSET IS FLOORED. With the fixture's whole-number time rate of 2 the product of an
+  // integer pixel delta and the rate is always an integer, so `Math.floor` is doing nothing
+  // observable anywhere else in the suite. A fractional rate is what makes the rounding visible —
+  // and flooring, not truncating, is what the artifact does, so a negative delta is checked too.
+  const harness = createInitedStub({ inBar: false });
+  harness.model.getTimeRate = () => 2.5;
+  harness.controller.createDragger({ id: '_tbMain', x: 50, y: 5 });
+  harness.calls.length = 0;
+  // 50 - 47 = 3 pixels at 2.5 = 7.5, floored to 7. The accumulator term is 0 on the first move.
+  harness.controller.getActiveDragger().dragMove({ x: 47, y: 5 });
+  assert.deepStrictEqual(harness.calls, [
+    ['getInnerRange'],
+    ['offsetRanges', 7],
+    ['triggerTimeBarChanged', 'range'],
+  ], 'floor(7.5) = 7, not ceil');
+  // Dragging the other way: 50 - 53 = -3 at 2.5 = -7.5, and flooring a negative goes AWAY from
+  // zero to -8, which `Math.trunc` would make -7. The accumulator now unwinds the previous 7.
+  harness.calls.length = 0;
+  harness.controller.getActiveDragger().dragMove({ x: 53, y: 5 });
+  assert.deepStrictEqual(harness.calls, [
+    ['getInnerRange'],
+    ['offsetRanges', -15],
+    ['triggerTimeBarChanged', 'range'],
+  ], 'floor(-7.5) = -8, less the 7 already applied');
   // A MODERN-BUS `preventDefault()` ON `drag-end` ROLLS IT BACK TOO — the two vetoes are ORed.
   const preventCalls = [];
   const preventHarness = createStubController({ inBar: false });
@@ -4032,6 +4269,114 @@ function createInitedStub(overrides) {
   // A GROUP INDEX OF 0 IS NOT THE SAME AS NONE.
   grouped.controller.triggerHover('_tbBar', { ...areaInfo, groupIndex: 0 });
   assert.deepStrictEqual(grouped.calls.map(call => call[0]), ['legacy', 'fire']);
+}
+{
+  // THE RANGE COMPARISON IS TWO-SIDED — t1 AND t2 INDEPENDENTLY. Every case above moves the hovered
+  // range by re-resolving at a different x, and the model's `findRange` derives BOTH ends from x, so
+  // the two ends always change together: dropping either half of `t1 !== t1 || t2 !== t2` is
+  // invisible. The resolver is replaced here so one end can move while the other stands still.
+  const harness = createInitedStub();
+  let stubRange = { t1: 100, t2: 200, bar: 'histogram' };
+  harness.model.findRange = () => ({ ...stubRange });
+  const hover = () => {
+    harness.controller.getPointerEventInfo({ id: '_tbBar', x: 30, y: 80 });
+    harness.calls.length = 0;
+    harness.controller.triggerHover('_tbBar', { groupIndex: 0 });
+    return harness.calls.map(call => call[0]);
+  };
+  assert.deepStrictEqual(hover(), ['legacy', 'fire'], 'the first hover always fires');
+  assert.deepStrictEqual(hover(), [], 'an identical range is silent');
+  // ONLY t2 MOVES.
+  stubRange = { t1: 100, t2: 999, bar: 'histogram' };
+  assert.deepStrictEqual(hover(), ['legacy', 'fire'], 't2 alone moving is a range change');
+  assert.deepStrictEqual(hover(), [], 'and then settles quiet again');
+  // ONLY t1 MOVES.
+  stubRange = { t1: 555, t2: 999, bar: 'histogram' };
+  assert.deepStrictEqual(hover(), ['legacy', 'fire'], 't1 alone moving is a range change');
+  assert.deepStrictEqual(hover(), []);
+  // A SWAP OF THE TWO ENDS is also a change, which a one-sided comparison against the WRONG end
+  // would miss in the other direction.
+  stubRange = { t1: 999, t2: 555, bar: 'histogram' };
+  assert.deepStrictEqual(hover(), ['legacy', 'fire']);
+}
+{
+  // THE TOOLTIP ANCHOR COMES FROM THE HIT POINT, NOT THE POINTER. The block above asserts
+  // `tooltipX: 30` for a pointer at `x: 30` — and the histogram fixture's bar CENTRE at that x is
+  // also 30, so the two agree and `tooltipX = hitPoint.x` could be dropped entirely without
+  // failing. At x = 25 the centre is still 30, so the two disagree and the assignment is visible.
+  const harness = createInitedStub();
+  const info = harness.controller.getPointerEventInfo({ id: '_tbBar', x: 25, y: 80 });
+  assert.strictEqual(info.tooltipX, 30, 'the BAR CENTRE, not the pointer x of 25');
+  assert.strictEqual(info.tooltipY, 50, 'and the bar top, not the pointer y of 80');
+  // The same for a selection line, whose anchor is lifted a further 5px.
+  const line = createInitedStub();
+  const lineInfo = line.controller.getPointerEventInfo({ id: '_tbLine1', x: 25, y: 80 });
+  assert.strictEqual(lineInfo.tooltipX, 30);
+  assert.strictEqual(lineInfo.tooltipY, 65);
+  // In AREA mode `histogramLineHitPoint` returns the pointer's own `x` back, so only the y anchor
+  // is observable there — noted so nobody reads the agreement as an accident of the fixture.
+  const area = createInitedStub({ type: 'area' });
+  const areaInfo = area.controller.getPointerEventInfo({ id: '_tbBar', x: 25, y: 80 });
+  assert.strictEqual(areaInfo.tooltipX, 25, 'the area hit point passes x through unchanged');
+  assert.strictEqual(areaInfo.tooltipY, 50, 'but the y anchor is the area height at that x');
+}
+{
+  // A SELECTION LINE HIT *OUTSIDE* THE BAR ROW. `overBarArea` is a disjunction, and every case
+  // elsewhere has `inMainBarOrHistogram` true, so the second half — "or the id is a selection
+  // line" — never decides anything and could be deleted. A line can be hit ABOVE the bars, where
+  // the model says the pointer is outside, and that is the case that needs it.
+  const harness = createInitedStub({ inBar: false });
+  const info = harness.controller.getPointerEventInfo({ id: '_tbLine1', x: 30, y: 80 });
+  assert.deepStrictEqual(harness.calls, [
+    ['inMainBarOrHistogram', 30, 80],
+    ['findRange', 30, 80],
+    ['inMainBarOrHistogram', 30, 80],
+    // hoveredRange.bar is 'histogram' here, so no re-resolve, and the hit point is the last word.
+    ['getHistogram'],
+    ['getBounds'],
+  ], 'the line id alone puts the pointer "over the bar area", so the range IS resolved');
+  assert.strictEqual(info.type, 'selection');
+  assert.strictEqual(localFieldsAsUtc(info.rangeStart), 3000,
+    'and the payload carries a real range rather than undefined');
+  assert.strictEqual(localFieldsAsUtc(info.rangeEnd), 3060);
+  // The aggregate bar id does NOT get this treatment — it is not a selection-line id, so outside
+  // the bar row it falls through to the bare-name path with no range at all.
+  const bar = createInitedStub({ inBar: false });
+  const barInfo = bar.controller.getPointerEventInfo({ id: '_tbBar', x: 30, y: 80 });
+  assert.strictEqual(barInfo.rangeStart, undefined,
+    'pinned: `_tbBar` is matched by the bar-line branch but NOT by overBarArea');
+  assert.strictEqual(barInfo.type, 'bar');
+}
+{
+  // `settings.hoverTime` IS THE THROTTLE PERIOD. With the fixture's default of 0 every hover passes
+  // straight through, so the interval argument is unobservable — `throttle(fn, settings.hoverTime)`
+  // and `throttle(fn, 0)` behave identically. Under the PINNED clock `Date.now()` does not advance,
+  // so a non-zero period defers the second call indefinitely and the suppression is deterministic
+  // rather than timing-dependent.
+  const throttled = createInitedStub({ hoverTime: 40 });
+  const info = throttled.controller.getPointerEventInfo({ id: '_tbBar', x: 30, y: 80 });
+  withPinnedClock(() => {
+    throttled.calls.length = 0;
+    throttled.controller.triggerHover('_tbBar', info);
+    assert.deepStrictEqual(throttled.calls.map(call => call[0]), ['legacy', 'fire'],
+      'the first hover is always delivered at once');
+    throttled.calls.length = 0;
+    // A genuinely DIFFERENT hover, which an unthrottled controller would deliver immediately.
+    throttled.controller.triggerHover('_tbSomethingElse', { ...info, groupIndex: 3 });
+    assert.deepStrictEqual(throttled.calls, [],
+      'the second is held back for the rest of the period, not delivered');
+  });
+  // For contrast, the same two calls with the period at 0.
+  const open = createInitedStub({ hoverTime: 0 });
+  const openInfo = open.controller.getPointerEventInfo({ id: '_tbBar', x: 30, y: 80 });
+  withPinnedClock(() => {
+    open.calls.length = 0;
+    open.controller.triggerHover('_tbBar', openInfo);
+    open.calls.length = 0;
+    open.controller.triggerHover('_tbSomethingElse', { ...openInfo, groupIndex: 3 });
+    assert.deepStrictEqual(open.calls.map(call => call[0]), ['legacy', 'fire'],
+      'with no period at all the second hover goes straight out');
+  });
 }
 {
   // THE FIRST HOVER ALWAYS FIRES, because there is no last range to compare against yet — and it
@@ -5282,6 +5627,406 @@ const pointerEventAt = (type, clientX, clientY, over = {}) => ({
     'a pixel maps into the outer range');
   assert.strictEqual(component.internal.api.privateTToX(Date.UTC(2020, 0, 3)), 180,
     'and a time maps back to a pixel');
+}
+
+
+/* =========================================== the controller painting a REAL frame
+
+ * OVERTURNS THE `createTimeBarDrawing` LIMITATION recorded further up this file, which read:
+ *
+ *   "Painting a whole frame needs a text-measuring context, a live model and a control-bar image
+ *    set, so LIMITATION: only the factory shape is pinned here; `generate` is exercised through
+ *    the per-primitive painters above."
+ *
+ * All three are now available: `privateInit` is reachable under the pinned clock, the DOM globals
+ * this section sits below give `textMeasurement` its measuring canvas, and a recording proxy stands
+ * in for the 2D context. So `draw` can be run end to end against the REAL drawing module and the
+ * REAL renderer instead of a `generate` stub.
+ *
+ * This matters beyond coverage. With a stubbed `drawing.generate` the layer stack stays EMPTY, and
+ * an empty stack means `drawToCanvas` never consults MOST of its arguments — `isShadow`,
+ * `overviewOnly`, the image store and the custom shadow primitives are all dead parameters, and
+ * `layers.resetExtras()` has nothing to reset. Every one of those survived the stub-only frame. A
+ * frame with real primitives in it is what gives them something to decide.
+ */
+const paintCalls = [];
+/**
+ * A 2D-context double that answers ANY method and records ANY property write. A hand-listed double
+ * cannot witness a call to a method it does not define, and a real frame reaches far more of the 2D
+ * API than the four methods `clearCanvas` needs.
+ */
+function createPaintTarget(label) {
+  const element = makeTimebarElement('canvas');
+  element.width = 600;
+  element.height = 100;
+  const base = { webgl: false, canvas: element };
+  return new Proxy(base, {
+    get(store, key) {
+      if (key in store) return store[key];
+      if (typeof key !== 'string') return undefined;
+      if (key === 'measureText') return text => ({ width: String(text).length * 6 });
+      if (key === 'getImageData') {
+        return (...args) => {
+          paintCalls.push([`${label}.getImageData`, ...args]);
+          return { data: [0, 0, 0, 255] };
+        };
+      }
+      if (key === 'createLinearGradient' || key === 'createPattern') {
+        return (...args) => {
+          paintCalls.push([`${label}.${key}`, ...args]);
+          return { addColorStop: () => {} };
+        };
+      }
+      return (...args) => paintCalls.push([`${label}.${key}`, ...args]);
+    },
+    set(store, key, value) {
+      paintCalls.push([`${label}.${key}=`, value]);
+      store[key] = value;
+      return true;
+    },
+  });
+}
+/**
+ * An image store that actually resolves images. `drawToCanvas` builds ONE image lookup per pass and
+ * hands it to every image primitive, which calls `getHTMLElement` on it — so the store argument is
+ * only load-bearing once a frame contains an image, and the control bar is made of eight of them.
+ */
+function createPaintImageStore() {
+  return {
+    get: () => ({ im: { width: 32, height: 32 }, loaded: true }),
+    hasPendingImages: () => false,
+    destroy: () => paintCalls.push(['imageStore.destroy']),
+    createImageLookup: () => {
+      paintCalls.push(['createImageLookup']);
+      return {
+        getHTMLElement: (...args) => {
+          paintCalls.push(['getHTMLElement', ...args]);
+          return { width: 32, height: 32 };
+        },
+      };
+    },
+  };
+}
+function buildPaintingController({ type } = {}) {
+  const buses = createRecordingBuses();
+  const settings = createTimebarOptions();
+  if (type) settings.setOptions({ type });
+  const store = createPaintImageStore();
+  const model = createTimebarModel(buses.events, buses.legacyEvents, settings);
+  // The REAL drawing module, wrapped only to capture the layer stack it is handed. The stack is
+  // otherwise unreachable from outside the closure, and it is the only way to reach the SHADOW pass —
+  // `draw` never performs one, so `setShadowColourMap` and `setShadowCustomCanvasPrimitives` have no
+  // observable effect on a visible frame at all.
+  const realDrawing = createTimeBarDrawing(store);
+  let capturedLayers = null;
+  const drawing = {
+    generate: (...args) => {
+      [, , , capturedLayers] = args;
+      return realDrawing.generate(...args);
+    },
+  };
+  const controller = createTimebarController(
+    buses.events, buses.legacyEvents, model, drawing, settings, store,
+    { applyZoomStep: () => {}, getWidgets: () => {} },
+  );
+  const target = createPaintTarget('main');
+  withPinnedClock(() => {
+    controller.privateInit(target, 600, 100, (width, height, isShadow, attributes) => {
+      paintCalls.push(['createCanvas', width, height, isShadow, attributes]);
+      return { context2d: createPaintTarget('shadow') };
+    }, cursor => paintCalls.push(['setCursor', cursor]), () => paintCalls.push(['onContainerMoved']));
+  });
+  // The `{items}` WRAPPER IS LOAD-BEARING: a bare array leaves `model.hasItems()` false, and the
+  // drawing module skips the whole histogram/area section when it is — which silently removes the
+  // only primitive that reaches the custom handler table.
+  controller.load({ items: [
+    { id: 'a', type: 'node', dt: [Date.UTC(2020, 0, 2)] },
+    { id: 'b', type: 'node', dt: [Date.UTC(2020, 0, 9)] },
+  ] });
+  assert.ok(model.hasItems(), 'the painting fixture really has items in it');
+  controller.range(Date.UTC(2020, 0, 1), Date.UTC(2020, 0, 31), { animate: false });
+  return { controller, model, settings, target, layers: () => capturedLayers };
+}
+{
+  const painting = buildPaintingController();
+  paintCalls.length = 0;
+  painting.controller.draw(true);
+  const names = paintCalls.map(call => call[0]);
+  // THE FRAME IS REAL: hundreds of operations, not the six a stubbed `generate` produced.
+  assert.ok(paintCalls.length > 100,
+    `a real frame paints the whole bar, got ${paintCalls.length} operations`);
+  // THE THREE PHASES, IN ORDER. `generate` runs first and touches the context only to MEASURE text
+  // (a font write, no drawing); then the clear; then the paint. The clear sitting between them is
+  // the load-bearing fact — after the paint it would blank the frame.
+  const clearAt = names.indexOf('main.clearRect');
+  assert.ok(clearAt > 0, 'the canvas is cleared');
+  assert.deepStrictEqual(names.slice(clearAt - 2, clearAt + 2),
+    ['main.save', 'main.setTransform', 'main.clearRect', 'main.restore'],
+    'the clear is wrapped in its own save/restore with the transform reset');
+  assert.deepStrictEqual(new Set(names.slice(0, clearAt - 2)),
+    new Set(['main.font=', 'main.textBaseline=']),
+    'nothing but text MEASUREMENT happens before the clear — no primitive is painted');
+  // THE IMAGE LOOKUP IS BUILT ONCE PER PASS, immediately after the clear, and BEFORE any image.
+  assert.strictEqual(names.filter(name => name === 'createImageLookup').length, 1,
+    'one lookup per frame, not one per image');
+  assert.strictEqual(names.indexOf('createImageLookup'), clearAt + 2,
+    'built at the head of the paint, straight after the clear');
+  // AND THE CONTROL BAR RESOLVES ITS BUTTON IMAGES THROUGH IT. This is what makes the `imageStore`
+  // argument to `drawToCanvas` load-bearing at all: drop it and the lookup is `undefined`, which
+  // every image primitive then dereferences.
+  const resolved = paintCalls.filter(call => call[0] === 'getHTMLElement');
+  assert.ok(resolved.length > 0, 'the frame resolves at least one image through the lookup');
+  assert.ok(names.indexOf('getHTMLElement') > names.indexOf('createImageLookup'),
+    'and every resolution happens after the lookup exists');
+  assert.ok(resolved.every(call => typeof call[1] === 'string' && call[1].length > 0),
+    'each resolution is asked for a real url');
+  // THE FRAME IS NOT DRAWN AS A SHADOW, AND NOT AS AN OVERVIEW. Both flags are hard `false`, and
+  // both change what a real primitive stack paints — a shadow pass paints hit-test colours instead
+  // of the real ones, and an overview pass drops most of the stack.
+  const fillStyles = paintCalls.filter(call => call[0] === 'main.fillStyle=').map(call => call[1]);
+  assert.ok(fillStyles.length > 0, 'the frame sets fill styles');
+  assert.ok(fillStyles.some(style => /^rgb/.test(String(style))),
+    'and they are real colours, which a shadow pass would replace with hit-test keys');
+  assert.ok(names.includes('main.fillText'), 'the scale labels are painted, not skipped');
+  // NOTHING IS PAINTED INTO THE SHADOW CANVAS BY `draw`. The shadow is repainted lazily, by the hit
+  // tester, and a frame that painted into it would be doing the work twice.
+  assert.deepStrictEqual(names.filter(name => name.startsWith('shadow.')), [],
+    'the visible frame leaves the shadow canvas alone');
+  // A SECOND FRAME IS OPERATION-FOR-OPERATION IDENTICAL, so nothing accumulates in the layer stack
+  // between passes — which is exactly what `layers.resetExtras()` is for.
+  paintCalls.length = 0;
+  painting.controller.draw(true);
+  const secondNames = paintCalls.map(call => call[0]);
+  // Compared from the CLEAR onwards: the measurement font writes ahead of it are absent the second
+  // time round, because `applyFont` caches the font it last applied and nothing cleared it.
+  const secondClearAt = secondNames.indexOf('main.clearRect');
+  assert.deepStrictEqual(secondNames.slice(secondClearAt), names.slice(clearAt),
+    'frame two matches frame one from the clear on; the extras are reset on each pass');
+  assert.deepStrictEqual(secondNames.slice(0, secondClearAt - 2), [],
+    'and the second frame does not even re-measure, so the cache survived the frame');
+}
+{
+  // IN AREA MODE THE FRAME CONTAINS A `smootharea` PRIMITIVE, which is the ONLY primitive type the
+  // renderer dispatches through the CUSTOM handler table rather than its own. That table is
+  // `shadowCustomPrimitives`, and both its key spelling and its presence as an argument to
+  // `drawToCanvas` are unobservable in histogram mode, where no such primitive is ever emitted.
+  const area = buildPaintingController({ type: 'area' });
+  paintCalls.length = 0;
+  area.controller.draw(true);
+  const areaNames = paintCalls.map(call => call[0]);
+  assert.ok(paintCalls.length > 100, 'the area frame paints too');
+  // `drawSmoothArea` strokes before it fills (pinned rule 4 in this file's header), and it is the
+  // custom handler that produces that pair — so the pair appearing at all witnesses that the custom
+  // table was passed AND keyed as `smootharea`.
+  const strokeAt = areaNames.indexOf('main.stroke');
+  const fillAt = areaNames.indexOf('main.fill');
+  assert.ok(strokeAt >= 0, 'the area silhouette is stroked');
+  assert.ok(fillAt >= 0, 'and filled');
+  assert.ok(strokeAt < fillAt, 'stroke before fill, as the smooth-area painter does it');
+  // The histogram frame, by contrast, never reaches the custom handler at all.
+  const histogram = buildPaintingController();
+  paintCalls.length = 0;
+  histogram.controller.draw(true);
+  assert.ok(!paintCalls.map(call => call[0]).includes('main.fill'),
+    'so a histogram frame does NOT go through the custom handler');
+}
+{
+  // THE SHADOW PASS, which `buildLayersAndShadow` configures and `draw` never runs. Two calls there
+  // — `setShadowColourMap` and `setShadowCustomCanvasPrimitives` — have NO effect on a visible frame,
+  // so nothing above can see them. They are reached here by driving the layer stack's own
+  // `drawShadowCanvas`, which is what the host's hit-test callback does in production.
+  const painting = buildPaintingController({ type: 'area' });
+  painting.controller.draw(true);
+  const layers = painting.layers();
+  assert.ok(layers && typeof layers.drawShadowCanvas === 'function',
+    'the layer stack was captured from the drawing call');
+  paintCalls.length = 0;
+  const shadow = createPaintTarget('shadowpass');
+  layers.drawShadowCanvas(shadow, undefined);
+  const shadowNames = paintCalls.map(call => call[0]);
+  assert.ok(shadowNames.length > 20, 'the shadow pass paints the whole stack');
+  // THE COLOUR MAP IS INSTALLED. Without it every primitive is allocated the single NO_SHADOW
+  // colour, `rgb(0,0,0)`, so the pass paints one flat colour and hit testing can never tell two
+  // items apart. With it, each item id gets its own reserved colour.
+  const shadowFills = paintCalls
+    .filter(call => call[0] === 'shadowpass.fillStyle=')
+    .map(call => String(call[1]));
+  assert.ok(shadowFills.length > 1, 'the shadow pass sets fill colours');
+  const distinctFills = new Set(shadowFills);
+  assert.ok(distinctFills.size > 1,
+    `the shadow pass paints DISTINCT per-item colours, got ${[...distinctFills].join(' ')}`);
+  assert.ok(!shadowFills.every(colour => colour === 'rgb(0,0,0)'),
+    'and they are not all the NO_SHADOW placeholder, which is what an uninstalled map yields');
+  // THE CUSTOM PRIMITIVE TABLE IS INSTALLED TOO, and the shadow pass is the one place it is read
+  // from the layer stack rather than passed in by `draw`. A `smootharea` primitive has no built-in
+  // 2D handler, so without the table it is silently skipped and the area's silhouette is missing
+  // from the shadow canvas — which is precisely the bug the table exists to prevent.
+  const shadowStrokeAt = shadowNames.indexOf('shadowpass.stroke');
+  const shadowFillAt = shadowNames.indexOf('shadowpass.fill');
+  assert.ok(shadowStrokeAt >= 0 && shadowFillAt >= 0,
+    'the smooth area is stroked and filled into the SHADOW canvas as well');
+  assert.ok(shadowStrokeAt < shadowFillAt, 'stroke before fill there too');
+  // The shadow pass clears first, exactly as the visible one does.
+  assert.strictEqual(shadowNames.indexOf('shadowpass.clearRect'), 2,
+    'and it clears before painting');
+}
+
+/* ================================ the COMPONENT reaching a real render
+
+ * This closes the three `timebarComponent` mutants that were recorded `unresolved` because they
+ * "need a live canvas target, which requires `controller.privateInit`, which calls `new Date()`".
+ * The pinned clock removes that wall, so the component's own draw path can be driven end to end:
+ *
+ *   `drawing-imagestore-drop`    createTimeBarDrawing(imageStore) -> createTimeBarDrawing(undefined)
+ *   `drawscheduler-arg-swap`     createDrawScheduler(controller.draw, controller.animate, ...) with
+ *                                the first two arguments swapped
+ *   `redraw-event-name`          events.privateOn('redraw', ...) -> 'draw'
+ *
+ * All three are invisible while `controller.getCanvas()` is null, because `drawScheduler.update`
+ * returns at `if (!target) return;` before it renders anything. With a target in place a redraw
+ * request must produce a PAINTED FRAME, and each of the three breaks that in its own way: the first
+ * throws inside `generate` when the drawing has no image cache, the second calls `controller.animate`
+ * where `controller.draw` belongs so nothing paints, and the third never sets `needsRedraw` so
+ * `update` takes the idle path and calls `draw(false)`.
+ */
+{
+  const renderCalls = [];
+  const componentImageStore = {
+    get: () => ({ im: { width: 32, height: 32 }, loaded: true }),
+    hasPendingImages: () => false,
+    destroy: () => renderCalls.push(['imageStore.destroy']),
+    createImageLookup: () => {
+      renderCalls.push(['createImageLookup']);
+      return {
+        getHTMLElement: (...args) => {
+          renderCalls.push(['getHTMLElement', ...args]);
+          return { width: 32, height: 32 };
+        },
+      };
+    },
+  };
+  const element = makeTimebarElement('canvas');
+  element.width = 600;
+  element.height = 100;
+  const canvasApi = {
+    privateGetElement: () => element,
+    privateSetContainer: () => {},
+  };
+  let context;
+  const component = createTimebarComponent('tb-render', componentImageStore, canvasApi, {
+    inMainBarOrHistogram: () => false,
+    createSelection: given => { context = given; return () => {}; },
+  });
+  const api = component.internal.api;
+  // A recording 2D target, built the same way as the controller's painting fixture above.
+  const target = new Proxy({ webgl: false, canvas: element }, {
+    get(store, key) {
+      if (key in store) return store[key];
+      if (typeof key !== 'string') return undefined;
+      if (key === 'measureText') return text => ({ width: String(text).length * 6 });
+      if (key === 'getImageData') return () => ({ data: [0, 0, 0, 255] });
+      if (key === 'createLinearGradient' || key === 'createPattern') {
+        return () => ({ addColorStop: () => {} });
+      }
+      return (...args) => renderCalls.push([`render.${key}`, ...args]);
+    },
+    set(store, key, value) {
+      renderCalls.push([`render.${key}=`, value]);
+      store[key] = value;
+      return true;
+    },
+  });
+  withPinnedClock(() => {
+    api.privateInit(target, 600, 100, () => ({
+      context2d: new Proxy({}, { get: () => () => {}, set: () => true }),
+    }), () => {}, () => {});
+  });
+  assert.strictEqual(context.getController().getCanvas(), target,
+    'the component\'s controller now holds a live canvas target');
+  // Real items, so the frame contains a histogram and the control bar has something to sit under.
+  await component.public.load({ items: [
+    { id: 'a', type: 'node', dt: [Date.UTC(2020, 0, 2)] },
+    { id: 'b', type: 'node', dt: [Date.UTC(2020, 0, 9)] },
+  ] });
+  await component.public.range(Date.UTC(2020, 0, 1), Date.UTC(2020, 0, 31), { animate: false });
+  // `load` and `range` each end in a redraw request, so flush those first.
+  renderCalls.length = 0;
+  api.update(1000);
+  assert.ok(renderCalls.length > 100, 'the pending redraw from the data load is served');
+  // AN IDLE TICK PAINTS NOTHING. `update` still calls the renderer, but with `isRedraw` false, and
+  // `controller.draw(false)` is a hard return. The explicit timestamps keep this off the wall clock.
+  renderCalls.length = 0;
+  api.update(2000);
+  assert.deepStrictEqual(renderCalls, [], 'an unrequested frame paints nothing at all');
+  // A REDRAW REQUEST DELIVERED OVER THE PRIVATE BUS, under the event name the component subscribes
+  // with. This is the whole wiring under test: fire -> scheduler.redraw -> needsRedraw -> update
+  // renders -> controller.draw(true) -> drawing.generate -> a painted frame.
+  api.privateFire('redraw');
+  api.update(3000);
+  assert.ok(renderCalls.length > 100,
+    `the requested frame paints the whole bar, got ${renderCalls.length} operations`);
+  const names = renderCalls.map(call => call[0]);
+  assert.ok(names.includes('render.clearRect'), 'the canvas is cleared');
+  assert.ok(names.includes('render.fillText'), 'the scale labels are painted');
+  assert.ok(names.includes('render.drawImage'), 'and the control-bar buttons are drawn');
+  // THE IMAGE CACHE IS REACHED. The drawing module measures every control-bar button through
+  // `imageStore.get(...).im`, so a drawing built with no image store cannot get this far.
+  assert.ok(names.includes('createImageLookup'),
+    'the frame builds an image lookup, so the drawing really has an image store');
+  assert.ok(renderCalls.filter(call => call[0] === 'getHTMLElement').length > 0,
+    'and resolves button images through it');
+  // AND THE REQUEST IS ONE-SHOT: the next tick is idle again.
+  renderCalls.length = 0;
+  api.update(4000);
+  assert.deepStrictEqual(renderCalls, [], 'the redraw flag is cleared by the frame that served it');
+}
+{
+  // `clearAppliedFont` ON RESIZE IS OBSERVABLE THROUGH `applyFont`, which SKIPS writing
+  // `context.font` when the requested font matches the one it last applied. Dropping the reset
+  // leaves a resized context with a stale cache — and the only way to see that is to drive
+  // `applyFont` around the resize rather than to look at the controller.
+  const fontWrites = [];
+  const fontContext = {
+    set font(value) { fontWrites.push(value); },
+    set textBaseline(value) { void value; },
+  };
+  const painting = buildPaintingController();
+  applyFont(fontContext, 17, false, 'Arial');
+  assert.strictEqual(fontWrites.length, 1, 'the first application writes the font');
+  applyFont(fontContext, 17, false, 'Arial');
+  assert.strictEqual(fontWrites.length, 1, 'an identical re-application is skipped from the cache');
+  // THE RESIZE drops the cached font, because the new context has none.
+  painting.controller.privateSetSize(painting.target, 320, 64);
+  applyFont(fontContext, 17, false, 'Arial');
+  assert.strictEqual(fontWrites.length, 2,
+    'after the resize the same font is written again, because the cache was cleared');
+  paintCalls.length = 0;
+  painting.controller.draw(true);
+  assert.ok(paintCalls.length > 50, 'and the bar still paints at the new size');
+}
+{
+  // TEARDOWN LEAVES NO USABLE CONTROLLER. `destroy` nulls BOTH the layer stack and the canvas
+  // target, and the ORDER matters: the element is detached first, while the stack is still alive.
+  // The two are told apart by WHICH null is dereferenced on a second call.
+  const painting = buildPaintingController();
+  painting.controller.destroy();
+  assert.strictEqual(painting.controller.getCanvas(), null, 'the canvas target is released');
+  // A second teardown trips over the DETACH, because `setContainer` is first and reads
+  // `canvasTarget.canvas`. Were the order reversed it would trip over `layers.destroy` instead.
+  assert.throws(() => painting.controller.destroy(), error => {
+    assert.match(error.message, /canvas/,
+      `the second destroy must fail on the canvas target, not the layers: ${error.message}`);
+    return true;
+  });
+  // And a frame after teardown trips over the NULLED LAYER STACK rather than a destroyed one: the
+  // difference between `layers = null` and merely calling `layers.destroy()`.
+  assert.throws(() => painting.controller.draw(true), error => {
+    assert.match(error.message, /null|undefined/, error.message);
+    assert.ok(/resetExtras|hasPendingImages/.test(error.message)
+      || /reading 'resetExtras'/.test(error.message),
+      `the stack itself must be gone, not just emptied: ${error.message}`);
+    return true;
+  });
 }
 
 console.log('suite-timebar: all assertions passed');
