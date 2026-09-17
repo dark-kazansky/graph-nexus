@@ -62,18 +62,22 @@ import {
 import {
   addDocumentListeners, addListener, callFirstAvailable, elementPageOffset,
   firstDefinedDocumentFlag, fullScreenCapable, hasCanvas2d, hasDashedLineSupport,
-  isFullscreenElement, pointerPagePosition, requestFullscreen,
+  installFullscreenChangeListener, isFullscreenElement, notifyFullscreenChange,
+  pointerPagePosition, requestFullscreen, toggleFullScreen,
 } from '../src/browserSupport.js';
 import { CURSOR_ASSETS, CURSOR_ASSET_NAMES } from '../src/cursorAssets.js';
 import { EMOJI_CODEPOINT_RANGES, containsEmoji, isEmojiCharacter } from '../src/emojiRanges.js';
 import {
-  LENS_DEFAULTS, LENS_PHASE_DEFAULTS, LensSchedule, analysisProps, lens, lensRepulsionKernel,
+  LENS_DEFAULTS, LENS_PHASE_DEFAULTS, Lens, LensSchedule, analysisProps, createLens, lens,
+  lensRepulsionKernel,
 } from '../src/lens.js';
+import { LayoutProperty } from '../src/layoutCommon.js';
+import { addScaled, dot, multiplyScalar, tensorOfShape, unstack } from '../src/tensor.js';
 import { createOverlayManager } from '../src/overlayManager.js';
 import { MISSING_IMAGE_PNG, createImageStore, defaultImageFactory } from '../src/imageStore.js';
 
 import { createLabel } from '../src/labelObject.js';
-import { ID_SUFFIX_SEPARATOR } from '../src/constants.js';
+import { ID_SUFFIX_SEPARATOR, PrimitiveType } from '../src/constants.js';
 import { idSuffix, idWithoutSuffix } from '../src/coreUtils.js';
 import { LAYER } from '../src/layerStack.js';
 
@@ -1573,8 +1577,11 @@ function fadeRig() {
   assert.strictEqual(subsystem.getGhostAlpha(), 0.5);
 }
 {
-  // A FADE'S ALPHA IS BOUNDED AND MONOTONE, and the animation terminates on the frame that exhausts
-  // its duration. The clamp matters because the last frame always overshoots.
+  // THE ALPHA AT EACH FRAME, EXACTLY. Progress is elapsed-so-far over duration, fed straight to the
+  // easing, so a 100ms fade advanced 40 then 40 sits at easing(0.4) then easing(0.8). The previous
+  // version of this block asserted only `a >= 0 && a <= 1` and `alphas[0] > alphas[1]`, which is true
+  // of the right answer and of any other falling curve — it let both easing swaps and the progress
+  // definition itself through.
   const { subsystem, calls } = fadeRig();
   const fade = subsystem.fadeGhostedItems(['a'], progress => 1 - progress, 100, () => calls.push(['done']));
   const alphas = [];
@@ -1582,11 +1589,39 @@ function fadeRig() {
   alphas.push(subsystem.getGhostAlpha());
   assert.strictEqual(fade.animate(40), true);
   alphas.push(subsystem.getGhostAlpha());
+  assert.deepStrictEqual(alphas, [0.6, 0.19999999999999996], 'easing(0.4) then easing(0.8)');
   assert.strictEqual(fade.animate(9999), false, 'a huge frame ends it rather than inverting');
-  assert.ok(alphas.every(a => a >= 0 && a <= 1), `bounded: ${alphas}`);
-  assert.ok(alphas[0] > alphas[1], 'and falling, for a fade-out easing');
   assert.strictEqual(subsystem.getGhostAlpha(), 0.5, 'reset on completion');
   assert.deepStrictEqual(calls, [['resurrect', ['a']], ['done']]);
+}
+{
+  // PROGRESS IS CLAMPED AT ZERO FROM BELOW. A frame that does not advance — or advances backwards,
+  // which is what a clock adjustment looks like — must hold the alpha at the easing's start rather
+  // than extrapolating past it. The upper clamp cannot be observed this way; see the fragment note.
+  const { subsystem } = fadeRig();
+  const fade = subsystem.fadeGhostedItems(['a'], progress => 1 - progress, 100, () => {});
+  assert.strictEqual(fade.animate(-40), true);
+  assert.strictEqual(subsystem.getGhostAlpha(), 1, 'held at easing(0), not extrapolated to 1.4');
+}
+{
+  // THE TWO BUILT-IN RAMPS ARE THE ENDPOINTS THAT WERE RECONSTRUCTED FROM CONSUMPTION, so they are
+  // worth pinning by value rather than by direction. A hide runs 1 -> 0 and a show runs 0 -> 1, both
+  // linear; the exact midpoint is what separates them from any other curve with the same endpoints.
+  const hideRig = fadeRig();
+  hideRig.subsystem.animatedHide(['a'], { time: 80 }, () => {});
+  assert.strictEqual(hideRig.subsystem.getGhostAlpha(), 1, 'a hide presets to fully opaque');
+  hideRig.animations[0].animate(20);
+  assert.strictEqual(hideRig.subsystem.getGhostAlpha(), 0.75, 'quarter way through, 1 - 0.25');
+  hideRig.animations[0].animate(20);
+  assert.strictEqual(hideRig.subsystem.getGhostAlpha(), 0.5, 'half way, 1 - 0.5');
+
+  const showRig = fadeRig();
+  showRig.subsystem.animatedShow(['a'], { time: 80 }, () => {});
+  assert.strictEqual(showRig.subsystem.getGhostAlpha(), 0, 'a show presets to invisible');
+  showRig.animations[0].animate(20);
+  assert.strictEqual(showRig.subsystem.getGhostAlpha(), 0.25, 'quarter way through, 0 + 0.25');
+  showRig.animations[0].animate(40);
+  assert.strictEqual(showRig.subsystem.getGhostAlpha(), 0.75, 'three quarters');
 }
 {
   // RESURRECTION HAPPENS ON BOTH DIRECTIONS, because ghosting is a rendering state rather than a
@@ -1644,19 +1679,293 @@ function fadeRig() {
   subsystem.animatedShow(['a'], { time: 100 }, () => {});
   assert.strictEqual(subsystem.getGhostAlpha(), 0);
   animations[0].animate(50);
-  const midway = subsystem.getGhostAlpha();
-  assert.ok(midway > 0 && midway < 1, `rising through the middle: ${midway}`);
+  assert.strictEqual(subsystem.getGhostAlpha(), 0.5, 'exactly half, not merely "somewhere between"');
+}
+/**
+ * A fade subsystem whose model reports links that need bending, which is the branch the plain
+ * `fadeRig` never reaches: `showHideGetLinksToBend: () => []` left the entire duration-sharing and
+ * bend-sequencing block dead, and twenty-two mutants survived inside it.
+ */
+function bendingFadeRig(links = ['l1', 'l2']) {
+  const calls = [];
+  const animations = [];
+  const subsystem = createFadeAnimations({
+    model: {
+      resurrect: ids => calls.push(['resurrect', [...ids]]),
+      ghost: ids => calls.push(['ghost', [...ids]]),
+      hide: ids => calls.push(['hide', [...ids]]),
+      getAggregateInfo: () => null,
+      showHideGetLinksToBend: (ids, showing) => {
+        calls.push(['showHideGetLinksToBend', [...ids], showing]);
+        return links;
+      },
+      firstVisibleItemInAncestry: id => ({ id, type: 'node' }),
+    },
+    api: {
+      setProperties: (...args) => calls.push(['setProperties', ...args]),
+      // Every argument recorded, in order, including the four trailing flags — they are pure
+      // plumbing to a collaborator and cannot be seen through the result.
+      animateProperties: (...args) => {
+        calls.push(['animateProperties', ...args.filter((_, at) => at !== 2)]);
+        args[2]();
+      },
+    },
+    pushAnimation: animation => { calls.push(['pushAnimation']); animations.push(animation); },
+    runPostModelChangeProcesses: () => calls.push(['post']),
+  });
+  return { subsystem, calls, animations };
+}
+
+{
+  // HIDING WITH LINKS TO BEND: the fade is SHORTENED to two thirds of the requested time so the fade
+  // and the bend together still land on the requested deadline, and the bend takes HALF of that
+  // shortened figure. With `time: 90` that is a 60ms fade followed by a 30ms bend.
+  //
+  // The order is fade THEN bend, the reverse of showing: the links follow the items out.
+  const rig = bendingFadeRig();
+  let done = 0;
+  rig.subsystem.animatedHide(['a', 'b'], { time: 90 }, () => { done += 1; });
+  assert.deepStrictEqual(rig.calls, [
+    ['ghost', ['a', 'b']],
+    // The bend query is asked about the items BEING FADED, with `false` for "not showing".
+    ['showHideGetLinksToBend', ['a', 'b'], false],
+    ['pushAnimation'],
+  ], 'nothing else happens until the fade runs');
+
+  // 60ms of fade: still running at 59, done at 60.
+  assert.strictEqual(rig.animations[0].animate(59), true);
+  assert.strictEqual(rig.subsystem.getGhostAlpha(), 1 - 59 / 60, 'the shortened duration drives progress');
+  rig.calls.length = 0;
+  assert.strictEqual(rig.animations[0].animate(1), false, 'the fade ends at exactly 60ms, not 90');
+  assert.deepStrictEqual(rig.calls, [
+    ['resurrect', ['a', 'b']],
+    ['hide', ['a', 'b']],
+    ['animateProperties', ['l1', 'l2'], { time: 30, queue: false, easing: 'linear' }, true, undefined, false, false],
+    ['hide', []],
+    ['post'],
+  ], 'the whole script, in order, with every argument the collaborator received');
+  assert.strictEqual(done, 1);
 }
 {
-  // A HALO PULSE SNAPS BACK BEFORE EACH REPETITION and clears the slot at the end, so an item is
-  // not left carrying a spent halo. `repeat: 2` means two animations plus one clear.
-  const { subsystem, calls } = fadeRig();
-  let done = false;
-  subsystem.pulseHalo('a', { c: 'red', w: 4, r: 60, time: 10, repeat: 2 }, () => { done = true; });
-  assert.strictEqual(done, true);
-  const kinds = calls.map(c => c[0]);
-  assert.strictEqual(kinds.filter(k => k === 'animateProperties').length, 2);
-  assert.strictEqual(kinds.filter(k => k === 'setProperties').length, 3, '2 snap-backs + 1 clear');
+  // WITHOUT LINKS TO BEND THE DURATION IS NOT SHARED: the fade gets the full requested time, and
+  // `finish` is reached directly rather than through a bend animation.
+  const rig = bendingFadeRig([]);
+  rig.subsystem.animatedHide(['a'], { time: 90 }, () => {});
+  assert.strictEqual(rig.animations[0].animate(89), true, 'still running at 89 of 90');
+  rig.calls.length = 0;
+  assert.strictEqual(rig.animations[0].animate(1), false);
+  assert.deepStrictEqual(rig.calls, [
+    ['resurrect', ['a']], ['hide', ['a']], ['hide', []], ['post'],
+  ], 'no animateProperties at all on the unbent path');
+}
+{
+  // SHOWING WITH LINKS TO BEND REVERSES THE ORDER: the bend runs FIRST and the fade starts from its
+  // callback, because links must be in place before the items they connect become visible. The
+  // duration is shared the same way — 90 becomes a 30ms bend and a 60ms fade.
+  const rig = bendingFadeRig();
+  let done = 0;
+  rig.subsystem.animatedShow(['a', 'b'], { time: 90 }, () => { done += 1; });
+  assert.deepStrictEqual(rig.calls, [
+    ['ghost', ['a', 'b']],
+    // `true` for "showing" — the opposite of the hide path, and the model bends the links the other way.
+    ['showHideGetLinksToBend', ['a', 'b'], true],
+    ['animateProperties', ['l1', 'l2'], { time: 30, queue: false, easing: 'linear' }, true, undefined, false, false],
+    // Pushed from the bend's callback, so it is strictly after the bend was requested.
+    ['pushAnimation'],
+  ]);
+  assert.strictEqual(done, 0, 'the bend callback starts the fade, it does not finish the show');
+  assert.strictEqual(rig.animations[0].animate(59), true);
+  assert.strictEqual(rig.subsystem.getGhostAlpha(), 59 / 60, 'rising over the shortened 60ms');
+  rig.calls.length = 0;
+  assert.strictEqual(rig.animations[0].animate(1), false, 'the fade ends at 60ms');
+  assert.deepStrictEqual(rig.calls, [['resurrect', ['a', 'b']], ['post']], 'a show never hides anything');
+  assert.strictEqual(done, 1);
+}
+{
+  // WITHOUT LINKS THE SHOW GOES STRAIGHT TO THE FADE, at full duration and with no bend animation.
+  const rig = bendingFadeRig([]);
+  rig.subsystem.animatedShow(['a'], { time: 90 }, () => {});
+  assert.deepStrictEqual(rig.calls, [
+    ['ghost', ['a']], ['showHideGetLinksToBend', ['a'], true], ['pushAnimation'],
+  ], 'no bend requested, and the fade is pushed directly');
+  assert.strictEqual(rig.animations[0].animate(89), true, 'still running at 89 of the full 90');
+  assert.strictEqual(rig.animations[0].animate(1), false);
+}
+{
+  // AN AGGREGATE INFO RECORD WITHOUT A PARENT IS NOT AN AGGREGATE CHILD. The predicate reads
+  // `info.parentAggregate`, not merely whether a record came back — several items have aggregate
+  // info simply by being aggregates themselves, and those still fade normally.
+  const calls = [];
+  const animations = [];
+  const subsystem = createFadeAnimations({
+    model: {
+      resurrect() {}, ghost: ids => calls.push(['ghost', [...ids]]), hide: ids => calls.push(['hide', [...ids]]),
+      getAggregateInfo: id => (id === 'orphan' ? { parentAggregate: undefined } : { parentAggregate: 'agg' }),
+      showHideGetLinksToBend: () => [],
+      firstVisibleItemInAncestry: id => ({ id, type: 'node' }),
+    },
+    api: { setProperties() {}, animateProperties: (p, o, done) => done() },
+    pushAnimation: animation => animations.push(animation),
+    runPostModelChangeProcesses() {},
+  });
+  subsystem.animatedHide(['orphan', 'kid'], { time: 10 }, () => {});
+  assert.deepStrictEqual(
+    calls, [['ghost', ['orphan']]],
+    'the record exists for both, but only the one with a parent is held back from the fade',
+  );
+  animations[0].animate(10);
+  assert.deepStrictEqual(calls.slice(1), [['hide', ['orphan']], ['hide', ['kid']]]);
+}
+/**
+ * A halo rig over one caller-supplied item, recording every `setProperties` / `animateProperties`
+ * call with every argument, in order. The previous blocks counted calls by kind
+ * (`kinds.filter(k => k === 'animateProperties').length`), which cannot see a snap-back that stopped
+ * snapping, a queue flag that flipped, or a clear that sent the start properties instead.
+ */
+function haloRig(item) {
+  const calls = [];
+  const subsystem = createFadeAnimations({
+    model: {
+      resurrect() {}, ghost() {}, hide() {},
+      getAggregateInfo: () => null,
+      showHideGetLinksToBend: () => [],
+      firstVisibleItemInAncestry: () => item,
+    },
+    api: {
+      setProperties: (...args) => calls.push(['setProperties', ...args]),
+      animateProperties: (...args) => {
+        calls.push(['animateProperties', ...args.filter((_, at) => at !== 2)]);
+        args[2]();
+      },
+    },
+    pushAnimation() {},
+    runPostModelChangeProcesses() {},
+  });
+  return { subsystem, calls };
+}
+
+/** The pulse colour, chosen so that transposing saturation and lightness gives a DIFFERENT rgba. */
+const HALO_COLOUR = '#3366cc';
+const HALO_FADED = 'rgba(51,102,204,0.001)';
+
+{
+  // THE WHOLE PULSE SCRIPT FOR `repeat: 3`, WITH EVERY ARGUMENT. Three snap-backs each followed by
+  // one expansion, then a single clear — and the snap-back is the NON-animated `setProperties` with
+  // its three flags, which is what makes each repetition restart from the inner radius instead of
+  // continuing from wherever the last one ended.
+  //
+  // The geometry, for a node 20x20 with measured size 30x44 and a 10-wide halo:
+  //   inner  = max(28 - 10/2, 0) = 23      (28 is the base radius, halved width inset)
+  //   outer  = options.r = 64              (the option wins over the measured fallback of 44)
+  //   stroke = options.w = 10
+  const rig = haloRig({ id: 'n1', type: 'node', w: 20, h: 20, _width: 30, _height: 44 });
+  let done = 0;
+  rig.subsystem.pulseHalo('n1', { c: HALO_COLOUR, w: 10, r: 64, lw: 3, time: 7, repeat: 3 }, () => { done += 1; });
+  assert.strictEqual(done, 1, 'the caller is told once, at the end of the last repetition');
+
+  const start = [{ id: 'n1', _ha0: { r: 23, w: 0, c: HALO_COLOUR } }];
+  const end = [{ id: 'n1', _ha0: { r: 64, w: 10, c: HALO_FADED } }];
+  const clear = [{ id: 'n1', _ha0: undefined }];
+  const snapBack = ['setProperties', start, false, true, false];
+  const expand = ['animateProperties', end, { time: 7, queue: false, easing: 'linear' }, true];
+  assert.deepStrictEqual(rig.calls, [
+    snapBack, expand, snapBack, expand, snapBack, expand,
+    ['setProperties', clear, false, true, false],
+  ]);
+  // The cleared slot is set to `undefined`, a PRESENT key — not `null`, and not absent. That is what
+  // the property applier treats as "remove this halo".
+  assert.ok('_ha0' in rig.calls.at(-1)[1][0]);
+  assert.strictEqual(rig.calls.at(-1)[1][0]._ha0, undefined);
+}
+{
+  // THE MEASURED FALLBACK RADIUS is the LARGER of the two measured dimensions, and it is used only
+  // when no explicit radius was asked for. It is read from `_width`/`_height` — the resolved sizes —
+  // not from the requested `w`/`h`, and it applies only when BOTH requested dimensions are set.
+  const sized = haloRig({ id: 'n1', type: 'node', w: 20, h: 20, _width: 30, _height: 44 });
+  sized.subsystem.pulseHalo('n1', { c: HALO_COLOUR, w: 10, time: 7, repeat: 1 }, () => {});
+  assert.deepStrictEqual(
+    sized.calls[1][1], [{ id: 'n1', _ha0: { r: 44, w: 10, c: HALO_FADED } }],
+    'no options.r, so the larger measured dimension is the outer radius',
+  );
+
+  // Only ONE of w/h set: the gate is an AND, so the measured fallback does NOT apply and the flat
+  // default of 80 does. The measured sizes are present and differ from 80, so an OR-gate is visible.
+  const halfSized = haloRig({ id: 'n1', type: 'node', w: 20, h: 0, _width: 30, _height: 44 });
+  halfSized.subsystem.pulseHalo('n1', { c: HALO_COLOUR, w: 10, time: 7, repeat: 1 }, () => {});
+  assert.deepStrictEqual(
+    halfSized.calls[1][1], [{ id: 'n1', _ha0: { r: 80, w: 10, c: HALO_FADED } }],
+    'height 0 means unusable dimensions, so the default 80 applies',
+  );
+
+  // Neither set: the default 80 again, and again the measured sizes are present so that a mutant
+  // dropping the gate entirely is caught rather than coinciding.
+  const unsized = haloRig({ id: 'n1', type: 'node', _width: 12, _height: 15 });
+  unsized.subsystem.pulseHalo('n1', { c: HALO_COLOUR, w: 10, time: 7, repeat: 1 }, () => {});
+  assert.deepStrictEqual(
+    unsized.calls[1][1], [{ id: 'n1', _ha0: { r: 80, w: 10, c: HALO_FADED } }],
+  );
+}
+{
+  // AN EXPLICIT RADIUS OF ZERO IS HONOURED. The choice is `options.r ?? fallback`, not `||`, so a
+  // caller asking for a zero-radius halo gets one rather than silently getting the 80px default.
+  const rig = haloRig({ id: 'n1', type: 'node' });
+  rig.subsystem.pulseHalo('n1', { c: HALO_COLOUR, w: 10, r: 0, time: 7, repeat: 1 }, () => {});
+  assert.deepStrictEqual(
+    rig.calls[1][1], [{ id: 'n1', _ha0: { r: 0, w: 10, c: HALO_FADED } }],
+    'zero is a radius, not a missing radius',
+  );
+}
+{
+  // A HALO LANDS IN THE FIRST FREE SLOT. With `_ha0`..`_ha3` taken it must be `_ha4` — the fifth and
+  // last. Testing only "none taken" and "all five taken" left the slot ceiling itself unpinned.
+  const rig = haloRig({ id: 'n1', type: 'node', _ha0: 1, _ha1: 1, _ha2: 1, _ha3: 1 });
+  rig.subsystem.pulseHalo('n1', { c: HALO_COLOUR, w: 10, r: 64, time: 7, repeat: 1 }, () => {});
+  assert.deepStrictEqual(
+    rig.calls[0][1], [{ id: 'n1', _ha4: { r: 23, w: 0, c: HALO_COLOUR } }],
+    'four taken, so the fifth slot is used',
+  );
+  const gappy = haloRig({ id: 'n1', type: 'node', _ha0: 1, _ha2: 1 });
+  gappy.subsystem.pulseHalo('n1', { c: HALO_COLOUR, w: 10, r: 64, time: 7, repeat: 1 }, () => {});
+  assert.strictEqual(
+    Object.keys(gappy.calls[0][1][0]).join(','), 'id,_ha1',
+    'the FIRST free slot, not the first free one after the last taken',
+  );
+}
+{
+  // AN UNRESOLVABLE ID IS SKIPPED, not crashed on and not pulsed. `firstVisibleItemInAncestry`
+  // returns nothing when every candidate is invisible, and the guard for that is separate from the
+  // duplicate check.
+  const rig = haloRig(null);
+  let done = 0;
+  rig.subsystem.pulseHalo('gone', { c: HALO_COLOUR, w: 10, time: 7, repeat: 1 }, () => { done += 1; });
+  assert.strictEqual(done, 1, 'the callback still runs');
+  assert.deepStrictEqual(rig.calls, [], 'and nothing is animated');
+}
+{
+  // A BARE STRING ID IS WRAPPED, NOT ITERATED. A string is iterable character by character, so
+  // without `toArray` a two-character id becomes two separate one-character ids. Every other block
+  // here passes either an array or an id whose characters all resolve to the same stub item, which
+  // makes the wrap invisible — this one resolves each id to an item carrying that id.
+  const collected = [];
+  const subsystem = createFadeAnimations({
+    model: {
+      resurrect() {}, ghost() {}, hide() {},
+      getAggregateInfo: () => null,
+      showHideGetLinksToBend: () => [],
+      firstVisibleItemInAncestry: id => ({ id, type: 'node' }),
+    },
+    api: {
+      setProperties: props => collected.push(props),
+      animateProperties: (p, o, done) => done(),
+    },
+    pushAnimation() {},
+    runPostModelChangeProcesses() {},
+  });
+  subsystem.pulseHalo('ab', { c: HALO_COLOUR, w: 10, r: 64, time: 7, repeat: 1 }, () => {});
+  assert.deepStrictEqual(
+    collected[0], [{ id: 'ab', _ha0: { r: 23, w: 0, c: HALO_COLOUR } }],
+    'one halo on "ab", not one each on "a" and "b"',
+  );
 }
 {
   // A HALO GOES IN THE FIRST FREE SLOT, and an item already carrying five is skipped entirely
@@ -2381,6 +2690,19 @@ function optionsRig({ maxOverview = 100 } = {}) {
 
 /* ======================================================= browserSupport ======================================================= */
 {
+  // ORDER-SENSITIVE, DELIBERATELY, AND FIRST IN THIS SECTION: `fullscreenListener` is module state
+  // with no reset, so the only moment the "nobody is listening" guard can be observed is BEFORE the
+  // first `toggleFullScreen` in the whole process. The module-level subscription that ran at import
+  // registered the notifier but never invoked it, so it is still unset here. Keep this block ahead of
+  // the `toggleFullScreen` block below.
+  let frames = 0;
+  const previous = globalThis.requestAnimationFrame;
+  globalThis.requestAnimationFrame = fn => { frames++; fn(); return 0; };
+  assert.doesNotThrow(() => notifyFullscreenChange(), 'a change event with no listener is not an error');
+  assert.strictEqual(frames, 0, 'and it does not even take a frame');
+  globalThis.requestAnimationFrame = previous;
+}
+{
   // HARNESS LIMITATION, PINNED: the passive-listener probe runs at IMPORT time with no `document`
   // installed, so `SUPPORTS_LISTENER_OPTIONS` latches false for this whole process and `addListener`
   // takes the bare-boolean branch. The options branch cannot be reached without a second module
@@ -2418,9 +2740,16 @@ function optionsRig({ maxOverview = 100 } = {}) {
   globalThis.window.pageXOffset = 0;
   globalThis.window.pageYOffset = 0;
   globalThis.document.documentElement = { clientTop: 0, clientLeft: 0 };
-  const element = { getBoundingClientRect: () => ({ top: 5, left: 5 }) };
+  // The two offsets must DIFFER, and so must the two page coordinates: with top === left === 5 a
+  // mutant that subtracts the left offset from the y coordinate is arithmetically invisible.
+  const element = { getBoundingClientRect: () => ({ top: 5, left: 11 }) };
   assert.deepStrictEqual(
-    pointerPagePosition({ pageX: 20.9, pageY: 30.9 }, element), { x: 15, y: 25 },
+    pointerPagePosition({ pageX: 20.9, pageY: 30.4 }, element), { x: 9, y: 25 },
+  );
+  // Floor, not round or truncate-toward-zero: a negative fractional coordinate goes DOWN, which is
+  // what keeps the pixel grid uniform either side of the origin.
+  assert.deepStrictEqual(
+    pointerPagePosition({ pageX: 10.5, pageY: 3.5 }, element), { x: -1, y: -2 },
   );
 }
 {
@@ -2458,6 +2787,18 @@ function optionsRig({ maxOverview = 100 } = {}) {
   assert.strictEqual(isFullscreenElement(element), true);
   delete globalThis.document.mozFullScreenElement;
   assert.strictEqual(isFullscreenElement(element), false, 'no spelling present at all');
+  // THE MS ARM IS THE ONE WRITTEN AS A CONJUNCTION rather than a guarded early return, so it needs
+  // its own fixture: presence alone must NOT be enough, unlike `fullScreenCapable`. Leaving this
+  // spelling undefined made the whole arm constant-false and hid two mutants in it.
+  globalThis.document.msFullscreenElement = element;
+  assert.strictEqual(isFullscreenElement(element), true);
+  assert.strictEqual(isFullscreenElement({ id: 'other' }), false, 'present, but not this element');
+  globalThis.document.msFullscreenElement = null;
+  assert.strictEqual(
+    isFullscreenElement(element), false,
+    'defined-but-null is not fullscreen: the ms arm compares identity, it does not test presence',
+  );
+  delete globalThis.document.msFullscreenElement;
 }
 {
   // PRESERVED DEFECT (GAPS §5), PINNED: `fullScreenCapable` probes only the webkit and moz
@@ -2473,6 +2814,14 @@ function optionsRig({ maxOverview = 100 } = {}) {
   globalThis.document.mozFullScreenElement = null;
   assert.strictEqual(fullScreenCapable(), true, 'and mere PRESENCE is enough, even when null');
   delete globalThis.document.mozFullScreenElement;
+  // The SAME presence-not-value rule on the webkit arm. Only the moz arm was checked this way, which
+  // let a mutant turn the webkit arm into a truthiness read.
+  globalThis.document.webkitCurrentFullScreenElement = null;
+  assert.strictEqual(
+    fullScreenCapable(), true,
+    'the webkit arm tests presence too, so a null value still reports capable',
+  );
+  delete globalThis.document.webkitCurrentFullScreenElement;
 }
 {
   // THE VENDOR-PREFIX DANCE CALLS EXACTLY ONE METHOD — the first present — and stops. Calling two
@@ -2488,6 +2837,147 @@ function optionsRig({ maxOverview = 100 } = {}) {
   callFirstAvailable({ b: () => called.push('b') }, ['a', 'b', 'c']);
   assert.deepStrictEqual(called, ['b']);
   assert.doesNotThrow(() => callFirstAvailable({}, ['a']), 'nothing present is not an error');
+  // THE PRESENCE TEST IS TRUTHINESS, NOT `!== undefined`. A vendor spelling that exists but is null
+  // — which is how a few shims disable an API — must be SKIPPED, not called. Under `!== undefined`
+  // this throws instead of falling through to the spelling that works.
+  called.length = 0;
+  callFirstAvailable({ a: null, b: () => called.push('b') }, ['a', 'b']);
+  assert.deepStrictEqual(called, ['b'], 'a null spelling is skipped, not invoked');
+  // THE LOOP STOPS AT `length`, EXCLUSIVE. One iteration too many would index `names[names.length]`,
+  // i.e. `undefined`, and look up the literal key "undefined" on the target — which is a real key
+  // here, so an off-by-one on the bound is visible rather than merely harmless.
+  called.length = 0;
+  callFirstAvailable({ undefined: () => called.push('past-the-end') }, ['a']);
+  assert.deepStrictEqual(called, [], 'the loop never indexes past the last name');
+}
+{
+  // `requestFullscreen`'s LIST ORDER, in full. Asserted one name at a time against a target carrying
+  // ONLY that name, because a target carrying several only ever proves which came first.
+  const order = ['requestFullScreen', 'mozRequestFullScreen', 'webkitRequestFullScreen', 'msRequestFullscreen'];
+  order.forEach(name => {
+    const called = [];
+    requestFullscreen({ [name]: () => called.push(name) });
+    assert.deepStrictEqual(called, [name], `${name} is one of the four spellings tried`);
+  });
+  const priority = [];
+  requestFullscreen(Object.fromEntries(order.map(name => [name, () => priority.push(name)])));
+  assert.deepStrictEqual(priority, ['requestFullScreen'], 'the standard spelling is tried first');
+}
+{
+  // `toggleFullScreen` DECIDES BETWEEN ENTER AND EXIT with an AND of two independent probes: a
+  // fullscreen flag is set AND *this* element is the one showing. Either alone must mean "enter",
+  // otherwise clicking one chart's button while another is fullscreen would exit the other.
+  const element = { id: 'chart' };
+  const calls = [];
+  const spellings = {
+    cancelFullScreen: () => calls.push('cancel'),
+    mozCancelFullScreen: () => calls.push('mozCancel'),
+    webkitCancelFullScreen: () => calls.push('webkitCancel'),
+    msExitFullscreen: () => calls.push('msExit'),
+    requestFullScreen: () => calls.push('request'),
+    mozRequestFullScreen: () => calls.push('mozRequest'),
+  };
+  Object.assign(globalThis.document, spellings);
+  Object.assign(element, spellings);
+
+  // Flag absent entirely => enter.
+  toggleFullScreen(element, () => {});
+  assert.deepStrictEqual(calls, ['request'], 'no flag: enter fullscreen');
+
+  // Flag present and true, but a DIFFERENT element is showing => still enter.
+  calls.length = 0;
+  globalThis.document.webkitIsFullScreen = true;
+  globalThis.document.webkitCurrentFullScreenElement = { id: 'other' };
+  toggleFullScreen(element, () => {});
+  assert.deepStrictEqual(calls, ['request'], 'someone else is fullscreen: enter, do not cancel');
+
+  // Flag present and true AND this element is showing => exit, via the first cancel spelling only.
+  calls.length = 0;
+  globalThis.document.webkitCurrentFullScreenElement = element;
+  toggleFullScreen(element, () => {});
+  assert.deepStrictEqual(calls, ['cancel'], 'exit calls exactly one cancel, the standard spelling');
+
+  // Flag present but FALSE while this element is somehow still recorded => enter, so the flag is not
+  // merely read for presence here the way `fullScreenCapable` reads it.
+  calls.length = 0;
+  globalThis.document.webkitIsFullScreen = false;
+  toggleFullScreen(element, () => {});
+  assert.deepStrictEqual(calls, ['request'], 'a false flag means enter');
+
+  // The cancel list order, one spelling at a time on a document carrying only that one.
+  ['cancelFullScreen', 'mozCancelFullScreen', 'webkitCancelFullScreen', 'msExitFullscreen'].forEach(name => {
+    Object.keys(spellings).forEach(key => { delete globalThis.document[key]; });
+    calls.length = 0;
+    globalThis.document[name] = () => calls.push(name);
+    globalThis.document.webkitIsFullScreen = true;
+    globalThis.document.webkitCurrentFullScreenElement = element;
+    toggleFullScreen(element, () => {});
+    assert.deepStrictEqual(calls, [name], `${name} is one of the four exit spellings`);
+  });
+  Object.keys(spellings).forEach(key => { delete globalThis.document[key]; });
+  delete globalThis.document.webkitIsFullScreen;
+  delete globalThis.document.webkitCurrentFullScreenElement;
+}
+{
+  // THE CHANGE NOTIFICATION REPORTS THE FLAG, DEFERRED A FRAME, and only to the listener the LAST
+  // `toggleFullScreen` installed. `requestAnimationFrame` is synchronous in this harness, so the
+  // deferral is observed by the callback not having run before the frame is taken.
+  const element = { id: 'chart', requestFullScreen: () => {} };
+  const seen = [];
+  let frames = 0;
+  let pending = null;
+  const previousRaf = globalThis.requestAnimationFrame;
+  // Captured rather than run, so the DEFERRAL is observable. With a synchronous stub, moving the
+  // listener call out of the frame callback changes nothing at all and the mutant survives.
+  globalThis.requestAnimationFrame = fn => { frames++; pending = fn; return 0; };
+  const runFrame = () => { const fn = pending; pending = null; fn(); };
+
+  toggleFullScreen(element, state => seen.push(['first', state]));
+  toggleFullScreen(element, state => seen.push(['second', state]));
+
+  // The flag list is probed webkit, then moz, then the standard-ish `fullScreenElement` — and, as
+  // with every other reader here, the FIRST DEFINED name wins even when it is the false one.
+  globalThis.document.mozFullScreen = true;
+  notifyFullscreenChange();
+  assert.strictEqual(frames, 1, 'exactly one frame requested per change');
+  assert.deepStrictEqual(seen, [], 'nothing reported until the frame runs');
+  runFrame();
+  assert.deepStrictEqual(seen, [['second', true]], 'only the most recent listener hears it');
+
+  globalThis.document.webkitIsFullScreen = false;
+  seen.length = 0;
+  notifyFullscreenChange();
+  runFrame();
+  assert.deepStrictEqual(
+    seen, [['second', false]],
+    'webkit precedes moz in the flag list, so its false answer wins over moz true',
+  );
+
+  seen.length = 0;
+  delete globalThis.document.webkitIsFullScreen;
+  delete globalThis.document.mozFullScreen;
+  globalThis.document.fullScreenElement = {};
+  notifyFullscreenChange();
+  runFrame();
+  assert.deepStrictEqual(seen, [['second', true]], '`fullScreenElement` is the third and last name');
+
+  delete globalThis.document.fullScreenElement;
+  globalThis.requestAnimationFrame = previousRaf;
+}
+{
+  // THE LOAD-TIME SUBSCRIPTION covers all four vendor spellings of the change event, in order, and
+  // registers the module's own notifier — not some other function — as the handler.
+  const seen = [];
+  const previous = globalThis.document.addEventListener;
+  globalThis.document.addEventListener = (...args) => seen.push([args[0], args[1] === notifyFullscreenChange]);
+  installFullscreenChangeListener();
+  globalThis.document.addEventListener = previous;
+  assert.deepStrictEqual(seen, [
+    ['fullscreenchange', true],
+    ['mozfullscreenchange', true],
+    ['webkitfullscreenchange', true],
+    ['MSFullscreenChange', true],
+  ]);
 }
 
 /* =========================================================== lens =========================================================== */
@@ -2498,48 +2988,77 @@ function optionsRig({ maxOverview = 100 } = {}) {
   // That is deliberate (it is the gradient of a potential linear in distance, which suits one large
   // step per iteration), and it is documented in the module. Pinned so the absence of falloff cannot
   // be "fixed" by accident.
+  // The vectors are asserted EXACTLY. The previous version compared only `Math.hypot(...)` against
+  // the mass and then checked `near.x < 0`, which is true of the right answer and of every other
+  // vector of the same length pointing vaguely left — including one with the axes transposed.
+  //
+  // (0,0) against a mass-10 body at (3,4): separation (-3,-4), distance 5, so the scale is 10/5 = 2
+  // and the contribution is (-6,-8).
   const near = { x: 0, y: 0 };
+  lensRepulsionKernel(0, 0, 1, 3, 4, 10, near);
+  assert.deepStrictEqual(near, { x: -6, y: -8 });
+  // Ten times further out along the same ray: separation (-30,-40), distance 50, scale 10/50 = 0.2,
+  // giving (-6,-8) again. Identical, which is the absence of falloff stated as an equation.
   const far = { x: 0, y: 0 };
-  lensRepulsionKernel(0, 0, 1, 10, 0, 3, near);
-  lensRepulsionKernel(0, 0, 1, 1000, 0, 3, far);
-  const magnitude = out => Math.hypot(out.x, out.y);
-  assert.ok(Math.abs(magnitude(near) - 3) < 1e-9, 'magnitude is the other mass');
-  assert.ok(Math.abs(magnitude(far) - 3) < 1e-9, 'at any distance');
-  assert.ok(near.x < 0 && far.x < 0, 'and points away from the other body');
+  lensRepulsionKernel(0, 0, 1, 30, 40, 10, far);
+  assert.deepStrictEqual(far, { x: -6, y: -8 }, 'ten times the distance, the same push');
+  // The subject's OWN mass is not read at all — it is a parameter the kernel ignores.
+  const heavy = { x: 0, y: 0 };
+  lensRepulsionKernel(0, 0, 1000, 3, 4, 10, heavy);
+  assert.deepStrictEqual(heavy, { x: -6, y: -8 }, 'the pushed body\'s mass does not scale the push');
 }
 {
   // THE KERNEL ACCUMULATES rather than assigns, which is what lets the tree walk add one term per
-  // visited cell, and it has a 0.001 FLOOR so coincident bodies give a finite push rather than NaN.
+  // visited cell, and its 0.001 FLOOR is a specific number rather than merely "not zero".
   const out = { x: 1, y: 2 };
-  lensRepulsionKernel(0, 0, 1, 5, 0, 0, out);
-  assert.deepStrictEqual(out, { x: 1, y: 2 }, 'a massless neighbour contributes nothing');
+  lensRepulsionKernel(0, 0, 1, 3, 4, 10, out);
+  assert.deepStrictEqual(out, { x: -5, y: -6 }, 'added to what was already there');
+  const massless = { x: 1, y: 2 };
+  lensRepulsionKernel(0, 0, 1, 5, 0, 0, massless);
+  assert.deepStrictEqual(massless, { x: 1, y: 2 }, 'a massless neighbour contributes nothing');
+  // THE FLOOR, BY VALUE. A separation of 0.0001 is BELOW the floor, so the divisor is the floor
+  // itself: 0.0001 * (1 / 0.001) = 0.1. The old block only asserted `Number.isFinite` here, which a
+  // floor of any size — or a guard that clamped the whole contribution to zero — satisfies equally.
+  const belowFloor = { x: 0, y: 0 };
+  lensRepulsionKernel(0.0001, 0, 1, 0, 0, 1, belowFloor);
+  assert.deepStrictEqual(belowFloor, { x: 0.1, y: 0 });
+  // Exactly coincident: the direction is the zero vector, so the floor keeps it finite at zero.
   const coincident = { x: 0, y: 0 };
   lensRepulsionKernel(3, 3, 1, 3, 3, 1, coincident);
-  assert.ok(Number.isFinite(coincident.x) && Number.isFinite(coincident.y), 'no division by zero');
   assert.deepStrictEqual(coincident, { x: 0, y: 0 }, 'zero separation gives zero direction');
 }
 {
-  // THE SCHEDULE DROPS THE ATTRACTION WEIGHT at the phase boundary, and its progress is CLAMPED to
-  // [0,1] so a schedule run past its iteration count still reports a terminated layout.
+  // THE SCHEDULE'S PROGRESS SEQUENCE, TERM BY TERM. Progress is `(iteration + 1) / maxIterations`,
+  // so a 4-iteration schedule reads 0, 0.5, 0.75, 1 and then stays at 1 — it reports "finished" one
+  // update EARLY, on iteration 3 of 4, and that off-by-one is load-bearing for the caller's
+  // `progress >= 1` test. Asserting only `p >= 0 && p <= 1` could not see it.
   const schedule = new LensSchedule(10, 4, 2, 10, 0.025);
   assert.strictEqual(schedule.alpha, 100, 'phase 1: count * phase1Strength');
-  assert.strictEqual(schedule.progress, 0);
-  schedule.update();
-  assert.strictEqual(schedule.alpha, 100, 'still phase 1');
-  schedule.update();
-  assert.strictEqual(schedule.alpha, 0.25, 'phase 2: count * phase2Strength');
+  assert.strictEqual(schedule.iteration, 0);
   const seen = [schedule.progress];
-  for (let step = 0; step < 20; step += 1) seen.push(schedule.update());
-  assert.ok(seen.every(p => p >= 0 && p <= 1), `bounded: ${seen}`);
-  assert.strictEqual(seen.at(-1), 1, 'and it reaches, and stays at, 1');
+  const alphas = [schedule.alpha];
+  for (let step = 0; step < 6; step += 1) { seen.push(schedule.update()); alphas.push(schedule.alpha); }
+  assert.deepStrictEqual(seen, [0, 0.5, 0.75, 1, 1, 1, 1]);
+  // The weight drops on the update that makes `iteration` EQUAL `phase1Iterations`, and drops once —
+  // it is an equality test, so a later iteration does not re-trigger it.
+  assert.deepStrictEqual(alphas, [100, 100, 0.25, 0.25, 0.25, 0.25, 0.25]);
+  assert.strictEqual(schedule.iteration, 6, 'the counter keeps going past the cap');
 }
 {
   // THE DEFAULTS ARE THE DOCUMENTED ONES. `createLensPhase` merges them under the caller's options,
   // so a caller supplying nothing still gets a complete configuration.
-  assert.strictEqual(LENS_DEFAULTS.iterations, 14);
-  assert.strictEqual(LENS_DEFAULTS.scale.base, 42);
-  assert.strictEqual(LENS_DEFAULTS.liveUpdate, true);
-  assert.strictEqual(LENS_DEFAULTS.theta, 1);
+  // The whole object, not a selection. The clustering schedule and the quadtree threshold only bite
+  // over a run of eight or more iterations or a graph large enough to subdivide, so spot-checking
+  // four of the eight keys left three defaults unpinned.
+  assert.deepStrictEqual(LENS_DEFAULTS, {
+    scale: { base: 42, attenuation: 0 },
+    iterations: 14,
+    clustering: { phase1Iterations: 8, phase1Strength: 10, phase2Strength: 0.025 },
+    quadTreeLeafThreshold: 16,
+    theta: 1,
+    unitNodeSize: 27,
+    liveUpdate: true,
+  });
   assert.deepStrictEqual(LENS_PHASE_DEFAULTS, { initializationOpts: { seed: undefined } });
 }
 {
@@ -2553,17 +3072,485 @@ function optionsRig({ maxOverview = 100 } = {}) {
   // ANALYSIS PROPERTIES ARE LAZY AND MEMOISED: a layout that never reads `kcore` never pays for the
   // decomposition, and reading it twice computes once. Existing keys are left alone so a caller can
   // supply precomputed metrics.
-  let degreeCalls = 0;
+  // `degrees` walks `iterateAdjacentPairs()` with no argument; the group property walks it with
+  // `false`. Counting the two separately is how the memoisation is observed without a spy on the
+  // metric functions themselves.
+  const pairWalks = [];
+  const adjacency = [[1], [0, 2], [1]];
   const graph = {
     countVertices: () => 3,
-    iterateAdjacentPairs: () => ({ next: () => ({ done: true }) }),
-    // `degrees` is called through the real import, so the count is observed via the adjacency walk.
-    adjacency: () => { degreeCalls += 1; return { reset() {}, next: () => ({ done: true }) }; },
-    iterateVertices: () => ({ next: () => ({ done: true }) }),
+    iterateAdjacentPairs(directed) {
+      pairWalks.push(directed);
+      const pairs = [[0, 1], [1, 2]];
+      let at = 0;
+      return { next: () => (at < pairs.length ? { done: false, value: pairs[at++] } : { done: true }) };
+    },
+    adjacency() {
+      let node = 0;
+      let at = 0;
+      return {
+        reset(which) { node = which; at = 0; },
+        next() {
+          return at < adjacency[node].length
+            ? { done: false, value: adjacency[node][at++] }
+            : { done: true };
+        },
+      };
+    },
+    iterateVertices() {
+      let at = 0;
+      return { next: () => (at < 3 ? { done: false, value: at++ } : { done: true }) };
+    },
   };
   const bag = analysisProps(graph, { preset: 'kept' });
   assert.strictEqual(bag.preset, 'kept');
-  assert.strictEqual(degreeCalls, 0, 'nothing computed until read');
+  assert.deepStrictEqual(pairWalks, [], 'nothing computed until read');
+
+  // The path 0-1-2 has degrees 1, 2, 1.
+  const degree = bag[LayoutProperty.degree];
+  assert.deepStrictEqual([0, 1, 2].map(at => degree.get(at)), [1, 2, 1]);
+  assert.deepStrictEqual(pairWalks, [undefined], 'one walk, undirected by omission');
+
+  // MEMOISED: read again and no second walk happens.
+  void bag[LayoutProperty.degree];
+  assert.deepStrictEqual(pairWalks, [undefined], 'and not recomputed');
+
+  // The dependents read `degree` OFF THE BAG, so they reuse the memoised value rather than
+  // recomputing it — still exactly one pair walk after touching both.
+  const avg = bag[LayoutProperty.avgNeighbourDegree];
+  assert.deepStrictEqual(
+    [0, 1, 2].map(at => avg.get(at)), [2, 1, 2],
+    'node 1 has two degree-1 neighbours; the leaves each have one degree-2 neighbour',
+  );
+  // `avgNeighborDegree` needs the adjacency structure as well as the degrees, so it walks the pairs
+  // once itself. `kCore` then adds no walk at all, taking both the degrees and that structure from
+  // what is already memoised.
+  assert.deepStrictEqual(pairWalks, [undefined, undefined]);
+  const kcore = bag[LayoutProperty.kcore];
+  assert.deepStrictEqual([0, 1, 2].map(at => kcore.get(at)), [1, 1, 1], 'a path is 1-degenerate');
+  assert.deepStrictEqual(pairWalks, [undefined, undefined], 'kcore reuses the memoised degree');
+
+  // The group property is the one that asks for the DIRECTED flag explicitly, as `false`. All three
+  // nodes are one connected component, so all three land in group 0.
+  const group = bag[LayoutProperty.group];
+  assert.deepStrictEqual([0, 1, 2].map(at => group.get(at)), [0, 0, 0]);
+  assert.deepStrictEqual(pairWalks, [undefined, undefined, false]);
+}
+{
+  // `analysisProps` WITHOUT A BAG makes one, and does not require the caller to pass anything.
+  const graph = {
+    countVertices: () => 0,
+    iterateAdjacentPairs: () => ({ next: () => ({ done: true }) }),
+    adjacency: () => ({ reset() {}, next: () => ({ done: true }) }),
+    iterateVertices: () => ({ next: () => ({ done: true }) }),
+  };
+  const bag = analysisProps(graph);
+  assert.deepStrictEqual(Object.keys(bag).sort(), [
+    LayoutProperty.avgNeighbourDegree, LayoutProperty.degree,
+    LayoutProperty.group, LayoutProperty.kcore,
+  ].sort());
+}
+
+/**
+ * A plain adjacency-list graph, which is everything `Lens` asks of one.
+ *
+ * The `Lens` class — the solver, the scale heuristic, the Laplacian and the conjugate gradient, i.e.
+ * most of the module — had no coverage at all: only the free functions and the schedule were
+ * exercised. It turns out to be directly constructible over a stub graph, so the docblock's framing
+ * of this as reachable only through `PhasedLayout` is not a limitation in practice.
+ */
+function lensGraph(adjacency, edgeCount) {
+  return {
+    countVertices: () => adjacency.length,
+    countEdges: () => edgeCount,
+    adjacency() {
+      let node = 0;
+      let at = 0;
+      return {
+        reset(which) { node = which; at = 0; },
+        next() {
+          return at < adjacency[node].length
+            ? { done: false, value: adjacency[node][at++] }
+            : { done: true };
+        },
+      };
+    },
+    iterateVertices() {
+      let at = 0;
+      return { next: () => (at < adjacency.length ? { done: false, value: at++ } : { done: true }) };
+    },
+    iterateAdjacentPairs: () => ({ next: () => ({ done: true }) }),
+  };
+}
+
+/** A path graph 0-1-2, and the layout properties a run needs. */
+const lensPath = () => lensGraph([[1], [0, 2], [1]], 2);
+const lensProps = points => ({
+  [LayoutProperty.position2d]: { get: at => points[at] },
+  [LayoutProperty.radius]: { get: at => 5 + at * 5 },
+  [LayoutProperty.circumcircle]: { get: at => ({ r: 5 + at * 5 }) },
+});
+const lensOpts = overrides => ({ ...LENS_DEFAULTS, ...overrides });
+
+{
+  // THE GRAPH LAPLACIAN, ENTRY BY ENTRY: `(Lv)_i = deg_i * v_i - sum over neighbours of v_j`. For the
+  // path 0-1-2 and v = [1, 2, 4]:
+  //   node 0: 1*1 - 2       = -1
+  //   node 1: 2*2 - (1 + 4) = -1
+  //   node 2: 1*4 - 2       =  2
+  // The degree is COUNTED from the adjacency walk rather than read from a property, so an asymmetric
+  // stub would show up here.
+  const lens = new Lens(lensPath(), lensOpts());
+  // The vertex state starts at unit mass and unit area for every node, which is what the scale
+  // heuristic falls back on when `initializeVertexState` has not run.
+  assert.deepStrictEqual([0, 1, 2].map(at => lens.vState.mass.get(at)), [1, 1, 1]);
+  assert.deepStrictEqual([0, 1, 2].map(at => lens.vState.area.get(at)), [1, 1, 1]);
+  const vector = tensorOfShape([3], 'f64');
+  [1, 2, 4].forEach((value, at) => vector.set(at, value));
+  const applied = lens.multiplyByL(vector);
+  assert.deepStrictEqual([0, 1, 2].map(at => applied.get(at)), [-1, -1, 2]);
+  // A constant vector is in the Laplacian's nullspace — that is the translation invariance the
+  // `nI - J` term exists to remove.
+  const flat = tensorOfShape([3], 'f64');
+  [7, 7, 7].forEach((value, at) => flat.set(at, value));
+  assert.deepStrictEqual(
+    [0, 1, 2].map(at => lens.multiplyByL(flat).get(at)), [0, 0, 0],
+    'a uniform shift costs the Laplacian nothing',
+  );
+}
+{
+  // THE FULL OPERATOR `(nI - J) v + alpha * L v`, entry by entry. With n = 3, v = [1, 2, 4],
+  // sum(v) = 7 and alpha = 2:
+  //   (nI - J) v = 3v - 7 = [-4, -1, 5]
+  //   alpha * L v          = [-2, -2, 4]
+  //   total                = [-6, -3, 9]
+  // The `J v` term is one scalar subtraction of the WHOLE sum, not a per-entry mean, so getting it
+  // from a division would be visible here.
+  const lens = new Lens(lensPath(), lensOpts());
+  lens.schedule = { alpha: 2 };
+  const vector = tensorOfShape([3], 'f64');
+  [1, 2, 4].forEach((value, at) => vector.set(at, value));
+  const applied = lens.multiplyByLM(vector);
+  assert.deepStrictEqual([0, 1, 2].map(at => applied.get(at)), [-6, -3, 9]);
+  // The input is not mutated — the operator clones before scaling, and the caller reuses the vector
+  // as the conjugate-gradient search direction.
+  assert.deepStrictEqual([0, 1, 2].map(at => vector.get(at)), [1, 2, 4]);
+}
+{
+  // THE CONJUGATE GRADIENT SOLVES IN PLACE. Asserted as an exact vector, and then independently
+  // verified by feeding the answer back through the operator: `M x` must reproduce `b`. That second
+  // check is what makes this a solve rather than "some numbers changed".
+  const lens = new Lens(lensPath(), lensOpts());
+  lens.schedule = { alpha: 2 };
+  const b = tensorOfShape([3], 'f64');
+  [3, -1, -2].forEach((value, at) => b.set(at, value));
+  const x = tensorOfShape([3], 'f64');
+  [0.5, -0.25, 0.75].forEach((value, at) => x.set(at, value));
+  lens.conjugateGradientMethod(b, x);
+  assert.deepStrictEqual(
+    [0, 1, 2].map(at => round9(x.get(at))),
+    [0.888888889, 0.222222222, -0.111111111],
+  );
+  const check = lens.multiplyByLM(x);
+  assert.deepStrictEqual(
+    [0, 1, 2].map(at => round9(check.get(at))), [3, -1, -2],
+    'M x reproduces b, so this really is a solution',
+  );
+}
+{
+  // THE TOLERANCE IS PER NODE — `0.01 * countVertices`, not a flat 0.01. Observing that needs a start
+  // point whose residual norm falls BETWEEN the two figures: with three nodes the real tolerance is
+  // 0.03, so a residual norm of 0.0193 means the loop must not run at all and the guess is returned
+  // untouched. Under a flat 0.01 it would run and converge.
+  const lens = new Lens(lensPath(), lensOpts());
+  lens.schedule = { alpha: 2 };
+  const b = tensorOfShape([3], 'f64');
+  [3, -1, -2].forEach((value, at) => b.set(at, value));
+  // The exact solution, displaced by 0.012 on two axes.
+  const guess = [0.8888888888888888 + 0.012, 0.22222222222222224 - 0.012, -0.11111111111111122];
+  const x = tensorOfShape([3], 'f64');
+  guess.forEach((value, at) => x.set(at, value));
+
+  const residual = lens.multiplyByLM(x);
+  multiplyScalar(residual, -1);
+  addScaled(residual, b);
+  const norm = dot(residual, residual);
+  assert.ok(norm > 0.01 && norm < 0.03, `between a flat tolerance and a per-node one: ${norm}`);
+
+  lens.conjugateGradientMethod(b, x);
+  assert.deepStrictEqual(
+    [0, 1, 2].map(at => x.get(at)), guess,
+    'already inside tolerance, so the solve is a no-op rather than a refinement',
+  );
+}
+{
+  // THE DISPLAY SCALE, BY VALUE, ON ALL FOUR OF ITS TERMS. For the path graph with default options:
+  //   sqrt(3) * (2 - 0) * 42                       = 145.4922...   (grows with sqrt of node count)
+  //   * (0.65 + (2/3) * 0.35)                      = 128.5181...   (sparse penalty, 2 edges / 3 nodes)
+  //   * (1 + 0.015 * (sqrt(1) - 2 * 27))           =  26.3462...   (mean-area nudge, unit size 27)
+  const sparse = new Lens(lensPath(), lensOpts());
+  sparse.setOverallScale();
+  assert.strictEqual(round9(sparse.overallScale), 26.346224834);
+
+  // A graph with AT LEAST one edge per node skips the sparse penalty entirely: the triangle has 3
+  // nodes and 5 edges, so the factor is absent rather than merely close to 1.
+  const dense = new Lens(lensGraph([[1, 2], [0, 2], [0, 1]], 5), lensOpts());
+  dense.setOverallScale();
+  assert.strictEqual(round9(dense.overallScale), 29.825914906);
+  assert.strictEqual(
+    round9(dense.overallScale / sparse.overallScale), round9(1 / (0.65 + (2 / 3) * 0.35)),
+    'the two differ by exactly the sparse penalty',
+  );
+
+  // Attenuation enters as `2 - attenuation`, so 0.5 gives three quarters of the base scale. The
+  // default of 0 makes this factor exactly 2 and hides any misreading of it.
+  const attenuated = new Lens(lensPath(), lensOpts({ scale: { base: 42, attenuation: 0.5 } }));
+  attenuated.setOverallScale();
+  assert.strictEqual(round9(attenuated.overallScale), 19.759668625);
+  assert.strictEqual(round9(attenuated.overallScale / sparse.overallScale), 0.75);
+
+  // The unit node size is doubled before subtraction, and the area term is a SQUARE ROOT of the mean
+  // area. Distinct per-node areas, so the mean is not a synonym for any single one of them:
+  // mean of max(1, [100, 400, 900]) is 1400/3 = 466.67, whose root is 21.6024...
+  const areas = new Lens(lensPath(), lensOpts());
+  [100, 400, 900].forEach((value, at) => areas.vState.area.set(at, value));
+  areas.setOverallScale();
+  assert.strictEqual(round9(areas.overallScale), 66.063099);
+  // The `max(1, ...)` floor per node: an area of zero counts as one, so it cannot drag the mean down.
+  const floored = new Lens(lensPath(), lensOpts());
+  [0, 0, 0].forEach((value, at) => floored.vState.area.set(at, value));
+  floored.setOverallScale();
+  assert.strictEqual(
+    round9(floored.overallScale), round9(sparse.overallScale),
+    'zero areas are floored to the same 1 the state was initialised with',
+  );
+}
+{
+  // SEEDING: positions are copied straight across, mass is the size NORMALISED BY THE MEAN size, and
+  // area is the bounding SQUARE — `4 * size * size`, not the size or its square alone.
+  // Sizes 5, 10, 15 have mean 10, so the masses are 0.5, 1, 1.5 and the areas 100, 400, 900.
+  const lens = new Lens(lensPath(), lensOpts());
+  const points = [{ x: 1, y: 2 }, { x: -3, y: 5 }, { x: 4, y: -1 }];
+  lens.initializeVertexState(lensProps(points), radius => radius);
+  assert.deepStrictEqual([0, 1, 2].map(at => lens.vState.mass.get(at)), [0.5, 1, 1.5]);
+  assert.deepStrictEqual([0, 1, 2].map(at => lens.vState.area.get(at)), [100, 400, 900]);
+  assert.deepStrictEqual([0, 1, 2].map(at => lens.vState.position.xs.get(at)), [1, -3, 4]);
+  assert.deepStrictEqual([0, 1, 2].map(at => lens.vState.position.ys.get(at)), [2, 5, -1]);
+  // The sizer receives THE RADIUS PROPERTY FIRST and the circumcircle radius second. The two must
+  // differ in the fixture, or the argument order is unobservable — `lensProps` gives them the same
+  // value, so this uses its own properties where the circumcircle is an order of magnitude larger.
+  const sizerArgs = [];
+  const distinct = {
+    [LayoutProperty.position2d]: { get: at => points[at] },
+    [LayoutProperty.radius]: { get: at => 1 + at },
+    [LayoutProperty.circumcircle]: { get: at => ({ r: 100 + at * 10 }) },
+  };
+  lens.initializeVertexState(distinct, (...args) => { sizerArgs.push(args); return 1; });
+  assert.deepStrictEqual(
+    sizerArgs.slice(0, 3), [[1, 100], [2, 110], [3, 120]],
+    'radius then circumcircle radius, once per node for the mean and once for the value',
+  );
+  // An empty graph returns without touching anything, rather than dividing by a zero count.
+  const empty = new Lens(lensGraph([], 0), lensOpts());
+  assert.doesNotThrow(() => empty.initializeVertexState(lensProps([]), radius => radius));
+}
+{
+  // THE PER-ITERATION BOUNDING BOX IS JITTERED, from a FIXED seed so runs reproduce, and the jitter
+  // is applied EQUALLY to both axes. Asserted as the exact box handed to the tree, because a jitter
+  // that scaled only x, or that used a fresh generator each call, still produces a plausible box.
+  const lens = new Lens(lensPath(), lensOpts());
+  [-10, 0, 30].forEach((value, at) => lens.vState.position.xs.set(at, value));
+  [-4, 6, 10].forEach((value, at) => lens.vState.position.ys.set(at, value));
+  const builds = [];
+  lens.nbodyModel = {
+    build: (xs, ys, bounds, mass) => builds.push({
+      count: xs.shape[0], bounds: JSON.parse(JSON.stringify(bounds)), massIsState: mass === lens.vState.mass,
+    }),
+    runOnPoints() {},
+  };
+
+  lens.setupIteration();
+  assert.deepStrictEqual(lens.bVec.shape, [2, 3], 'a fresh b vector, two rows by node count');
+  assert.strictEqual(builds[0].count, 3);
+  assert.strictEqual(builds[0].massIsState, true, 'the tree is built over the live mass tensor');
+  // The data box is x in [-10, 30], y in [-4, 10]; the first jitter from seed 9 expands it about its
+  // centre by a factor just over 1, giving these bounds exactly.
+  assert.deepStrictEqual(
+    JSON.parse(JSON.stringify(builds[0].bounds)),
+    {
+      tl: { x: -10.002023009584295, y: -4.000708053354503 },
+      br: { x: 30.002023009584295, y: 10.000708053354504 },
+    },
+  );
+  // The SECOND iteration draws the NEXT value from the same generator, so the box differs — a
+  // per-call generator would repeat the first factor forever and the cell boundaries would never move.
+  lens.setupIteration();
+  assert.deepStrictEqual(
+    JSON.parse(JSON.stringify(builds[1].bounds)),
+    {
+      tl: { x: -17.652920418257324, y: -6.678522146390064 },
+      br: { x: 37.652920418257324, y: 12.678522146390064 },
+    },
+    'a different jitter each iteration, from one advancing generator',
+  );
+}
+{
+  // THE REPULSION VECTOR IS RE-CENTRED ON ITS OWN MEAN before the solve, which is what stops the
+  // whole layout drifting. Also pins that the module's OWN kernel and the configured theta reach the
+  // tree walk — plumbing that cannot be seen through the result.
+  const lens = new Lens(lensPath(), lensOpts({ theta: 0.7 }));
+  lens.bVec = tensorOfShape([2, 3], 'f64');
+  const walk = [];
+  lens.nbodyModel = {
+    build() {},
+    runOnPoints: (kernel, bx, by, theta) => {
+      walk.push({ kernelIsModules: kernel === lensRepulsionKernel, theta });
+      [3, 6, 0].forEach((value, at) => bx.set(at, value));
+      [1, 1, 10].forEach((value, at) => by.set(at, value));
+    },
+  };
+  lens.computeBVectors();
+  assert.deepStrictEqual(walk, [{ kernelIsModules: true, theta: 0.7 }]);
+  const [bx, by] = unstack(lens.bVec);
+  // x had mean 3 and y had mean 4, so both axes are shifted to zero mean INDEPENDENTLY.
+  assert.deepStrictEqual([0, 1, 2].map(at => bx.get(at)), [0, 3, -3]);
+  assert.deepStrictEqual([0, 1, 2].map(at => by.get(at)), [-3, -3, 6]);
+}
+{
+  // ONE WHOLE ITERATION, END TO END, AS AN EXACT LAYOUT. Everything above tests a piece; this pins
+  // that the pieces are wired in the right order — scale, seed, jitter, repulsion, two independent
+  // solves, re-centre, then rescale and write back.
+  const points = [{ x: 1, y: 2 }, { x: -3, y: 5 }, { x: 4, y: -1 }];
+  const lens = new Lens(lensPath(), lensOpts());
+  assert.strictEqual(lens.progress(), 0, 'no schedule yet, so no progress');
+  lens.run(lensProps(points));
+  // 2/14, not 1/14: progress is `(iteration + 1) / maxIterations`, so it runs one step ahead of the
+  // work actually done. Pinned as found.
+  assert.strictEqual(round9(lens.progress()), round9(2 / 14));
+  // The scale is computed from the SEEDED areas (4 * size * size for sizes derived from radii 5, 10,
+  // 15), not from the placeholder 1s the vertex state starts at — 66.06 rather than 26.35.
+  assert.strictEqual(round9(lens.overallScale), 66.063099);
+  assert.deepStrictEqual(points.map(point => [round9(point.x), round9(point.y)]), [
+    [-0.909509663, 1.09985495],
+    [-0.930547202, 0.733101194],
+    [1.840056866, -1.832956144],
+  ]);
+  // Positions are written in DISPLAY space, and their centroid is the origin because `centreOnMean`
+  // ran on the solved coordinates.
+  assert.strictEqual(round9(points.reduce((total, point) => total + point.x, 0)) + 0, 0);
+  assert.strictEqual(round9(points.reduce((total, point) => total + point.y, 0)) + 0, 0);
+
+  // A SECOND ITERATION UNDOES THE PREVIOUS DISPLAY SCALING FIRST. The solver works in normalised
+  // space, so without dividing back out by `overallScale` the coordinates would compound every frame.
+  // One run alone cannot see this — the undo only executes on the second and later calls.
+  lens.run(lensProps(points));
+  assert.strictEqual(round9(lens.progress()), round9(3 / 14));
+  assert.deepStrictEqual(points.map(point => [round9(point.x), round9(point.y)]), [
+    [-1.766224343, 3.140897758],
+    [-0.560060705, -0.00194786],
+    [2.326285048, -3.138949898],
+  ], 'the second iteration continues the layout rather than re-scaling the first');
+
+  // A THIRD iteration is what actually pins the undo. Two are not enough: the conjugate gradient
+  // converges on this small system regardless of its starting point, so the first re-solve lands in
+  // the same place whether or not the display scaling was divided back out. By the third the
+  // accumulated scaling has moved the starting guess far enough that the tolerance stops the solve
+  // somewhere else.
+  lens.run(lensProps(points));
+  assert.deepStrictEqual(points.map(point => [round9(point.x), round9(point.y)]), [
+    [-1.906750804, 3.220655699],
+    [-0.33893443, 0.102281113],
+    [2.245685234, -3.322936812],
+  ]);
+  lens.run(lensProps(points));
+  assert.deepStrictEqual(points.map(point => [round9(point.x), round9(point.y)]), [
+    [-1.97970156, 3.220655699],
+    [-0.228534083, 0.102281113],
+    [2.208235643, -3.322936812],
+  ]);
+}
+{
+  // THE NODE SIZER'S CLAMP RANGE ONLY BITES WHEN THE CIRCUMCIRCLE IS MUCH LARGER THAN THE RADIUS.
+  // `nodeSizer` returns `min(radius * factor, circumcircleR)`, and `factor` is built from the
+  // { min: 1.5, max: 4 } range. Where the two radii are equal — as in every other fixture here — the
+  // `min` always picks the circumcircle and `factor` is dead, which hid the range entirely.
+  //
+  // With radii 1, 2, 3 against circumcircles 100, 110, 120, the scaled-radius arm wins: sizes are
+  // radius * 3.9777..., giving areas 63.29, 253.15, 569.60 and a display scale of 57.55.
+  const points = [{ x: 1, y: 2 }, { x: -3, y: 5 }, { x: 4, y: -1 }];
+  const lens = new Lens(lensPath(), lensOpts());
+  lens.run({
+    [LayoutProperty.position2d]: { get: at => points[at] },
+    [LayoutProperty.radius]: { get: at => 1 + at },
+    [LayoutProperty.circumcircle]: { get: at => ({ r: 100 + at * 10 }) },
+  });
+  assert.deepStrictEqual(
+    [0, 1, 2].map(at => round9(lens.vState.area.get(at))),
+    [63.288410187, 253.153640747, 569.595703125],
+  );
+  assert.strictEqual(round9(lens.overallScale), 57.54844025);
+  assert.deepStrictEqual(
+    [0, 1, 2].map(at => lens.vState.mass.get(at)), [0.5, 1, 1.5],
+    'mass is still the size over the mean size, so it is unchanged by the absolute scale',
+  );
+}
+{
+  // WITHOUT A CIRCUMCIRCLE PROPERTY ONE IS DERIVED FROM THE RADII, so a caller supplying only radii
+  // still gets a layout rather than a crash on `undefined.r`.
+  const points = [{ x: 1, y: 2 }, { x: -3, y: 5 }, { x: 4, y: -1 }];
+  const lens = new Lens(lensPath(), lensOpts());
+  assert.doesNotThrow(() => lens.run({
+    [LayoutProperty.position2d]: { get: at => points[at] },
+    [LayoutProperty.radius]: { get: at => 5 + at * 5, size: 3 },
+  }));
+  assert.deepStrictEqual([0, 1, 2].map(at => lens.vState.mass.get(at)), [0.5, 1, 1.5]);
+}
+{
+  // WITH `liveUpdate: false` NOTHING IS WRITTEN BACK UNTIL THE LAYOUT FINISHES. That is the whole
+  // point of the option, and a default of `true` means it is a disabled branch unless it is turned
+  // off explicitly. Three iterations: silent, silent-no-more at progress 1.
+  const points = [{ x: 1, y: 2 }, { x: -3, y: 5 }, { x: 4, y: -1 }];
+  const before = points.map(point => ({ ...point }));
+  const lens = new Lens(lensPath(), lensOpts({ liveUpdate: false, iterations: 3 }));
+  lens.run(lensProps(points));
+  assert.strictEqual(round9(lens.progress()), round9(2 / 3));
+  assert.deepStrictEqual(points, before, 'mid-layout, the caller sees nothing');
+  lens.run(lensProps(points));
+  assert.strictEqual(lens.progress(), 1);
+  assert.deepStrictEqual(points.map(point => [round9(point.x), round9(point.y)]), [
+    [-1.766224343, 3.140897758],
+    [-0.560060705, -0.00194786],
+    [2.326285048, -3.138949898],
+  ], 'written exactly once, at the end');
+}
+{
+  // `scalePositions` MULTIPLIES BOTH AXES BY THE SAME FACTOR, and `updatePositions` copies x to x and
+  // y to y. Both are one-liners, but they are the only writers of the caller's point objects.
+  const lens = new Lens(lensPath(), lensOpts());
+  [2, -4, 6].forEach((value, at) => lens.vState.position.xs.set(at, value));
+  [1, 5, -3].forEach((value, at) => lens.vState.position.ys.set(at, value));
+  lens.scalePositions(2.5);
+  assert.deepStrictEqual([0, 1, 2].map(at => lens.vState.position.xs.get(at)), [5, -10, 15]);
+  assert.deepStrictEqual([0, 1, 2].map(at => lens.vState.position.ys.get(at)), [2.5, 12.5, -7.5]);
+  const points = [{ x: 0, y: 0 }, { x: 0, y: 0 }, { x: 0, y: 0 }];
+  lens.updatePositions({ get: at => points[at] });
+  assert.deepStrictEqual(points, [
+    { x: 5, y: 2.5 }, { x: -10, y: 12.5 }, { x: 15, y: -7.5 },
+  ]);
+}
+{
+  // `createLens` IS THREE PHASES IN ORDER: random scatter, then the lens solve, then overlap removal.
+  // The scatter runs first because the solver treats the axes independently and would leave a
+  // one-dimensional seed one-dimensional.
+  const layout = createLens(lensPath(), { scale: { attenuation: 0.25 } });
+  assert.strictEqual(layout.layouts.length, 3);
+  assert.deepStrictEqual(layout.layouts.map(entry => entry[1]), [0, 1, 2], 'phase indices in order');
+  assert.ok(layout.layouts[1][0] instanceof Lens, 'the middle phase is the lens itself');
+  assert.strictEqual(
+    layout.layouts[1][0].opts.scale.attenuation, 0.25,
+    'the caller\'s attenuation reaches the solver rather than the default',
+  );
+  assert.strictEqual(layout.layouts[1][0].opts.iterations, 14, 'and the defaults fill the rest in');
 }
 
 /* ======================================================= overlayManager ======================================================= */
@@ -3197,11 +4184,13 @@ function overviewRig(options, theme, fallbackColour, extraDeps = {}) {
     reset: (...args) => overviewCalls.push(['reset', ...args]),
     fitExtents: (...args) => overviewCalls.push(['fitExtents', ...args]),
     setMaxItemZoom: (...args) => overviewCalls.push(['setMaxItemZoom', ...args]),
+    panBy: (...args) => overviewCalls.push(['panBy', ...args]),
     zoom: () => 0.5,
   };
+  const scheduledFns = [];
   const { manager, imageCalls, fired } = chromeRig({
     createView: () => overviewView,
-    scheduleInterval: (fn, ms) => { scheduled.push(['interval', ms]); return { fn, ms }; },
+    scheduleInterval: (fn, ms) => { scheduled.push(['interval', ms]); scheduledFns.push(fn); return { fn, ms }; },
     ...extraDeps,
   });
   manager.setup([1, 2, 3]);
@@ -3223,7 +4212,7 @@ function overviewRig(options, theme, fallbackColour, extraDeps = {}) {
     return document.createElement('canvas');
   };
   manager.addOverview(controller, renderer, currentView, canvasFactory, options, theme, fallbackColour);
-  return { manager, imageCalls, fired, overviewCalls, controllerCalls, scheduled };
+  return { manager, imageCalls, fired, overviewCalls, controllerCalls, scheduled, scheduledFns };
 }
 
 {
@@ -3401,6 +4390,83 @@ function overviewRig(options, theme, fallbackColour, extraDeps = {}) {
     rig.controllerCalls.map(call => [call[0], round9(call[1]), round9(call[2]), call[3]]),
     [['panBy', -348, -343.8, true]],
   );
+}
+{
+  // THE AUTO-SCROLL STEP ACCUMULATES ACROSS TIMER TICKS, and the accumulated total is read in two
+  // places — this is the pair of reads an earlier port dropped, which left `autoX`/`autoY` written and
+  // never read at all (artifact 17434-17435 `z += Y.x; V += Y.y;`, 17513 `O && T.panBy(z, V, false,
+  // true)`, 17499 `-(F - z) * (u.zoom() / T.zoom())`).
+  //
+  // Each tick adds the per-tick STEP, not the accumulated total, so three ticks of +2 give exactly 6 —
+  // a snapshot rather than a "grew" assertion, because a doubling or a squaring also grows.
+  const rig = overviewRig({ p: 'nw', shown: true, icon: false, size: 80, borderColour: 'lime' }, 'light', 'pink');
+  const drawView = { ...overlayScaledView(), getMaxItemZoom: () => Infinity };
+  rig.manager.generate(recordingTarget(), ctx, drawView, { webgl: true }, undefined);
+  const start = { x: 0, y: 0, dragging: { started: true, startX: 0, startY: 0 } };
+  const dragger = rig.manager.createDragger('_overviewBox', start);
+  // Track for this fixture is x in [2, 58], y in [1.7, 57.3]. x is clamped LOW and y HIGH, so the two
+  // per-tick steps are +2 and -2: differently signed, which is what makes an axis swap or a shared
+  // accumulator visible. Clamping both the same way gave both axes the value 6 and let two swap
+  // mutants through.
+  dragger.dragMove({ x: -50, y: 100, dragging: start.dragging });
+  assert.deepStrictEqual(rig.scheduled, [['interval', 50]], 'clamped on both axes: one timer');
+  assert.strictEqual(rig.scheduledFns.length, 1);
+  // Before any tick the accumulator is zero, and a refit while dragging still pushes it.
+  rig.overviewCalls.length = 0;
+  rig.manager.generate(recordingTarget(), ctx, drawView, { webgl: true }, undefined);
+  assert.deepStrictEqual(
+    rig.overviewCalls.filter(call => call[0] === 'panBy'),
+    [['panBy', 0, 0, false, true]],
+    'a refit mid-drag pans the overview by the accumulated offset, four arguments',
+  );
+  rig.fired.length = 0;
+  rig.scheduledFns[0](); rig.scheduledFns[0](); rig.scheduledFns[0]();
+  assert.deepStrictEqual(
+    rig.fired.map(call => call.slice(0, 2)),
+    [['privateFire', 'redraw'], ['privateFire', 'redraw'], ['privateFire', 'redraw']],
+    'every tick also asks for a redraw, once each and after the accumulation',
+  );
+  rig.overviewCalls.length = 0;
+  rig.manager.generate(recordingTarget(), ctx, drawView, { webgl: true }, undefined);
+  assert.deepStrictEqual(
+    rig.overviewCalls.filter(call => call[0] === 'panBy'),
+    [['panBy', 6, -6, false, true]],
+    'three ticks accumulate to exactly +6 on the low-clamped axis and -6 on the high-clamped one',
+  );
+  // The final pan SUBTRACTS the auto-scrolled amount from the clamped delta before negating and
+  // scaling by the zoom ratio 3 / 0.5 = 6: -(2 - 6) * 6 = 24, and -(57.3 + 6) * 6 = -379.8.
+  dragger.endDrag(false);
+  assert.deepStrictEqual(
+    rig.controllerCalls.map(call => [call[0], round9(call[1]), round9(call[2]), call[3]]),
+    [['panBy', 24, -379.8, true]],
+    'the auto-scroll has already moved the world, so it is discounted from the drag pan',
+  );
+  // A SECOND DRAG ON THE SAME MANAGER STARTS FROM ZERO on BOTH axes. Without this the accumulator's
+  // reset at drag start is unobservable, because a fresh rig is already at zero — two mutants that
+  // carried the previous drag's offset into the next one survived on that alone.
+  rig.controllerCalls.length = 0;
+  const again = rig.manager.createDragger('_overviewBox', start);
+  rig.overviewCalls.length = 0;
+  rig.manager.generate(recordingTarget(), ctx, drawView, { webgl: true }, undefined);
+  assert.deepStrictEqual(
+    rig.overviewCalls.filter(call => call[0] === 'panBy'),
+    [['panBy', 0, 0, false, true]],
+    'the previous drag\'s +6 / -6 does not leak into this one',
+  );
+  again.dragMove({ x: 30, y: 30, dragging: start.dragging });
+  again.endDrag(false);
+  assert.deepStrictEqual(
+    rig.controllerCalls.map(call => [call[0], round9(call[1]), round9(call[2]), call[3]]),
+    [['panBy', -180, -180, true]],
+    'an unclamped second drag pans by the raw delta, with nothing discounted',
+  );
+}
+{
+  // A REFIT OUTSIDE A DRAG DOES NOT PAN THE OVERVIEW AT ALL — `dragging` gates the call, so the
+  // ordinary every-frame refit leaves the overview view where `fitExtents` put it.
+  const rig = overviewRig({ p: 'nw', shown: true, icon: false, size: 80, borderColour: 'lime' }, 'light', 'pink');
+  rig.manager.generate(recordingTarget(), ctx, { ...overlayScaledView(), getMaxItemZoom: () => Infinity }, { webgl: true }, undefined);
+  assert.deepStrictEqual(rig.overviewCalls.filter(call => call[0] === 'panBy'), []);
 }
 {
   // WHILE DRAGGING, THE BOX CHANGES ID AND STOPS BEING FILLED — the id switch is what stops the drag
@@ -5243,15 +6309,1140 @@ function generatorRig(injected = {}) {
   assert.strictEqual(typeof generator.generateHandles, 'function');
 }
 {
-  // PARTIAL COVERAGE, DELIBERATE: `generate` and `generateHandles` need a full primitive emitter, a
-  // view, a layer stack and a measure context, and they are already covered through the renderer
-  // suites. What is pinned here is that the factory produces the whole documented interface, so a
-  // lost member shows up as a failure in this file rather than as a missing draw call much later.
+  // THE FACTORY PRODUCES THE WHOLE DOCUMENTED INTERFACE, so a lost member shows up as a failure here
+  // rather than as a missing draw call much later.
   const generator = generatorRig();
   assert.deepStrictEqual(Object.keys(generator).sort(), [
     'animated', 'contains', 'currentArrowLength', 'editColour', 'fontSize',
     'generate', 'generateHandles', 'setOptions', 'setSpecialOptions',
   ]);
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * `generate`, driven directly.
+ *
+ * The block above used to end with a note reading "PARTIAL COVERAGE, DELIBERATE: `generate` and
+ * `generateHandles` need a full primitive emitter, a view, a layer stack and a measure context, and
+ * they are already covered through the renderer suites." That left roughly 1400 of this module's 1970
+ * lines — every geometry, clip-inset, scale-chain and layer decision it makes — unmeasured here.
+ *
+ * The claim does not survive contact: the layer stack and the primitive emitter are THE SAME OBJECT
+ * (`generateNode` is called as `generateNode(measureContext, flags, layers, ...)`), and the whole
+ * collaborator surface is nine layer methods, six primitive methods and `viewport.getUnzoom()`. The
+ * rig below is the entire requirement, and it yields an exact ordered primitive script.
+ * ---------------------------------------------------------------------------------------------- */
+
+/**
+ * A recording layer stack that doubles as the primitive emitter, because the module treats them as
+ * one object. Every call is appended to one ordered list with all its arguments — no bucketing by
+ * name, since a primitive emitted in the wrong ORDER is drawn behind the wrong thing.
+ */
+function emitterRig() {
+  const script = [];
+  let layer = 'NODES';
+  let layerPath = null;
+  const record = name => (...args) => { script.push([name, ...args]); };
+  const emitter = {
+    // Layer stack.
+    startGeneratingFor: (...args) => { script.push(['startGeneratingFor', ...args]); return emitter; },
+    createItemLayersAt: (...args) => { script.push(['createItemLayersAt', ...args]); return emitter; },
+    createComboSegment: (...args) => { script.push(['createComboSegment', ...args]); return emitter; },
+    hasPath: (...args) => { script.push(['hasPath', ...args]); return false; },
+    removeAllItems: record('removeAllItems'),
+    removeItem: record('removeItem'),
+    setLayer: value => { script.push(['setLayer', value]); layer = value; },
+    getLayer: () => layer,
+    setLayerPath: value => { script.push(['setLayerPath', value]); layerPath = value; },
+    getLayerPath: () => layerPath,
+    startGeneratingForExtras: record('startGeneratingForExtras'),
+    // Primitives.
+    setNodeAnchorPosition: record('setNodeAnchorPosition'),
+    getAnchorPosition: (...args) => { script.push(['getAnchorPosition', ...args]); return { x: 7, y: -3 }; },
+    // Returns something `primitiveBounds` can actually measure, so `generateHandles` runs for real
+    // rather than throwing on a bare marker object.
+    createDummyShapePrimitive: (id, halfWidth, halfHeight, shape) => {
+      script.push(['createDummyShapePrimitive', id, halfWidth, halfHeight, shape]);
+      return {
+        id, halfWidth, halfHeight, shape,
+        type: shape === 'box' ? PrimitiveType.rectangle : PrimitiveType.circle,
+        x: 0, y: 0, r: halfWidth,
+        x1: -halfWidth, y1: -halfHeight, x2: halfWidth, y2: halfHeight,
+        anchorIndex: -1,
+        itemPrimitives: {
+          hiddenByGenerator: false, positionIndex: [], anchorBuffer: { getData: () => [] },
+        },
+      };
+    },
+    circle: record('circle'),
+    rect: record('rect'),
+    arc: record('arc'),
+    image: record('image'),
+    text: record('text'),
+    line: record('line'),
+    bezier: record('bezier'),
+    triangle: record('triangle'),
+    polygon: record('polygon'),
+    setAnchorPosition: record('setAnchorPosition'),
+    arrowhead: record('arrowhead'),
+    setHiddenByGenerator: record('setHiddenByGenerator'),
+  };
+  return { emitter, script };
+}
+
+/**
+ * The viewport `generateHandles` needs: an unzoom plus the world-to-view pair the handle drawer uses.
+ * Deliberately not the identity — x and y use DIFFERENT offsets so an axis swap in the handle
+ * geometry is visible.
+ */
+const handlesViewport = {
+  getUnzoom: () => 3,
+  x: world => world * 2 + 100,
+  y: world => world * 2 + 500,
+};
+
+/** A measure context whose text width is a distinct multiple of the length, never 0 or 1 per char. */
+const generatorMeasureContext = {
+  measureText: text => ({ width: String(text).length * 7 }),
+  font: '',
+  save() {}, restore() {},
+};
+
+/** The chart options `setOptions` expects, with everything at a non-default value where possible. */
+function generatorOptions(overrides = {}) {
+  return {
+    arrows: 'normal',
+    combos: { shape: 'circle' },
+    linkStyle: {},
+    // LOOSE by default: `tight` zeroes the clip inset for any filled body, which would collapse most
+    // of the geometry arithmetic below to the bare radius and hide it.
+    linkEnds: { spacing: 'loose', avoidLabels: true },
+    ...overrides,
+  };
+}
+
+/**
+ * Drives one `generate` call over the given nodes/widgets and returns the ordered script.
+ *
+ * `unzoom` defaults to 3 rather than 1: a unit unzoom makes every `scale` product multiply out to the
+ * unscaled value, which would hide the scale chain entirely.
+ */
+function runGenerate({
+  nodes = {}, widgets = {}, links = {}, dirty, options, injected = {},
+  ancestorIds = () => [], firstVisibleNode = () => undefined,
+  selected = new Set(), transferring = new Set(), revealed = new Set(),
+  unzoom = 3, allowFastPath = false, allowNonDefaultLinkShapes = true,
+  explicitLinkStyle, isSelfLink = () => false, extraLabel, cachedWidgets = {},
+} = {}) {
+  const generator = createItemGenerator(
+    unicode, { getImage: () => undefined }, ancestorIds, firstVisibleNode, injected,
+  );
+  generator.setOptions(generatorOptions(options), allowNonDefaultLinkShapes);
+  const { emitter, script } = emitterRig();
+  const resolvedDirty = dirty ?? {
+    allDirty: true,
+    dirtyMap: new Map([...Object.keys(nodes), ...Object.keys(links)].map(id => [id, 2])),
+  };
+  generator.generate(
+    nodes, cachedWidgets, widgets, links, resolvedDirty, emitter, generatorMeasureContext,
+    { getUnzoom: () => unzoom },
+    explicitLinkStyle, id => selected.has(id), revealed, id => transferring.has(id), undefined,
+    isSelfLink, extraLabel, allowFastPath,
+  );
+  return { script, generator, emitter };
+}
+
+/** A circular node body widget. `r` is 15, border 2, so the half-border inset is visible. */
+function circleWidget(overrides = {}) {
+  return {
+    body: {
+      type: PrimitiveType.circle, x: 0, y: 0, r: 15,
+      fill: 'red', border: { width: 2, colour: 'black', style: 'dashed' }, id: null,
+    },
+    _sl: { e: 1, w: 2, x: 3, y: 4 },
+    selectionWidth: 4,
+    scaleFactorToApply: 1,
+    ...overrides,
+  };
+}
+
+/** A rectangular node body widget — the branch the artifact's masked `y` binding made unreachable. */
+function rectWidget(overrides = {}) {
+  return {
+    body: {
+      type: PrimitiveType.rectangle, x1: -20, y1: -10, x2: 20, y2: 10,
+      fill: 'blue', border: { width: 2, colour: 'black' }, id: null, cornerRadii: undefined,
+    },
+    _sl: { e: 1, w: 2, x: 3, y: 4 },
+    selectionWidth: 4,
+    scaleFactorToApply: 1,
+    ...overrides,
+  };
+}
+
+{
+  // A PLAIN CIRCULAR NODE, AS AN EXACT SCRIPT. The load-bearing parts:
+  //   - the anchor is set BEFORE anything is drawn, at the node's own position;
+  //   - the fill and the border are TWO separate circle calls, fill first, so a node's content can be
+  //     drawn between them;
+  //   - the radius is reduced by HALF the border width on both, because a stroke straddles its path;
+  //   - `-1`, not 0, is the no-stroke sentinel on the fill-only pass.
+  // Scale is `scaleFactorToApply * unzoom` = 1 * 3, so r 15 becomes 45 and border 2 becomes 6.
+  const { script } = runGenerate({
+    nodes: { n1: { id: 'n1', x: 10, y: 20, w: 30, h: 30 } },
+    widgets: { n1: circleWidget() },
+  });
+  assert.deepStrictEqual(script, [
+    ['removeAllItems'],
+    ['startGeneratingFor', { id: 'n1', x: 10, y: 20, w: 30, h: 30, _c: 54, _cl: [], _edit: [], _sl: { e: 3, w: 2, x: 9, y: 12 } }, false, false],
+    ['setLayerPath', ['MAIN', 'FG']],
+    ['setLayer', 'NODES'],
+    ['setNodeAnchorPosition', { id: 'n1', x: 10, y: 20, w: 30, h: 30, _c: 54, _cl: [], _edit: [], _sl: { e: 3, w: 2, x: 9, y: 12 } }, 10, 20],
+    ['circle', 0, 0, 42, undefined, -1, 'red', true, null, 0, undefined, false],
+    ['circle', 0, 0, 42, 'black', 6, undefined, false, null, 0, 'dashed', false],
+  ]);
+}
+{
+  // THE SELF-LINK RECORD AND THE CLIP RADIUS ARE WRITTEN BACK ONTO THE NODE, scaled. `_sl.w` is the
+  // one member NOT scaled — it is a width in link units, not node space — and `_c` is the body radius
+  // plus the clip inset, which is what hit testing reads.
+  //
+  // For an unbordered circle in loose mode the inset is `selectionClip + selectionWidth/2`, where
+  // `selectionClip` is `0.75 * scaledSelectionWidth`: 9 + 6 = 15, so `_c` is 45 + 15 = 60.
+  const node = { id: 'n1', x: 10, y: 20 };
+  runGenerate({
+    nodes: { n1: node },
+    widgets: { n1: circleWidget({ body: { type: PrimitiveType.circle, x: 0, y: 0, r: 15, fill: 'red', id: null } }) },
+  });
+  assert.deepStrictEqual(node._sl, { e: 3, w: 2, x: 9, y: 12 }, 'e, x and y scale; w does not');
+  assert.strictEqual(node._c, 60);
+  assert.deepStrictEqual(node._cl, [], 'a circle has no clip rectangles');
+  assert.deepStrictEqual(node._edit, []);
+
+  // A BORDERED circle takes the other branch: the inset is just `selectionClip`, 9, so `_c` is 54.
+  // The two differ by exactly half the scaled selection width, and that asymmetry is the decision.
+  const bordered = { id: 'n1', x: 10, y: 20 };
+  runGenerate({ nodes: { n1: bordered }, widgets: { n1: circleWidget() } });
+  assert.strictEqual(bordered._c, 54);
+}
+{
+  // THE RECTANGLE BRANCH, WHICH THE ARTIFACT COULD NEVER REACH. The module comment records that the
+  // artifact destructured `selectionBorder` into a local `y`, shadowing the `PrimitiveType` enum, so
+  // `body.type === y.rect` was `=== undefined` and every node — box or circle — took the circle path.
+  // The reconstruction repairs it, which means this branch exists only here and needs its own fixture.
+  //
+  // A bordered rectangle's clip inset is `selectionClip` = 0.75 * 12 = 9, applied to the scaled box.
+  const node = { id: 'n1', x: 0, y: 0 };
+  const { script } = runGenerate({ nodes: { n1: node }, widgets: { n1: rectWidget() } });
+  assert.deepStrictEqual(
+    node._cl, [{ x1: -69, y1: -39, x2: 69, y2: 39 }],
+    'the scaled box (-60,-30)-(60,30) grown by the 9px inset',
+  );
+  assert.strictEqual(node._c, 0, 'and no circular clip radius at all');
+  assert.deepStrictEqual(
+    script.at(-2),
+    ['rect', -60, -30, 60, 30, undefined, 6, 'blue', true, null, 0, undefined, undefined, 0, false],
+    'fill pass: no border colour, but the border WIDTH is still the scaled one',
+  );
+  assert.deepStrictEqual(
+    script.at(-1),
+    ['rect', -60, -30, 60, 30, 'black', 6, undefined, false, null, 0, undefined, undefined, 0, false],
+    'border pass',
+  );
+}
+{
+  // AN UNBORDERED RECTANGLE GETS AN EXTRA HALF SELECTION WIDTH of clip, and a bordered one does not —
+  // the border already occupies that margin. This is the one place the rect and circle paths differ
+  // in their inset arithmetic, and it is a `+=` that is easy to lose.
+  const node = { id: 'n1', x: 0, y: 0 };
+  runGenerate({
+    nodes: { n1: node },
+    widgets: { n1: rectWidget({ body: { type: PrimitiveType.rectangle, x1: -20, y1: -10, x2: 20, y2: 10, fill: 'blue', id: null, cornerRadii: undefined } }) },
+  });
+  // selectionClip = 0.75 * 12 + 12/2 = 15.
+  assert.deepStrictEqual(node._cl, [{ x1: -75, y1: -45, x2: 75, y2: 45 }]);
+  // An unbordered rect's border width is the -1 sentinel, not 0 — `border?.colour` is what decides.
+  const { script } = runGenerate({
+    nodes: { n1: { id: 'n1', x: 0, y: 0 } },
+    widgets: { n1: rectWidget({ body: { type: PrimitiveType.rectangle, x1: -20, y1: -10, x2: 20, y2: 10, fill: 'blue', id: null, cornerRadii: undefined } }) },
+  });
+  assert.strictEqual(script.at(-1)[6], -1, 'no border colour means the no-stroke sentinel');
+}
+{
+  // TIGHT MODE ZEROES THE CLIP unless the body has neither fill nor border, in which case it is
+  // `selectionWidth / 4`. That inverted-looking condition is the point: a filled shape in tight mode
+  // needs no inset because the fill itself covers the seam.
+  const filled = { id: 'n1', x: 0, y: 0 };
+  runGenerate({
+    nodes: { n1: filled }, widgets: { n1: circleWidget() },
+    options: { linkEnds: { spacing: 'tight', avoidLabels: true } },
+  });
+  assert.strictEqual(filled._c, 45, 'tight and filled: no inset at all, so _c is the bare radius');
+
+  const bare = { id: 'n1', x: 0, y: 0 };
+  runGenerate({
+    nodes: { n1: bare },
+    widgets: { n1: circleWidget({ body: { type: PrimitiveType.circle, x: 0, y: 0, r: 15, id: null } }) },
+    options: { linkEnds: { spacing: 'tight', avoidLabels: true } },
+  });
+  assert.strictEqual(bare._c, 48, 'tight and bare: 12 / 4 = 3 of inset');
+
+  // `loose` is the ONLY value that turns tight off; anything unrecognised reads as tight.
+  const loose = { id: 'n1', x: 0, y: 0 };
+  runGenerate({
+    nodes: { n1: loose }, widgets: { n1: circleWidget() },
+    options: { linkEnds: { spacing: 'loose', avoidLabels: true } },
+  });
+  assert.strictEqual(loose._c, 54, 'loose: back to the selectionClip inset');
+  const nonsense = { id: 'n1', x: 0, y: 0 };
+  runGenerate({
+    nodes: { n1: nonsense }, widgets: { n1: circleWidget() },
+    options: { linkEnds: { spacing: 'snug', avoidLabels: true } },
+  });
+  assert.strictEqual(nonsense._c, 45, 'an unrecognised spacing is tight, not loose');
+}
+{
+  // A DONUT OVERRIDES THE CLIP ARITHMETIC ENTIRELY: the selection clip becomes HALF THE BORDER WIDTH
+  // rather than a multiple of the selection width, and the inset becomes half the selection width.
+  // Nothing about the donut's own geometry is involved — it is the presence of one that switches the
+  // rule — so a fixture without a donut leaves both branches unexercised.
+  const node = { id: 'n1', x: 0, y: 0 };
+  runGenerate({
+    nodes: { n1: node },
+    widgets: { n1: circleWidget({ donut: { segments: [] } }) },
+    options: { linkEnds: { spacing: 'loose', avoidLabels: true } },
+  });
+  // clipInset = selectionWidth * scale / 2 = 12 / 2 = 6, so _c = 45 + 6.
+  assert.strictEqual(node._c, 51);
+}
+{
+  // THE COMBO SCALE CHAIN MULTIPLIES THROUGH EVERY ANCESTOR, and the position contracts towards each
+  // combo's centre in turn. Two levels with DIFFERENT scales, because equal ones cannot tell a
+  // product from a single factor, and non-zero centres, because contracting towards the origin is the
+  // identity on x = 0.
+  //
+  // outer at (100, 0) scale 0.5, inner at (140, 0) scale 0.25 inside outer, leaf at (160, 40).
+  //   inner step: 140 + (160 - 140) * 0.25 = 145,  0 + (40 - 0) * 0.25 = 10
+  //   outer step: 100 + (145 - 100) * 0.5  = 122.5,  0 + (10 - 0) * 0.5 = 5
+  const nodes = {
+    outer: { id: 'outer', x: 100, y: 0, _combo: { comboScale: 0.5, open: true } },
+    inner: { id: 'inner', x: 140, y: 0, parentId: 'outer', _combo: { comboScale: 0.25, open: true } },
+    leaf: { id: 'leaf', x: 160, y: 40, parentId: 'inner' },
+  };
+  const { script } = runGenerate({
+    nodes, widgets: { leaf: circleWidget() },
+    dirty: { allDirty: true, dirtyMap: new Map([['leaf', 2]]) },
+    ancestorIds: id => (id === 'leaf' ? ['outer', 'inner'] : []),
+  });
+  const anchor = script.find(call => call[0] === 'setNodeAnchorPosition' && call[1].id === 'leaf');
+  assert.deepStrictEqual(anchor.slice(2), [122.5, 5], 'contracted through both combos, in order');
+  // The drawing scale is `unzoom * comboScale(inner) * comboScale(outer)` = 3 * 0.25 * 0.5 = 0.375,
+  // so the r-15 body is drawn at 5.625 minus half of the 0.75-wide border.
+  const fill = script.find(call => call[0] === 'circle');
+  assert.deepStrictEqual(fill.slice(1, 4), [0, 0, 5.25]);
+  assert.strictEqual(
+    script.filter(call => call[0] === 'setNodeAnchorPosition').length, 3,
+    'all three nodes are anchored; only the leaf has a widget to draw',
+  );
+}
+{
+  // AN OPEN COMBO IS DRAWN AT SCALE 1, NOT AT THE UNZOOM. An open combo is laid out in chart space
+  // already, so applying the unzoom on top would shrink it twice. With unzoom 3 the difference is
+  // threefold and unmissable; with the default 1 it would be invisible.
+  const nodes = {
+    combo: { id: 'combo', x: 0, y: 0, _combo: { comboScale: 1, open: true } },
+  };
+  const { script } = runGenerate({
+    nodes, widgets: { combo: circleWidget() },
+    dirty: { allDirty: true, dirtyMap: new Map([['combo', 2]]) },
+  });
+  const fill = script.find(call => call[0] === 'circle');
+  assert.deepStrictEqual(fill.slice(1, 4), [0, 0, 14], 'r 15 at scale 1, less half of the 2px border');
+}
+{
+  // A HIDDEN NODE EMITS NOTHING AT ALL, and a node with no widget still gets its ANCHOR set — links
+  // attached to it need somewhere to land even though the node itself is not drawn.
+  const hidden = runGenerate({
+    nodes: { n1: { id: 'n1', x: 10, y: 20, hi: true } },
+    widgets: { n1: circleWidget() },
+  });
+  assert.deepStrictEqual(
+    hidden.script.filter(call => call[0] === 'setNodeAnchorPosition'), [],
+    'a hidden node does not even anchor',
+  );
+  assert.deepStrictEqual(hidden.script.filter(call => call[0] === 'circle'), []);
+
+  const widgetless = runGenerate({ nodes: { n1: { id: 'n1', x: 10, y: 20 } }, widgets: {} });
+  assert.deepStrictEqual(
+    widgetless.script.filter(call => call[0] === 'setNodeAnchorPosition'),
+    [['setNodeAnchorPosition', { id: 'n1', x: 10, y: 20 }, 10, 20]],
+    'no widget, but still an anchor',
+  );
+  assert.deepStrictEqual(widgetless.script.filter(call => call[0] === 'circle'), []);
+}
+{
+  // A SELECTED NODE DRAWS ITS SELECTION BORDERS ON THE PAIRED SELECTION LAYER, and the handles are
+  // registered from the SAME pass. The layer is looked up through `SELECTION_BORDER_FOR[currentLayer]`
+  // rather than hardcoded, and the emitted order is borders-then-handles, on the selection layer,
+  // before the body's own fill and stroke.
+  const { script } = runGenerate({
+    nodes: { n1: { id: 'n1', x: 0, y: 0 } },
+    widgets: {
+      n1: circleWidget({
+        selectionBorder: [{
+          type: PrimitiveType.circle, x: 0, y: 0, r: 18,
+          border: { width: 1, colour: 'lime' }, fill: 'pink', id: 'sb',
+        }],
+        resizeHandles: true,
+      }),
+    },
+    selected: new Set(['n1']),
+  });
+  const layerSwitches = script.filter(call => call[0] === 'setLayer').map(call => call[1]);
+  assert.deepStrictEqual(
+    layerSwitches, ['NODES', 'NODES_SEL_BORDER', 'NODES'],
+    'onto the selection layer and back again, so the body is not left on it',
+  );
+  const selectionCircle = script.find(call => call[0] === 'circle');
+  assert.deepStrictEqual(
+    selectionCircle, ['circle', 0, 0, 52.5, 'lime', 3, 'pink', true, 'sb', 0, undefined, false],
+    'the selection border is emitted whole, WITH its own fill, before the body',
+  );
+  // The resize rectangle is a dummy primitive sized from the body plus the selection clip, and for a
+  // BORDERED circle the handles sit inside the stroke — `selectionClip - selectionWidth/2` = 9 - 6 = 3.
+  assert.deepStrictEqual(
+    script.find(call => call[0] === 'createDummyShapePrimitive'),
+    ['createDummyShapePrimitive', 'n1', 48, 48, 'circle'],
+  );
+}
+{
+  // A SELECTED RECTANGLE'S HANDLE BOX IS ITS HALF-EXTENTS PLUS THE CLIP, and its shape is reported as
+  // `'box'` — the drawer needs to know which of the two it is.
+  const { script } = runGenerate({
+    nodes: { n1: { id: 'n1', x: 0, y: 0 } },
+    widgets: { n1: rectWidget({ resizeHandles: true }) },
+    selected: new Set(['n1']),
+  });
+  assert.deepStrictEqual(
+    script.find(call => call[0] === 'createDummyShapePrimitive'),
+    ['createDummyShapePrimitive', 'n1', 69, 39, 'box'],
+    'half of the scaled 120x60 box, plus the 9px clip, on each axis',
+  );
+}
+{
+  // `generateHandles` DRAWS TWICE — once visible at scale 1 in the edit colour, once as a LARGER
+  // TRANSPARENT hit target at scale 4 — and only when exactly ONE item is selected. It also saves and
+  // restores the layer path around itself, because it draws into the extras pass.
+  const rig = runGenerate({
+    nodes: { n1: { id: 'n1', x: 0, y: 0 } },
+    widgets: { n1: rectWidget({ resizeHandles: true }) },
+    selected: new Set(['n1']),
+  });
+  const { emitter, script } = emitterRig();
+  emitter.setLayerPath(['MAIN', 'FG']);
+  script.length = 0;
+  rig.generator.generateHandles(emitter, handlesViewport, new Set(['n1']));
+  // THE WHOLE HANDLE SCRIPT, BOTH PASSES. Corners are circles and edges are rectangles; the visible
+  // pass is drawn in the edit colour at radius 5, and the hit pass at the SAME positions but radius 17
+  // in fully transparent white. Asserting only the layer bookkeeping — which is what this block used
+  // to do — left the two scales, the two colours and the pass order entirely unpinned.
+  const green = 'rgb(114, 179, 0)';
+  const clear = 'rgba(255,255,255,0.0)';
+  const white = 'rgb(255, 255, 255)';
+  assert.deepStrictEqual(script, [
+    ['setLayerPath', null],
+    ['startGeneratingForExtras'],
+    ['setLayer', 'HANDLES'],
+    ['circle', -38, 422, 5, green, 1, white, true, 'n1✄nw-resize', -1, undefined, false],
+    ['rect', 96, 418, 104, 426, green, 1, white, true, 'n1✄n-resize', -1],
+    ['circle', 238, 422, 5, green, 1, white, true, 'n1✄ne-resize', -1, undefined, false],
+    ['rect', 234, 496, 242, 504, green, 1, white, true, 'n1✄e-resize', -1],
+    ['circle', 238, 578, 5, green, 1, white, true, 'n1✄se-resize', -1, undefined, false],
+    ['rect', 96, 574, 104, 582, green, 1, white, true, 'n1✄s-resize', -1],
+    ['circle', -38, 578, 5, green, 1, white, true, 'n1✄sw-resize', -1, undefined, false],
+    ['rect', -42, 496, -34, 504, green, 1, white, true, 'n1✄w-resize', -1],
+    ['circle', -38, 422, 17, clear, 1, clear, true, 'n1✄nw-resize', -1, undefined, false],
+    ['rect', 84, 406, 116, 438, clear, 1, clear, true, 'n1✄n-resize', -1],
+    ['circle', 238, 422, 17, clear, 1, clear, true, 'n1✄ne-resize', -1, undefined, false],
+    ['rect', 222, 484, 254, 516, clear, 1, clear, true, 'n1✄e-resize', -1],
+    ['circle', 238, 578, 17, clear, 1, clear, true, 'n1✄se-resize', -1, undefined, false],
+    ['rect', 84, 562, 116, 594, clear, 1, clear, true, 'n1✄s-resize', -1],
+    ['circle', -38, 578, 17, clear, 1, clear, true, 'n1✄sw-resize', -1, undefined, false],
+    ['rect', -54, 484, -22, 516, clear, 1, clear, true, 'n1✄w-resize', -1],
+    ['setLayerPath', ['MAIN', 'FG']],
+  ]);
+  // The hit targets are LARGER than the visible handles — that is the whole reason for two passes —
+  // and both are keyed to the same ids so a grab on either resolves to the same handle.
+  const visibleCorner = script.find(call => call[0] === 'circle' && call[4] === green);
+  const hitCorner = script.find(call => call[0] === 'circle' && call[4] === clear);
+  assert.ok(hitCorner[3] > visibleCorner[3], 'the hit radius exceeds the visible one');
+  assert.strictEqual(hitCorner[9], visibleCorner[9]);
+  // Two selected items means no handles: resizing two things at once has no single box.
+  const two = emitterRig();
+  rig.generator.generateHandles(two.emitter, handlesViewport, new Set(['n1', 'n2']));
+  assert.deepStrictEqual(two.script.map(call => call[0]), [
+    'setLayerPath', 'startGeneratingForExtras', 'setLayer', 'setLayerPath',
+  ], 'the layer bookkeeping still happens, but nothing is drawn');
+}
+{
+  // A NODE WITH NO RESIZE HANDLES LEAVES NO RESIZE RECTANGLE, so `generateHandles` draws nothing even
+  // for a single selection. The handles are opt-in per widget.
+  const rig = runGenerate({
+    nodes: { n1: { id: 'n1', x: 0, y: 0 } },
+    widgets: { n1: rectWidget({ resizeHandles: false }) },
+    selected: new Set(['n1']),
+  });
+  const { emitter, script } = emitterRig();
+  rig.generator.generateHandles(emitter, handlesViewport, new Set(['n1']));
+  assert.deepStrictEqual(script.map(call => call[0]), [
+    'setLayerPath', 'startGeneratingForExtras', 'setLayer', 'setLayerPath',
+  ]);
+}
+{
+  // AN ITEM IN THE BACKGROUND GOES ON THE BG LEG OF ITS LAYER PATH, not the FG one. The flag is read
+  // off the node, and the path is what decides draw order between overlapping combos.
+  const background = runGenerate({
+    nodes: { n1: { id: 'n1', x: 0, y: 0, bg: true } },
+    widgets: { n1: circleWidget() },
+  });
+  assert.deepStrictEqual(
+    background.script.find(call => call[0] === 'setLayerPath'),
+    ['setLayerPath', ['MAIN', 'BG']],
+  );
+}
+{
+  // `animated` REPORTS THE MODULE'S OWN DIRTY MAP by default, and the injected override replaces it
+  // wholesale. Pinned together because the artifact lost this body and the default is a
+  // reconstruction — see the module comment.
+  assert.strictEqual(generatorRig().animated(), false);
+  assert.strictEqual(generatorRig({ animated: () => 'INJECTED' }).animated(), 'INJECTED');
+}
+{
+  // THE LINK SELECTION STYLE OVERLAYS PROPERTY BY PROPERTY, taking the selected style's value when
+  // TRUTHY — except `b1`/`b2`, the fractional bounds, which take it whenever NON-NEGATIVE. Zero is a
+  // meaningful bound, so a truthiness test there would silently discard it; a negative value is the
+  // "do not override" escape hatch.
+  //
+  // Driven through `generate`, since `styleFor` is private: a selected link with a style object gets
+  // the merged bag, and the emitted line carries its colour and width.
+  const nodes = {
+    a: { id: 'a', x: 0, y: 0 }, b: { id: 'b', x: 100, y: 0 },
+  };
+  const link = { id: 'l1', id1: 'a', id2: 'b', c: 'grey', w: 1, b1: 0.2, b2: 0.8, fs: 10 };
+  const { script } = runGenerate({
+    nodes, links: { l1: link },
+    widgets: { a: circleWidget(), b: circleWidget() },
+    dirty: { allDirty: true, dirtyMap: new Map([['a', 2], ['b', 2], ['l1', 2]]) },
+    options: { selectedLink: { c: 'orange', w: 5, b1: 0, b2: -1 } },
+    selected: new Set(['l1']),
+  });
+  // The emitted line carries the MERGED colour and width: 'orange' from the selection style, and
+  // width 5 scaled by the unzoom to 15. Unselected, the same link is grey at width 3.
+  const line = script.find(call => call[0] === 'line');
+  assert.strictEqual(line[5], 'orange', 'the selection style\'s colour won');
+  assert.strictEqual(line[7], 15, 'and its width, scaled by the unzoom');
+
+  const plain = runGenerate({
+    nodes: { a: { id: 'a', x: 0, y: 0 }, b: { id: 'b', x: 100, y: 0 } },
+    links: { l1: { id: 'l1', id1: 'a', id2: 'b', c: 'grey', w: 1, b1: 0.2, b2: 0.8, fs: 10 } },
+    widgets: { a: circleWidget(), b: circleWidget() },
+    dirty: { allDirty: true, dirtyMap: new Map([['a', 2], ['b', 2], ['l1', 2]]) },
+    firstVisibleNode: id => ({ id, x: 0, y: 0 }),
+  });
+  const plainLine = plain.script.find(call => call[0] === 'line');
+  assert.strictEqual(plainLine[5], 'grey', 'no selection style, so the link\'s own colour');
+  assert.strictEqual(plainLine[7], 3);
+
+  // A SELECTED LINK WITH A COLOUR RATHER THAN A STYLE OBJECT is not merged at all — `isLinkSelStyle`
+  // excludes non-objects, and also `Date` and `Array`, both of which are objects and neither a style.
+  const asColour = runGenerate({
+    nodes: { a: { id: 'a', x: 0, y: 0 }, b: { id: 'b', x: 100, y: 0 } },
+    links: { l1: { id: 'l1', id1: 'a', id2: 'b', c: 'grey', w: 1, b1: 0.2, b2: 0.8, fs: 10 } },
+    widgets: { a: circleWidget(), b: circleWidget() },
+    dirty: { allDirty: true, dirtyMap: new Map([['a', 2], ['b', 2], ['l1', 2]]) },
+    firstVisibleNode: id => ({ id, x: 0, y: 0 }),
+    options: { selectedLink: 'orange' },
+    selected: new Set(['l1']),
+  });
+  assert.strictEqual(
+    asColour.script.find(call => call[0] === 'line')[5], 'grey',
+    'a bare colour is not a style bag, so nothing is overlaid',
+  );
+  const asArray = runGenerate({
+    nodes: { a: { id: 'a', x: 0, y: 0 }, b: { id: 'b', x: 100, y: 0 } },
+    links: { l1: { id: 'l1', id1: 'a', id2: 'b', c: 'grey', w: 1, b1: 0.2, b2: 0.8, fs: 10 } },
+    widgets: { a: circleWidget(), b: circleWidget() },
+    dirty: { allDirty: true, dirtyMap: new Map([['a', 2], ['b', 2], ['l1', 2]]) },
+    firstVisibleNode: id => ({ id, x: 0, y: 0 }),
+    options: { selectedLink: [{ c: 'orange', w: 5 }] },
+    selected: new Set(['l1']),
+  });
+  assert.strictEqual(
+    asArray.script.find(call => call[0] === 'line')[5], 'grey',
+    'an Array is excluded explicitly, even though it is an object',
+  );
+  const asDate = runGenerate({
+    nodes: { a: { id: 'a', x: 0, y: 0 }, b: { id: 'b', x: 100, y: 0 } },
+    links: { l1: { id: 'l1', id1: 'a', id2: 'b', c: 'grey', w: 1, b1: 0.2, b2: 0.8, fs: 10 } },
+    widgets: { a: circleWidget(), b: circleWidget() },
+    dirty: { allDirty: true, dirtyMap: new Map([['a', 2], ['b', 2], ['l1', 2]]) },
+    firstVisibleNode: id => ({ id, x: 0, y: 0 }),
+    options: { selectedLink: new Date() },
+    selected: new Set(['l1']),
+  });
+  assert.strictEqual(
+    asDate.script.find(call => call[0] === 'line')[5], 'grey',
+    'and so is a Date',
+  );
+}
+{
+  // THE LINK LAYER SEQUENCE. A link is drawn on LINKS, then the halo pass switches to HALOS and back —
+  // the switch back matters, because the next item would otherwise inherit the halo layer.
+  const { script } = runGenerate({
+    nodes: { a: { id: 'a', x: 0, y: 0 }, b: { id: 'b', x: 100, y: 0 } },
+    links: { l1: { id: 'l1', id1: 'a', id2: 'b', c: 'grey', w: 1, b1: 0.2, b2: 0.8, fs: 10 } },
+    widgets: { a: circleWidget(), b: circleWidget() },
+    dirty: { allDirty: true, dirtyMap: new Map([['a', 2], ['b', 2], ['l1', 2]]) },
+    firstVisibleNode: id => ({ id, x: 0, y: 0 }),
+  });
+  assert.deepStrictEqual(
+    script.filter(call => call[0] === 'setLayer').map(call => call[1]),
+    ['NODES', 'NODES', 'LINKS', 'HALOS', 'LINKS'],
+  );
+  // Items are announced to the layer stack in model order, nodes before links, and the whole frame
+  // starts by clearing.
+  assert.deepStrictEqual(
+    script.filter(call => call[0] === 'startGeneratingFor').map(call => call[1].id),
+    ['a', 'b', 'l1'],
+  );
+  assert.strictEqual(script[0][0], 'removeAllItems', 'an all-dirty frame clears first');
+}
+{
+  // END DECORATIONS: a disc at each endpoint whose node carries `du`. Gated on nothing more than that
+  // flag, so the whole function was unreachable in this suite until a fixture set it.
+  //
+  // The disc is drawn at the endpoint's ANCHOR position — index 0, the node's own anchor — with radius
+  // 1.5x the link width, stroked in the link colour and filled WHITE so the link does not show through.
+  // Its id is the link's, suffixed `id1`/`id2` through the separator, which is how a hit on the disc
+  // resolves back to the link end rather than to the link.
+  const { script } = runGenerate({
+    nodes: { a: { id: 'a', x: 0, y: 0, du: true }, b: { id: 'b', x: 100, y: 0, du: true } },
+    links: { l1: { id: 'l1', id1: 'a', id2: 'b', c: 'grey', w: 1, b1: 0.2, b2: 0.8, fs: 10 } },
+    widgets: { a: circleWidget(), b: circleWidget() },
+    dirty: { allDirty: true, dirtyMap: new Map([['a', 2], ['b', 2], ['l1', 2]]) },
+    firstVisibleNode: id => ({ id, x: 0, y: 0 }),
+  });
+  // The rig's `getAnchorPosition` returns (7, -3) — deliberately asymmetric, so a transposed anchor is
+  // visible — and records the index it was asked for.
+  assert.deepStrictEqual(
+    script.filter(call => call[0] === 'getAnchorPosition'),
+    [['getAnchorPosition', 'a', 0], ['getAnchorPosition', 'b', 0]],
+    'each endpoint\'s own anchor, index 0',
+  );
+  const white = 'rgb(255, 255, 255)';
+  assert.deepStrictEqual(
+    script.filter(call => call[0] === 'circle' && String(call[8]).startsWith('l1')),
+    [
+      ['circle', 7, -3, 4.5, 'grey', 3, white, true, `l1${ID_SUFFIX_SEPARATOR}id1`, -1, undefined, false],
+      ['circle', 7, -3, 4.5, 'grey', 3, white, true, `l1${ID_SUFFIX_SEPARATOR}id2`, -1, undefined, false],
+    ],
+    'radius is 1.5 * the link width of 3; stroked in the link colour, filled white',
+  );
+  // Only the flagged end gets one.
+  const oneEnd = runGenerate({
+    nodes: { a: { id: 'a', x: 0, y: 0, du: true }, b: { id: 'b', x: 100, y: 0 } },
+    links: { l1: { id: 'l1', id1: 'a', id2: 'b', c: 'grey', w: 1, b1: 0.2, b2: 0.8, fs: 10 } },
+    widgets: { a: circleWidget(), b: circleWidget() },
+    dirty: { allDirty: true, dirtyMap: new Map([['a', 2], ['b', 2], ['l1', 2]]) },
+    firstVisibleNode: id => ({ id, x: 0, y: 0 }),
+  });
+  assert.deepStrictEqual(
+    oneEnd.script.filter(call => call[0] === 'circle' && String(call[8]).startsWith('l1'))
+      .map(call => call[8]),
+    [`l1${ID_SUFFIX_SEPARATOR}id1`],
+  );
+}
+{
+  // A LINK LABEL IS EMITTED WITH THE CHART'S FONT FAMILY AND THE LABEL'S OWN COLOUR, behind a backing
+  // rectangle. This is the fixture that reaches the label path at all — without a `t` on the link,
+  // the label constants and the four label-related options are all dead code.
+  const { script } = runGenerate({
+    nodes: { a: { id: 'a', x: 0, y: 0 }, b: { id: 'b', x: 100, y: 0 } },
+    links: { l1: { id: 'l1', id1: 'a', id2: 'b', c: 'grey', w: 1, b1: 0.2, b2: 0.8, fs: 10, t: 'Hi there', fc: 'navy' } },
+    widgets: { a: circleWidget(), b: circleWidget() },
+    dirty: { allDirty: true, dirtyMap: new Map([['a', 2], ['b', 2], ['l1', 2]]) },
+    firstVisibleNode: id => ({ id, x: 0, y: 0 }),
+    options: { fontFamily: 'Georgia' },
+  });
+  const text = script.find(call => call[0] === 'text');
+  assert.ok(text, 'a link with a `t` emits text');
+  assert.ok(
+    text.includes('Georgia'),
+    `the chart font family reaches the emitted text: ${JSON.stringify(text)}`,
+  );
+  assert.ok(text.includes('navy'), 'and the label\'s own colour');
+  // The whole text call, so the backing box and the label geometry are pinned rather than sampled.
+  assert.deepStrictEqual(text, [
+    'text', 0, 3, 'Hi there', 'navy', 30, false, `l1${ID_SUFFIX_SEPARATOR}t`, 0, 'Georgia',
+    true, 65, false, true, -44.5, -12, 44.5, 18, 'rgba(255,255,255,0.6)', 12, 0,
+  ]);
+  // FALLING BACK: an absent font family becomes the module's fallback, not undefined.
+  const fallback = runGenerate({
+    nodes: { a: { id: 'a', x: 0, y: 0 }, b: { id: 'b', x: 100, y: 0 } },
+    links: { l1: { id: 'l1', id1: 'a', id2: 'b', c: 'grey', w: 1, b1: 0.2, b2: 0.8, fs: 10, t: 'Hi there', fc: 'navy' } },
+    widgets: { a: circleWidget(), b: circleWidget() },
+    dirty: { allDirty: true, dirtyMap: new Map([['a', 2], ['b', 2], ['l1', 2]]) },
+    firstVisibleNode: id => ({ id, x: 0, y: 0 }),
+    options: { fontFamily: undefined },
+  });
+  const fallbackText = fallback.script.find(call => call[0] === 'text');
+  assert.ok(
+    fallbackText.some(arg => typeof arg === 'string' && /sans-serif|Arial|Helvetica/i.test(arg)),
+    `a concrete fallback family, not undefined: ${JSON.stringify(fallbackText)}`,
+  );
+}
+{
+  // A TWO-LINE LABEL'S LINE SPACING IS THE SCALED LINE HEIGHT PLUS THE SCALED PADDING: 30 + 3 * 3 = 39
+  // between the two baselines. A one-line label cannot see the padding at all, which is why the block
+  // above is not enough.
+  const twoLines = runGenerate({
+    nodes: { a: { id: 'a', x: 0, y: 0 }, b: { id: 'b', x: 100, y: 0 } },
+    links: { l1: { id: 'l1', id1: 'a', id2: 'b', c: 'grey', w: 1, b1: 0.2, b2: 0.8, fs: 10, t: 'Hi\nthere', fc: 'navy' } },
+    widgets: { a: circleWidget(), b: circleWidget() },
+    dirty: { allDirty: true, dirtyMap: new Map([['a', 2], ['b', 2], ['l1', 2]]) },
+    firstVisibleNode: id => ({ id, x: 0, y: 0 }),
+    options: { fontFamily: 'Georgia' },
+  });
+  const texts = twoLines.script.filter(call => call[0] === 'text');
+  assert.strictEqual(texts.length, 2, 'one call per line');
+  assert.deepStrictEqual(texts.map(call => [call[3], call[2]]), [['Hi', -16.5], ['there', 22.5]]);
+  assert.strictEqual(texts[1][2] - texts[0][2], 39, 'line height 30 plus the scaled 3px leading');
+  // The backing boxes move with the baselines and keep the same half-height, so the 1.5px inset the
+  // backing shares with the label is pinned on both lines.
+  assert.deepStrictEqual(
+    texts.map(call => call.slice(14, 18)),
+    [[-44.5, -31.5, 44.5, -1.5], [-44.5, 7.5, 44.5, 37.5]],
+  );
+}
+{
+  // THE LABEL OFFSET IS APPLIED ONLY WHEN IT IS A FINITE NUMBER. Without the guard a `NaN` offset —
+  // which is what an unset chart option arrives as — would be written straight through and put the
+  // label nowhere. The offset is the LAST argument of the text call.
+  const withOffset = (labelOffset) => {
+    const { script } = runGenerate({
+      nodes: { a: { id: 'a', x: 0, y: 0 }, b: { id: 'b', x: 100, y: 0 } },
+      links: { l1: { id: 'l1', id1: 'a', id2: 'b', c: 'grey', w: 1, b1: 0.2, b2: 0.8, fs: 10, t: 'Hi there', fc: 'navy' } },
+      widgets: { a: circleWidget(), b: circleWidget() },
+      dirty: { allDirty: true, dirtyMap: new Map([['a', 2], ['b', 2], ['l1', 2]]) },
+      firstVisibleNode: id => ({ id, x: 0, y: 0 }),
+      options: { labelOffset },
+    });
+    return script.find(call => call[0] === 'text').at(-1);
+  };
+  assert.strictEqual(withOffset(12), 12, 'a finite offset is used');
+  assert.strictEqual(withOffset(NaN), 0, 'NaN is rejected and the previous value kept');
+  assert.strictEqual(withOffset(undefined), 0, 'and so is undefined');
+  assert.strictEqual(withOffset(0), 0, 'zero is finite, and also the default');
+  assert.strictEqual(withOffset(-7), -7, 'a negative offset is finite too');
+}
+{
+  // AN EXPLICIT EMPTY SELECTION COLOUR IS HONOURED. `editColour` uses `??`, not `||`, so an empty
+  // string is a colour the caller asked for rather than an absent one. The existing block above only
+  // ever set a non-empty colour or none at all, which reads the same either way.
+  const generator = generatorRig();
+  generator.setOptions(generatorOptions({ selectionColour: '' }), true);
+  assert.strictEqual(generator.editColour(), '', 'an empty string wins over the palette default');
+}
+{
+  // `isLinkSelStyle` EXCLUDES `Date` AND `Array` EXPLICITLY, and the fixture has to prove it: both are
+  // objects, so only a Date or an Array that actually CARRIES style properties can tell the exclusion
+  // from a merge that found nothing to copy. Both of these have `c` and `w` set.
+  const withStyleProps = selectedLink => {
+    const { script } = runGenerate({
+      nodes: { a: { id: 'a', x: 0, y: 0 }, b: { id: 'b', x: 100, y: 0 } },
+      links: { l1: { id: 'l1', id1: 'a', id2: 'b', c: 'grey', w: 1, b1: 0.2, b2: 0.8, fs: 10 } },
+      widgets: { a: circleWidget(), b: circleWidget() },
+      dirty: { allDirty: true, dirtyMap: new Map([['a', 2], ['b', 2], ['l1', 2]]) },
+      firstVisibleNode: id => ({ id, x: 0, y: 0 }),
+      options: { selectedLink },
+      selected: new Set(['l1']),
+    });
+    const line = script.find(call => call[0] === 'line');
+    return [line[5], line[7]];
+  };
+  const styledArray = [1];
+  styledArray.c = 'orange';
+  styledArray.w = 5;
+  assert.deepStrictEqual(
+    withStyleProps(styledArray), ['grey', 3],
+    'an Array carrying c and w is still not a style bag',
+  );
+  const styledDate = new Date();
+  styledDate.c = 'orange';
+  styledDate.w = 5;
+  assert.deepStrictEqual(
+    withStyleProps(styledDate), ['grey', 3],
+    'and neither is a Date',
+  );
+  // A plain object with the same properties IS one, which is the control.
+  assert.deepStrictEqual(withStyleProps({ c: 'orange', w: 5 }), ['orange', 15]);
+  // A SELECTION STYLE THAT OMITS A PROPERTY FALLS BACK TO THE LINK'S, rather than to nothing. With
+  // only `w` set, the colour must still be the link's grey — a merge that assigned the selected value
+  // unconditionally would blank it and the link would fall through to the module's midgrey default.
+  assert.deepStrictEqual(
+    withStyleProps({ w: 5 }), ['grey', 15],
+    'the link\'s own colour survives a partial selection style',
+  );
+}
+{
+  // A COLOUR-SELECTED LINK WITH NEITHER LABEL NOR GLYPHS GETS A BLANK MARKER DISC at its midpoint,
+  // sized as a fraction of the link width. "Colour selection" is the case where `selectedLink` is a
+  // colour rather than a style bag, so there is no style to show selection with and the disc stands in.
+  const withLabel = (link) => {
+    const { script } = runGenerate({
+      nodes: { a: { id: 'a', x: 0, y: 0 }, b: { id: 'b', x: 100, y: 0 } },
+      links: { l1: { id: 'l1', id1: 'a', id2: 'b', c: 'grey', w: 100, b1: 0.2, b2: 0.8, fs: 10, ...link } },
+      widgets: { a: circleWidget(), b: circleWidget() },
+      dirty: { allDirty: true, dirtyMap: new Map([['a', 2], ['b', 2], ['l1', 2]]) },
+      firstVisibleNode: id => ({ id, x: 0, y: 0 }),
+      options: { selectedLink: 'orange' },
+      selected: new Set(['l1']),
+    });
+    return script.filter(call => call[0] === 'circle' && String(call[8]).startsWith('l1'));
+  };
+  const blank = withLabel({});
+  assert.strictEqual(blank.length, 1, 'no label and no glyphs: one marker disc');
+  // The radius is the LARGER of 0.66 * the link's unscaled width and half the scaled font size. The
+  // width is 100 here precisely so the fraction arm wins — at the more typical width of 10 the font
+  // arm dominates and the constant is invisible.
+  assert.strictEqual(blank[0][3], 66, '0.66 of the width of 100, beating the font arm\'s 15');
+  assert.deepStrictEqual(
+    withLabel({ t: 'Hi there' }), [],
+    'a labelled link needs no marker: the label itself carries the selection colour',
+  );
+}
+{
+  // THE EXPLICIT STYLE IS TESTED FOR THE PRESENCE OF `linkShape`, NOT ITS TRUTHINESS. A style carrying
+  // `linkShape: undefined` still counts, and still stops the chart-wide path applying. Asserting only
+  // with a truthy `linkShape: 'straight'` cannot tell `in` from a truthiness test, because both enter.
+  const shapes = (explicitLinkStyle, isSelfLink = () => false) => {
+    const { script } = runGenerate({
+      nodes: { a: { id: 'a', x: 0, y: 0 }, b: { id: 'b', x: 100, y: 0 } },
+      links: { l1: { id: 'l1', id1: 'a', id2: 'b', c: 'grey', w: 1, b1: 0.2, b2: 0.8, fs: 10 } },
+      widgets: { a: circleWidget(), b: circleWidget() },
+      dirty: { allDirty: true, dirtyMap: new Map([['a', 2], ['b', 2], ['l1', 2]]) },
+      firstVisibleNode: id => ({ id, x: 0, y: 0 }),
+      options: { linkStyle: { path: 'horizontal' } },
+      explicitLinkStyle, isSelfLink,
+    });
+    return script.filter(call => ['line', 'bezier', 'arc'].includes(call[0])).map(call => call[0]);
+  };
+  assert.deepStrictEqual(
+    shapes({ linkShape: undefined }), ['line'],
+    'the key is present, so the chart-wide curve is suppressed',
+  );
+  assert.deepStrictEqual(
+    shapes({}), ['bezier'],
+    'and absent, so the chart-wide curve applies',
+  );
+  // THE SELF-LINK GUARD IS READ FROM THE CALLER'S PREDICATE, not from the endpoints. A link whose
+  // endpoints differ but which the caller calls a self link still refuses the chart-wide path — and
+  // because the endpoints differ, the emitter choice is observable where a true self link's is not.
+  assert.deepStrictEqual(
+    shapes(undefined, () => true), ['line'],
+    'flagged a self link, so no chart-wide curve',
+  );
+  assert.deepStrictEqual(shapes(undefined, () => false), ['bezier']);
+}
+{
+  // THE BODY'S OWN CENTRE OFFSET IS SCALED AND KEPT, x to x and y to y. Every other fixture here
+  // centres the body at the origin, where scaling and transposing are both the identity.
+  const { script } = runGenerate({
+    nodes: { n1: { id: 'n1', x: 0, y: 0 } },
+    widgets: {
+      n1: circleWidget({
+        body: {
+          type: PrimitiveType.circle, x: 5, y: -8, r: 15,
+          fill: 'red', border: { width: 2, colour: 'black' }, id: 'b',
+        },
+      }),
+    },
+  });
+  assert.deepStrictEqual(
+    script.filter(call => call[0] === 'circle').map(call => call.slice(1, 4)),
+    [[15, -24, 42], [15, -24, 42]],
+    'centre (5,-8) at scale 3 is (15,-24), not (-24,15)',
+  );
+}
+{
+  // `scaleFactorToApply` MULTIPLIES THE UNZOOM rather than replacing it. Every other fixture here uses
+  // 1, which makes it invisible: at 2.5 the r-15 body is drawn at 2.5 * 3 * 15 = 112.5, less half of
+  // the 15-wide scaled border.
+  const { script } = runGenerate({
+    nodes: { n1: { id: 'n1', x: 0, y: 0 } },
+    widgets: { n1: circleWidget({ scaleFactorToApply: 2.5 }) },
+  });
+  assert.deepStrictEqual(
+    script.filter(call => call[0] === 'circle').map(call => call.slice(1, 6)),
+    [[0, 0, 105, undefined, -1], [0, 0, 105, 'black', 15]],
+  );
+}
+{
+  // A RECTANGULAR SELECTION BORDER IS INFLATED BY THE SELECTION CLIP ON EVERY SIDE, drawn WITHOUT its
+  // own fill, and flagged as a selection border — which is what suppresses the selection margin it
+  // would otherwise be offset by. The body behind it carries that margin instead.
+  //
+  // The border part's box (-25,-15)-(25,15) scales to (-75,-45)-(75,45) and inflates by 9 to
+  // (-84,-54)-(84,54). The body rect keeps its own box and takes margin 9.
+  const { script } = runGenerate({
+    nodes: { n1: { id: 'n1', x: 0, y: 0 } },
+    widgets: {
+      n1: rectWidget({
+        selectionBorder: [{
+          type: PrimitiveType.rectangle, x1: -25, y1: -15, x2: 25, y2: 15,
+          border: { width: 1, colour: 'lime' }, fill: 'pink', id: 'sb', cornerRadii: [2, 2, 2, 2],
+        }],
+      }),
+    },
+    selected: new Set(['n1']),
+  });
+  const rects = script.filter(call => call[0] === 'rect');
+  assert.deepStrictEqual(
+    rects[0].slice(1, 10), [-84, -54, 84, 54, 'lime', 3, undefined, false, 'sb'],
+    'inflated outward on all four sides, unfilled despite the part having a fill',
+  );
+  assert.strictEqual(rects[0].at(-2), 0, 'a selection border carries no selection margin');
+  assert.strictEqual(rects[0].at(-1), true, 'and is flagged as one');
+  assert.deepStrictEqual(
+    rects[1].slice(1, 10), [-69, -39, 69, 39, undefined, 6, 'blue', true, null],
+    'the body is inflated by the same clip, because a selection border surrounds it',
+  );
+  assert.strictEqual(rects[1].at(-2), 9, 'and the body is the one carrying the selection margin');
+  assert.strictEqual(rects[1].at(-1), false);
+}
+{
+  // A SELECTED NODE WITH NO SELECTION BORDERS IS NOT INFLATED AT ALL. The inflate is gated on BOTH
+  // being selected and having borders to draw — there is nothing for the body to make room for.
+  const { script } = runGenerate({
+    nodes: { n1: { id: 'n1', x: 0, y: 0 } },
+    widgets: { n1: rectWidget() },
+    selected: new Set(['n1']),
+  });
+  assert.deepStrictEqual(
+    script.filter(call => call[0] === 'rect').map(call => [...call.slice(1, 5), call.at(-2)]),
+    [[-60, -30, 60, 30, 0], [-60, -30, 60, 30, 0]],
+    'the bare scaled box, and no selection margin',
+  );
+}
+{
+  // THE BORDER WIDTH IS GATED ON THE BORDER'S COLOUR, NOT ITS WIDTH. A border record with a width but
+  // no colour is not a border, so it gets the -1 no-stroke sentinel rather than a hairline.
+  const { script } = runGenerate({
+    nodes: { n1: { id: 'n1', x: 0, y: 0 } },
+    widgets: {
+      n1: rectWidget({
+        body: {
+          type: PrimitiveType.rectangle, x1: -20, y1: -10, x2: 20, y2: 10,
+          fill: 'blue', border: { width: 2 }, id: null, cornerRadii: undefined,
+        },
+      }),
+    },
+  });
+  assert.strictEqual(
+    script.find(call => call[0] === 'rect')[6], -1,
+    'width without colour is not a stroke',
+  );
+}
+{
+  // TIGHT MODE WITH A FILL BUT NO BORDER TAKES NO INSET: the gate is `!fill && !border`, so a fill
+  // alone is enough to suppress it. The fixtures above cover filled-and-bordered and bare-both, and
+  // both of those read the same under an OR, which left the conjunction unpinned.
+  const filledOnly = { id: 'n1', x: 0, y: 0 };
+  runGenerate({
+    nodes: { n1: filledOnly },
+    widgets: { n1: circleWidget({ body: { type: PrimitiveType.circle, x: 0, y: 0, r: 15, fill: 'red', id: null } }) },
+    options: { linkEnds: { spacing: 'tight', avoidLabels: true } },
+  });
+  assert.strictEqual(filledOnly._c, 45, 'a fill alone means no tight inset');
+}
+{
+  // AN UNBORDERED CIRCLE'S RESIZE HANDLES SIT ON THE CLIP, a BORDERED one's sit inside the stroke.
+  // The inset subtracts half the selection width only when there is a border, and both cases are
+  // needed: 45 + 9 = 54 unbordered, 45 + (9 - 6) = 48 bordered.
+  const unbordered = runGenerate({
+    nodes: { n1: { id: 'n1', x: 0, y: 0 } },
+    widgets: {
+      n1: circleWidget({
+        body: { type: PrimitiveType.circle, x: 0, y: 0, r: 15, fill: 'red', id: null },
+        resizeHandles: true,
+      }),
+    },
+    selected: new Set(['n1']),
+  });
+  assert.deepStrictEqual(
+    unbordered.script.find(call => call[0] === 'createDummyShapePrimitive'),
+    ['createDummyShapePrimitive', 'n1', 54, 54, 'circle'],
+  );
+  const bordered = runGenerate({
+    nodes: { n1: { id: 'n1', x: 0, y: 0 } },
+    widgets: { n1: circleWidget({ resizeHandles: true }) },
+    selected: new Set(['n1']),
+  });
+  assert.deepStrictEqual(
+    bordered.script.find(call => call[0] === 'createDummyShapePrimitive'),
+    ['createDummyShapePrimitive', 'n1', 48, 48, 'circle'],
+  );
+}
+{
+  // A DONUT'S SELECTION CLIP IS HALF THE BORDER WIDTH, and that figure reaches the handle inset. With
+  // a 2px border at scale 3 the clip is 3, and the bordered-circle inset is 3 - 6 = -3, so the handle
+  // box is 45 - 3 = 42 — smaller than the body, which is the observable consequence.
+  const { script } = runGenerate({
+    nodes: { n1: { id: 'n1', x: 0, y: 0 } },
+    widgets: { n1: circleWidget({ donut: { segments: [] }, resizeHandles: true }) },
+    selected: new Set(['n1']),
+  });
+  assert.deepStrictEqual(
+    script.find(call => call[0] === 'createDummyShapePrimitive'),
+    ['createDummyShapePrimitive', 'n1', 42, 42, 'circle'],
+  );
+}
+{
+  // WHICH EMITTER A LINK GETS, ACROSS THE WHOLE DECISION TABLE. Observable because the three emitters
+  // draw different primitives: a straight link emits `line`, a curve `bezier`, an arc `arc`.
+  const shapesFor = (options, link = {}, extra = {}) => {
+    const nodes = { a: { id: 'a', x: 0, y: 0 }, b: { id: 'b', x: 100, y: 0 } };
+    const { script } = runGenerate({
+      nodes,
+      links: { l1: { id: 'l1', id1: 'a', id2: 'b', c: 'grey', w: 1, b1: 0.2, b2: 0.8, fs: 10, ...link } },
+      widgets: { a: circleWidget(), b: circleWidget() },
+      dirty: { allDirty: true, dirtyMap: new Map([['a', 2], ['b', 2], ['l1', 2]]) },
+      firstVisibleNode: id => ({ id, x: 0, y: 0 }),
+      options,
+      ...extra,
+    });
+    return script.filter(call => ['line', 'bezier', 'arc'].includes(call[0])).map(call => call[0]);
+  };
+  assert.deepStrictEqual(shapesFor({}), ['line'], 'nothing asked for: a straight line');
+  // A chart-wide `path` of horizontal OR vertical means curved; anything else is not a path request.
+  assert.deepStrictEqual(shapesFor({ linkStyle: { path: 'horizontal' } }), ['bezier']);
+  assert.deepStrictEqual(shapesFor({ linkStyle: { path: 'vertical' } }), ['bezier']);
+  assert.deepStrictEqual(
+    shapesFor({ linkStyle: { path: 'diagonal' } }), ['line'],
+    'an unrecognised path is not a curve request',
+  );
+  // An offset alone forces an arc; an offset WITH a curve request stays a Bezier and bows the curve.
+  assert.deepStrictEqual(shapesFor({}, { off: 1 }), ['arc']);
+  assert.deepStrictEqual(shapesFor({ linkStyle: { path: 'horizontal' } }, { off: 1 }), ['bezier']);
+  // A SELF LINK IS ALWAYS AN ARC, whatever else is asked for — a curved self link has no chord.
+  assert.deepStrictEqual(shapesFor({}, { id2: 'a' }), ['arc']);
+  assert.deepStrictEqual(
+    shapesFor({ linkStyle: { path: 'horizontal' } }, { id2: 'a' }), ['arc'],
+    'the self check precedes the curve check',
+  );
+  // `allowNonDefaultLinkShapes: false` switches the whole resolution off, so the chart-wide path is
+  // ignored and the link is straight.
+  assert.deepStrictEqual(
+    shapesFor({ linkStyle: { path: 'horizontal' } }, {}, { allowNonDefaultLinkShapes: false }),
+    ['line'],
+  );
+  // AN EXPLICIT PER-FRAME STYLE WINS OVER THE CHART-WIDE PATH, and it is tested for the PRESENCE of
+  // `linkShape` rather than its truthiness — so a style can ask for a non-curved shape and stop the
+  // chart setting applying.
+  assert.deepStrictEqual(
+    shapesFor({ linkStyle: { path: 'horizontal' } }, {}, { explicitLinkStyle: { linkShape: 'straight' } }),
+    ['line'],
+  );
+}
+{
+  // A COMBO'S OWN LINK APPEARANCE OUTRANKS THE CHART, and the INNERMOST combo wins. Note the ancestry
+  // is resolved against the NODE map, not the widget map — `resolveLinkShape`'s second parameter is
+  // named `widgets` but the caller passes `nodes` (artifact 18904 `E(n, o, r, s, ...)` and 18921
+  // `A(r, s, y, x)`, where `s` is the fourth argument of `E`, i.e. the nodes). Faithful, just misnamed.
+  const shapesFor = (appearances, options = {}) => {
+    const nodes = {
+      a: { id: 'a', x: 0, y: 0 }, b: { id: 'b', x: 100, y: 0 },
+      c1: { id: 'c1', x: 0, y: 0, oc: { la: appearances[0] } },
+      c2: { id: 'c2', x: 0, y: 0, oc: { la: appearances[1] } },
+    };
+    const { script } = runGenerate({
+      nodes,
+      links: { l1: { id: 'l1', id1: 'a', id2: 'b', c: 'grey', w: 1, b1: 0.2, b2: 0.8, fs: 10 } },
+      widgets: { a: circleWidget(), b: circleWidget() },
+      dirty: { allDirty: true, dirtyMap: new Map([['a', 2], ['b', 2], ['l1', 2]]) },
+      firstVisibleNode: id => ({ id, x: 0, y: 0 }),
+      // Outermost first, so `c2` is the nearest enclosing combo.
+      ancestorIds: id => (id === 'l1' ? ['c1', 'c2'] : []),
+      options,
+    });
+    return script.filter(call => ['line', 'bezier', 'arc'].includes(call[0])).map(call => call[0]);
+  };
+  assert.deepStrictEqual(
+    shapesFor([{ linkShape: 'straight' }, { linkShape: 'curved', orientation: 'left' }]),
+    ['bezier'],
+    'the INNER combo asks for curved and wins over the outer one',
+  );
+  assert.deepStrictEqual(
+    shapesFor([{ linkShape: 'curved', orientation: 'left' }, { linkShape: 'straight' }], { linkStyle: { path: 'horizontal' } }),
+    ['line'],
+    'the inner combo says straight, which also stops the chart-wide path applying',
+  );
+}
+{
+  // AN UNSELECTED LINK IS NEVER MERGED, even when the chart has a selection style. Both halves of the
+  // guard matter, and the suite previously only ever exercised the selected side.
+  const { script } = runGenerate({
+    nodes: { a: { id: 'a', x: 0, y: 0 }, b: { id: 'b', x: 100, y: 0 } },
+    links: { l1: { id: 'l1', id1: 'a', id2: 'b', c: 'grey', w: 1, b1: 0.2, b2: 0.8, fs: 10 } },
+    widgets: { a: circleWidget(), b: circleWidget() },
+    dirty: { allDirty: true, dirtyMap: new Map([['a', 2], ['b', 2], ['l1', 2]]) },
+    firstVisibleNode: id => ({ id, x: 0, y: 0 }),
+    options: { selectedLink: { c: 'orange', w: 5 } },
+  });
+  const line = script.find(call => call[0] === 'line');
+  assert.strictEqual(line[5], 'grey', 'a style is present, but this link is not selected');
+  assert.strictEqual(line[7], 3);
+}
+{
+  // A ROUNDED RECTANGLE'S SCALED CORNER RADII COME OUT AS NaN — PRESERVED DEFECT. The transform passed
+  // to `mapNonZero` ignores its element and multiplies the WHOLE 4-tuple by the scale:
+  // artifact 19044, `r = ge(f.cornerRadii, t => f.cornerRadii * v)`, and again at 19098 and 19222.
+  // `[4,4,4,4] * 3` is NaN, so every non-zero corner radius becomes NaN and the rounded clip regions
+  // it feeds are NaN-bounded too. Faithful to the artifact, so pinned rather than repaired.
+  const node = { id: 'n1', x: 0, y: 0 };
+  const { script } = runGenerate({
+    nodes: { n1: node },
+    widgets: {
+      n1: rectWidget({
+        body: {
+          type: PrimitiveType.rectangle, x1: -20, y1: -10, x2: 20, y2: 10,
+          fill: 'blue', border: { width: 2, colour: 'black' }, id: null, cornerRadii: [4, 4, 4, 4],
+        },
+      }),
+    },
+  });
+  const radii = script.find(call => call[0] === 'rect')[11];
+  assert.strictEqual(radii.length, 4);
+  assert.ok(radii.every(Number.isNaN), `every scaled radius is NaN: ${radii}`);
+  // And the clip regions become the rounded-rect decomposition with NaN on the axis each covers.
+  assert.strictEqual(node._cl.length, 4, 'four regions, because a radius was present at all');
+  assert.deepStrictEqual(
+    node._cl.map(region => [region.x1, region.x2]),
+    [[-69, 0], [0, 69], [NaN, NaN], [NaN, NaN]],
+  );
+  // A ZERO radius is left as zero by `mapNonZero`, so an all-zero tuple escapes the defect.
+  const zeroed = { id: 'n1', x: 0, y: 0 };
+  const zeroScript = runGenerate({
+    nodes: { n1: zeroed },
+    widgets: {
+      n1: rectWidget({
+        body: {
+          type: PrimitiveType.rectangle, x1: -20, y1: -10, x2: 20, y2: 10,
+          fill: 'blue', border: { width: 2, colour: 'black' }, id: null, cornerRadii: [0, 0, 0, 0],
+        },
+      }),
+    },
+  }).script;
+  assert.deepStrictEqual(zeroScript.find(call => call[0] === 'rect')[11], [0, 0, 0, 0]);
 }
 
 /* ============================================ itemNormalizer: mutation round two ============================================ */

@@ -23538,3 +23538,753 @@ Every item here was found by a survivor, and each is a pattern rather than a one
    `layoutConcentric`'s `tightness`, were passed through by fixtures too small and too uniform for them
    to change anything — five mutants to the argument slots and the option names survived. Six children
    of differing sizes make both visible, and the assertions now pin the resulting spread and row count.
+
+## Mutation batch 15 — items and chart wave 2, webgl wave 3
+
+1,363 mutants over ten modules (674 items/chart, 689 webgl), 1,317 killed, 26 proved equivalent by
+reachability or containment, 20 left `unresolved`. This batch closes the second-wave queue. Both waves had to
+be run twice: the first pair of agents died on transport errors after adding ~2,100 lines of assertions but
+before producing any counts, and **unrecorded strengthening is not evidence** — the additions were committed
+as suite work and the waves re-run to completion for the numbers. Worth noting what that cost and what it
+didn't: the second run of the renderer core found 194 of its 197 mutants already dying against the aborted
+run's assertions, so the assertions were good; it was only the accounting that was missing.
+
+- **The fifth port error, and again a missing call rather than a wrong value.** `overlayManager` dropped the
+  overview's auto-scroll *accumulator* at all three read sites — artifact 17430 declares `z`/`V` beside the
+  per-tick step `Y.x`/`Y.y`, 17434 accumulates, 17499 discounts the committed pan by it, 17513 applies it to
+  the overview view on refit. Auto-scrolling past the panel edge therefore redrew on a timer and moved
+  nothing, and the drag-end pan double-counted. The tell was readable without the artifact: `autoX`/`autoY`
+  were written in four branches and their value never read. It survived because **the injected `createView`
+  stub had no `panBy` at all.** A double that omits a method cannot witness a call to it. Both the fourth
+  port error and this one are missing calls; both hid behind a double or an assertion shape that had no way
+  to represent absence. Two of five port errors are now of that class.
+- **Two more untestability claims overturned, and this pair was the largest yet.** The items suite declared
+  `itemGenerator.generate` and `generateHandles` untestable in place; they are not — the layer stack and the
+  primitive emitter are the same object, so about forty lines of recording stub yields an exact ordered
+  primitive script, opening roughly **1,400 previously unmeasured lines**. `lens.js` had the same shape: the
+  `Lens` solver class had no coverage at all and turned out to be directly constructible over a stub graph.
+  That makes five overturned claims in four batches. The pattern is consistent enough to state as a rule:
+  **a docblock saying a module cannot be tested here is a lead, not a verdict** — check whether the module's
+  own seams already expose what the test needs.
+- **Two suspicious readings confirmed FAITHFUL, which is half the value of looking.** `itemGenerator`'s
+  corner-radius transform ignores its element and multiplies the whole 4-tuple, producing `NaN` radii
+  (artifact 19044, 19098, 19222) — now pinned as found; and `resolveLinkShape` really does receive the node
+  map through a parameter named `widgets` (18904, 18921). A port-error hunt that only ever confirms errors
+  is not being run honestly.
+- **Zero-valued fixtures made every buffer stride multiply out to the same 0** — 22 survivors in one module.
+  Alongside: relational atlas geometry where a snapshot belongs (14), argument plumbing checked only through
+  its result rather than through what the collaborator received (13), cursor counts standing in for
+  coordinates (11), and `assert.ok(chooseAtlasTextureSize(['Arial']) > 256)`, which is true of 512, 1024 and
+  4096 alike (9). Nineteen more came from branches no fixture ever reached: **the suite contained no arc, no
+  bezier, no arrowhead, no image, no second colour channel, no Arabic glyph, no row wrap and no retry
+  anywhere.**
+- **The bezier-program leak is pinned by naming all four programs and their order.** `finish(true)` deletes
+  arc, line, rtt and triangle and not bezier (artifact 28060-28063), and five mutants around it die —
+  including two that substitute bezier for arc and for line. Only an assertion that names the exact set and
+  sequence can do that; a count, or a check that "bezier is absent", would miss the substitutions.
+- **The 16 `itemGenerator` unresolved survivors are named fixture gaps, not mysteries**: glyph and
+  inline-label options (5), link-bound merge geometry needing normaliser-produced endpoint coordinates (4),
+  `normaliseLinkShape`'s return payload which never surfaces in any recorded call (3), and two isolated
+  constants. The 4 webgl ones are cost-bounded: `fi:measure_family_swap`'s only observable is a measurement
+  and both the fake 2d context and the DOM line-height probe are family-independent, while `c:MIN_FONT`,
+  `la:giveup_lte` and `la:no_giveup` sit in the give-up arm, reachable only after two or three successive
+  whole-atlas overflows — the first halving costs 220 glyph placements, the second over 1,500, the third over
+  5,000, on every run. Stopping at one halving still killed five neighbours in the same arm.
+# Mutation fragment: items-chart, wave 2
+
+- **Suite:** `tests/suite-items-chart.mjs`
+- **Banner:** `suite-items-chart: all assertions passed`
+- **Driver:**
+  ```
+  node tests/mutate.mjs <target-src-file> tests/suite-items-chart.mjs "$(cat /tmp/ic12/<module>.json)" 'suite-items-chart: all assertions passed'
+  ```
+- **Note:** the suite already contained roughly 1160 lines of additions from an earlier
+  aborted run of this same task. That run was killed by a network error before it produced
+  any counts, so its coverage was committed but unmeasured. Every module below was
+  re-measured from scratch against the finished suite; the earlier run's mutant sets for
+  `chartControl`, `waitSpinner` and `overlayManager` were reused after re-verifying that
+  every `find` still occurs exactly once in the current file text.
+
+## Counts
+
+| module | run | killed | survivors |
+| --- | --- | --- | --- |
+| src/chartControl.js | 36 | 34 | 2 |
+| src/waitSpinner.js | 65 | 65 | 0 |
+| src/overlayManager.js | 144 | 143 | 1 |
+| src/browserSupport.js | 67 | 66 | 1 |
+| src/chartFadeAnimations.js | 99 | 97 | 2 |
+| src/lens.js | 125 | 122 | 3 |
+| src/itemGenerator.js | 141 | 125 | 16 |
+| **total** | **637** | **612** | **25** |
+
+## Port error found and repaired
+
+### src/overlayManager.js — the overview auto-scroll accumulator was dropped
+
+The reconstruction had four drag state variables where the artifact has six. Artifact 17430:
+
+```
+let Y, Z = null, O = false, F = 0, G = 0, z = 0, V = 0;
+```
+
+`F`/`G` are the clamped drag delta (`dx`/`dy`), `Y.x`/`Y.y` the per-tick auto-scroll *step*
+(`autoX`/`autoY`), and `z`/`V` the *accumulated* auto-scroll offset. The port kept the first four and
+dropped `z`/`V`, reusing their reset slot for `autoX`/`autoY`. The consequence was that `autoX`/`autoY`
+became write-only: set in four branches of `dragMove`, then read only for truthiness in
+`if (autoX || autoY)`. All three reads were missing:
+
+- artifact 17433-17436, the interval callback:
+  ```
+  function W() {
+    z += Y.x;
+    V += Y.y;
+    t.privateFire("redraw");
+  }
+  ```
+  the reconstruction had `scheduleInterval(() => { events.privateFire('redraw'); }, 50)`.
+- artifact 17499, in `endDrag`:
+  ```
+  const t = -(F - z) * (u.zoom() / T.zoom()), e = -(G - V) * (u.zoom() / T.zoom());
+  ```
+  the reconstruction had `-dx * (...)`, with the `- z` discount missing.
+- artifact 17513, the last line of the refit `K`:
+  ```
+  O && T.panBy(z, V, false, true);
+  ```
+  the reconstruction's `fit` had no `panBy` call at all.
+
+Also artifact 17456-17459 resets `F, G, z, V` at drag start — *not* `Y`, which is only initialised in
+`dragMove`. The reconstruction reset `autoX`/`autoY` there instead. Repaired to match.
+
+Effect of the bug: auto-scrolling past the overview panel's edge redrew on a 50ms timer but never
+moved anything, and the pan applied at drag end double-counted the (never-applied) auto-scroll.
+This is a functional regression, not a preserved artifact defect — the artifact's own code reads the
+accumulator.
+
+The suite's injected `createView` stub had no `panBy`, which is why nothing caught it; the stub now
+records `panBy` into the ordered `overviewCalls` script.
+
+## Survivors
+
+### src/chartControl.js
+
+- **cc21-paths-write-unconditional** — `if (config && config.images) imageBasePath(config.images);`
+  → `if (config) imageBasePath(config.images);`
+  **EQUIVALENT (containment).** The only callee is `imageBasePath` in `chartRegistry.js`, whose
+  whole body is `if (path) imagePath = path; return imagePath;`. The callee re-applies the
+  identical truthiness test that the mutant deletes, so for *every* value of `config.images`
+  the call is a pure read exactly when the original would not have called at all. No argument
+  can distinguish the two.
+
+- **cc24-info-paths-not-cloned** — `paths: cloneDeep(paths()),` → `paths: paths(),`
+  **EQUIVALENT (containment).** `paths()` returns a freshly constructed object literal
+  `{ images: imageBasePath() }` on every call, whose single property is a primitive string.
+  Nothing reachable from the report aliases library state, so the clone has nothing to
+  protect: the suite's escape test at line 4070 (`report.paths.images = 'hacked'`) already
+  cannot reach `imagePath` with or without the clone.
+
+### src/waitSpinner.js
+
+None.
+
+### src/overlayManager.js
+
+- **om38-watermark-text-centre** — `target.text(view.scale(view.width() / 2), ...)`
+  → `target.text(view.scale(view.width()) / 2, ...)`
+  **EQUIVALENT (containment).** The only reachable `scale` is `viewport.js`'s `scaleToBackingStore`,
+  whose entire body is `return value * scale;` — a pure multiplication with no offset, no clamp and
+  no rounding. So the mutation reassociates `(w / 2) * s` into `(w * s) / 2`, and division by 2 is
+  exact in binary floating point, so the two are bit-identical for every `w` and `s`. No fixture can
+  separate them.
+
+### src/browserSupport.js
+
+- **bs03-options-branch-passive-true** — `{ capture: useCapture, passive: false }`
+  → `{ capture: useCapture, passive: true }`
+  **EQUIVALENT (unreachable).** `SUPPORTS_LISTENER_OPTIONS` is a module-level `const` computed by an
+  IIFE at import time whose first statement is `if (typeof document === 'undefined') return false;`.
+  The suite installs its `document` stub *after* the imports, so the flag latches `false` for the
+  whole process, and the object-options branch of `addListener` is never entered. It is not exported
+  and there is no injection seam for it, so no in-process fixture can reach the expression.
+  Independent evidence: **bs04**, which inverts the same `if`, is killed — the suite sees every
+  `addListener` call take the bare-boolean branch.
+
+### src/chartFadeAnimations.js
+
+- **fa14-progress-clamp-upper-removed** —
+  `Math.max(0, Math.min(1, (duration - remaining) / duration))`
+  → `Math.max(0, (duration - remaining) / duration)`
+  **EQUIVALENT (reachability).** The upper clamp can only bind when `(duration - remaining) / duration
+  > 1`, i.e. when `remaining < 0`. But the very next statements are
+  `const stillRunning = remaining > 0;` and `if (!stillRunning) { … ghostAlpha = RESTING_GHOST_ALPHA; }`,
+  so on every frame where the clamp could bind, `ghostAlpha` is unconditionally overwritten with the
+  resting value before the function returns. The unclamped value is never observable through
+  `getGhostAlpha`, and `easing` is a pure arithmetic function of `progress` in both built-in ramps, so
+  there is no side channel either. (The *lower* clamp is observable and is killed — see the
+  non-advancing-frame block.)
+
+- **fa72-halo-slot-loop-lte** — `while (slotIndex < MAX_HALO_SLOTS && item[slot])`
+  → `while (slotIndex <= MAX_HALO_SLOTS && item[slot])`
+  **EQUIVALENT (containment).** The loop is immediately followed by
+  `if (slotIndex >= MAX_HALO_SLOTS) continue;`. The mutation can only change `slotIndex` in runs where
+  the original exited *because of the bound*, i.e. with `slotIndex === MAX_HALO_SLOTS`; the mutant then
+  exits with `slotIndex` equal to 5 or 6. All of those values satisfy `>= MAX_HALO_SLOTS`, so the item
+  is skipped either way. Where the original exits early on a free slot (`slotIndex < MAX_HALO_SLOTS`),
+  the mutated condition is also satisfied at that point, so the exit is identical.
+
+### src/lens.js
+
+- **ln33-sched-phase-boundary-gte** — `if (this.iteration === this.ph1Iterations)`
+  → `if (this.iteration >= this.ph1Iterations)`
+  **EQUIVALENT (containment).** The body is `this.alpha = this.numVerts * this.ph2ClusterStrength;`,
+  and both operands are constructor-assigned fields that nothing in the class ever writes again. So
+  the body is idempotent: the equality form assigns the phase-2 weight once, on the boundary
+  iteration, and the mutant reassigns the identical value on that iteration and every later one.
+  `alpha` is read only by `multiplyByLM`, and its value is the same either way from the boundary
+  onward. (A `>` form, which would *miss* the boundary, is a different mutation and is killed.)
+
+- **ln48-init-empty-guard-removed** — `if (count === 0) return;` deleted
+  **EQUIVALENT (reachability).** Everything after the guard is either a fold or a `forEach` over
+  `graph.iterateVertices()`. With `count === 0` that iterator is immediately done, so the fold returns
+  its seed `0` and the `forEach` body never runs. The only other statement is `meanSize = 0 / 0`, i.e.
+  `NaN`, which is then read exclusively inside the `forEach` body that does not execute. Nothing is
+  written and nothing throws, so the guard saves no work that is observable.
+
+- **ln69-scale-sparse-gate-lte** — `if (edgeCount / count < 1)` → `if (edgeCount / count <= 1)`
+  **EQUIVALENT (containment).** The mutation only adds the case `density === 1` exactly. In that case
+  the body computes `overallScale *= floor + density * (1 - floor)` with `density === 1`, which is
+  `0.65 + 1 * 0.35 === 1` — a multiplication by one. Confirmed against a 3-node, 3-edge fixture, whose
+  scale equals the no-penalty value to the last bit.
+
+### src/itemGenerator.js
+
+Two provably equivalent, fourteen unresolved. The unresolved ones fall into three clusters, all of
+them fixture gaps rather than mysteries — noted precisely so the next pass can go straight at them.
+
+- **ig16-opts-selectedlink-no-null** — `options.selectedLink = next.selectedLink || null;`
+  → `= next.selectedLink;`
+  **EQUIVALENT (containment).** `options.selectedLink` has exactly one reader, `styleFor`, and that
+  read is guarded by `options.isLinkSelStyle`, which is computed in the same function as
+  `!('object' != typeof next.selectedLink || null === next.selectedLink || …)`. Both `null` and
+  `undefined` fail that test — `typeof undefined` is `'undefined'`, and `null` is excluded by name — so
+  in every run where the mutation changes the stored value from `null` to `undefined`, the value is
+  unreachable. Nothing else in the module reads it.
+
+- **ig75-rect-radii-not-inflated** — `mapNonZero(scaledRadii, radius => radius + inflate)`
+  → `scaledRadii`
+  **EQUIVALENT (containment).** Every element of `scaledRadii` is either `0` or `NaN`, and the
+  mutation is a no-op on both. `0` because `mapNonZero` short-circuits zeroes (`value === 0 ? 0 : …`),
+  so `+ inflate` is never applied to them; `NaN` because of the preserved artifact defect pinned in the
+  rounded-rectangle block — the transform passed to `mapNonZero` ignores its element and multiplies the
+  whole 4-tuple by the scale (`ge(p, t => p * o)`, artifact 19098), and `NaN + inflate` is `NaN`. There
+  is therefore no reachable radius value on which inflating differs from not inflating.
+
+Unresolved — glyph and inline-label options (5). Each of these needs a link carrying glyphs (`link.g`)
+or geometry in which the inline label's rotation is observable; the label fixture added in this pass
+reaches text emission but not the glyph row or the rotated-anchor path, and the emitted call is
+identical with the option on and off.
+
+- **ig12-opts-avoidlabels-negated** — `options.avoidLabels = !!next.linkEnds.avoidLabels;` → `!…`.
+  Tried both values against a labelled link; the emitted text and line calls are byte-identical.
+- **ig13-opts-glyphsalong-or** — `!inline && 'along' === glyphs` → `||`.
+- **ig14-opts-glyphsalong-inline-kept** — the same expression with `!inline` → `inline`.
+- **ig15-opts-labelalong-negated** — `options.labelAlongLink = !!next.linkStyle.inline;` → `!…`.
+  The inline branch computes a label angle from the endpoint positions, which are degenerate in the
+  stub geometry, so the angle is 0 either way.
+- **ig20-opts-legacyglyph-default-false** — the `?? true` default. This is the ordering switch between
+  glyphs and labels, so it needs both present to have an order to change.
+
+Unresolved — link-bound merge geometry (4). `mergeSelectedLinkStyle`'s `b1`/`b2` are fractional link
+bounds that reach only the clipping helper inside `emitStraightLink`. With the stub node geometry that
+helper returns `NaN` endpoints, so the emitted line coordinates are `NaN` regardless of the bounds and
+the `>= 0` / truthiness distinction cannot be read off the script. Making them observable needs
+endpoint nodes with normalizer-produced geometry, which is a larger fixture than this pass had room
+for. The *colour* and *width* halves of the same merge are killed.
+
+- **ig26-merge-b1-truthy** — `(selected.b1 || 0) >= 0 ? selected.b1 : link.b1` → `selected.b1 || link.b1`.
+- **ig27-merge-b1-gt** — the same comparison with `>` instead of `>=`.
+- **ig28-merge-b2-truthy** — as ig26, for `b2`.
+- **ig29-merge-b-swapped** — `b1` and `b2` sources transposed.
+
+Unresolved — `normaliseLinkShape`'s return payload (3). The function's *decision* is killed (the
+combo-ancestry block pins that a curved combo gives a Bezier and a straight one does not), but the
+`direction` it returns, and the difference between returning `{ shape: 'straight' }` and `undefined`,
+reach only `emitBezierLink`'s interior and `emitLinkHalos`. Neither surfaces in the recorded call: the
+`bezier` primitive receives a control-point bundle with no direction in it, and the halo pass is not
+entered without halos on the link.
+
+- **ig37-normalise-curved-test** — `if (style && 'curved' === style.linkShape)` → `if (style)`. Both
+  give a straight line for a non-curved shape, because `emitterFor` tests `'curved' === shape?.shape`.
+- **ig38-normalise-orientation-vertical** — the `horizontal`/`vertical` arms transposed.
+- **ig39-normalise-right-dropped** — `'left' === o || 'right' === o` → `'left' === o`.
+
+Unresolved — two isolated constants (2).
+
+- **ig01-anim-dirty-frames** — `const ANIMATION_DIRTY_FRAMES = 2;` → `3`. Needs an item with a running
+  animation so that something is written into `viewState.stillDirty`; the easing paths are entered from
+  widget state this pass did not construct.
+- **ig03-label-backing-inset** — `const LABEL_BACKING_INSET = 1.5;` → `2.5`. The link label's backing
+  box is pinned exactly and does not use this constant; it belongs to `emitLabelBacking` on the *node*
+  label path, which needs a widget carrying label parts.
+
+## What the tests were doing wrong
+
+Ordered by how many mutants each cost.
+
+1. **A docblock declaring the module's core untestable — 1400 lines, and most of this pass's work.**
+   The `itemGenerator` section ended with:
+
+   > `// PARTIAL COVERAGE, DELIBERATE: `generate` and `generateHandles` need a full primitive emitter, a`
+   > `// view, a layer stack and a measure context, and they are already covered through the renderer`
+   > `// suites.`
+
+   It does not hold up. The layer stack and the primitive emitter are the *same object* — `generate`
+   calls `generateNode(measureContext, flags, layers, …)`, passing the layer stack where the emitter is
+   expected — and the whole collaborator surface is nine layer methods, six primitive methods and
+   `viewport.getUnzoom()`. About forty lines of recording stub yields an exact ordered primitive
+   script for every geometry, clip-inset, scale-chain, layer and shape decision in the module. This is
+   the third such claim overturned in recent batches; the pattern is that the claim is made once, early,
+   and never retested.
+
+2. **Whole branches no fixture reached — 22 in `chartFadeAnimations` alone, 19 more elsewhere.**
+   The fade rig stubbed `showHideGetLinksToBend: () => []`, which made the entire link-bend branch dead:
+   the two-thirds duration share, the halved bend time, the queue and easing flags, the four trailing
+   arguments, and the fact that hiding bends *after* the fade while showing bends *before* it. Same
+   shape elsewhere: `browserSupport` never imported `toggleFullScreen`, `notifyFullscreenChange` or
+   `installFullscreenChangeListener` at all, and never defined `document.msFullscreenElement`, leaving
+   that whole arm of `isFullscreenElement` constant-false. Establishing which fixtures reach which
+   branch first, before writing any assertion, was worth more than any other habit this pass.
+
+3. **Relational assertions where a snapshot belongs — 8 in the fade module.**
+
+   ```js
+   assert.ok(alphas.every(a => a >= 0 && a <= 1), `bounded: ${alphas}`);
+   assert.ok(alphas[0] > alphas[1], 'and falling, for a fade-out easing');
+   ```
+
+   True of the right answer and of every other falling curve, including both easing functions swapped
+   for each other. Replaced with `assert.deepStrictEqual(alphas, [0.6, 0.19999999999999996])`. Same
+   fault in `assert.ok(midway > 0 && midway < 1)` and in the lens schedule's
+   `assert.ok(seen.every(p => p >= 0 && p <= 1))`, which could not see that progress reports "finished"
+   one iteration early.
+
+4. **Bucketed assertions that discard the interleaving — 6 in the halo pulse.**
+
+   ```js
+   const kinds = calls.map(c => c[0]);
+   assert.strictEqual(kinds.filter(k => k === 'animateProperties').length, 2);
+   assert.strictEqual(kinds.filter(k => k === 'setProperties').length, 3, '2 snap-backs + 1 clear');
+   ```
+
+   Counting calls by kind cannot see a snap-back that stopped snapping, a queue flag that flipped, a
+   clear that sent the start properties instead, or a repeat counter decremented by two. Replaced with
+   the whole script asserted in order, with every argument:
+   `[snapBack, expand, snapBack, expand, snapBack, expand, ['setProperties', clear, false, true, false]]`.
+
+5. **`Number.isFinite` standing in for a geometry check** — the documented red flag, found again:
+
+   ```js
+   assert.ok(Number.isFinite(coincident.x) && Number.isFinite(coincident.y), 'no division by zero');
+   ```
+
+   A floor of any magnitude satisfies this, and so does a guard that clamps the contribution to zero.
+   Replaced with the value the floor actually produces: a separation of `0.0001` divided by the `0.001`
+   floor gives exactly `0.1`. The neighbouring kernel assertions had the same weakness — comparing only
+   `Math.hypot(out.x, out.y)` against the mass and then `near.x < 0`, which is true of any vector of the
+   right length pointing vaguely left, including one with its axes transposed.
+
+6. **Unit- and zero-valued fixtures making products multiply out the same — at least 6.**
+   The generator rig ran at `unzoom: 1` and `scaleFactorToApply: 1`, so the scale chain was the
+   identity and neither factor could be told from the other or from nothing; body centres were all
+   `(0, 0)`, where scaling and transposing are both the identity; the lens fixtures used
+   `attenuation: 0`, making `2 - attenuation` exactly `2`; and every halo fixture had the requested
+   radius equal to the circumcircle radius, which made `nodeSizer`'s whole clamp range dead code because
+   `min(r * factor, r)` is always `r` for `factor > 1`. Distinct, non-unit, differently-signed values
+   throughout: `unzoom: 3`, `scaleFactorToApply: 2.5`, body centre `(5, -8)`, radii `1,2,3` against
+   circumcircles `100,110,120`.
+
+7. **Symmetric fixtures hiding axis swaps — 3.** `pointerPagePosition` was tested with
+   `{ top: 5, left: 5 }`, so subtracting the left offset from the y coordinate was arithmetically
+   invisible; the overlay auto-scroll test clamped both axes the same way, giving both accumulators the
+   value 6 and letting two swap mutants through; the fade rig's halo item had `_width`/`_height` equal.
+
+8. **Argument plumbing checked only through its result — 3.** The overlay rig's injected view had no
+   `panBy` at all, which is how a missing collaborator call went unnoticed for a whole module (see the
+   port error above). `computeBVectors` was never checked to pass the module's *own* kernel or the
+   configured `theta`; `initializeVertexState` was never checked to hand the sizer the radius first and
+   the circumcircle second.
+
+9. **A default-valued option is a disabled branch — 3.** `liveUpdate` defaults to `true`, so the
+   hold-until-finished path had never run; `linkEnds.spacing` was left at `'tight'` in the generator
+   rig, which zeroes the clip inset for any filled body and collapsed most of the inset arithmetic to
+   the bare radius. Both now driven at non-default values, and the tight/loose pair asserted against
+   each other.
+
+10. **Spot-checked constant objects — 3.** `assert.strictEqual(LENS_DEFAULTS.iterations, 14)` and three
+    siblings checked four of eight keys, leaving the clustering schedule and the quadtree threshold
+    unpinned. Replaced with one `deepStrictEqual` on the whole object.
+
+11. **Two-run tests where three were needed — 2.** The lens `liveUpdate` undo survived a second
+    iteration because conjugate gradient converges to the solution of `M x = b` regardless of its
+    starting point on a system that small, so skipping the un-scaling changed nothing measurable. It
+    takes a third iteration for the accumulated scaling to move the starting guess far enough that the
+    tolerance stops the solve somewhere else.
+
+12. **Presence-versus-value never separated — 2.** `fullScreenCapable`'s moz arm was checked with a
+    `null` value to prove it tests presence, but the webkit arm was not, so a mutant could turn that arm
+    into a truthiness read. `callFirstAvailable` was never given a spelling that exists but is `null` —
+    the case a shim uses to disable an API — which must be skipped rather than invoked.
+# Mutation testing: the last three `suite-webgl.mjs` modules
+
+- **Suite:** `tests/suite-webgl.mjs`
+- **Banner:** `suite-webgl: all assertions passed`
+- **Driver:**
+  ```
+  node tests/mutate.mjs <target-src-file> tests/suite-webgl.mjs "$(cat /tmp/wg12/<module>.json)" 'suite-webgl: all assertions passed'
+  ```
+- **Mutant sets:** `/tmp/wg12/core.json`, `/tmp/wg12/atlas.json`, `/tmp/wg12/pw.json`.
+
+**Starting state.** The suite already carried roughly 960 lines added by an earlier attempt at this same
+batch, which died on a network error after committing its assertions but before running a single mutant.
+Those assertions are the baseline measured below, not part of this batch's work. Its mutant set for
+`webglRendererCore.js` survived in `/tmp/wg11/core.json`; all 197 `find` strings were re-verified as
+occurring exactly once against the current file and the set was reused unchanged. Nothing else from that
+run was usable.
+
+`git status --porcelain src/` is clean: no source file was touched. `npm test --silent` passes the whole
+chain (105 suites, ~7.8s).
+
+## Counts
+
+Every number below comes from one final pass per module against the finished suite.
+
+| module | run | killed | survivors |
+|---|---|---|---|
+| `src/webglRendererCore.js` (816 lines) | 197 | 194 | 3 |
+| `src/webglAtlasLayers.js` (1037 lines) | 240 | 232 | 8 |
+| `src/webglPrimitiveWriters.js` (1111 lines) | 252 | 242 | 10 |
+| **total** | **689** | **668** | **21** |
+
+Of the 21 survivors, 17 are proven equivalent by a reachability or containment argument and 4 are recorded
+`unresolved`. No mutant was skipped: all 689 `find` strings were machine-checked for exactly one
+occurrence before each run.
+
+The suite gained 1078 lines across the two modules that needed strengthening. `webglRendererCore.js`
+needed none — 194 of its 197 mutants died against the aborted run's assertions unchanged.
+
+### Preserved defects, pinned rather than fixed
+
+- **`webglRendererCore.finish(true)` never deletes the bezier program.** Artifact 28060-28063 deletes
+  exactly arc, line, rtt and triangle, so a page that creates and destroys charts leaks one compiled
+  program per cycle. Already pinned by the aborted run: `fin:arc_becomes_bezier`,
+  `fin:line_becomes_bezier`, `fin:no_rtt_delete`, `fin:no_triangle_delete` and `fin:program_order` all
+  die, which is only possible against an assertion that names the exact four programs deleted and their
+  order.
+- **`packTriangle` reads `shapeList.positionIndex[-1]` for an un-anchored primitive** and writes `NaN`
+  into the position buffer. Pinned in the rotation block.
+- **`shouldRebuildItem` decrements `dirty` on every call, including the ones that answered true, and runs
+  negative without clamping.** Pinned by asserting `dirty === -1` after a full rebuild of an
+  already-clean item.
+- **`buildFontIconAtlas` writes `fillStyle` twice, the first write dead**, and lets the last cell of a row
+  hang half a cell past the right edge. Both already pinned; the dead write is one of the survivors below.
+- **`layoutFontGlyphs` sets a channel fill style that nothing paints with.** Newly pinned by driving the
+  function directly, so the channel it indexes cannot be quietly changed.
+
+## Survivors
+
+### `src/webglRendererCore.js`
+
+| label | mutation |
+|---|---|
+| `const:MODE_FULL_REDRAW` | `const MODE_FULL_REDRAW = 2;` → `= 1;` |
+
+EQUIVALENT. The constant is referenced once, as `render`'s `mode` argument from `getPixels` (line 748),
+and `mode`'s only consumer in the module is `0 !== mode` at line 609. Both 1 and 2 are non-zero. The
+0-versus-non-zero distinction is covered: `gp:mode_incremental`, which passes 0, dies.
+
+| label | mutation |
+|---|---|
+| `const:OPAQUE_WHITE_alpha` | `const OPAQUE_WHITE = [255, 255, 255, 255];` → `[255, 255, 255, 0]` |
+
+EQUIVALENT. The only reference is line 535 in `renderOverview`. The value flows through
+`overviewBackground` into `backdrop = new Uint8Array(overviewBackground)`, and the very next statement is
+`backdrop[3] = 255`. Element 3 is overwritten before any read, so the constant's fourth channel is dead.
+
+| label | mutation |
+|---|---|
+| `fbts:drop_guard` | `if (framebuffers[name]) texture = framebuffers[name].texture;` → `texture = framebuffers[name] && framebuffers[name].texture;` |
+
+EQUIVALENT. `framebuffers` is only ever assigned a fresh `{}` (lines 145, 292) or given a key holding a
+record object (line 250); no key is ever deleted or set to a falsy value. So `framebuffers[name]` is
+either a truthy record or `undefined`, and `undefined && …` is `undefined` — which is exactly what
+`texture` already holds when the guard fails.
+
+### `src/webglAtlasLayers.js`
+
+| label | mutation |
+|---|---|
+| `ch:while_lte` | `while (atlasSize < MAX_FONT_ICON_ATLAS_SIZE)` → `<=` |
+
+EQUIVALENT. The loop only ever exits at `atlasSize === 2048`. The extra iteration the mutant runs returns
+2048 when `iconCount <= 192` and otherwise falls out and returns `MAX_FONT_ICON_ATLAS_SIZE`, which is
+2048. Both paths return the value the original returns, for every input.
+
+| label | mutation |
+|---|---|
+| `fi:dead_black_live` | `context.fillStyle = 'rgb(0,0,0)';` → `'rgb(255,0,255)'` |
+
+EQUIVALENT. Overwritten by `context.fillStyle = 'black'` two statements later, with no draw call in
+between — the first paint is the `fillRect` that follows the second write. `src/` already records this
+write as dead; the mutation confirms it.
+
+| label | mutation |
+|---|---|
+| `fi:overflow_gte` | `if (fontSize > usableCellSize)` → `>=` |
+
+EQUIVALENT at the boundary, and identical elsewhere. When `fontSize === usableCellSize` the body is the
+identity: `usableCellSize * (usableCellSize / fontSize)` is `usableCellSize`, and
+`(usableCellSize - fontSize) / 2` is 0. So entering the body at equality changes nothing.
+
+| label | mutation |
+|---|---|
+| `gen:restart_no_clear_text` | drops `pendingRebuilds.textAtlas = false;` before the recursive `generate` |
+
+EQUIVALENT. The restart is always entered with `effectiveRebuildLevel = REBUILD_FULL`, and the first thing
+the recursive call does is its `if (effectiveRebuildLevel === REBUILD_FULL)` preamble, which sets all
+three pending flags to `false` before anything reads them. The pre-clear is redundant.
+
+| label | mutation |
+|---|---|
+| `pl:alpha_hoisted` | swaps `let alpha = 1;` and `primitive = primitives[index];` |
+
+EQUIVALENT. Both are statements of the same loop body, neither reads the other's target, and every later
+read in the iteration follows both. `alpha` is block-scoped either way, so it is still re-initialised per
+iteration.
+
+| label | mutation |
+|---|---|
+| `rt:frame_cleared_here` | adds `frameFontFamilies = {};` after `packedFontFamilies = frameFontFamilies;` |
+
+EQUIVALENT. `packedFontFamilies` keeps a reference to the populated object, so it is unaffected. The
+rebound `frameFontFamilies` is then either repopulated by the restart's walk with the same keys (the
+descriptors have not changed), or discarded by the `frameFontFamilies = {}` at the end of the walk.
+Nothing reads it in between: only `refreshFontIconAtlas` and `refreshImageAtlas` run after
+`refreshTextAtlas`, and neither touches it.
+
+| label | mutation |
+|---|---|
+| `cp:graphemes_dead_init` | `let characterCount = graphemes.length;` → `= 0;` |
+
+EQUIVALENT. In the `isFontIcon` branch `characterCount` is never read. In the other branch it is
+reassigned from `resolveBidi(...).result.length` before its only read. `src/` records the initial value as
+dead for non-icon text and unused for icons.
+
+| label | mutation |
+|---|---|
+| `fi:measure_family_swap` | `request.ff \|\| iconFontFamily` → `iconFontFamily \|\| request.ff` in the `measureText` call |
+
+**unresolved.** The only observable of that argument is the measurement it produces, and in this harness
+nothing about a measurement depends on the family: the fake 2d context's `measureText` returns 10px per
+code unit, and `textMeasurement`'s DOM line-height probe resolves to the reference size for every family
+because the `document` stub reports a fixed `offsetHeight`. Making it observable needs a font-sensitive
+`measureText` double, which is a fixture change across the whole suite. Note the *painted* font string
+comes from a separate occurrence of the same expression and is asserted, so only the measurement is blind.
+
+### `src/webglPrimitiveWriters.js`
+
+| label | mutation |
+|---|---|
+| `c:init_font_size` | `let atlasFontSize = DEFAULT_ATLAS_FONT_SIZE;` → `= MIN_ATLAS_FONT_SIZE;` |
+
+EQUIVALENT. `atlasBaselineOffset` is declared with no initialiser, so any read of the layout state before
+`buildTextAtlas` has run would produce `NaN` and no atlas at all. `buildTextAtlas` is the module's only
+entry point from `webglAtlasLayers` (wired as `createTextAtlas`) and assigns both. The initial value is
+never read.
+
+| label | mutation |
+|---|---|
+| `la:pad_push` | placeholder banks: `atlases[cursor.textureBank] = {…}` → `atlases.push({…})` |
+
+EQUIVALENT. Banks are only ever created contiguously from 0: `layoutFontGlyphs` assigns
+`atlases[cursor.textureBank] = bank` for the first, and `atlases.push(…)` on each bank advance. So on
+entry to the padding loop `atlases.length === cursor.textureBank + 1`, and each iteration increments both
+by one, keeping them in step.
+
+| label | mutation |
+|---|---|
+| `lf:new_bank_index` | `atlases[cursor.textureBank] = bank;` → `atlases.push(bank);` |
+
+EQUIVALENT. That `else` branch runs only when `atlases[cursor.textureBank]` is absent. Within
+`layoutAndDrawAtlases` — the only caller — that happens only on the first `layoutFontGlyphs` call after
+`layout()` resets `atlases = []` and `cursor.textureBank = 0`, because every later bank is created by the
+push in the bank-advance path. `atlases[0] = x` and `[].push(x)` coincide.
+
+| label | mutation |
+|---|---|
+| `tq:scale_no_guard` | removes `if (primitive.fontSize !== DEFAULT_FONT_SIZE)` around the scale recomputation |
+
+EQUIVALENT. The guard's only false branch is `fontSize === 14`, and at 14 the recomputation
+`REFERENCE_FONT_SIZE / atlasFontSizeForBuild * (fontSize / REFERENCE_FONT_SIZE)` is
+`26 / 128 * (14 / 26)`, which evaluates to exactly `0.109375` — bit-for-bit `DEFAULT_GLYPH_SCALE`
+(verified: `26 / 128 * (14 / 26) === 0.109375` is `true`). Note the guard is *not* redundant for other
+atlas font sizes, and the mutant would then differ — but `atlasFontSizeForBuild` reaching this from a
+halved atlas still leaves `fontSize === 14` as the only guarded case, and the identity holds for 128.
+
+| label | mutation |
+|---|---|
+| `tq:shadow_colour_order` | swaps `writeQuadShadow(buffers, …)` and `writeQuadColours(buffers, …)` |
+
+EQUIVALENT. The two write disjoint arrays through disjoint cursors — `shadowData`/`shadowIndex` and
+`colourData`/`colourIndex` — and neither reads the other's. Both are asserted for content and final
+cursor, so only the ordering is unobservable, and there is no shared state to order against.
+
+| label | mutation |
+|---|---|
+| `pa:colour_alpha_arg` | `colour[3], alpha` → `alpha, colour[3]` in the `writeArrowheadArcColours` call |
+
+EQUIVALENT. `writeArrowheadArcColours` uses its `alphaChannel` and `alpha` parameters only in the single
+expression `alphaChannel * alpha`, written once per colour slot. Multiplication is commutative and
+neither parameter appears anywhere else in the function.
+
+| label | mutation |
+|---|---|
+| `pg:rotation_guard_gone` | `if (anchorRotation)` → `if (true)` |
+
+EQUIVALENT. `anchorRotation` is `anchorData[anchorOffset + 2]` where `anchorData` is the anchor buffer's
+`Float32Array`, so the guard's false branch is exactly `±0` for any in-range read. At 0, `Math.sin(-0)` is
+`-0` and `Math.cos(-0)` is 1, so `x * 1 + y * ±0` is `x` and `y * 1 - x * ±0` is `y` for all three
+corners — the transform is the identity. (A `NaN` rotation would differ, but that requires a corrupt
+anchor buffer, which no caller can produce.)
+
+| label | mutation |
+|---|---|
+| `c:MIN_FONT` | `const MIN_ATLAS_FONT_SIZE = 32;` → `= 16;` |
+| `la:giveup_lte` | `if (atlasFontSize < MIN_ATLAS_FONT_SIZE)` → `<=` |
+| `la:no_giveup` | `if (atlasFontSize < MIN_ATLAS_FONT_SIZE)` → `if (false)` |
+
+**unresolved,** all three for the same reason. Every one of them sits in the give-up arm of
+`layoutAndDrawAtlases`' retry loop, which is only reached once the rasterised font size has been halved
+twice or three times (128 → 64 → 32 → 16); a single halving cannot separate any of them, because
+`64 < 32` and `64 <= 32` are both false. Reaching each halving needs a whole-atlas overflow at the
+already-doubled texture size, and the row count grows with that size: the fixture that reaches the first
+halving costs 220 glyph placements, the second needs more than 1500, and the third more than 5000. That
+cost would be paid on every one of the 689 mutant runs in this batch as well as on `npm test`, so I
+stopped at one halving — which does kill `la:retry_halve_4`, `la:retry_no_baseline`,
+`la:return_default_size`, `bt:no_size_reset` and `c:MAX_TEXTURE`.
+
+## What the tests were doing wrong
+
+Ordered by how many mutants each weakness let through.
+
+**1. Relational atlas geometry where a snapshot belongs — 14 mutants.** The whole glyph-placement record
+was checked with inequalities:
+
+```js
+assert.ok(placement.u1 >= 0 && placement.u2 <= 1, `${key} is inside the texture horizontally`);
+assert.ok(placement.u2 > placement.u1, `${key} has positive width`);
+assert.ok(placement.v2 < placement.v1, `${key}'s v pair runs bottom-to-top`);
+assert.ok(placement.v2 >= -1 && placement.v1 <= 1, `${key} is inside the texture vertically`);
+```
+
+Every one of those is true of the right rectangle and of almost every wrong one. `u2` built without the
+glyph width, `v1` built without the font size, `v2` with the descender added instead of subtracted, `x`
+and `y` transposed, the cursor advancing by the padding instead of the width, a row restarting at 0
+instead of at the left margin — all survived. Replaced by a `deepStrictEqual` on the entire placement
+object with every field derived by hand, plus a fixture whose three glyph widths are 10, 20 and 30 rather
+than all equal.
+
+**2. `assert.ok(size > 0)` on a computed size — 9 mutants.** The texture-size chooser was tested with:
+
+```js
+assert.ok(chooseAtlasTextureSize(['Arial']) > 256, 'a large glyph set grows the texture');
+```
+
+`> 256` is true of 512, 1024 and 4096 alike, and true of a required area computed without the
+three-channel divisor, with the wrong row height, against a non-square texture, or growing four-fold per
+step. Replaced by exact sizes at three points on the ladder, plus the exact boundary case where the
+estimate is precisely three rows' worth.
+
+**3. Zero-valued fixtures make every stride identical — 22 mutants.** Three of `webglAtlasLayers`' four
+`resize*Buffers` functions had only ever run with a primitive count of 0, because no fixture in the suite
+contained an arc, a bezier, an arrowhead or an image. With a count of 0, `vertices * 6`, `* 8`, `* 14` and
+`* 3` all multiply out to the same 0. The only length assertion anywhere was:
+
+```js
+assert.strictEqual(layerState.triangleBuffers.positionData.length,
+  2 * 3 * shaders.TRIANGLE_POSITION_FLOATS);
+```
+
+— one array of one group. Replaced by a single layer holding every primitive shape `countPrimitives`
+distinguishes, with counts chosen so no two counters share a value, and exact lengths asserted for all
+thirteen typed arrays plus the `elementIntegerData` view's buffer, byte offset and length.
+
+**4. Fixtures whose values all agree — 6 mutants.** `sceneFor` used `alpha: { background: 1, ghost: 1 }`,
+which makes a background/ghost swap, a `*=` turned into `=`, and dropping either multiplication all
+invisible. Using 0.5 and 0.25 gives four distinguishable products — 1, 0.5, 0.25, 0.125 — and pins the
+artifact's double-fade of a ghosted background item. The same failure in the atlas fixtures: every glyph
+was a single character and so measured exactly 10px, so an x cursor advancing by the width could not be
+told from one advancing by the padding.
+
+**5. Cursor counts standing in for coordinates — 11 mutants.** Text packing was verified by how far the
+cursor moved:
+
+```js
+assert.strictEqual(layerState.triangleBuffers.positionIndex,
+  2 * 6 * shaders.TRIANGLE_POSITION_FLOATS, 'one quad per glyph, written');
+```
+
+That counts slots and says nothing about what went into them. The pen offset, the left margin, the glyph
+height, the descender lift and the scale could each be dropped or negated. Replaced by exact corner
+coordinates for a fixture where all five are distinct and non-zero, including a glyph on the placeholder
+bank 3 (which is deliberately *not* lifted) and glyphs on banks 1 and 2 (which are).
+
+**6. Never fewer than two conditions true at once — 1 mutant, and a general blind spot.** Every
+`generate` fixture set both `pendingRebuilds.textAtlas` and `pendingRebuilds.fontIcons`, because
+`optionsFor` always carried an `iconFontFamily`. That makes the packing guard's three-way AND
+indistinguishable from an OR of any two of its terms, and it also hid the `!scene.fontIconAtlas` half of
+the icon-atlas guard behind the flag that was always set alongside it. Fixed with a frame whose options
+carry no icon family.
+
+**7. Sticky state never re-tested across frames — 4 mutants.** `markResizeIfChanged` is deliberately
+sticky and each of a group's arrays has its own length check, but no fixture ever ran two frames with
+`needsResize` cleared in between — in production only the shader clears it, after uploading with
+`bufferData`. Fixed by clearing it by hand and using two line/arrowhead mixes chosen so that exactly one
+of the group's two lengths moves: `(2 lines, 1 arrowhead)` and `(1 line, 3 arrowheads)` both give an index
+length of 15 while the data length goes 110 → 130, and `(3, 0)` versus `(0, 4)` both give a data length of
+120 while the index length goes 18 → 12.
+
+**8. Argument plumbing checked only through its result — 13 mutants.** Packers were verified by what
+landed in the buffers, so a swapped `alpha`/`force`, a hardcoded `isBold`, a negated `isRightToLeft`, an
+atlas size read from the wrong field, a bank and a colour channel transposed, and the image store's
+absence all survived. The one place that did look at a call recorded only its shape:
+
+```js
+assert.deepStrictEqual(calls, [['line', 6], ['rect', 6]],
+  'both overrides ran, each with the common six-argument shape');
+```
+
+— the arity, with every value discarded. Replaced by recorders that capture and assert each argument
+individually, including identity checks that the shared `pendingRebuilds` object and the live atlas are
+the ones passed through.
+
+**9. Whole branches never reached — 19 mutants.** `countPrimitives` ran 4 of its 8 cases;
+`layoutFontGlyphs` never wrapped a row, never advanced a channel and never advanced a bank;
+`buildFontIconAtlas` never left colour channel 0, so the second and third entries of its fill table were
+dead in the suite as well as in the fixtures; no Arabic glyph was ever measured or painted; no retry ever
+ran. Establishing which of those were genuinely unreachable *first* was what made the rest cheap — the
+fourth channel fill and the icon-request path above channel 2 really are unreachable, and no assertion was
+written for them.
+
+**10. Dead code noted in prose but left unpinned — 3 mutants.** `src/` documents several deliberately dead
+writes (`layoutFontGlyphs`' measure-only `fillStyle = 'black'`, its channel fill, `buildFontIconAtlas`'
+first `fillStyle`). Being dead is a reason not to *fix* them, not a reason not to *assert* them: a
+tidy-up could have changed which channel the fill indexes and nothing would have failed. Two of the three
+are now pinned by driving `layoutFontGlyphs` directly against a recording context — which is also what
+made the bold weight prefix and the Arabic size reduction observable at all, since the layout pass paints
+nothing and its font strings leave no trace in the atlas it returns.
+
+**11. Boundary comparisons never driven to their boundary — 3 mutants.** `>` versus `>=` on the row-wrap
+test, the row-full test and the icon overflow test. Two were killable by choosing the texture size so the
+boundary lands exactly: 16 + 10 + 16 = 42 for the wrap, and 48 + 128 + 48 + 128 = 352 for the row. The
+third turned out to be equivalent, which is only knowable once the boundary value is in hand.

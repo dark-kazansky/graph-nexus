@@ -3562,6 +3562,1059 @@ const glyphPlacement = (overrides = {}) => ({
   assert.strictEqual(arrow.triangleBuffers.positionIndex, 0);
   assert.strictEqual(arrow.lineBuffers.elementDataIndex, 30);
 }
+/* -------------------- the atlas layout, exactly rather than relationally */
+
+/**
+ * A measuring-context double that RECORDS the font every measurement was taken at.
+ *
+ * The blocks above asserted the atlas layout with `assert.ok(u1 >= 0 && u2 <= 1)` and
+ * `assert.ok(u2 > u1)` — true of the right rectangle and of almost every wrong one. They also could not
+ * see the font string at all, so the bold pass, the fallback family and the Arabic size reduction were
+ * invisible: three separate decisions that only show up in the `font` a measurement was taken at.
+ *
+ * `measureText` is 10px per code UNIT, matching the shared 2d double, so glyph "characters" of
+ * different lengths give different widths — which is what separates an x cursor that advances by the
+ * width from one that advances by the padding, and a `u2` built from the width from one built without.
+ */
+function measuringContextDouble() {
+  const measured = [];
+  return {
+    font: '',
+    fillStyle: '',
+    measured,
+    measureText(text) {
+      measured.push([this.font, text]);
+      return { width: 10 * [...String(text)].length };
+    },
+    fillText() {},
+    fillRect() {},
+  };
+}
+
+/** Glyph "characters" of three distinct widths: 10, 20 and 30 pixels. */
+const WIDTH_GLYPHS = ['a', 'bb', 'ccc'];
+
+/**
+ * `count` DISTINCT glyph keys, each `units` code units wide, so each measures `10 * units` pixels.
+ *
+ * Distinctness matters: the glyph table is keyed by the character, so a set of identical strings
+ * collapses to one entry however long the array is — which would make a layout test of forty glyphs
+ * silently a test of one.
+ */
+const distinctGlyphs = (count, units) => {
+  const glyphs = [];
+  for (let index = 0; index < count; index++) {
+    glyphs.push(String.fromCharCode(0x100 + index) + 'z'.repeat(units - 1));
+  }
+  return glyphs;
+};
+
+{
+  // `measureFontGlyphRunWidth` sums width PLUS padding per glyph, and the padding is per glyph rather
+  // than per row — 3 glyphs at 10/20/30 plus 16 each is 108, which no other combination of the two
+  // reaches.
+  const context = measuringContextDouble();
+  buildTextAtlas({}, glyphResolverFor(WIDTH_GLYPHS), false);
+  assert.strictEqual(measureFontGlyphRunWidth(context, WIDTH_GLYPHS, 'Georgia', false),
+    (10 + 16) + (20 + 16) + (30 + 16));
+  context.measured.length = 0;
+  assert.strictEqual(measureFontGlyphRunWidth(context, WIDTH_GLYPHS, 'Georgia', false), 108);
+  // THE FONT STRINGS, one per glyph: the nominal atlas size, the family, and the fallback after it.
+  assert.deepStrictEqual(context.measured.map(([font]) => font), [
+    '128px Georgia, sans-serif', '128px Georgia, sans-serif', '128px Georgia, sans-serif',
+  ], 'the rasterisation size, the requested family, then the fallback');
+
+  // The BOLD pass differs only in the weight prefix, and the width is unchanged by it here — so the
+  // prefix is the only observable, and it has to be asserted directly.
+  const bold = measuringContextDouble();
+  assert.strictEqual(measureFontGlyphRunWidth(bold, WIDTH_GLYPHS, 'Georgia', true), 108);
+  assert.deepStrictEqual(bold.measured.map(([font]) => font), [
+    'bold 128px Georgia, sans-serif', 'bold 128px Georgia, sans-serif',
+    'bold 128px Georgia, sans-serif',
+  ], 'bold prefixes the size; regular does not');
+
+  // ARABIC glyphs are measured at 11/14 of the nominal size, FLOORED — 128 * 0.7857... is 100.57, so
+  // 100. Ceiling it, or not reducing at all, both give a different font string.
+  const arabic = measuringContextDouble();
+  measureFontGlyphRunWidth(arabic, ['\u0645', 'a'], 'Georgia', false);
+  assert.deepStrictEqual(arabic.measured.map(([font]) => font), [
+    '100px Georgia, sans-serif', '128px Georgia, sans-serif',
+  ], 'Arabic at the reduced size, floored; everything else at the nominal one');
+}
+
+{
+  // `chooseAtlasTextureSize` EXACTLY. The block above asserted only `> 256`, which is true of 512, 1024
+  // and 4096 alike — and true of a required area computed with the wrong divisor, the wrong row height
+  // or a non-square texture.
+  //
+  // For three glyphs of total advance 108 in each of two weights, the required area is
+  // (128 + 48) * 216 / 3 = 12672, which is under 3 * 256 * 256, so the smallest texture is chosen.
+  buildTextAtlas({}, glyphResolverFor(WIDTH_GLYPHS), false);
+  assert.strictEqual(chooseAtlasTextureSize(['Georgia']), 256, 'a small glyph set needs no growth');
+
+  // The threshold is "more than THREE rows' worth of area", so the size grows only when the estimate
+  // passes 3 * size^2. 100 glyphs of 30px advance each is 100 * 46 = 4600 per weight, 9200 for both;
+  // area (176 * 9200) / 3 = 539733, and 3 * 256^2 = 196608 < that, while 3 * 512^2 = 786432 is not.
+  const hundred = [];
+  for (let index = 0; index < 100; index++) hundred.push('ccc');
+  buildTextAtlas({}, glyphResolverFor(hundred), false);
+  assert.strictEqual(chooseAtlasTextureSize(['Georgia']), 512,
+    'one doubling, not two — the ladder is powers of two of a SQUARE');
+  // Two fonts double the advance again, which pushes it past 3 * 512^2 to the next rung.
+  assert.strictEqual(chooseAtlasTextureSize(['Georgia', 'Helvetica']), 1024,
+    'and every font contributes its own full glyph set, in both weights');
+}
+
+{
+  // THE PLACEMENT RECORDS, snapshotted. Every field is derived from a different pair of cursor and
+  // constant, and the relational assertions above could not separate any of them:
+  //
+  //  - `x`/`y` are the cursor, in pixels; `u1`/`u2` the same divided by the texture size;
+  //  - `v1` is the box BOTTOM, `cursor.y + atlasFontSize`; `v2` its top, `cursor.y` minus the
+  //    descender allowance — so `v2 < v1`, but which is which was never pinned;
+  //  - `width` is the measured advance WITHOUT the padding, while the cursor advances WITH it.
+  //
+  // Three glyphs of 10, 20 and 30px, both weights, all on one row of a 256px texture. The x cursor
+  // starts at GLYPH_PADDING and advances width + padding: 16, 42, 78, 124, 150, 186.
+  const built = buildTextAtlas({ Georgia: true }, glyphResolverFor(WIDTH_GLYPHS), false);
+  assert.strictEqual(built.atlases[0].img.width, 256, 'the chosen texture size');
+  const glyphs = built.glyphInfo.Georgia;
+  assert.deepStrictEqual(Object.keys(glyphs), ['a', 'bb', 'ccc', 'aB', 'bbB', 'cccB'],
+    'regular pass first, then bold, sharing one cursor');
+  assert.deepStrictEqual(glyphs.a, {
+    text: 'a',
+    x: 16,
+    y: 48,
+    u1: 16 / 256,
+    v1: (48 + 128) / 256,
+    u2: (16 + 10) / 256,
+    v2: (48 - 128 * 0.25) / 256,
+    colourComponent: 0,
+    textureBank: 0,
+    width: 10,
+  });
+  assert.deepStrictEqual(glyphs.ccc, {
+    text: 'ccc',
+    x: 78,
+    y: 48,
+    u1: 78 / 256,
+    v1: 176 / 256,
+    u2: (78 + 30) / 256,
+    v2: 16 / 256,
+    colourComponent: 0,
+    textureBank: 0,
+    width: 30,
+  }, 'the third glyph, at 16 + (10 + 16) + (20 + 16)');
+  // The BOLD entry is a separate record at a separate x, and its `text` is the BARE glyph — the weight
+  // suffix belongs to the key, not to the character the painter draws.
+  assert.deepStrictEqual(glyphs.aB, {
+    text: 'a',
+    x: 124,
+    y: 48,
+    u1: 124 / 256,
+    v1: 176 / 256,
+    u2: 134 / 256,
+    v2: 16 / 256,
+    colourComponent: 0,
+    textureBank: 0,
+    width: 10,
+  });
+  assert.deepStrictEqual([glyphs.aB.x, glyphs.bbB.x, glyphs.cccB.x], [124, 150, 186],
+    'the bold pass continues the same row');
+  // ARABIC is placed with the reduced measurement but the SAME row geometry, since the row height comes
+  // from the nominal size.
+  const withArabic = buildTextAtlas({ Georgia: true }, glyphResolverFor(['\u0645']), false);
+  const arabicPlacement = withArabic.glyphInfo.Georgia['\u0645'];
+  assert.strictEqual(arabicPlacement.width, 10, 'one code unit, measured at the reduced size');
+  assert.strictEqual(arabicPlacement.y, 48, 'and on the same first row');
+}
+
+{
+  // ROW, CHANNEL and BANK advance. Reached by handing `layoutAndDrawAtlases` a texture size directly,
+  // which is the only way to force overflow without also growing the texture: nothing above ever ran a
+  // second row, so the row height, the channel increment, the channel reset and the bank switch were
+  // all untested.
+  //
+  // At 512 with a 128px font the row pitch is atlasFontSize + atlasBaselineOffset = 176 and a row is
+  // usable while `y + 128 <= 512`, so rows sit at y = 48 and y = 224 — TWO rows per channel. A 30px
+  // glyph advances 46, and a row holds glyphs while `x + 30 + 16 <= 512`, so x runs 16 to 460 — TEN per
+  // row. Twenty placements per channel, sixty per bank.
+  const many = distinctGlyphs(40, 3);
+  buildTextAtlas({}, glyphResolverFor(many), false);
+  const glyphInfo = {};
+  const laid = layoutAndDrawAtlases(glyphInfo, ['Georgia'], 512, false);
+  const placements = Object.values(glyphInfo.Georgia);
+  assert.strictEqual(placements.length, 80, '40 glyphs in two weights');
+
+  // The first row, then the second: y advances by the pitch and x restarts at the padding, NOT at zero.
+  assert.deepStrictEqual(placements.slice(0, 10).map(p => p.x),
+    [16, 62, 108, 154, 200, 246, 292, 338, 384, 430]);
+  assert.ok(placements.slice(0, 10).every(p => p.y === 48 && p.colourComponent === 0));
+  assert.strictEqual(placements[10].x, 16, 'the second row restarts at the left MARGIN');
+  assert.strictEqual(placements[10].y, 48 + 128 + 48, 'one row pitch down: font size plus baseline');
+  assert.strictEqual(placements[10].y, 224);
+  assert.strictEqual(placements[10].colourComponent, 0, 'still the same channel');
+
+  // The third row does not fit, so the CHANNEL advances and y resets to the baseline offset — not to
+  // zero, which would clip every ascender on the first row of every channel after the first.
+  assert.strictEqual(placements[20].colourComponent, 1);
+  assert.strictEqual(placements[20].y, 48, 'back to the first row of the new channel');
+  assert.strictEqual(placements[20].x, 16);
+  assert.strictEqual(placements[20].textureBank, 0, 'and still the same bank');
+  assert.strictEqual(placements[40].colourComponent, 2);
+  assert.strictEqual(placements[59].colourComponent, 2, 'sixty placements fill one bank');
+  assert.strictEqual(placements[59].textureBank, 0);
+
+  // Then the BANK advances and the channel resets to 0. A channel that carried over would paint the
+  // new bank's first glyphs into the blue channel and the shader would sample nothing.
+  assert.strictEqual(placements[60].textureBank, 1);
+  assert.strictEqual(placements[60].colourComponent, 0, 'the channel resets with the bank');
+  assert.strictEqual(placements[60].y, 48);
+  assert.strictEqual(placements[60].x, 16);
+  assert.deepStrictEqual([...new Set(placements.map(p => p.textureBank))], [0, 1],
+    'exactly two banks were used');
+  // Each real bank is its own canvas at the requested size, indexed by bank number.
+  assert.strictEqual(laid.atlases.length, 3);
+  assert.strictEqual(laid.atlases[0].img.width, 512);
+  assert.strictEqual(laid.atlases[1].img.width, 512);
+  assert.notStrictEqual(laid.atlases[0].img, laid.atlases[1].img, 'two distinct canvases');
+  assert.ok(laid.atlases[1].ctx, 'bank 1 is real, not a placeholder');
+  assert.strictEqual(laid.atlases[2].ctx, undefined, 'bank 2 was never needed');
+  assert.strictEqual(laid.atlases[2].img.width, 1, 'so it is the 1x1 padding placeholder');
+  assert.strictEqual(laid.atlases[2].alphaChannel, false);
+  assert.strictEqual(laid.atlases[2].rebuild, false);
+  assert.strictEqual(laid.atlases[2].size, 0);
+  assert.strictEqual(laid.atlases[2].texture, undefined);
+
+  // THE PAINTING PASS, per bank and per channel. `drawFontGlyphs` picks the fill from the placement's
+  // COLOUR COMPONENT and the context from its TEXTURE BANK — two different fields that both index
+  // small integers, so swapping them is invisible to any per-call assertion that drops one.
+  const paints = laid.atlases[0].ctx.calls.filter(call => call[0] === 'fillText');
+  assert.strictEqual(paints.length, 60, 'bank 0 was painted sixty times');
+  assert.strictEqual(paints[0][4], 'rgba(255,0,0,1)');
+  assert.strictEqual(paints[20][4], 'rgba(0,255,0,1)');
+  assert.strictEqual(paints[40][4], 'rgba(0,0,255,1)');
+  assert.strictEqual(laid.atlases[1].ctx.calls.filter(c => c[0] === 'fillText').length, 20,
+    'and bank 1 the remaining twenty');
+  assert.strictEqual(laid.atlases[1].ctx.calls.filter(c => c[0] === 'fillText')[0][4],
+    'rgba(255,0,0,1)', 'starting again on the red channel');
+  assert.strictEqual(laid.atlases[0].ctx.globalCompositeOperation, 'lighter',
+    'additive, which is what lets three channels share texels');
+  // The BASELINE: three quarters down the row, leaving the last quarter for descenders.
+  assert.strictEqual(paints[0][2], 16, 'x is the placement x');
+  assert.strictEqual(paints[0][3], 48 + 0.75 * 128, 'y is the placement y plus 0.75 of the font size');
+  assert.strictEqual(paints[0][3], 144);
+  // And the font each glyph was painted at, regular then bold.
+  assert.strictEqual(paints[0][5], '128px Georgia, sans-serif');
+  assert.strictEqual(paints[40][5], 'bold 128px Georgia, sans-serif',
+    'the bold half of the set is painted bold');
+}
+
+{
+  // Arabic PAINTING: drawn at the reduced size and lifted 8px, because a glyph rasterised smaller would
+  // otherwise sit low in its box.
+  buildTextAtlas({}, glyphResolverFor(['\u0645', 'a']), false);
+  const glyphInfo = {};
+  const laid = layoutAndDrawAtlases(glyphInfo, ['Georgia'], 512, false);
+  const paints = laid.atlases[0].ctx.calls.filter(call => call[0] === 'fillText');
+  const arabicPaint = paints.find(call => call[1] === '\u0645');
+  const latinPaint = paints.find(call => call[1] === 'a');
+  assert.strictEqual(arabicPaint[5], '100px Georgia, sans-serif', 'the reduced size');
+  assert.strictEqual(latinPaint[5], '128px Georgia, sans-serif');
+  assert.strictEqual(latinPaint[3], 48 + 96, 'no lift for a Latin glyph');
+  assert.strictEqual(arabicPaint[3], 48 + 96 - 8, 'and exactly 8px of lift for an Arabic one');
+}
+
+{
+  // `atlasContextForBank` selects by BANK INDEX and sets the font on the context it returns. Both are
+  // easy to get wrong in a way no atlas-level assertion sees, because bank 0 exists in every fixture.
+  buildTextAtlas({}, glyphResolverFor(['a']), false);
+  const glyphInfo = {};
+  const laid = layoutAndDrawAtlases(glyphInfo, ['Georgia', 'Helvetica'], 512, false);
+  const bankOne = createAtlasBankContext(64, 1, false);
+  laid.atlases[1] = { ...laid.atlases[1], ctx: bankOne };
+  const chosen = atlasContextForBank(laid.atlases, 1, '20px Marker');
+  assert.strictEqual(chosen, bankOne, 'the bank asked for, not bank 0');
+  assert.notStrictEqual(chosen, laid.atlases[0].ctx);
+  assert.strictEqual(chosen.font, '20px Marker', 'and the font was applied to it');
+  assert.strictEqual(chosen.globalCompositeOperation, 'lighter');
+}
+
+{
+  // A bank's canvas is cleared to BLACK over its whole area, because the atlas is summed per channel and
+  // an unwritten texel must contribute nothing. White would add to every channel everywhere.
+  const context = createAtlasBankContext(128, 0, false);
+  assert.strictEqual(context.canvas.width, 128, 'the size is the first argument, the index the second');
+  assert.strictEqual(context.canvas.height, 128);
+  assert.deepStrictEqual(context.calls, [['fillRect', 0, 0, 128, 128]]);
+  assert.strictEqual(context.fillStyle, 'black', 'and the fill it was cleared with was black');
+}
+
+{
+  // THE RETRY. Overflowing the last bank's last channel throws, and the handler doubles the texture and
+  // starts over — which means the bank list has to be discarded, or the retry paints into canvases of
+  // the previous size.
+  //
+  // Sixty placements fill a bank at 512 and three banks is 180, so 95 glyphs in two weights (190) do not
+  // fit. At 1024 a row holds 21 and a channel holds 5 rows, which is 945 per bank — so the retry
+  // succeeds on the first doubling.
+  const overflow = distinctGlyphs(95, 3);
+  buildTextAtlas({}, glyphResolverFor(overflow), false);
+  const glyphInfo = {};
+  const laid = layoutAndDrawAtlases(glyphInfo, ['Georgia'], 512, false);
+  const placements = Object.values(glyphInfo.Georgia);
+  assert.strictEqual(placements.length, 190);
+  assert.strictEqual(laid.atlases[0].img.width, 1024,
+    'the bank list was rebuilt at the NEW size, not reused from the failed attempt');
+  assert.strictEqual(laid.atlases.length, 3, 'and no bank was left over from it');
+  assert.strictEqual(placements[0].u1, 16 / 1024, 'the uvs are against the new size');
+  assert.strictEqual(placements[0].x, 16);
+  // 21 per row at 1024, so the second row starts at index 21 rather than 10.
+  assert.deepStrictEqual([placements[20].y, placements[21].y], [48, 224]);
+  assert.strictEqual(placements[189].textureBank, 0, 'and it all fits on one bank now');
+  assert.strictEqual(laid.fontSize, 128, 'the font size was not reduced — the texture grew instead');
+  // Every glyph was placed exactly once: a retry that kept the old glyph table would leave stale
+  // records pointing into a discarded canvas.
+  assert.strictEqual(new Set(placements.map(p => `${p.textureBank}:${p.colourComponent}:${p.x}:${p.y}`)).size,
+    190, 'no two placements share a slot');
+}
+
+{
+  // Once the texture cannot grow any further the FONT SIZE halves instead, and the baseline offset is
+  // recomputed with it — the offset is what reserves descender room, so leaving it at the old size
+  // spaces rows for a font that is no longer being drawn.
+  //
+  // Reached with glyphs too wide to share a row: at 4096 a 3000px glyph takes a row to itself and a
+  // channel holds 23 rows, so 9 channel-planes hold 207. 110 glyphs in two weights is 220.
+  const wides = distinctGlyphs(110, 300);
+  buildTextAtlas({}, glyphResolverFor(wides), false);
+  const glyphInfo = {};
+  const laid = layoutAndDrawAtlases(glyphInfo, ['Georgia'], 4096, false);
+  assert.strictEqual(laid.fontSize, 64, 'halved once, and reported as the atlas font size');
+  assert.strictEqual(laid.atlases[0].img.width, 8192, 'at the doubled — now over-max — texture size');
+  const placements = Object.values(glyphInfo.Georgia);
+  assert.strictEqual(placements.length, 220);
+  // The row geometry moved with the font: the baseline offset is 16 + 0.25 * 64 = 32, so the first row
+  // is at 32 and the pitch is 64 + 32 = 96.
+  assert.strictEqual(placements[0].y, 32, 'the first row sits at the RECOMPUTED baseline offset');
+  assert.strictEqual(placements[0].v1, (32 + 64) / 8192, 'and the box is one font size tall');
+  assert.strictEqual(placements[0].v2, (32 - 64 * 0.25) / 8192);
+  const rows = [...new Set(placements.map(p => p.y))].sort((a, b) => a - b);
+  assert.strictEqual(rows[1] - rows[0], 96, 'the pitch is font size plus the new baseline offset');
+  // And a FRESH build resets the size, rather than inheriting the halved one.
+  const rebuilt = buildTextAtlas({ Georgia: true }, glyphResolverFor(['a']), false);
+  assert.strictEqual(rebuilt.fontSize, 128, 'the next build starts large again');
+  assert.strictEqual(rebuilt.glyphInfo.Georgia.a.y, 48, 'with the nominal baseline offset restored');
+}
+
+{
+  // An existing glyph table is EXTENDED, not replaced, when a second layout runs against it — which is
+  // what lets one `glyphInfo` accumulate two fonts, and what a retry relies on when only some fonts
+  // were laid out before the throw.
+  buildTextAtlas({}, glyphResolverFor(['a']), false);
+  const glyphInfo = { Georgia: { keepMe: { text: 'keep' } } };
+  layoutAndDrawAtlases(glyphInfo, ['Georgia'], 512, false);
+  assert.ok(glyphInfo.Georgia.keepMe, 'the pre-existing entry survived');
+  assert.ok(glyphInfo.Georgia.a, 'alongside the newly laid-out one');
+}
+
+/* ---------------------------- the text quad writers, exactly */
+
+{
+  // `writeGlyphQuadTexture` fills a whole 14-float texture stride per vertex, and eleven of those
+  // fourteen are constants that text does not use. Snapshotting the first vertex is what pins which
+  // slot the bank goes in, which the channel, and that everything after is zero.
+  const buffers = makeTriangleBuffers(2);
+  writeGlyphQuadTexture(buffers, 0.1, 0.2, 0.3, 0.4, 7, 2, 1);
+  assert.strictEqual(buffers.textureIndex, 6 * 14, 'six vertices at fourteen floats each');
+  assert.deepStrictEqual([...buffers.textureData.slice(0, 14)].map(v => Math.round(v * 1e6) / 1e6), [
+    0.1, 0.2, 7, 7, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0,
+  ], 'uv, then the glyph box size in BOTH z and w, then bank then channel, then eleven zeroes');
+  // Vertex 1 is the top-right corner: u2 with v1, and z2/w1 — which are the same size again. All four
+  // of z1, w1, z2, w2 carry the glyph box size, so `texCoord.xy / texCoord.zw` is a position inside the
+  // glyph box wherever the glyph sits in the atlas.
+  assert.deepStrictEqual([...buffers.textureData.slice(14, 20)].map(v => Math.round(v * 1e6) / 1e6),
+    [0.3, 0.2, 7, 7, 1, 2]);
+  assert.deepStrictEqual([...buffers.textureData.slice(28, 34)].map(v => Math.round(v * 1e6) / 1e6),
+    [0.1, 0.4, 7, 7, 1, 2], 'and vertex 2 is bottom-left');
+  assert.ok([...buffers.textureData.slice(0, 6 * 14)].every((v, i) => i % 14 < 6 || v === 0),
+    'no vertex carries a radius, an angle, a corner radius or a text height');
+}
+
+{
+  // `writeTextQuads`. The glyph run's geometry is four independent quantities — the pen, the left
+  // margin, the glyph height and the descender lift — and the blocks above asserted the cursor count
+  // rather than the coordinates, so any of the four could be dropped.
+  //
+  // The fixture keeps every one of them distinct and non-zero: a font size that is NOT the default (so
+  // the scale is recomputed), a non-zero margin, a non-zero yOffset, a non-zero padding factor, and
+  // glyph widths that differ.
+  const buffers = makeTriangleBuffers(8);
+  const primitive = {
+    x1: 100, y1: 200, x2: 300, y2: 240,
+    fontSize: 26, paddingFactor: 0.5, wmargin: 5, yOffset: 3,
+    anchorIndex: -1, webglFontColour: [10, 20, 30, 200],
+  };
+  const glyphs = [
+    { u1: 0.1, v1: 0.2, u2: 0.15, v2: 0.05, width: 40, colourComponent: 1, textureBank: 0 },
+    { u1: 0.3, v1: 0.4, u2: 0.36, v2: 0.25, width: 80, colourComponent: 2, textureBank: 3 },
+  ];
+  const shapeList = { positionIndex: [0], isHitTested: true, dirty: 0 };
+  writeTextQuads(buffers, primitive, glyphs, 128, shapeList, 0.5, false, 2, false);
+
+  // The scale is `REFERENCE_FONT_SIZE / atlasFontSize * (fontSize / REFERENCE_FONT_SIZE)`, spelled in
+  // the artifact's unreduced form: 26 / 128 * (26 / 26) = 0.203125.
+  const scale = 26 / 128 * (26 / 26);
+  const glyphHeight = 128 * scale;
+  assert.strictEqual(glyphHeight, 26, 'the glyph box is the primitive\'s own font size tall');
+  const baseline = 200 + 3 + 26 * (0.5 / 2);
+  assert.strictEqual(baseline, 209.5, 'y1 plus the offset plus HALF the padding factor');
+
+  // Quad 0: bank 0, so the descender lift applies. Positions are top-left, top-right, bottom-left,
+  // bottom-left, top-right, bottom-right, each `x, y, width, anchorOffset`.
+  const lift = glyphHeight * 0.25;
+  assert.deepStrictEqual([...buffers.positionData.slice(0, 8)],
+    [100 + 0 + 5, baseline + glyphHeight, 0, -1, 100 + (0 + 40 * scale) + 5, baseline + glyphHeight, 0, -1],
+    'left edge is x1 + pen + margin; the right edge adds the SCALED glyph width');
+  assert.strictEqual(buffers.positionData[1], 235.5);
+  assert.strictEqual(buffers.positionData[4], 113.125, 'the right edge of the first glyph');
+  assert.strictEqual(buffers.positionData[9], baseline - lift,
+    'the bottom edge is lifted by a quarter of the glyph height for banks 0 to 2');
+  assert.strictEqual(buffers.positionData[9], 203);
+
+  // Quad 1: the pen has advanced by the FIRST glyph's scaled width, and bank 3 gets NO lift, because
+  // the placeholder bank reserves no descender room and lifting it would crop the glyph.
+  const pen = 40 * scale;
+  assert.strictEqual(buffers.positionData[24], 100 + pen + 5, 'the pen carries the scaled width');
+  assert.strictEqual(buffers.positionData[24], 113.125);
+  assert.strictEqual(buffers.positionData[28], 100 + pen + 80 * scale + 5);
+  assert.strictEqual(buffers.positionData[33], baseline, 'bank 3 is NOT lifted');
+
+  // The texture attributes carry each glyph's own bank and channel, in that slot order.
+  assert.deepStrictEqual([...buffers.textureData.slice(4, 6)], [0, 1], 'bank then channel');
+  assert.deepStrictEqual([...buffers.textureData.slice(6 * 14 + 4, 6 * 14 + 6)], [3, 2]);
+  assert.strictEqual(buffers.textureData[2], glyphHeight,
+    'and the glyph box size is the HEIGHT, not the width');
+  assert.strictEqual(buffers.textureData[6 * 14 + 2], glyphHeight,
+    'the same height for both glyphs, whatever their widths');
+
+  // Shadow first, then colour: two different arrays, but they share a cursor discipline and writing them
+  // in the other order swaps which quad each lands on for the second glyph onwards.
+  assert.deepStrictEqual([...buffers.shadowData.slice(0, 4)], [0, 0, 0, 0],
+    'text writes a TRANSPARENT shadow — glyphs are not hit-tested individually');
+  assert.deepStrictEqual([...buffers.colourData.slice(0, 4)], [10, 20, 30, 100],
+    'and the font colour with the alpha scaled by the item alpha');
+  assert.strictEqual(buffers.colourIndex, 12 * 4);
+  assert.strictEqual(buffers.shadowIndex, 12 * 4);
+}
+
+{
+  // A primitive at the DEFAULT font size keeps the precomputed 14/128 scale rather than recomputing it.
+  const buffers = makeTriangleBuffers(4);
+  const primitive = {
+    x1: 0, y1: 0, x2: 10, y2: 10, fontSize: 14, paddingFactor: 0, wmargin: 0, yOffset: 0,
+    anchorIndex: -1, webglFontColour: [1, 2, 3, 255],
+  };
+  const glyph = { u1: 0, v1: 0, u2: 1, v2: 1, width: 128, colourComponent: 0, textureBank: 0 };
+  writeTextQuads(buffers, primitive, [glyph], 128, { positionIndex: [0] }, 1, false, 2, false);
+  assert.strictEqual(buffers.textureData[2], 128 * 0.109375);
+  assert.strictEqual(buffers.textureData[2], 14, 'the default scale is 14 / 128');
+  assert.strictEqual(buffers.positionData[4], 128 * 0.109375, 'and the width scales by it too');
+
+  // A primitive with NO font colour gets scale 0, collapsing every quad to a point while still
+  // consuming its slots — so the vertices after it stay aligned.
+  const collapsed = makeTriangleBuffers(4);
+  writeTextQuads(collapsed, { ...primitive, webglFontColour: undefined, fontSize: 26 },
+    [glyph], 128, { positionIndex: [0] }, 1, false, 2, false);
+  assert.strictEqual(collapsed.positionIndex, 6 * 4, 'the slots were consumed');
+  assert.deepStrictEqual([...collapsed.positionData.slice(0, 8)], [0, 0, 0, -1, 0, 0, 0, -1],
+    'and every corner collapsed to the origin');
+  assert.strictEqual(collapsed.textureData[2], 0, 'the glyph box has no size either');
+
+  // The three write conditions. Level 0 with no force and no absolute positioning writes NOTHING; the
+  // absolute case writes on its own.
+  const quiet = makeTriangleBuffers(4);
+  writeTextQuads(quiet, primitive, [glyph], 128, { positionIndex: [0] }, 1, false, 0, false);
+  assert.strictEqual(quiet.positionIndex, 0);
+  const absolute = makeTriangleBuffers(4);
+  writeTextQuads(absolute, primitive, [glyph], 128, { positionIndex: [0] }, 1, false, 0, true);
+  assert.strictEqual(absolute.positionIndex, 6 * 4, 'an absolute layer rewrites its glyphs');
+  const forced = makeTriangleBuffers(4);
+  writeTextQuads(forced, primitive, [glyph], 128, { positionIndex: [0] }, 1, true, 0, false);
+  assert.strictEqual(forced.positionIndex, 6 * 4, 'and so does a forced write');
+}
+
+{
+  // `packTextPrimitive`'s backing rectangle. Its four arguments after the colour are all distinct
+  // decisions: a border width of 0, the label-backing marker -4, no corner radii, and the font size as
+  // the TEXT HEIGHT the shader rounds the backing with. The height also gets the FULL padding factor,
+  // not the half `writeTextQuads` uses for the baseline.
+  const layer = makeLayer({ useAbsolutePosition: false });
+  const primitive = {
+    back: true, x1: 10, y1: 20, x2: 90, y2: 60,
+    fontSize: 26, paddingFactor: 0.5, wmargin: 0, yOffset: 0, anchorIndex: -1,
+    webglBackColour: [7, 8, 9, 255], webglFontColour: [1, 2, 3, 255],
+    itemPrimitives: { positionIndex: [0], isHitTested: true, dirty: 0 },
+  };
+  const backGlyph = { u1: 0, v1: 0, u2: 1, v2: 1, width: 40, colourComponent: 0, textureBank: 0 };
+  packTextPrimitive(true, layer, primitive, 0.5, false, 2, [backGlyph], 128);
+  // The item ALPHA reaches the backing rectangle as an alpha, and `force` as a boolean — they are
+  // adjacent in the call and swapping them would scale the colour by `false` and force the write.
+  assert.deepStrictEqual([...layer.triangleBuffers.colourData.slice(0, 4)], [7, 8, 9, 127],
+    'the backing colour with its alpha halved by the item alpha, truncated into a byte');
+  // The backing quad is the first six vertices: y2 extended by fontSize * paddingFactor = 13.
+  assert.deepStrictEqual([...layer.triangleBuffers.positionData.slice(0, 8)],
+    [10, 20, 0, -1, 90, 20, 0, -1]);
+  assert.strictEqual(layer.triangleBuffers.positionData[9], 60 + 26 * 0.5,
+    'the backing is extended by the FULL padding factor');
+  assert.strictEqual(layer.triangleBuffers.positionData[9], 73);
+  // Texture slot 4 is the bank marker and slot 13 the text height.
+  assert.strictEqual(layer.triangleBuffers.textureData[4], -4,
+    'the label-backing marker, not the plain-triangle -2');
+  assert.strictEqual(layer.triangleBuffers.textureData[13], 26,
+    'and the font size as the text height');
+  assert.deepStrictEqual([...layer.triangleBuffers.textureData.slice(9, 13)], [0, 0, 0, 0],
+    'with no corner radii of its own');
+  assert.strictEqual(layer.triangleBuffers.textureData[6], -1,
+    'a rectangle passes -1 as its circle radius — the "not a disc" marker');
+  // The glyph RUN follows the backing quad, and it too is handed the item alpha as an alpha and `force`
+  // as a boolean — the two are adjacent in the call, so a swap scales the colour by `false` instead.
+  assert.deepStrictEqual([...layer.triangleBuffers.colourData.slice(24, 28)], [1, 2, 3, 127],
+    'the font colour with the item alpha applied');
+  assert.strictEqual(layer.triangleBuffers.positionIndex, 2 * 6 * 4,
+    'the backing quad and one glyph quad');
+
+  // Not writing skips ONE quad for the backing and `glyphs.length` for the run — two different skips,
+  // because a text run's quad count is not known to the buffer.
+  const skipped = makeLayer();
+  skipped.triangleBuffers.skips = 0;
+  skipped.triangleBuffers.skipManyCalls = [];
+  packTextPrimitive(false, skipped, primitive, 1, false, 2, [{}, {}, {}], 128);
+  assert.strictEqual(skipped.triangleBuffers.skips, 1, 'one skip for the backing quad');
+  assert.deepStrictEqual(skipped.triangleBuffers.skipManyCalls, [3],
+    'and skipMany with the glyph count for the run');
+  assert.strictEqual(skipped.triangleBuffers.positionIndex,
+    6 * shaders.TRIANGLE_POSITION_FLOATS * 4, 'four quads\' worth of cursor, and nothing written');
+
+  // A primitive with NO backing skips neither and packs only the run.
+  const noBack = makeLayer();
+  noBack.triangleBuffers.skips = 0;
+  packTextPrimitive(false, noBack, { ...primitive, back: false }, 1, false, 2, [{}], 128);
+  assert.strictEqual(noBack.triangleBuffers.skips, 0);
+  assert.deepStrictEqual(noBack.triangleBuffers.skipManyCalls, [1]);
+
+  // The run is handed the LAYER's absolute flag and the primitive's OWN item list — not the layer's,
+  // and not a constant.
+  const absoluteLayer = makeLayer({ useAbsolutePosition: true });
+  const anchored = {
+    ...primitive,
+    back: false,
+    anchorIndex: 0,
+    itemPrimitives: makeShapeList([50, 60, 0]),
+  };
+  packTextPrimitive(true, absoluteLayer, anchored, 1, false, 0, [
+    { u1: 0, v1: 0, u2: 1, v2: 1, width: 128, colourComponent: 0, textureBank: 0 },
+  ], 128);
+  assert.strictEqual(absoluteLayer.triangleBuffers.positionIndex, 6 * 4,
+    'level 0, so only the absolute flag can have let it write');
+  assert.strictEqual(absoluteLayer.triangleBuffers.positionData[3], -1,
+    'and an absolute anchored quad is resolved on the CPU, marked with the -1 sentinel');
+  assert.strictEqual(absoluteLayer.triangleBuffers.positionData[0], 10 + 50,
+    'translated by the anchor position');
+}
+
+/* ------------------------- arrowhead writers: the argument plumbing */
+
+{
+  // `packArrowheadArc`'s five pass-through arguments. Every one of them is read by a writer that takes
+  // them positionally, so a shifted argument produces plausible-looking output — which is why these are
+  // asserted as exact bytes rather than as "something was written".
+  const buffers = makeArcBuffers(2);
+  const primitive = { webglShadowColour: [11, 22, 33, 255] };
+  packArrowheadArc(
+    buffers, 1, 2, 3, 4, 5, 6, [40, 50, 60, 200], [11, 22, 33], 0.5, false, 2,
+  );
+  // Positions: the WHOLE triangle repeated per vertex, in corner order.
+  assert.deepStrictEqual([...buffers.positionData.slice(0, 18)], [
+    1, 2, 3, 4, 5, 6, 1, 2, 3, 4, 5, 6, 1, 2, 3, 4, 5, 6,
+  ]);
+  assert.strictEqual(buffers.positionIndex, 18);
+  // Colours: RGB then the alpha CHANNEL times the item alpha, written twice per vertex.
+  assert.deepStrictEqual([...buffers.colourData.slice(0, 8)], [40, 50, 60, 100, 40, 50, 60, 100]);
+  assert.strictEqual(buffers.colourIndex, 24, 'three vertices at eight bytes');
+  // Shadow: the shadow RGB in order, then this corner's line type — 5, 6, 7.
+  assert.deepStrictEqual([...buffers.shadowData.slice(0, 12)], [
+    11, 22, 33, 5, 11, 22, 33, 6, 11, 22, 33, 7,
+  ]);
+  assert.strictEqual(buffers.shadowIndex, 12);
+  // Core: the barycentric triple, and it goes in coreData rather than any other array.
+  assert.deepStrictEqual([...buffers.coreData.slice(0, 9)], [0, 1, 0, 1, 0, 0, 0, 0, 1]);
+  assert.strictEqual(buffers.coreIndex, 9);
+  assert.strictEqual(primitive.webglShadowColour[0], 11, 'the caller\'s colour is not mutated');
+}
+
+{
+  // `packArrowhead` routes by link shape, and hands the LINE family 6 vertex floats and the BEZIER
+  // family 10 — a bezier's shader reads four extra floats between the corners and the integer block.
+  // The two are otherwise identical calls, so the stride is the only thing separating them.
+  const layer = makeLayer();
+  const line = {
+    arrowhead: LinkShape.Line, x1: 1, y1: 2, x2: 3, y2: 4, x3: 5, y3: 6,
+    webglFillColour: [9, 8, 7, 100], webglBorderColour: [1, 1, 1, 255],
+    webglShadowColour: [70, 80, 90, 255],
+    itemPrimitives: { isHitTested: true },
+  };
+  packArrowhead(true, layer, line, 0.5, false, 2);
+  assert.strictEqual(layer.lineBuffers.elementDataIndex, 3 * (6 + 4),
+    'three vertices, each 6 corner floats plus 4 floats of integer room');
+  assert.strictEqual(layer.bezierBuffers.elementDataIndex, 0, 'and nothing in the bezier buffers');
+  // The integer block starts `vertexFloats` floats into each vertex, i.e. 24 bytes in for a line.
+  const bytes = layer.lineBuffers.elementIntegerData;
+  assert.deepStrictEqual([...bytes.slice(6 * 4, 6 * 4 + 16)], [
+    0, 1, 0, 0, 9, 8, 7, 50, 9, 8, 7, 50, 70, 80, 90, 5,
+  ], 'barycentric plus corner 0, the colour twice with scaled alpha, then the shadow and line type');
+  assert.deepStrictEqual([...bytes.slice((10 + 6) * 4, (10 + 6) * 4 + 4)], [1, 0, 0, 1],
+    'vertex 1 is corner 1');
+  assert.deepStrictEqual([...bytes.slice((20 + 6) * 4, (20 + 6) * 4 + 4)], [0, 0, 1, 2],
+    'and vertex 2 is corner 2');
+  // The corners themselves, per vertex, at the float cursor.
+  assert.deepStrictEqual([...layer.lineBuffers.elementData.slice(0, 6)], [1, 2, 3, 4, 5, 6]);
+  assert.deepStrictEqual([...layer.lineBuffers.elementData.slice(10, 16)], [1, 2, 3, 4, 5, 6]);
+  assert.deepStrictEqual([...layer.lineBuffers.elementData.slice(20, 26)], [1, 2, 3, 4, 5, 6]);
+  // The index and mapping cursors advance by 3 and the indices are consecutive from the mapping.
+  assert.deepStrictEqual([...layer.lineBuffers.elementIndex.slice(0, 3)], [0, 1, 2]);
+  assert.strictEqual(layer.lineBuffers.elementIndexIndex, 3);
+  assert.strictEqual(layer.lineBuffers.elementMappingIndex, 3);
+
+  // A BEZIER arrowhead: same three vertices, but the integer block sits 40 bytes in and the cursor
+  // advances 14 floats per vertex.
+  const bezierLayer = makeLayer();
+  packArrowhead(true, bezierLayer, { ...line, arrowhead: LinkShape.Bezier }, 0.5, false, 2);
+  assert.strictEqual(bezierLayer.bezierBuffers.elementDataIndex, 3 * (10 + 4));
+  assert.strictEqual(bezierLayer.lineBuffers.elementDataIndex, 0);
+  assert.deepStrictEqual([...bezierLayer.bezierBuffers.elementIntegerData.slice(10 * 4, 10 * 4 + 4)],
+    [0, 1, 0, 0], 'the integer block starts ten floats in for a bezier');
+
+  // An ARC arrowhead goes to the arc buffers instead, and nowhere near either element buffer.
+  const arcLayer = makeLayer();
+  packArrowhead(true, arcLayer, { ...line, arrowhead: LinkShape.Arc }, 0.5, false, 2);
+  assert.strictEqual(arcLayer.arcBuffers.positionIndex, 18);
+  assert.strictEqual(arcLayer.lineBuffers.elementDataIndex, 0);
+  assert.strictEqual(arcLayer.bezierBuffers.elementDataIndex, 0);
+  // The FILL colour is what an arrowhead is drawn in, not the border colour.
+  assert.deepStrictEqual([...arcLayer.arcBuffers.colourData.slice(0, 4)], [9, 8, 7, 50]);
+  // And the shadow colour comes through `shadowColourFor`, so a primitive that is NOT hit-tested
+  // writes transparent black rather than its own colour.
+  const unhit = makeLayer();
+  packArrowhead(true, unhit, {
+    ...line, arrowhead: LinkShape.Arc, itemPrimitives: { isHitTested: false },
+  }, 1, false, 2);
+  assert.deepStrictEqual([...unhit.arcBuffers.shadowData.slice(0, 4)], [0, 0, 0, 5],
+    'an un-hit-tested arrowhead has no id colour');
+  assert.deepStrictEqual([...arcLayer.arcBuffers.shadowData.slice(0, 3)], [70, 80, 90],
+    'while a hit-tested one carries its own');
+}
+
+{
+  // The arrowhead writers' two INDEPENDENT conditions. Positions are rewritten on any level other than
+  // 0, but shadow, colour and core only on a full rebuild or a force — that split is what makes a pan
+  // cheap, and asserting only the position cursor cannot see it.
+  const buffers = makeArcBuffers(2);
+  packArrowheadArc(buffers, 1, 2, 3, 4, 5, 6, [1, 2, 3, 255], [4, 5, 6], 1, false, 1);
+  assert.strictEqual(buffers.positionIndex, 18, 'level 1 rewrites positions');
+  assert.deepStrictEqual([buffers.colourIndex, buffers.shadowIndex, buffers.coreIndex], [0, 0, 0],
+    'and nothing else');
+  const quiet = makeArcBuffers(2);
+  packArrowheadArc(quiet, 1, 2, 3, 4, 5, 6, [1, 2, 3, 255], [4, 5, 6], 1, false, 0);
+  assert.strictEqual(quiet.positionIndex, 0, 'level 0 rewrites nothing at all');
+  const forced = makeArcBuffers(2);
+  packArrowheadArc(forced, 1, 2, 3, 4, 5, 6, [1, 2, 3, 255], [4, 5, 6], 1, true, 0);
+  assert.deepStrictEqual(
+    [forced.positionIndex, forced.colourIndex, forced.shadowIndex, forced.coreIndex],
+    [18, 24, 12, 9], 'while a force writes everything, whatever the level',
+  );
+
+  // `writeArrowheadElement` at level 0: the corners are written UNCONDITIONALLY, the integer block is
+  // not, and the index and mapping cursors advance either way so a skipped arrowhead keeps its slots.
+  const element = makeElementBuffers();
+  element.elementIntegerData.fill(0xEE);
+  writeArrowheadElement(element, 6, 1, 2, 3, 4, 5, 6, [1, 2, 3, 255], [4, 5, 6, 255], 1, false, 0);
+  assert.deepStrictEqual([...element.elementData.slice(0, 6)], [1, 2, 3, 4, 5, 6],
+    'the geometry is always refreshed');
+  assert.strictEqual(element.elementDataIndex, 30);
+  assert.strictEqual(element.elementIndexIndex, 3, 'and the index cursor advanced regardless');
+  assert.strictEqual(element.elementMappingIndex, 3);
+  assert.strictEqual(element.elementIndex[0], 0, 'but no index was written');
+  assert.strictEqual(element.elementIntegerData[6 * 4], 0xEE, 'nor any integer attribute');
+
+  // The mapping is a VERTEX number and the index cursor a slot number; they are equal here only because
+  // both start at zero, so the second arrowhead separates them from each other's role.
+  const second = makeElementBuffers();
+  second.elementIndexIndex = 3;
+  second.elementMappingIndex = 12;
+  writeArrowheadElement(second, 6, 1, 2, 3, 4, 5, 6, [1, 2, 3, 255], [4, 5, 6, 255], 1, false, 2);
+  assert.deepStrictEqual([...second.elementIndex.slice(0, 6)], [0, 0, 0, 12, 13, 14],
+    'written at the index cursor, counting from the MAPPING cursor');
+}
+
+/* ------------------------------------- packTriangle and its primitive */
+
+{
+  // The CPU-side rotation for an absolute anchored triangle. `x' = x * cos + y * sin`,
+  // `y' = y * cos - x * sin` with `sin`/`cos` of MINUS the rotation, per corner, and each corner read
+  // before it is overwritten. A fixture whose corners are symmetric, or whose rotation is 0 or a
+  // quarter turn, cannot separate any of those choices — so the angle here is 0.3 radians and the three
+  // corners are all different.
+  const rotation = 0.3;
+  const sin = Math.sin(-rotation);
+  const cos = Math.cos(-rotation);
+  const layer = makeLayer({ useAbsolutePosition: true });
+  const shapeList = makeShapeList([1000, 2000, rotation]);
+  const primitive = {
+    anchorIndex: 0, webglShadowColour: [1, 2, 3, 255], webglFillColour: [4, 5, 6, 200],
+  };
+  packTriangle(primitive, 10, 20, 30, 40, 50, 70, [4, 5, 6, 200], -2, layer, shapeList, 0.5, false, 2);
+  const expect = (x, y) => [x * cos + y * sin + 1000, y * cos - x * sin + 2000];
+  const positions = [...layer.triangleBuffers.positionData.slice(0, 12)];
+  const [ex1, ey1] = expect(10, 20);
+  const [ex2, ey2] = expect(30, 40);
+  const [ex3, ey3] = expect(50, 70);
+  // Rounded to two decimals because the buffer is a Float32Array while the expectations are computed in
+  // double precision, and because the module adds the translation in a separate statement from the
+  // rotation so the two associate differently. Every mutation of this arithmetic moves the result by
+  // whole pixels, so two decimals separates them all with room to spare.
+  const round = value => Math.round(value * 100) / 100;
+  assert.deepStrictEqual(positions.map(round), [
+    round(ex1), round(ey1), 0, -1,
+    round(ex2), round(ey2), 0, -1,
+    round(ex3), round(ey3), 0, -1,
+  ], 'each corner rotated by minus the anchor rotation, then translated, then marked resolved');
+  // Sanity on the direction: with a positive rotation and a negative sin, y' is pulled the other way
+  // from x', which is what a sign flip on either term destroys.
+  assert.ok(ey1 - 2000 > 20, 'the y term gains from the negative sin on x');
+  assert.ok(ex1 - 1000 < 10, 'while the x term loses');
+
+  // With NO rotation the corners are translated only — and the rotation guard is what skips the
+  // trigonometry, so an unguarded version must still produce exactly this.
+  const plain = makeLayer({ useAbsolutePosition: true });
+  packTriangle(primitive, 10, 20, 30, 40, 50, 70, [4, 5, 6, 200], -2, plain,
+    makeShapeList([1000, 2000, 0]), 1, false, 2);
+  assert.deepStrictEqual([...plain.triangleBuffers.positionData.slice(0, 12)], [
+    1010, 2020, 0, -1, 1030, 2040, 0, -1, 1050, 2070, 0, -1,
+  ], 'every corner translated by the anchor, the third included');
+
+  // A NON-absolute layer leaves the corners alone and passes the anchor SLOT through, so the vertex
+  // shader resolves the position from the anchor texture instead.
+  const relative = makeLayer({ useAbsolutePosition: false });
+  packTriangle(primitive, 10, 20, 30, 40, 50, 70, [4, 5, 6, 200], -2, relative,
+    makeShapeList([1000, 2000, rotation], 4), 1, false, 2);
+  assert.deepStrictEqual([...relative.triangleBuffers.positionData.slice(0, 12)], [
+    10, 20, 0, 4, 30, 40, 0, 4, 50, 70, 0, 4,
+  ], 'untransformed, carrying the anchor slot rather than the -1 sentinel');
+
+  // An absolute layer with an UNANCHORED primitive is the preserved defect: `anchorIndex` of -1 indexes
+  // the shape list at -1 and writes NaN, and the corners are not transformed.
+  const unanchored = makeLayer({ useAbsolutePosition: true });
+  packTriangle({ ...primitive, anchorIndex: -1 }, 10, 20, 30, 40, 50, 70,
+    [4, 5, 6, 200], -2, unanchored, makeShapeList([1000, 2000, rotation]), 1, false, 2);
+  assert.deepStrictEqual([...unanchored.triangleBuffers.positionData.slice(0, 2)], [10, 20],
+    'the corners are left alone');
+  assert.ok(Number.isNaN(unanchored.triangleBuffers.positionData[3]),
+    'and the anchor slot is NaN — DEFECT 2, pinned');
+}
+
+{
+  // The texture stride a triangle writes: barycentric triple, a zero, the caller's bank MARKER in slot
+  // 4, then nine zeroes. The marker's slot is what tells the shader this is a flat triangle rather than
+  // a textured quad, and it is the only non-constant in the whole 14.
+  const layer = makeLayer();
+  const primitive = { anchorIndex: 0, webglShadowColour: [1, 2, 3, 255] };
+  packTriangle(primitive, 1, 2, 3, 4, 5, 6, [9, 9, 9, 200], -7, layer,
+    makeShapeList([0, 0, 0]), 0.5, false, 2);
+  assert.strictEqual(layer.triangleBuffers.textureIndex, 3 * 14);
+  assert.deepStrictEqual([...layer.triangleBuffers.textureData.slice(0, 14)],
+    [0, 1, 0, 0, -7, 0, 0, 0, 0, 0, 0, 0, 0, 0], 'vertex 0');
+  assert.deepStrictEqual([...layer.triangleBuffers.textureData.slice(14, 28)],
+    [1, 0, 0, 0, -7, 0, 0, 0, 0, 0, 0, 0, 0, 0], 'vertex 1');
+  assert.deepStrictEqual([...layer.triangleBuffers.textureData.slice(28, 42)],
+    [0, 0, 1, 0, -7, 0, 0, 0, 0, 0, 0, 0, 0, 0], 'vertex 2');
+  // The shadow's fourth byte is 0, NOT a corner number: a triangle's vertices are told apart by the
+  // barycentric triple above, so the shadow byte is free and is left at zero.
+  assert.deepStrictEqual([...layer.triangleBuffers.shadowData.slice(0, 12)],
+    [1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0]);
+  assert.deepStrictEqual([...layer.triangleBuffers.colourData.slice(0, 8)],
+    [9, 9, 9, 100, 9, 9, 9, 100], 'and the colour alpha is scaled by the item alpha');
+
+  // The texture group is written on a rebuild or force ONLY — not when the layer merely positions
+  // absolutely, which is the whole point of separating the three conditions.
+  const moved = makeLayer({ useAbsolutePosition: true });
+  packTriangle(primitive, 1, 2, 3, 4, 5, 6, [9, 9, 9, 200], -7, moved,
+    makeShapeList([0, 0, 0]), 1, false, 0);
+  assert.strictEqual(moved.triangleBuffers.positionIndex, 12, 'the positions moved');
+  assert.strictEqual(moved.triangleBuffers.textureIndex, 0, 'the texture did not');
+  assert.strictEqual(moved.triangleBuffers.colourIndex, 0);
+  assert.strictEqual(moved.triangleBuffers.shadowIndex, 0);
+
+  // No colour at all: the coordinates are ZEROED rather than skipped, and the colour written is opaque
+  // white — the slots must be consumed or every later vertex shifts.
+  const degenerate = makeLayer();
+  packTriangle(primitive, 1, 2, 3, 4, 5, 6, undefined, -7, degenerate,
+    makeShapeList([0, 0, 0]), 1, false, 2);
+  assert.deepStrictEqual([...degenerate.triangleBuffers.positionData.slice(0, 12)],
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+  assert.deepStrictEqual([...degenerate.triangleBuffers.colourData.slice(0, 4)], [255, 255, 255, 255],
+    'an uncoloured triangle writes OPAQUE WHITE, not transparent black');
+  // And the SHADOW default is opaque white too, which is not the same as the hit-test helper's default.
+  const noShadow = makeLayer();
+  packTriangle({ anchorIndex: 0 }, 1, 2, 3, 4, 5, 6, [1, 1, 1, 255], -7, noShadow,
+    makeShapeList([0, 0, 0]), 1, false, 2);
+  assert.deepStrictEqual([...noShadow.triangleBuffers.shadowData.slice(0, 4)], [255, 255, 255, 0],
+    'white with a zero fourth byte, not the transparent black shadowColourFor would give');
+}
+
+{
+  // `packTrianglePrimitive`: fill and border are two SEPARATE triangles at the same coordinates,
+  // differing only in colour, and both carry the -2 plain-triangle marker. Fill comes first.
+  const layer = makeLayer();
+  const primitive = {
+    arrowhead: 0, isFilled: true, borderWidth: 3,
+    x1: 1, y1: 2, x2: 3, y2: 4, x3: 5, y3: 6,
+    webglFillColour: [10, 10, 10, 255], webglBorderColour: [20, 20, 20, 255],
+    webglShadowColour: [1, 2, 3, 255], anchorIndex: 0,
+    itemPrimitives: makeShapeList([0, 0, 0]),
+  };
+  packTrianglePrimitive(true, layer, primitive, 1, false, 2);
+  assert.strictEqual(layer.triangleBuffers.positionIndex, 2 * 12, 'two triangles');
+  assert.deepStrictEqual([...layer.triangleBuffers.colourData.slice(0, 4)], [10, 10, 10, 255],
+    'the FILL triangle first');
+  assert.deepStrictEqual([...layer.triangleBuffers.colourData.slice(12, 16)], [20, 20, 20, 255],
+    'then the border, in its own colour');
+  assert.deepStrictEqual([...layer.triangleBuffers.positionData.slice(0, 2)], [1, 2]);
+  assert.deepStrictEqual([...layer.triangleBuffers.positionData.slice(12, 14)], [1, 2],
+    'at the same coordinates');
+  assert.deepStrictEqual([...layer.triangleBuffers.positionData.slice(8, 10)], [5, 6],
+    'and the third corner is x3, y3 in that order');
+  assert.strictEqual(layer.triangleBuffers.textureData[4], -2);
+  assert.strictEqual(layer.triangleBuffers.textureData[14 * 3 + 4], -2,
+    'both triangles carry the plain marker');
+
+  // An UNFILLED triangle with a border writes only the border, and a filled one with no border only the
+  // fill — the two guards are independent.
+  const borderOnly = makeLayer();
+  packTrianglePrimitive(true, borderOnly, { ...primitive, isFilled: false }, 1, false, 2);
+  assert.strictEqual(borderOnly.triangleBuffers.positionIndex, 12);
+  assert.deepStrictEqual([...borderOnly.triangleBuffers.colourData.slice(0, 4)], [20, 20, 20, 255]);
+  const fillOnly = makeLayer();
+  packTrianglePrimitive(true, fillOnly, { ...primitive, borderWidth: 0 }, 1, false, 2);
+  assert.strictEqual(fillOnly.triangleBuffers.positionIndex, 12);
+  assert.deepStrictEqual([...fillOnly.triangleBuffers.colourData.slice(0, 4)], [10, 10, 10, 255]);
+  const neither = makeLayer();
+  packTrianglePrimitive(true, neither, { ...primitive, isFilled: false, borderWidth: 0 }, 1, false, 2);
+  assert.strictEqual(neither.triangleBuffers.positionIndex, 0,
+    'a zero border width writes nothing — the test is strictly greater than zero');
+
+  // An arrowhead goes to the arrowhead path instead and touches no triangle buffer.
+  const arrow = makeLayer();
+  packTrianglePrimitive(true, arrow, { ...primitive, arrowhead: LinkShape.Line }, 1, false, 2);
+  assert.strictEqual(arrow.triangleBuffers.positionIndex, 0);
+  assert.strictEqual(arrow.lineBuffers.elementDataIndex, 30);
+}
+{
+  // `layoutFontGlyphs` on its own, against a RECORDING context. The layout pass paints nothing, so its
+  // font strings and its fill style are invisible from the atlas it produces — which left the bold
+  // prefix, the Arabic size reduction and the measure-only black fill all unobservable. Driving it
+  // directly also lets the texture size be chosen so a boundary lands exactly on a comparison.
+  buildTextAtlas({}, glyphResolverFor(['a', '\u0645']), false);
+  const recorder = measuringContextDouble();
+  const atlases = [{ ctx: recorder }];
+  const glyphInfo = { Georgia: {} };
+  const cursor = { x: 16, y: 48, colourComponent: 0, textureBank: 0 };
+  layoutFontGlyphs(atlases, 4096, glyphInfo, cursor, 'Georgia', false, false);
+  assert.deepStrictEqual(recorder.measured.map(([font]) => font), [
+    '128px Georgia, sans-serif', '100px Georgia, sans-serif',
+  ], 'the nominal size, then the Arabic reduction — floored, at 11/14 of it');
+  assert.strictEqual(recorder.fillStyle, 'black',
+    'the layout pass sets BLACK before measuring, so any incidental draw is invisible');
+  assert.deepStrictEqual(Object.keys(glyphInfo.Georgia), ['a', '\u0645'],
+    'and the regular pass keys are unsuffixed');
+
+  const boldRecorder = measuringContextDouble();
+  layoutFontGlyphs([{ ctx: boldRecorder }], 4096, glyphInfo,
+    { x: 16, y: 48, colourComponent: 0, textureBank: 0 }, 'Georgia', true, false);
+  assert.deepStrictEqual(boldRecorder.measured.map(([font]) => font), [
+    'bold 128px Georgia, sans-serif', 'bold 100px Georgia, sans-serif',
+  ], 'the bold pass prefixes the weight, and still reduces the Arabic size');
+  assert.deepStrictEqual(Object.keys(glyphInfo.Georgia), ['a', '\u0645', 'aB', '\u0645B'],
+    'and its keys carry the B suffix');
+  assert.strictEqual(glyphInfo.Georgia.aB.text, 'a',
+    'while the character it records is the BARE glyph');
+}
+
+{
+  // The row-wrap test is `>`, not `>=`. Driven with a texture exactly wide enough for the padding, the
+  // glyph and the trailing padding: 16 + 10 + 16 = 42, which fits by the artifact's test and does not
+  // by the off-by-one one.
+  buildTextAtlas({}, glyphResolverFor(['a']), false);
+  const cursor = { x: 16, y: 48, colourComponent: 0, textureBank: 0 };
+  const glyphInfo = { Georgia: {} };
+  layoutFontGlyphs([{ ctx: measuringContextDouble() }], 42, glyphInfo, cursor, 'Georgia', false, false);
+  assert.strictEqual(glyphInfo.Georgia.a.colourComponent, 0,
+    'the glyph fitted the row exactly and did not wrap');
+  assert.strictEqual(glyphInfo.Georgia.a.x, 16);
+  assert.strictEqual(cursor.x, 42, 'and the cursor ends flush with the right edge');
+}
+
+{
+  // The row-FULL test is `>` too, and its boundary is `nextRowY + atlasFontSize === textureSize`. The
+  // next row sits at 48 + 128 + 48 = 224, so a 352px texture is the exact fit: the second row is usable
+  // by the artifact's test and is not by the off-by-one one, which would advance the colour channel.
+  buildTextAtlas({}, glyphResolverFor(['a', 'z'.repeat(32)]), false);
+  const glyphInfo = { Georgia: {} };
+  const cursor = { x: 16, y: 48, colourComponent: 0, textureBank: 0 };
+  layoutFontGlyphs([{ ctx: measuringContextDouble() }], 352, glyphInfo, cursor, 'Georgia', false, false);
+  const wide = glyphInfo.Georgia['z'.repeat(32)];
+  assert.strictEqual(wide.y, 224, 'the second row fits exactly and was used');
+  assert.strictEqual(wide.colourComponent, 0, 'so no channel was consumed');
+  assert.strictEqual(wide.x, 16);
+}
+
+{
+  // When the rows really do run out the CHANNEL advances, y resets to the baseline offset, and the
+  // context's fill style is set to the NEW CHANNEL's colour — indexed by the colour component, not by
+  // the bank. That write is dead (the painting pass sets its own fill) but it is the artifact's, and
+  // asserting it is the only way a later tidy-up cannot quietly change which channel it names.
+  buildTextAtlas({}, glyphResolverFor(['a', 'z'.repeat(32)]), false);
+  const context = measuringContextDouble();
+  const glyphInfo = { Georgia: {} };
+  const cursor = { x: 16, y: 48, colourComponent: 0, textureBank: 0 };
+  layoutFontGlyphs([{ ctx: context }], 200, glyphInfo, cursor, 'Georgia', false, false);
+  const wide = glyphInfo.Georgia['z'.repeat(32)];
+  assert.strictEqual(wide.colourComponent, 1, 'the rows ran out, so the channel advanced');
+  assert.strictEqual(wide.y, 48, 'and y went back to the baseline offset');
+  assert.strictEqual(wide.textureBank, 0, 'without leaving the bank');
+  assert.strictEqual(context.fillStyle, 'rgba(0,255,0,1)',
+    'the fill follows the CHANNEL — green for channel 1 — not the bank');
+}
+
+{
+  // `chooseAtlasTextureSize`'s measurements happen on a canvas it creates itself, so the only trace they
+  // leave is the font left on that context: the LAST measurement, which is the bold pass of the last
+  // font. Without this the bold pass could be dropped, or measured as regular, or measured without the
+  // fallback family, and the chosen size would be identical.
+  buildTextAtlas({}, glyphResolverFor(WIDTH_GLYPHS), false);
+  const before = createdCanvases.length;
+  chooseAtlasTextureSize(['Georgia']);
+  const measuringCanvas = createdCanvases[before];
+  assert.ok(measuringCanvas, 'a measuring canvas was created');
+  assert.strictEqual(measuringCanvas._2d.font, 'bold 128px Georgia, sans-serif',
+    'the last measurement was the BOLD pass, at the nominal size, with the fallback appended');
+}
+
+{
+  // The texture stops growing at MAX_ATLAS_TEXTURE_SIZE and the FONT halves instead — and the test is
+  // `>`, so a doubling that lands exactly on the maximum still grows rather than halving.
+  //
+  // Fifty 3000px glyphs in two weights is a hundred placements. At 2048 a channel holds 11 rows, so nine
+  // channel-planes hold 99 and the build fails; at 4096 a channel holds 23 and nine hold 207, so it
+  // succeeds — and it must succeed at the FULL font size.
+  buildTextAtlas({}, glyphResolverFor(distinctGlyphs(50, 300)), false);
+  const glyphInfo = {};
+  const laid = layoutAndDrawAtlases(glyphInfo, ['Georgia'], 2048, false);
+  assert.strictEqual(Object.values(glyphInfo.Georgia).length, 100);
+  assert.strictEqual(laid.atlases[0].img.width, 4096, 'grown to exactly the maximum');
+  assert.strictEqual(laid.fontSize, 128,
+    'and the font was NOT halved — landing on the maximum is still a growth, not an overflow');
+}
+
+{
+  // The required-area threshold is "more than three rows' worth", and the boundary is exactly three.
+  // Unreachable at the nominal 128px font — the row height is then 176 and 176 * advance / 3 cannot
+  // equal 3 * size^2 for any integer advance, because 11 divides 176 and not 9 * size^2 — so it is
+  // driven from the HALVED font, where the row height is 96 and 32 * advance = 3 * 256^2 gives an
+  // advance of 6144 exactly.
+  //
+  // The resolver's glyph set is swapped WITHOUT rebuilding, because `buildTextAtlas` is what resets the
+  // font size and resetting it would put the boundary back out of reach.
+  let currentGlyphs = distinctGlyphs(110, 300);
+  const mutableResolver = {
+    getNonEmojiGlyphs: () => currentGlyphs,
+    getGlyphsFromText: () => [],
+  };
+  buildTextAtlas({}, mutableResolver, false);
+  const halved = layoutAndDrawAtlases({}, ['Georgia'], 4096, false);
+  assert.strictEqual(halved.fontSize, 64, 'the font halved, as the block above establishes');
+
+  // Two glyphs of 1520px each: (1520 + 16) * 2 = 3072 per weight, 6144 for both. The required area is
+  // (64 + 32) * 6144 / 3 = 196608, which is exactly 3 * 256 * 256.
+  currentGlyphs = distinctGlyphs(2, 152);
+  assert.strictEqual(chooseAtlasTextureSize(['Georgia']), 256,
+    'exactly three rows\' worth still fits the smallest texture — the test is strictly greater');
+}
+
+{
+  // A glyph the resolver reports but the layout never placed is SKIPPED by the painter rather than
+  // dereferenced. Reached by widening the glyph set after the layout, which is what a resolver that has
+  // seen a new character does before the atlas is rebuilt.
+  let currentGlyphs = ['a', 'bb'];
+  const mutableResolver = {
+    getNonEmojiGlyphs: () => currentGlyphs,
+    getGlyphsFromText: () => [],
+  };
+  buildTextAtlas({}, mutableResolver, false);
+  const glyphInfo = {};
+  const laid = layoutAndDrawAtlases(glyphInfo, ['Georgia'], 512, false);
+  assert.deepStrictEqual(Object.keys(glyphInfo.Georgia), ['a', 'bb', 'aB', 'bbB']);
+  const before = laid.atlases[0].ctx.calls.length;
+  currentGlyphs = ['a', 'bb', 'ccc'];
+  drawFontGlyphs(laid.atlases, glyphInfo, 'Georgia', false);
+  const added = laid.atlases[0].ctx.calls.slice(before).filter(call => call[0] === 'fillText');
+  assert.deepStrictEqual(added.map(call => call[1]), ['a', 'bb'],
+    'the unplaced glyph was skipped, not painted at an undefined position');
+}
+
+{
+  // The placeholder banks are created FOR the bank index they are stored at, which is visible in the
+  // debug canvas id — the only observable of the index the factory was given.
+  buildTextAtlas({}, glyphResolverFor(['a']), false);
+  const glyphInfo = {};
+  const laid = layoutAndDrawAtlases(glyphInfo, ['Georgia'], 512, false);
+  assert.strictEqual(laid.atlases[0].img.id, 'webglDebugtextCanvas0');
+  assert.strictEqual(laid.atlases[1].img.id, 'webglDebugtextCanvas1',
+    'the first padding bank is created as bank 1');
+  assert.strictEqual(laid.atlases[2].img.id, 'webglDebugtextCanvas2',
+    'and the second as bank 2 — the counter is bumped BEFORE the canvas is made');
+  assert.strictEqual(laid.atlases.length, 3, 'and exactly three banks come back');
+}
+
+{
+  // The descender lift applies to banks 0, 1 and 2 — every REAL bank — and not to bank 3, the
+  // placeholder, whose glyphs have no descender room reserved. The block above had banks 0 and 3 only,
+  // which cannot separate `< 3` from `< 2`.
+  const buffers = makeTriangleBuffers(8);
+  const primitive = {
+    x1: 0, y1: 100, x2: 50, y2: 130, fontSize: 26, paddingFactor: 0, wmargin: 0, yOffset: 0,
+    anchorIndex: -1, webglFontColour: [1, 2, 3, 255],
+  };
+  const at = bank => ({ u1: 0, v1: 0, u2: 1, v2: 1, width: 40, colourComponent: 0, textureBank: bank });
+  writeTextQuads(buffers, primitive, [at(0), at(1), at(2), at(3)], 128,
+    { positionIndex: [0] }, 1, false, 2, false);
+  const lift = 26 * 0.25;
+  // The bottom edge of each quad is vertex 2's y, at float offset 9 within each 24-float quad.
+  assert.deepStrictEqual([0, 1, 2, 3].map(quad => buffers.positionData[quad * 24 + 9]), [
+    100 - lift, 100 - lift, 100 - lift, 100,
+  ], 'banks 0, 1 and 2 are lifted by a quarter of the glyph height; bank 3 is not');
+}
+
+{
+  // `writeArrowheadElement`'s shadow DEFAULT. Unreachable through `packArrowhead`, which always supplies
+  // a colour from `shadowColourFor`, but the function is part of the module's surface and the default is
+  // transparent black rather than white — an opaque default would make every arrowhead hit-test as
+  // whatever id 255,255,255 decodes to.
+  const buffers = makeElementBuffers();
+  writeArrowheadElement(buffers, 6, 1, 2, 3, 4, 5, 6, [7, 8, 9, 255], undefined, 1, false, 2);
+  assert.deepStrictEqual([...buffers.elementIntegerData.slice(6 * 4 + 12, 6 * 4 + 16)], [0, 0, 0, 5],
+    'no shadow colour means transparent, plus the arrowhead line type');
+}
 console.log('suite-webgl: primitive writers ok');
 
 /* ================================================== 6. textureAtlas (images) */
@@ -4882,6 +5935,1096 @@ const optionsFor = (overrides = {}) => ({
     2, optionsFor(), coreDouble(true));
   assert.deepStrictEqual(calls, [['line', 6], ['rect', 6]],
     'both overrides ran, each with the common six-argument shape');
+}
+/* ------------------------ counting, sizing and the exact buffer lengths */
+
+/**
+ * A `createTextureUpdater` whose eight injectable packers are recorders and whose text atlas is a stub.
+ *
+ * Written because the blocks above only ever fed the updater circles, lines and text, so five of the
+ * eight primitive cases in `countPrimitives` never ran and three of the four `resize*Buffers`
+ * functions only ever ran with a count of zero — a zero count makes every stride and every
+ * vertices-per-primitive factor multiply out to the same 0. Recording packers let a layer hold arcs,
+ * beziers, arrowheads, images and rectangles without any of them needing to be valid geometry, which
+ * is what makes the counters and the array LENGTHS observable on their own.
+ */
+const PACKER_NAMES = [
+  'packBezierPrimitive', 'packImagePrimitive', 'packFontIconPrimitive', 'packLinePrimitive',
+  'packRectPrimitive', 'packTextPrimitive', 'packTrianglePrimitive',
+];
+
+function stubTextAtlas(index, glyphs) {
+  const lookups = [];
+  return {
+    atlases: [{ bank: index }],
+    fontSize: 20 + index,
+    lookups,
+    getGlyphInfoForFont(name) { lookups.push(name); return glyphs; },
+  };
+}
+
+function recordingUpdater(config = {}) {
+  const calls = [];
+  const atlasBuilds = [];
+  const packers = {};
+  for (const name of PACKER_NAMES) {
+    packers[name] = (...args) => { calls.push([name, args]); };
+  }
+  // Every glyph the fixtures below draw is present, so a text primitive does not escalate the frame
+  // through the missing-glyph path unless a test asks it to.
+  const glyphs = {};
+  for (const character of ['a', 'b', 'c', 'x', 'y']) {
+    glyphs[character] = { text: character, u1: 0, v1: 0, u2: 1, v2: 1, width: 4, height: 6 };
+    glyphs[character + 'B'] = { text: character, bold: true, u1: 0, v1: 0, u2: 1, v2: 1 };
+  }
+  packers.createTextAtlas = (families, resolver, show) => {
+    atlasBuilds.push({ families: { ...families }, show, resolver });
+    return stubTextAtlas(atlasBuilds.length, glyphs);
+  };
+  const scene = sceneFor(config.scene);
+  const resolver = config.resolver || createGlyphResolver(graphemesDouble, emojiStoreOf());
+  const updater = createTextureUpdater(scene, resolver, config.store || storeOf([], {}), packers);
+  return { scene, updater, calls, atlasBuilds, packers, glyphs };
+}
+
+/** Any old item bag; `dirty` is high enough that no fixture depends on the decrement running out. */
+const itemBag = (extra = {}) => ({
+  itemPrimitives: { dirty: 9, isHitTested: true, positionIndex: [0], ...extra },
+});
+
+{
+  // ONE layer holding every primitive shape `countPrimitives` distinguishes, so the six counters and
+  // then all four buffer groups' array lengths come out of a single pass. The mix is deliberately
+  // asymmetric — 2 lines but 1 line arrowhead, 1 bezier but 1 bezier arrowhead, 1 arc triangle — so no
+  // two counters share a value and a counter written to the wrong group is visible.
+  const { scene, updater, calls } = recordingUpdater();
+  const core = coreDouble(true);
+  const primitives = [
+    { type: 'line', ...itemBag() },
+    { type: 'line', ...itemBag() },
+    { type: 'bezier', bezier: { x1: 0 }, ...itemBag() },
+    // No `bezier` field: counted by nothing, but still dispatched to the packer.
+    { type: 'bezier', ...itemBag() },
+    { type: 'triangle', arrowhead: LinkShape.Line, ...itemBag() },
+    { type: 'triangle', arrowhead: LinkShape.Bezier, ...itemBag() },
+    { type: 'triangle', arrowhead: LinkShape.Arc, ...itemBag() },
+    { type: 'triangle', arrowhead: 0, isFilled: true, borderWidth: 2, ...itemBag() },
+    { type: 'triangle', arrowhead: 0, isFilled: false, borderWidth: 0, ...itemBag() },
+    { type: 'rectangle', isFilled: true, borderWidth: 3, borderColour: [1, 2, 3, 4], ...itemBag() },
+    // Border WIDTH without a border COLOUR contributes nothing: the two are ANDed.
+    { type: 'rectangle', isFilled: false, borderWidth: 3, ...itemBag() },
+    { type: 'image', ...itemBag() },
+    { type: 'arc', isDonut: true, ...itemBag() },
+  ];
+  const descriptors = [descriptorFor({ id: 'MIX', primitives, numOfPrimitives: primitives.length })];
+  updater.generate(descriptors, 2, optionsFor(), core);
+  const layer = scene.allLayers.get('MIX');
+
+  // THE SIX COUNTERS, exactly. An arc-shaped arrowhead lands on `arcBuffers.numOfTriangles` rather
+  // than on an arrowhead counter of its own, which is why arcs have no arrowhead field.
+  assert.strictEqual(layer.lineBuffers.numOfLines, 2);
+  assert.strictEqual(layer.lineBuffers.numOfArrowheads, 1);
+  assert.strictEqual(layer.bezierBuffers.numOfBeziers, 1, 'the bezier with no curve is not counted');
+  assert.strictEqual(layer.bezierBuffers.numOfArrowheads, 1);
+  assert.strictEqual(layer.arcBuffers.numOfTriangles, 1, 'the arc arrowhead, and nothing else');
+  // 2 for the donut arc, 2 for the image, 1 + 1 for the filled bordered triangle, 2 + 2 for the
+  // filled bordered rectangle. The unfilled rectangle's border has no colour, so it adds nothing.
+  assert.strictEqual(layer.triangleBuffers.numOfTriangles, 10);
+
+  // THE LINE ARRAYS. Four vertices per line, three per arrowhead, in the interleaved float array; the
+  // index array is six per line (two triangles) plus three per arrowhead.
+  assert.strictEqual(layer.lineBuffers.elementData.length, 2 * 10 * 4 + 1 * 10 * 3);
+  assert.strictEqual(layer.lineBuffers.elementData.length, 110);
+  assert.strictEqual(layer.lineBuffers.elementIndex.length, 6 * 2 + 3 * 1);
+  assert.strictEqual(layer.lineBuffers.elementIndex.constructor, Uint32Array);
+  // `elementIntegerData` is a VIEW over the float array's own buffer, not a second allocation.
+  assert.strictEqual(layer.lineBuffers.elementIntegerData.buffer,
+    layer.lineBuffers.elementData.buffer);
+  assert.strictEqual(layer.lineBuffers.elementIntegerData.byteOffset, 0);
+  assert.strictEqual(layer.lineBuffers.elementIntegerData.length, 110 * 4);
+
+  // THE BEZIER ARRAYS. Six vertices per segment for the vertex count, but two records per sample
+  // POINT — one more point than there are segments — for the data array.
+  assert.strictEqual(layer.bezierBuffers.totalnumOfVertices, 1 * BEZIER_SEGMENTS * 6);
+  assert.strictEqual(layer.bezierBuffers.totalnumOfVertices, 300);
+  assert.strictEqual(layer.bezierBuffers.elementData.length,
+    1 * (BEZIER_SEGMENTS + 1) * 2 * 14 + 1 * 14 * 3);
+  assert.strictEqual(layer.bezierBuffers.elementData.length, 1470);
+  assert.strictEqual(layer.bezierBuffers.elementIndex.length, 300 + 3 * 1);
+  assert.strictEqual(layer.bezierBuffers.elementIntegerData.buffer,
+    layer.bezierBuffers.elementData.buffer);
+
+  // THE ARC ARRAYS. Three vertices per triangle, then a different stride per attribute group — 6, 8,
+  // 4 and 3 floats/bytes — which is what makes one group sized with another's stride visible.
+  assert.strictEqual(layer.arcBuffers.totalnumOfVertices, 3);
+  assert.strictEqual(layer.arcBuffers.positionData.length, 3 * 6);
+  assert.strictEqual(layer.arcBuffers.colourData.length, 3 * 8);
+  assert.strictEqual(layer.arcBuffers.shadowData.length, 3 * 4);
+  assert.strictEqual(layer.arcBuffers.coreData.length, 3 * 3);
+  assert.strictEqual(layer.arcBuffers.positionData.constructor, Float32Array);
+  assert.strictEqual(layer.arcBuffers.colourData.constructor, Uint8Array);
+  assert.strictEqual(layer.arcBuffers.shadowData.constructor, Uint8Array,
+    'shadows are bytes, not floats');
+  assert.strictEqual(layer.arcBuffers.coreData.constructor, Float32Array);
+
+  // THE TRIANGLE ARRAYS. Three vertices per triangle; position 4 floats, texture 14 floats, and the
+  // two byte groups 4 each.
+  assert.strictEqual(layer.triangleBuffers.totalnumOfVertices, 30);
+  assert.strictEqual(layer.triangleBuffers.positionData.length, 30 * 4);
+  assert.strictEqual(layer.triangleBuffers.textureData.length, 30 * 14);
+  assert.strictEqual(layer.triangleBuffers.colourData.length, 30 * 4);
+  assert.strictEqual(layer.triangleBuffers.shadowData.length, 30 * 4);
+  assert.strictEqual(layer.triangleBuffers.textureData.constructor, Float32Array);
+  assert.strictEqual(layer.triangleBuffers.colourData.constructor, Uint8Array);
+
+  // EVERY primitive was dispatched EXACTLY ONCE. The counting pass runs before the atlases are
+  // refreshed, so a frame that discovers a shortfall counts, skips packing, and packs on the restart —
+  // if the pre-restart pass packed too, `shouldRebuildItem` would decrement each item's dirty counter
+  // twice and every cursor would be advanced twice.
+  const dispatched = calls.map(([name]) => name).sort();
+  assert.deepStrictEqual(dispatched, [
+    'packBezierPrimitive', 'packBezierPrimitive', 'packImagePrimitive', 'packLinePrimitive',
+    'packLinePrimitive', 'packRectPrimitive', 'packRectPrimitive', 'packTrianglePrimitive',
+    'packTrianglePrimitive', 'packTrianglePrimitive', 'packTrianglePrimitive',
+    'packTrianglePrimitive',
+  ], 'twelve dispatches for twelve non-arc primitives, none of them twice');
+  assert.strictEqual(primitives[0].itemPrimitives.dirty, 8, 'and one dirty decrement each');
+
+  // The image packer is the only one that is WRAPPED, to close over the image store, so it arrives
+  // with a seventh argument the common shape does not carry.
+  const [, imageArgs] = calls.find(([name]) => name === 'packImagePrimitive');
+  assert.strictEqual(imageArgs.length, 7, 'the image packer is handed the store as a 7th argument');
+  assert.strictEqual(imageArgs[6], scene.imageAtlases === undefined ? undefined : imageArgs[6]);
+  assert.strictEqual(typeof imageArgs[6].forEach, 'function', 'and that argument is the store');
+  assert.strictEqual(imageArgs[4], false, 'force, then rebuildLevel — not the other way round');
+  assert.strictEqual(imageArgs[5], 2);
+
+  // A SECOND full pass must reproduce the counters exactly, which is what `resetPrimitiveCounts` is
+  // for: without it every counter accumulates frame on frame and the arrays grow without bound.
+  updater.generate(descriptors, 2, optionsFor(), core);
+  const again = scene.allLayers.get('MIX');
+  assert.strictEqual(again, layer, 'the same state object');
+  assert.deepStrictEqual([
+    again.lineBuffers.numOfLines, again.lineBuffers.numOfArrowheads,
+    again.bezierBuffers.numOfBeziers, again.bezierBuffers.numOfArrowheads,
+    again.arcBuffers.numOfTriangles, again.triangleBuffers.numOfTriangles,
+  ], [2, 1, 1, 1, 1, 10], 'every counter was zeroed before the second count');
+  assert.strictEqual(again.lineBuffers.elementData.length, 110, 'so no array grew');
+  assert.strictEqual(again.arcBuffers.coreData.length, 9);
+}
+
+{
+  // A NON-DONUT arc is the one primitive that reaches the arc buffers in bulk: two triangles for each
+  // of the four segments. It also has to survive the real `packArcPrimitive`, which is why this is a
+  // separate layer with real arc geometry rather than another entry in the mix above.
+  const { scene, updater } = recordingUpdater();
+  const arc = {
+    type: 'arc',
+    isDonut: false,
+    x: 40,
+    y: 25,
+    r: 12,
+    startAngle: 0,
+    endAngle: 1,
+    lineWidth: 3,
+    webglColour: [9, 8, 7, 255],
+    anchorIndex: -1,
+    ...itemBag(),
+  };
+  updater.generate([descriptorFor({ id: 'ARCS', primitives: [arc], numOfPrimitives: 1 })],
+    2, optionsFor(), coreDouble(true));
+  const layer = scene.allLayers.get('ARCS');
+  assert.strictEqual(layer.arcBuffers.numOfTriangles, 2 * 4,
+    'two triangles per segment, four segments');
+  assert.strictEqual(layer.triangleBuffers.numOfTriangles, 0,
+    'a plain arc does NOT go to the triangle buffers; only a donut does');
+  assert.strictEqual(layer.arcBuffers.totalnumOfVertices, 24);
+  assert.strictEqual(layer.arcBuffers.positionData.length, 24 * 6);
+  assert.strictEqual(layer.arcBuffers.colourData.length, 24 * 8);
+  assert.strictEqual(layer.arcBuffers.coreData.length, 24 * 3);
+  // And it was packed by the ARC packer, which fills the arc buffers, not by `packCircle`, which fills
+  // the triangle ones. Asserted by where the cursors ended up.
+  assert.strictEqual(layer.arcBuffers.positionIndex, 24 * 6, 'every arc position slot was written');
+  assert.strictEqual(layer.triangleBuffers.positionIndex, 0,
+    'and nothing was written to the triangle buffers');
+}
+
+{
+  // `markResizeIfChanged` is STICKY: the flag survives one array's check so a resize discovered by the
+  // first array is not cancelled by a second array that happens to be unchanged. The two fixtures
+  // below are chosen so exactly one of the line group's two lengths moves.
+  //
+  // `needsResize` is cleared by hand between passes because in production only the shader clears it,
+  // after uploading with `bufferData` rather than `bufferSubData` — without that, every pass after the
+  // first reallocates unconditionally and none of this is observable.
+  const { scene, updater } = recordingUpdater();
+  const core = coreDouble(true);
+  //
+  // Every fixture carries one arc arrowhead and one filled triangle as well, so the arc and triangle
+  // groups have a NON-ZERO vertex count throughout. With a count of zero every stride multiplies out to
+  // the same 0 and a length check written against the wrong array, or against another group's stride,
+  // agrees with the right one.
+  const layerWith = (lines, arrows) => {
+    const primitives = [
+      { type: 'triangle', arrowhead: LinkShape.Arc, ...itemBag() },
+      { type: 'triangle', arrowhead: 0, isFilled: true, borderWidth: 1, ...itemBag() },
+      { type: 'bezier', bezier: { x1: 0 }, ...itemBag() },
+    ];
+    for (let index = 0; index < lines; index++) primitives.push({ type: 'line', ...itemBag() });
+    for (let index = 0; index < arrows; index++) {
+      primitives.push({ type: 'triangle', arrowhead: LinkShape.Line, ...itemBag() });
+    }
+    return [descriptorFor({ id: 'STICKY', primitives, numOfPrimitives: primitives.length })];
+  };
+
+  // 2 lines + 1 arrowhead: data 2*40 + 1*30 = 110, index 6*2 + 3*1 = 15.
+  updater.generate(layerWith(2, 1), 2, optionsFor(), core);
+  const layer = scene.allLayers.get('STICKY');
+  assert.deepStrictEqual(
+    [layer.lineBuffers.elementData.length, layer.lineBuffers.elementIndex.length], [110, 15],
+  );
+  layer.lineBuffers.needsResize = false;
+
+  // 1 line + 3 arrowheads: data 1*40 + 3*30 = 130 — CHANGED — index 6*1 + 3*3 = 15, unchanged. The
+  // second `markResizeIfChanged` must not overwrite the first one's verdict.
+  updater.generate(layerWith(1, 3), 2, optionsFor(), core);
+  assert.strictEqual(layer.lineBuffers.elementIndex.length, 15, 'the index length did not move');
+  assert.strictEqual(layer.lineBuffers.elementData.length, 130,
+    'but the data array grew, so the unchanged index length must not have cleared needsResize');
+  assert.strictEqual(layer.lineBuffers.needsResize, true);
+  layer.lineBuffers.needsResize = false;
+
+  // The mirror image: 3 lines + 0 arrowheads is data 120, index 18; 0 lines + 4 arrowheads is data 120
+  // — unchanged — index 12. So the INDEX array's own check has to be there.
+  updater.generate(layerWith(3, 0), 2, optionsFor(), core);
+  assert.deepStrictEqual(
+    [layer.lineBuffers.elementData.length, layer.lineBuffers.elementIndex.length], [120, 18],
+  );
+  layer.lineBuffers.needsResize = false;
+  updater.generate(layerWith(0, 4), 2, optionsFor(), core);
+  assert.strictEqual(layer.lineBuffers.elementData.length, 120, 'the data length did not move');
+  assert.strictEqual(layer.lineBuffers.elementIndex.length, 12,
+    'but the index array shrank, which only its own length check can notice');
+  layer.lineBuffers.needsResize = false;
+
+  // An UNCHANGED pass reallocates nothing at all: same array objects, in every group. This is what a
+  // length check written against the wrong array — one whose stride differs from the length it is
+  // compared with — gets wrong, because it then never matches and reallocates every frame.
+  const held = {
+    lineData: layer.lineBuffers.elementData,
+    lineIndex: layer.lineBuffers.elementIndex,
+    arcPositions: layer.arcBuffers.positionData,
+    arcColours: layer.arcBuffers.colourData,
+    triPositions: layer.triangleBuffers.positionData,
+    triTextures: layer.triangleBuffers.textureData,
+    bezData: layer.bezierBuffers.elementData,
+  };
+  layer.arcBuffers.needsResize = false;
+  layer.triangleBuffers.needsResize = false;
+  layer.bezierBuffers.needsResize = false;
+  updater.generate(layerWith(0, 4), 2, optionsFor(), core);
+  assert.strictEqual(layer.lineBuffers.elementData, held.lineData);
+  assert.strictEqual(layer.lineBuffers.elementIndex, held.lineIndex);
+  assert.strictEqual(layer.arcBuffers.positionData, held.arcPositions,
+    'the arc group checks its POSITION length, whose stride is the one it is compared against');
+  assert.strictEqual(layer.arcBuffers.colourData, held.arcColours);
+  assert.strictEqual(layer.triangleBuffers.positionData, held.triPositions,
+    'and the triangle group likewise');
+  assert.strictEqual(layer.triangleBuffers.textureData, held.triTextures);
+  assert.strictEqual(layer.bezierBuffers.elementData, held.bezData);
+  assert.strictEqual(layer.arcBuffers.needsResize, false, 'nothing latched');
+  assert.strictEqual(layer.triangleBuffers.needsResize, false);
+  // And those groups really do hold something, so the agreement above is not zero equalling zero.
+  assert.strictEqual(layer.arcBuffers.positionData.length, 3 * 6);
+  assert.strictEqual(layer.arcBuffers.colourData.length, 3 * 8);
+  assert.strictEqual(layer.triangleBuffers.positionData.length, 2 * 3 * 4);
+  assert.strictEqual(layer.triangleBuffers.textureData.length, 2 * 3 * 14);
+  assert.strictEqual(layer.bezierBuffers.elementData.length, 1 * (BEZIER_SEGMENTS + 1) * 2 * 14);
+
+  // A GROWN length reallocates, so the equality test is not a one-sided "shrunk only" test.
+  layer.lineBuffers.needsResize = false;
+  updater.generate(layerWith(6, 0), 2, optionsFor(), core);
+  assert.strictEqual(layer.lineBuffers.elementData.length, 240, 'growth is noticed too');
+  assert.notStrictEqual(layer.lineBuffers.elementData, held.lineData);
+
+  // EVERY write cursor is rewound by its resize, whether or not anything was reallocated. Poisoned by
+  // hand first, because the recording packers never advance them.
+  layer.lineBuffers.needsResize = false;
+  Object.assign(layer.lineBuffers, {
+    elementDataIndex: 77, elementIndexIndex: 78, elementMappingIndex: 79,
+    elementIntegerDataIndex: 80,
+  });
+  Object.assign(layer.arcBuffers, {
+    positionIndex: 71, colourIndex: 72, shadowIndex: 73, coreIndex: 74,
+  });
+  Object.assign(layer.triangleBuffers, {
+    positionIndex: 61, colourIndex: 62, textureIndex: 63, shadowIndex: 64,
+  });
+  Object.assign(layer.bezierBuffers, {
+    elementDataIndex: 51, elementIndexIndex: 52, elementMappingIndex: 53,
+    elementIntegerDataIndex: 54,
+  });
+  updater.generate(layerWith(6, 0), 2, optionsFor(), core);
+  assert.deepStrictEqual([
+    layer.lineBuffers.elementDataIndex, layer.lineBuffers.elementIndexIndex,
+    layer.lineBuffers.elementMappingIndex, layer.lineBuffers.elementIntegerDataIndex,
+  ], [0, 0, 0, 0], 'the line cursors');
+  assert.deepStrictEqual([
+    layer.arcBuffers.positionIndex, layer.arcBuffers.colourIndex,
+    layer.arcBuffers.shadowIndex, layer.arcBuffers.coreIndex,
+  ], [0, 0, 0, 0], 'the arc cursors, including the core one');
+  assert.deepStrictEqual([
+    layer.triangleBuffers.positionIndex, layer.triangleBuffers.colourIndex,
+    layer.triangleBuffers.textureIndex, layer.triangleBuffers.shadowIndex,
+  ], [0, 0, 0, 0], 'the triangle cursors, including the texture one');
+  assert.deepStrictEqual([
+    layer.bezierBuffers.elementDataIndex, layer.bezierBuffers.elementIndexIndex,
+    layer.bezierBuffers.elementMappingIndex, layer.bezierBuffers.elementIntegerDataIndex,
+  ], [0, 0, 0, 0], 'the bezier cursors');
+}
+
+{
+  // TEXT counting resolves content to get a count, and the count is the BIDI result's length, not the
+  // grapheme count. The two differ whenever the string carries explicit embedding controls, which the
+  // bidi algorithm removes: 'a<LRE>b<PDF>c' is five graphemes and three visual characters.
+  const { scene, updater } = recordingUpdater();
+  const text = {
+    type: 'text', text: 'a\u202Ab\u202Cc', fontFamily: 'Georgia', back: true, ...itemBag(),
+  };
+  updater.generate([descriptorFor({ id: 'BIDI', primitives: [text], numOfPrimitives: 1 })],
+    2, optionsFor(), coreDouble(true));
+  const layer = scene.allLayers.get('BIDI');
+  // Two triangles per visual character, plus two for the background plate.
+  assert.strictEqual(layer.triangleBuffers.numOfTriangles, 2 * 3 + 2);
+  assert.strictEqual(layer.triangleBuffers.totalnumOfVertices, 24);
+
+  // Without the plate, six. `back` is a separate quad, not part of the per-character run.
+  const plain = recordingUpdater();
+  plain.updater.generate([descriptorFor({
+    id: 'BIDI2',
+    primitives: [{ type: 'text', text: 'a\u202Ab\u202Cc', back: false, ...itemBag() }],
+    numOfPrimitives: 1,
+  })], 2, optionsFor(), coreDouble(true));
+  assert.strictEqual(plain.scene.allLayers.get('BIDI2').triangleBuffers.numOfTriangles, 6);
+}
+
+{
+  // The nine arguments `packTextPrimitive` receives, and the seven the glyph resolver receives. Every
+  // one of them is a plumbing decision the blocks above could not see, because they only ever asserted
+  // the RESULT of packing rather than what was handed to the packer.
+  const resolverCalls = [];
+  const glyphs = { a: { text: 'a' }, b: { text: 'b' } };
+  const resolver = {
+    getNonEmojiGlyphs: () => ['a', 'b'],
+    getGlyphsFromText(...args) { resolverCalls.push(args); return [glyphs.a, glyphs.b]; },
+  };
+  const harness = recordingUpdater({ resolver });
+  const text = {
+    type: 'text', text: 'ab', fontFamily: 'Georgia', isBold: true, back: false, ...itemBag(),
+  };
+  harness.updater.generate([descriptorFor({ id: 'PLUMB', primitives: [text], numOfPrimitives: 1 })],
+    2, optionsFor(), coreDouble(true));
+
+  assert.strictEqual(resolverCalls.length, 1, 'resolved once, on the packing pass');
+  const [resolved] = resolverCalls;
+  assert.strictEqual(resolved.length, 7);
+  assert.strictEqual(resolved[0], 'ab', 'the primitive\'s text');
+  assert.strictEqual(resolved[1], 'Georgia', 'the primitive\'s OWN family first');
+  assert.strictEqual(resolved[2], 'Arial', 'then the options\' family as the fallback');
+  assert.strictEqual(resolved[3], true, 'the primitive\'s bold flag, not a constant');
+  assert.deepStrictEqual(resolved[4], { textAtlas: false, fontIcons: false, imageAtlas: false },
+    'the SHARED rebuild flags — this is how a missing glyph escalates the frame');
+  assert.strictEqual(resolved[5], false,
+    'the container\'s reading direction, read once per full rebuild and passed through unaltered');
+  assert.strictEqual(resolved[6], harness.scene.textAtlas, 'and the live atlas');
+
+  const [, textArgs] = harness.calls.find(([name]) => name === 'packTextPrimitive');
+  assert.strictEqual(textArgs.length, 8);
+  assert.strictEqual(textArgs[1], harness.scene.allLayers.get('PLUMB'));
+  assert.strictEqual(textArgs[2], text);
+  assert.strictEqual(textArgs[4], false, 'force');
+  assert.strictEqual(textArgs[5], 2, 'rebuild level');
+  assert.deepStrictEqual(textArgs[6], [glyphs.a, glyphs.b], 'the resolved glyph run');
+  assert.strictEqual(textArgs[7], harness.scene.textAtlas.fontSize,
+    'and the atlas FONT SIZE, which is a distinct field from the atlas size');
+  assert.strictEqual(textArgs[7], 21, 'a real number, not undefined');
+
+  // A font ICON goes to the other packer, and it is handed the accumulating request bag itself — the
+  // same object `countPrimitives` registered the request in, not a copy.
+  const iconHarness = recordingUpdater();
+  const icon = {
+    type: 'text', text: '\uF002', isFontIcon: true, fontFamily: 'Icons', ...itemBag(),
+  };
+  iconHarness.updater.generate(
+    [descriptorFor({ id: 'ICONPLUMB', primitives: [icon], numOfPrimitives: 1 })],
+    2, optionsFor(), coreDouble(true),
+  );
+  const iconCall = iconHarness.calls.find(([name]) => name === 'packFontIconPrimitive');
+  assert.ok(iconCall, 'an icon does NOT go through the glyph-run packer');
+  assert.ok(!iconHarness.calls.some(([name]) => name === 'packTextPrimitive'));
+  const requests = iconCall[1][6];
+  assert.deepStrictEqual(Object.keys(requests), ['\uF002Icons'],
+    'keyed by text PLUS family, so one glyph in two families is packed twice');
+  // Checked field by field rather than as a whole object, because `buildFontIconAtlas` has since
+  // written its uv rectangle onto the same record.
+  assert.strictEqual(requests['\uF002Icons'].t, '\uF002', 'the text goes in `t`');
+  assert.strictEqual(requests['\uF002Icons'].ff, 'Icons', 'and the family in `ff`');
+}
+
+{
+  // Text is only repacked on a full rebuild, on an always-update layer, or when the layer holds
+  // absolute positions — the third of those three is the one no block above reached, because it needs
+  // an incremental frame on a layer that is absolute for the glyphs-along-links reason.
+  const harness = recordingUpdater();
+  const primitives = [{ type: 'text', text: 'ab', back: false, ...itemBag() }];
+  harness.updater.generate(
+    [descriptorFor({ id: 'LINK_TEXT', primitives, numOfPrimitives: 1 })],
+    2, optionsFor({ linkStyle: { glyphs: 'along' } }), coreDouble(true),
+  );
+  const packedOnFull = harness.calls.filter(([name]) => name === 'packTextPrimitive').length;
+  assert.strictEqual(packedOnFull, 1);
+  // Level 0, alwaysUpdate false. The only thing that can reach the packer is useAbsolutePosition.
+  harness.updater.generate(
+    [descriptorFor({ id: 'LINK_TEXT', primitives, numOfPrimitives: 1 })],
+    0, optionsFor({ linkStyle: { glyphs: 'along' } }), coreDouble(true),
+  );
+  assert.strictEqual(harness.scene.allLayers.get('LINK_TEXT').useAbsolutePosition, true);
+  assert.strictEqual(harness.calls.filter(([name]) => name === 'packTextPrimitive').length, 2,
+    'an absolute layer repacks its text on an incremental frame');
+
+  // And a layer that is NOT absolute does not, at level 0.
+  const quiet = recordingUpdater();
+  quiet.updater.generate([descriptorFor({ id: 'PLAIN', primitives, numOfPrimitives: 1 })],
+    2, optionsFor(), coreDouble(true));
+  const after = quiet.calls.length;
+  quiet.updater.generate([descriptorFor({ id: 'PLAIN', primitives, numOfPrimitives: 1 })],
+    0, optionsFor(), coreDouble(true));
+  assert.strictEqual(quiet.calls.length, after, 'an incremental frame packs nothing on a plain layer');
+}
+
+{
+  // The per-item alpha. The scene's two alphas are DISTINCT and neither is 1, because with both at 1 —
+  // as every fixture above had them — a background/ghost mix-up, a `*=` turned into `=`, and dropping
+  // either multiplication are all invisible.
+  const harness = recordingUpdater({ scene: { alpha: { background: 0.5, ghost: 0.25 } } });
+  const primitives = [
+    { type: 'line', ...itemBag() },
+    { type: 'line', ...itemBag({ bg: true }) },
+    { type: 'line', ...itemBag({ gh: true }) },
+    { type: 'line', ...itemBag({ bg: true, gh: true }) },
+  ];
+  harness.updater.generate([descriptorFor({ id: 'ALPHA', primitives, numOfPrimitives: 4 })],
+    2, optionsFor(), coreDouble(true));
+  const alphas = harness.calls.filter(([name]) => name === 'packLinePrimitive')
+    .map(([, args]) => args[3]);
+  assert.deepStrictEqual(alphas, [1, 0.5, 0.25, 0.125],
+    'a ghosted background item is faded TWICE — the artifact\'s arithmetic, kept');
+}
+
+{
+  // `shouldRebuildItem`'s answer, and the two arguments after it. The `force` and `rebuildLevel`
+  // arguments are in that order and are not interchangeable: level 2 rebuilds everything, `force`
+  // rebuilds regardless of level, and a merely dirty item rebuilds once.
+  const harness = recordingUpdater();
+  const clean = { type: 'line', itemPrimitives: { dirty: 0, positionIndex: [0] } };
+  const dirty = { type: 'line', itemPrimitives: { dirty: 1, positionIndex: [0] } };
+  const descriptors = [descriptorFor({
+    id: 'DIRTY', primitives: [clean, dirty], numOfPrimitives: 2, alwaysUpdate: false,
+  })];
+  harness.updater.generate(descriptors, 2, optionsFor(), coreDouble(true));
+  let recorded = harness.calls.filter(([n]) => n === 'packLinePrimitive').map(([, a]) => a);
+  assert.deepStrictEqual(recorded.map(a => [a[0], a[4], a[5]]), [
+    [true, false, 2], [true, false, 2],
+  ], 'a full rebuild writes both, and reports level 2 with force false');
+  // DEFECT 4, pinned: `dirty` is decremented on every call including the ones that answered true, and
+  // runs negative without clamping. After the full rebuild both counters have gone down.
+  assert.strictEqual(clean.itemPrimitives.dirty, -1);
+  assert.strictEqual(dirty.itemPrimitives.dirty, 0);
+
+  harness.calls.length = 0;
+  // `force` comes from the LAYER STATE's `alwaysUpdate`, not the descriptor's, and the state only
+  // re-reads the descriptor on a FULL rebuild — so an always-update descriptor has to arrive on a
+  // level-2 frame before it can force anything on a later incremental one.
+  harness.updater.generate([descriptorFor({
+    id: 'DIRTY', primitives: [clean, dirty], numOfPrimitives: 2, alwaysUpdate: true,
+  })], 2, optionsFor(), coreDouble(true));
+  recorded = harness.calls.filter(([n]) => n === 'packLinePrimitive').map(([, a]) => a);
+  assert.deepStrictEqual(recorded.map(a => [a[0], a[4], a[5]]), [
+    [true, true, 2], [true, true, 2],
+  ], 'alwaysUpdate reaches the packer as `force`');
+  assert.strictEqual(clean.itemPrimitives.dirty, -2, 'and the decrement keeps running');
+
+  harness.calls.length = 0;
+  // Now level 0 on that same state. Neither item is dirty any more, but `force` is still true, so both
+  // are written — which is what separates `force` from the level.
+  harness.updater.generate([descriptorFor({
+    id: 'DIRTY', primitives: [clean, dirty], numOfPrimitives: 2, alwaysUpdate: true,
+  })], 0, optionsFor(), coreDouble(true));
+  recorded = harness.calls.filter(([n]) => n === 'packLinePrimitive').map(([, a]) => a);
+  assert.deepStrictEqual(recorded.map(a => [a[0], a[4], a[5]]), [
+    [true, true, 0], [true, true, 0],
+  ], 'the level is the frame\'s own 0 while force stays true');
+
+  // Now a layer that is neither full nor forced: the answer must track `dirty` per item. Reached via an
+  // absolute layer, since that is the only way an unforced level-0 layer packs at all.
+  const second = recordingUpdater();
+  const fresh = { type: 'line', itemPrimitives: { dirty: 0, positionIndex: [0] } };
+  const stale = { type: 'line', itemPrimitives: { dirty: 3, positionIndex: [0] } };
+  const alongOptions = optionsFor({ linkStyle: { glyphs: 'along' } });
+  second.updater.generate([descriptorFor({
+    id: 'LINK_MIXED', primitives: [fresh, stale], numOfPrimitives: 2, alwaysUpdate: false,
+  })], 2, alongOptions, coreDouble(true));
+  second.calls.length = 0;
+  second.updater.generate([descriptorFor({
+    id: 'LINK_MIXED', primitives: [fresh, stale], numOfPrimitives: 2, alwaysUpdate: false,
+  })], 0, alongOptions, coreDouble(true));
+  recorded = second.calls.filter(([n]) => n === 'packLinePrimitive').map(([, a]) => a);
+  assert.deepStrictEqual(recorded.map(a => [a[0], a[4], a[5]]), [
+    [false, false, 0], [true, false, 0],
+  ], 'the clean item is skipped and the still-dirty one is written');
+}
+
+{
+  // The rebuild LEVEL a layer is stamped with, and the framebuffer alpha it is stamped with, are two
+  // different values written by the same function — so swapping them is only visible if both are
+  // asserted, and only if the descriptor's alpha is not itself a plausible level.
+  const harness = recordingUpdater();
+  harness.updater.generate([descriptorFor({ id: 'STAMP', fbAlpha: 0.375 })],
+    2, optionsFor(), coreDouble(true));
+  const layer = harness.scene.allLayers.get('STAMP');
+  assert.strictEqual(layer.rebuildBuffers, 2);
+  assert.strictEqual(layer.fbAlpha, 0.375);
+  harness.updater.generate([descriptorFor({ id: 'STAMP', fbAlpha: 0.875 })],
+    0, optionsFor(), coreDouble(true));
+  assert.strictEqual(layer.rebuildBuffers, 0, 'the frame\'s level, every frame');
+  assert.strictEqual(layer.fbAlpha, 0.875, 'and the descriptor\'s alpha, every frame');
+}
+
+{
+  // The float-texture question is asked with the OPTION as given, not negated: the option is named
+  // `disableFloatTexture` and the method is named `isFloatingPointSupported`, so the two read in
+  // opposite senses and a stray `!` is easy to write and impossible to see from the answer alone.
+  const asked = [];
+  const core = {
+    cleared: [],
+    isFloatingPointSupported(disabled) { asked.push(disabled); return true; },
+    clearTextureAtlas(atlas) { this.cleared.push(atlas); },
+  };
+  const harness = recordingUpdater();
+  harness.updater.generate([descriptorFor({ id: 'FLOAT' })], 2,
+    optionsFor({ _rendering: { disableFloatTexture: true, showTextAtlas: false, showFontIconAtlas: false, showImageAtlas: false } }), core);
+  assert.deepStrictEqual(asked, [true, true],
+    'the option is forwarded verbatim, once per pass including the restart');
+}
+
+{
+  // The three atlas refreshes, their ORDER, and what each releases. Order is observable only through
+  // the renderer core's `clearTextureAtlas`, which all three call — a per-call assertion cannot see it.
+  const harness = recordingUpdater();
+  const core = coreDouble(true);
+  // Frame one: no text atlas and no icon atlas, so both are built. The image atlas is not, because
+  // nothing came up short.
+  harness.updater.generate([descriptorFor({ id: 'REFRESH' })], 2, optionsFor(), core);
+  assert.strictEqual(harness.atlasBuilds.length, 1, 'the text atlas was built once');
+  const firstText = harness.scene.textAtlas;
+  const firstIcons = harness.scene.fontIconAtlas;
+  assert.ok(firstIcons, 'and the icon placeholder unconditionally');
+  // The first text refresh has no previous atlas to release, so only the icon atlas is cleared — with
+  // `scene.fontIconAtlas`, which is undefined at that point, and that is the artifact's shape.
+  assert.deepStrictEqual(core.cleared, [null], 'only the (absent) icon atlas');
+
+  // Frame two, forced by the debug flags: the TEXT atlas is released first and the ICON atlas second,
+  // which is the order the two refresh calls appear in.
+  core.cleared.length = 0;
+  harness.updater.generate([descriptorFor({ id: 'REFRESH' })], 2, optionsFor({
+    _rendering: {
+      disableFloatTexture: false, showTextAtlas: true, showFontIconAtlas: true, showImageAtlas: false,
+    },
+  }), core);
+  // Two releases, not four: the debug flags force a REBUILD but they do not set the pending-rebuild
+  // flags, so the walk is not restarted and each refresh runs once.
+  assert.strictEqual(core.cleared.length, 2);
+  assert.strictEqual(core.cleared[0], firstText.atlases,
+    'the text atlas is released by its `atlases` ARRAY, not as the atlas object');
+  assert.strictEqual(core.cleared[1], firstIcons,
+    'and the icon atlas as the descriptor itself — then in that order, text before icons');
+  assert.notStrictEqual(harness.scene.textAtlas, firstText, 'both were rebuilt');
+  assert.notStrictEqual(harness.scene.fontIconAtlas, firstIcons);
+
+  // With no flag and nothing pending, NOTHING is rebuilt or released — including the icon atlas, whose
+  // guard also fires when the atlas is merely absent.
+  const held = { text: harness.scene.textAtlas, icons: harness.scene.fontIconAtlas };
+  core.cleared.length = 0;
+  const builds = harness.atlasBuilds.length;
+  harness.updater.generate([descriptorFor({ id: 'REFRESH' })], 2, optionsFor(), core);
+  assert.deepStrictEqual(core.cleared, [], 'a settled frame releases nothing');
+  assert.strictEqual(harness.atlasBuilds.length, builds);
+  assert.strictEqual(harness.scene.textAtlas, held.text);
+  assert.strictEqual(harness.scene.fontIconAtlas, held.icons);
+
+  // `showTextAtlas` and `showFontIconAtlas` are separate options and go to separate refreshes.
+  core.cleared.length = 0;
+  harness.updater.generate([descriptorFor({ id: 'REFRESH' })], 2, optionsFor({
+    _rendering: {
+      disableFloatTexture: false, showTextAtlas: true, showFontIconAtlas: false, showImageAtlas: false,
+    },
+  }), core);
+  assert.deepStrictEqual(core.cleared, [held.text.atlases],
+    'the text flag rebuilds the text atlas and ONLY the text atlas');
+  assert.strictEqual(harness.scene.fontIconAtlas, held.icons);
+  // And the flag reaches the builder, which is what attaches the debug canvas.
+  assert.strictEqual(harness.atlasBuilds[harness.atlasBuilds.length - 1].show, true);
+}
+
+{
+  // `showImageAtlas` drives the image refresh, and the flag is passed THROUGH to the packer rather
+  // than being consumed by the guard — which is what attaches every bank's canvas to the document.
+  const harness = recordingUpdater({ store: storeOf([imageEntry({ url: 'a.png', width: 8, height: 8 })], {}) });
+  const core = coreDouble(true);
+  harness.updater.generate([descriptorFor({ id: 'IMG' })], 2, optionsFor(), core);
+  const quietAtlases = harness.scene.imageAtlases;
+  const appendsBefore = bodyAppends.length;
+
+  harness.updater.generate([descriptorFor({ id: 'IMG' })], 2, optionsFor({
+    _rendering: {
+      disableFloatTexture: false, showTextAtlas: false, showFontIconAtlas: false, showImageAtlas: true,
+    },
+  }), core);
+  assert.notStrictEqual(harness.scene.imageAtlases, quietAtlases, 'the image atlas was repacked');
+  assert.ok(bodyAppends.length > appendsBefore,
+    'and the flag reached packImageAtlas, which attached the bank canvases');
+  assert.ok(core.cleared.includes(quietAtlases),
+    'the previous banks are released BEFORE the new ones are packed');
+
+  // Without the flag and with nothing pending, the image atlas is left alone entirely.
+  const held = harness.scene.imageAtlases;
+  const appends = bodyAppends.length;
+  harness.updater.generate([descriptorFor({ id: 'IMG' })], 2, optionsFor(), core);
+  assert.strictEqual(harness.scene.imageAtlases, held);
+  assert.strictEqual(bodyAppends.length, appends);
+}
+
+{
+  // The family bookkeeping, which is three maps and easy to conflate. `frameFontFamilies` holds what
+  // THIS walk saw and is what the next atlas is built from; `packedFontFamilies` is what the current
+  // atlas was built from and is REPLACED, not merged, so a family that fell out of use is dropped.
+  const harness = recordingUpdater();
+  const core = coreDouble(true);
+  const withFamily = (id, family) => [descriptorFor({
+    id,
+    primitives: [{ type: 'text', text: 'ab', fontFamily: family, back: false, ...itemBag() }],
+    numOfPrimitives: 1,
+  })];
+
+  harness.updater.generate(withFamily('FAM', 'Georgia'), 2, optionsFor(), core);
+  // Two builds: the pre-restart refresh finds the atlas short, and the restart's refresh runs again.
+  const built = harness.atlasBuilds[harness.atlasBuilds.length - 1];
+  assert.deepStrictEqual(built.families, { Arial: true, Georgia: true },
+    'the options\' family and the primitive\'s, both recorded as `true`');
+  assert.strictEqual(built.resolver, harness.updater ? built.resolver : null);
+
+  // Frame two uses a DIFFERENT primitive family. The atlas that comes out must not carry Georgia,
+  // which is only true if `frameFontFamilies` was emptied at the end of the previous walk and
+  // `packedFontFamilies` was replaced rather than merged.
+  const builds = harness.atlasBuilds.length;
+  harness.updater.generate(withFamily('FAM', 'Verdana'), 2, optionsFor(), core);
+  assert.ok(harness.atlasBuilds.length > builds, 'a new family forces a rebuild');
+  assert.deepStrictEqual(harness.atlasBuilds[harness.atlasBuilds.length - 1].families,
+    { Arial: true, Verdana: true }, 'Georgia is gone — the frame map starts empty each walk');
+
+  // Frame three repeats frame two exactly, so nothing came up short and the level is NOT escalated.
+  // This is what proves the family was recorded as packed: without that, every frame re-flags.
+  const level = harness.updater.generate([descriptorFor({
+    id: 'FAM',
+    primitives: [{ type: 'text', text: 'ab', fontFamily: 'Verdana', back: false, ...itemBag() }],
+    numOfPrimitives: 1,
+    alwaysUpdate: true,
+  })], 0, optionsFor(), core);
+  assert.strictEqual(level, 0, 'a settled incremental frame stays incremental');
+}
+
+{
+  // The RETURN value is the level actually used, so an incremental frame that discovers a shortfall
+  // reports 2 — the caller uses it to decide what to upload. Asserted from level 0, which is the only
+  // input that separates "the level used" from "the level asked for".
+  const harness = recordingUpdater();
+  const core = coreDouble(true);
+  harness.updater.generate([descriptorFor({ id: 'ESC' })], 2, optionsFor(), core);
+  // Settled. Now an incremental frame with a brand-new family on an always-update layer.
+  const level = harness.updater.generate([descriptorFor({
+    id: 'ESC',
+    primitives: [{ type: 'text', text: 'ab', fontFamily: 'Tahoma', back: false, ...itemBag() }],
+    numOfPrimitives: 1,
+    alwaysUpdate: true,
+  })], 0, optionsFor(), core);
+  assert.strictEqual(level, 2, 'escalated from 0, and it is the escalated level that comes back');
+  // The layer was stamped 0 on the first walk and 2 on the restart, so the restart really re-walked.
+  assert.strictEqual(harness.scene.allLayers.get('ESC').rebuildBuffers, 2);
+
+  // A NEW ICON discovered on an incremental frame escalates the same way, through the other flag.
+  const icons = recordingUpdater();
+  icons.updater.generate([descriptorFor({ id: 'ESCI' })], 2, optionsFor(), coreDouble(true));
+  const iconLevel = icons.updater.generate([descriptorFor({
+    id: 'ESCI',
+    primitives: [{
+      type: 'text', text: '\uF00A', isFontIcon: true, fontFamily: 'Icons', ...itemBag(),
+    }],
+    numOfPrimitives: 1,
+    alwaysUpdate: true,
+  })], 0, optionsFor(), coreDouble(true));
+  assert.strictEqual(iconLevel, 2, 'a newly-seen icon escalates the frame');
+  assert.strictEqual(icons.scene.fontIconAtlas.img.width, 512,
+    'and the rebuilt atlas is a real one rather than the 1x1 placeholder');
+  // The icon's own text is what gets painted, from `t` — not its family.
+  const painted = icons.scene.fontIconAtlas.img._2d.calls.filter(call => call[0] === 'fillText');
+  assert.deepStrictEqual(painted.map(call => call[1]), ['\uF00A']);
+
+  // A REPEAT of that frame does not escalate again: the request is remembered.
+  const settled = icons.updater.generate([descriptorFor({
+    id: 'ESCI',
+    primitives: [{
+      type: 'text', text: '\uF00A', isFontIcon: true, fontFamily: 'Icons', ...itemBag(),
+    }],
+    numOfPrimitives: 1,
+    alwaysUpdate: true,
+  })], 0, optionsFor(), coreDouble(true));
+  assert.strictEqual(settled, 0);
+}
+
+{
+  // A CHANGE of icon family flags a rebuild; the same family twice does not. The guard is an AND of
+  // "an icon family is set" and "it differs", and both halves matter.
+  const harness = recordingUpdater();
+  const core = coreDouble(true);
+  harness.updater.generate([descriptorFor({ id: 'ICONFAM' })], 2, optionsFor(), core);
+  const first = harness.scene.fontIconAtlas;
+  harness.updater.generate([descriptorFor({ id: 'ICONFAM' })], 2, optionsFor(), core);
+  assert.strictEqual(harness.scene.fontIconAtlas, first, 'the same family rebuilds nothing');
+  harness.updater.generate([descriptorFor({ id: 'ICONFAM' })], 2,
+    optionsFor({ iconFontFamily: 'OtherIcons' }), core);
+  assert.notStrictEqual(harness.scene.fontIconAtlas, first, 'a changed family rebuilds');
+  const second = harness.scene.fontIconAtlas;
+  // No icon family at all leaves the remembered one in place rather than clearing it.
+  harness.updater.generate([descriptorFor({ id: 'ICONFAM' })], 2,
+    optionsFor({ iconFontFamily: '' }), core);
+  assert.strictEqual(harness.scene.fontIconAtlas, second, 'an empty family flags nothing');
+}
+
+{
+  // The text family DEFAULT. A null or undefined `fontFamily` is written back onto the options as
+  // 'sans-serif' — the options object is mutated, which is how the rest of the frame sees it — and the
+  // two cases are tested separately because they are ORed, not ANDed.
+  for (const missing of [null, undefined]) {
+    const harness = recordingUpdater();
+    const options = optionsFor({ fontFamily: missing });
+    harness.updater.generate([descriptorFor({ id: 'DEF' })], 2, options, coreDouble(true));
+    assert.strictEqual(options.fontFamily, 'sans-serif',
+      `a ${String(missing)} family is defaulted, and written back onto the options`);
+    assert.deepStrictEqual(harness.atlasBuilds[0].families, { 'sans-serif': true },
+      'and that is the family the atlas is built from, recorded as `true`');
+  }
+}
+
+{
+  // `copyLayerDescriptor` on the second full rebuild. Every field the descriptor owns has to arrive,
+  // and the fixture gives each a DISTINCT value so a field copied from its neighbour is visible —
+  // `useFramebuffer` and `drawFramebuffer` are different strings, `useView` and `overview` different
+  // truthy values.
+  const harness = recordingUpdater();
+  const core = coreDouble(true);
+  const primitives = [{ type: 'line', ...itemBag() }];
+  harness.updater.generate([descriptorFor({ id: 'COPY', primitives, numOfPrimitives: 1 })],
+    2, optionsFor(), core);
+  const layer = harness.scene.allLayers.get('COPY');
+  const arrays = layer.lineBuffers.elementData;
+  assert.strictEqual(arrays.length, 40, 'one line quad');
+  // Cleared as the shader would after uploading, so a needless reallocation is visible below.
+  layer.lineBuffers.needsResize = false;
+  layer.framebuffer = { kind: 'fb' };
+  layer.renderbuffer = { kind: 'rb' };
+  layer.framebufferTexture = { kind: 'texture' };
+
+  harness.updater.generate([descriptorFor({
+    id: 'COPY',
+    useFramebuffer: 'SHADOW_FB',
+    drawFramebuffer: 'OVERVIEW_FB',
+    useView: false,
+    overview: 'OV',
+    shadowType: 3,
+    isOverviewImage: true,
+    alwaysUpdate: true,
+    primitives,
+    numOfPrimitives: 1,
+  })], 2, optionsFor(), core);
+
+  assert.strictEqual(harness.scene.allLayers.get('COPY'), layer, 'the state object is kept');
+  assert.strictEqual(layer.lineBuffers.elementData, arrays, 'and so are its typed arrays');
+  assert.strictEqual(layer.useFramebuffer, 'SHADOW_FB');
+  assert.strictEqual(layer.drawFramebuffer, 'OVERVIEW_FB');
+  assert.strictEqual(layer.useView, false, 'the descriptor\'s own useView, not its overview');
+  assert.strictEqual(layer.overview, 'OV');
+  assert.strictEqual(layer.shadowType, 3);
+  assert.strictEqual(layer.isOverviewImage, true);
+  assert.strictEqual(layer.alwaysUpdate, true);
+  assert.strictEqual(layer.numOfPrimitives, 1);
+  assert.strictEqual(layer.primitives, primitives, 'the primitive array itself, by reference');
+  assert.deepStrictEqual([layer.framebuffer, layer.renderbuffer, layer.framebufferTexture],
+    [null, null, null], 'the three GPU handles are CLEARED, because the core owns them');
+  assert.strictEqual(layer.id, 'COPY', 'and the id is never copied — it is the map key');
+
+  // On an INCREMENTAL frame an existing state is returned untouched, descriptor changes and all.
+  harness.updater.generate([descriptorFor({
+    id: 'COPY', useFramebuffer: 'IGNORED', shadowType: -9, primitives, numOfPrimitives: 1,
+  })], 0, optionsFor(), core);
+  assert.strictEqual(layer.useFramebuffer, 'SHADOW_FB',
+    'an incremental frame cannot have changed the descriptor\'s shape, so it is not re-read');
+  assert.strictEqual(layer.shadowType, 3);
+}
+
+{
+  // `createLayerState`'s four buffer groups all start UNRESIZED, which is what makes the first frame's
+  // length checks the thing that latches the flag rather than a hardcoded first-time resize.
+  const state = createLayerState(descriptorFor());
+  for (const group of ['triangleBuffers', 'lineBuffers', 'arcBuffers', 'bezierBuffers']) {
+    assert.strictEqual(state[group].needsResize, false, `${group} starts unresized`);
+  }
+  // Each `skip` reaches back through the closed-over layer state rather than through `this`, so it
+  // still works DETACHED from its group — which is the property the src comment claims and which the
+  // block above could not test, because it called the helper as a method either way.
+  const detached = state.triangleBuffers.skip;
+  detached();
+  assert.strictEqual(state.triangleBuffers.positionIndex, 6 * shaders.TRIANGLE_POSITION_FLOATS,
+    'a detached skip still advances the right cursor');
+  const detachedArc = state.arcBuffers.skip;
+  detachedArc();
+  assert.strictEqual(state.arcBuffers.positionIndex,
+    6 * shaders.ARC_POSITION_FLOATS * ARC_SEGMENTS);
+  const detachedLine = state.lineBuffers.skip;
+  detachedLine();
+  assert.strictEqual(state.lineBuffers.elementDataIndex, 4 * shaders.LINE_VERTEX_FLOATS);
+  const detachedBezier = state.bezierBuffers.skip;
+  detachedBezier();
+  assert.strictEqual(state.bezierBuffers.elementDataIndex,
+    2 * shaders.BEZIER_VERTEX_FLOATS * (1 + BEZIER_SEGMENTS));
+}
+
+{
+  // The font-icon atlas descriptor's remaining two fields. Neither is read by this module, but both are
+  // read by the renderer core's texture uploader, where `rebuild: true` would re-upload every frame and
+  // a non-zero `size` would be taken for a real texture edge.
+  const atlas = buildFontIconAtlas({ q: { t: 'q' } }, 'Icons', false);
+  assert.strictEqual(atlas.rebuild, false);
+  assert.strictEqual(atlas.size, 0);
+  assert.strictEqual(atlas.texture, undefined, 'undefined, not null — the core tests for undefined');
+  const empty = buildFontIconAtlas({}, 'Icons', false);
+  assert.strictEqual(empty.rebuild, false);
+  assert.strictEqual(empty.size, 0);
+}
+
+{
+  // The icon MEASUREMENT scale. Icons are measured at the USABLE cell size, not the full cell pitch,
+  // and the difference is a font size of 248 with no vertical inset versus 240.25 with one — so
+  // asserting the font string and the y is what separates the two.
+  //
+  // The measurement double returns a width of 10 per character and the DOM line-height probe resolves
+  // to the reference size, so a one-character icon measures exactly `usableCellSize` on its height
+  // axis. That makes it the boundary case for the overflow test as well: at equality the scale-down is
+  // the identity and the inset is zero, so the icon is drawn unscaled at the cell top.
+  const requests = { one: { t: 'q', ff: 'Icons' } };
+  buildFontIconAtlas(requests, 'Icons', false);
+  const canvas = createdCanvases[createdCanvases.length - 1];
+  const [paint] = canvas._2d.calls.filter(call => call[0] === 'fillText');
+  assert.strictEqual(paint[1], 'q');
+  assert.strictEqual(paint[2], 128, 'drawn at the first cell centre');
+  assert.strictEqual(paint[3], 0, 'and at the row top, with no inset — it did not overflow');
+  assert.strictEqual(Number(/^([\d.]+)px/.exec(paint[5])[1]), 248,
+    'measured against the cell MINUS its padding, so the font size is the usable size exactly');
+}
+
+{
+  // The COLOUR-CHANNEL packing: three icon sets share one texture, one per channel, and the slot only
+  // advances when the rows run off the bottom. At 2048 that is eight cells across by eight rows down,
+  // so icon 65 is the first on the green channel and icon 129 the first on blue.
+  //
+  // No fixture above ever filled a channel, so `channelSlot` never left 0 — which made the second and
+  // third entries of the fill table, the row-overflow test and the slot's own increment all invisible.
+  const requests = {};
+  for (let index = 0; index < 130; index++) requests['i' + index] = { t: String.fromCharCode(97 + (index % 26)) };
+  buildFontIconAtlas(requests, 'Icons', false);
+  const keys = Object.keys(requests);
+  assert.strictEqual(requests[keys[0]].colourComponentTexture, 0);
+  assert.strictEqual(requests[keys[63]].colourComponentTexture, 0, 'the 64th is the last red one');
+  assert.strictEqual(requests[keys[64]].colourComponentTexture, 1, 'and the 65th starts green');
+  assert.strictEqual(requests[keys[127]].colourComponentTexture, 1);
+  assert.strictEqual(requests[keys[128]].colourComponentTexture, 2, 'the 129th starts blue');
+  // Restarting a channel restarts at the TOP LEFT, not wherever the rows had got to.
+  assert.strictEqual(requests[keys[64]].v1, 0, 'a new channel restarts at the top');
+  assert.strictEqual(requests[keys[64]].u1, requests[keys[0]].u1, 'and at the same left edge');
+  assert.strictEqual(Math.round(requests[keys[63]].v1 * 2048), 1792, 'the last red row is the 8th');
+  // The fill colours, in order, are pure red then pure green then pure blue — each fully opaque,
+  // because additive compositing of a transparent fill contributes nothing at all.
+  const canvas = createdCanvases[createdCanvases.length - 1];
+  const painted = canvas._2d.calls.filter(call => call[0] === 'fillText');
+  assert.strictEqual(painted.length, 130);
+  assert.strictEqual(painted[0][4], 'rgba(255,0,0,1)');
+  assert.strictEqual(painted[64][4], 'rgba(0,255,0,1)');
+  assert.strictEqual(painted[128][4], 'rgba(0,0,255,1)');
+  assert.strictEqual(new Set(painted.slice(0, 64).map(call => call[4])).size, 1,
+    'and the channel does not change mid-set');
+}
+{
+  // ONE pending flag, not three. Every frame above had at least two flags set at once — a new font
+  // family AND a new icon family — which makes the packing guard's three-way AND indistinguishable
+  // from an OR of any two of its terms. Dropping the icon family from the options leaves the text
+  // atlas as the only thing outstanding.
+  const harness = recordingUpdater();
+  const options = optionsFor({ iconFontFamily: '' });
+  const primitives = [{ type: 'line', ...itemBag() }, { type: 'line', ...itemBag() }];
+  harness.updater.generate(
+    [descriptorFor({ id: 'ONEFLAG', primitives, numOfPrimitives: 2 })], 2, options, coreDouble(true),
+  );
+  assert.strictEqual(harness.calls.filter(([n]) => n === 'packLinePrimitive').length, 2,
+    'the pre-restart pass counts but does NOT pack, so each primitive is packed exactly once');
+  // And the font-icon atlas was still built, from the OTHER half of its guard: no icon was requested
+  // and no icon family changed, so the only thing that can have fired is the atlas being absent.
+  assert.ok(harness.scene.fontIconAtlas, 'the placeholder atlas comes from the `!fontIconAtlas` term');
+  assert.strictEqual(harness.scene.fontIconAtlas.img.width, 1, 'and it is the 1x1 placeholder');
+}
+
+{
+  // `showFontIconAtlas` is passed THROUGH to the builder, where it attaches the atlas canvas to the
+  // document. Only observable with a real icon requested, because the empty-atlas branch never calls
+  // the debug-canvas factory at all — which is why every block above missed it.
+  const harness = recordingUpdater();
+  const icon = { type: 'text', text: '\uF0FF', isFontIcon: true, fontFamily: 'Icons', ...itemBag() };
+  const descriptors = [descriptorFor({ id: 'SHOWICON', primitives: [icon], numOfPrimitives: 1 })];
+  const before = bodyAppends.length;
+  harness.updater.generate(descriptors, 2, optionsFor(), coreDouble(true));
+  assert.strictEqual(harness.scene.fontIconAtlas.img.width, 512, 'a real atlas was built');
+  assert.strictEqual(bodyAppends.length, before,
+    'and with the flag off nothing was attached to the document');
+  harness.updater.generate(descriptors, 2, optionsFor({
+    _rendering: {
+      disableFloatTexture: false, showTextAtlas: false, showFontIconAtlas: true, showImageAtlas: false,
+    },
+  }), coreDouble(true));
+  assert.ok(bodyAppends.length > before, 'with it on, the atlas canvas is attached');
+}
+
+{
+  // The IMAGE atlas flag, raised by the GLYPH RESOLVER rather than by anything in this module: an emoji
+  // with no image in the store is a missing IMAGE, not a missing glyph. Reaching the image refresh that
+  // way — instead of through the `showImageAtlas` option — is what shows the option is forwarded to the
+  // packer rather than merely consumed by the guard.
+  //
+  // The resolver double raises the flag ONCE. A resolver that raised it on every call would recurse
+  // without end, because the restart re-walks the same primitive and re-discovers the same shortfall —
+  // which is a real property of this module and the reason a real atlas rebuild must satisfy the
+  // request that triggered it.
+  let raised = false;
+  const resolver = {
+    getNonEmojiGlyphs: () => ['a', 'b'],
+    getGlyphsFromText(text, family, fallback, bold, rebuildFlags) {
+      if (!raised) { raised = true; rebuildFlags.imageAtlas = true; }
+      return [];
+    },
+  };
+  const harness = recordingUpdater({ resolver });
+  const core = coreDouble(true);
+  const descriptors = [descriptorFor({
+    id: 'EMOJI',
+    primitives: [{ type: 'text', text: 'ab', back: false, ...itemBag() }],
+    numOfPrimitives: 1,
+    alwaysUpdate: true,
+  })];
+  const before = bodyAppends.length;
+  const settled = harness.scene.imageAtlases;
+  harness.updater.generate(descriptors, 2, optionsFor(), core);
+  assert.strictEqual(raised, true);
+  assert.notStrictEqual(harness.scene.imageAtlases, settled,
+    'the flag reached the image refresh and the atlas was repacked');
+  assert.strictEqual(bodyAppends.length, before,
+    'and with showImageAtlas off no bank canvas was attached — the flag is forwarded, not assumed');
+  assert.ok(core.cleared.includes(settled), 'the previous banks were released first');
+}
+
+{
+  // BOLDNESS is the primitive's own, so a regular primitive must resolve against the regular keys. The
+  // block above used a bold primitive, which cannot separate "the flag is forwarded" from "the flag is
+  // hardcoded true".
+  const resolverCalls = [];
+  const resolver = {
+    getNonEmojiGlyphs: () => ['a'],
+    getGlyphsFromText(...args) { resolverCalls.push(args); return []; },
+  };
+  const harness = recordingUpdater({ resolver });
+  harness.updater.generate([descriptorFor({
+    id: 'REGULAR',
+    primitives: [
+      { type: 'text', text: 'ab', isBold: false, back: false, ...itemBag() },
+      { type: 'text', text: 'ab', isBold: true, back: false, ...itemBag() },
+    ],
+    numOfPrimitives: 2,
+  })], 2, optionsFor(), coreDouble(true));
+  assert.deepStrictEqual(resolverCalls.map(args => args[3]), [false, true],
+    'each primitive\'s own weight, in order');
+}
+
+{
+  // `packedFontFamilies` is REPLACED by the frame's families, not merged with them, so a family that
+  // falls out of use is forgotten and its re-appearance forces a fresh atlas. Merging would leave the
+  // old family remembered for ever, and the atlas would never be rebuilt to contain it again.
+  const harness = recordingUpdater();
+  const core = coreDouble(true);
+  const withFamily = family => [descriptorFor({
+    id: 'DROP',
+    primitives: [{ type: 'text', text: 'ab', fontFamily: family, back: false, ...itemBag() }],
+    numOfPrimitives: 1,
+    alwaysUpdate: true,
+  })];
+  harness.updater.generate(withFamily('Georgia'), 2, optionsFor(), core);
+  harness.updater.generate(withFamily('Verdana'), 2, optionsFor(), core);
+  // Settled on Verdana. Georgia is now absent from the atlas AND must be absent from the remembered
+  // set, so bringing it back has to escalate.
+  const builds = harness.atlasBuilds.length;
+  const level = harness.updater.generate(withFamily('Georgia'), 0, optionsFor(), core);
+  assert.strictEqual(level, 2, 'a family that fell out of use is not remembered');
+  assert.ok(harness.atlasBuilds.length > builds, 'so it forces a rebuild when it comes back');
+  assert.deepStrictEqual(harness.atlasBuilds[harness.atlasBuilds.length - 1].families,
+    { Arial: true, Georgia: true }, 'and Verdana is gone in its turn');
+}
+
+{
+  // `noteFontFamily` records the options' family against BOTH maps, and the write to
+  // `packedFontFamilies` is the one that stops a primitive drawn in the options' own family from being
+  // treated as new. It only matters when the previous frame refreshed the atlas without walking any
+  // layer — then `packedFontFamilies` is replaced by an EMPTY frame map, and this write is all that
+  // repopulates it.
+  const harness = recordingUpdater();
+  const core = coreDouble(true);
+  const inOptionsFamily = alwaysUpdate => [descriptorFor({
+    id: 'OPTFAM',
+    primitives: [{ type: 'text', text: 'ab', fontFamily: 'Arial', back: false, ...itemBag() }],
+    numOfPrimitives: 1,
+    alwaysUpdate,
+  })];
+  harness.updater.generate(inOptionsFamily(true), 2, optionsFor(), core);
+
+  // A frame that walks no layer at all but still refreshes the text atlas, on the debug flag. Its
+  // frame map is empty, so `packedFontFamilies` is emptied with it.
+  harness.updater.generate([descriptorFor({ id: 'OPTFAM', numOfPrimitives: 0, primitives: [] })], 0,
+    optionsFor({
+      _rendering: {
+        disableFloatTexture: false, showTextAtlas: true, showFontIconAtlas: false,
+        showImageAtlas: false,
+      },
+    }), core);
+
+  // Now a primitive in the options' family, on an incremental frame. Nothing is new, so nothing should
+  // escalate — which is only true if the options' family was recorded as packed on the way past.
+  const level = harness.updater.generate(inOptionsFamily(true), 0, optionsFor(), core);
+  assert.strictEqual(level, 0,
+    'the options\' family counts as already packed, so a primitive using it is not a shortfall');
 }
 console.log('suite-webgl: atlas layers ok');
 
