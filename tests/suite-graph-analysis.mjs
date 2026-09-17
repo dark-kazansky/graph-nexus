@@ -1019,7 +1019,16 @@ const bridgedTriangles = () => modelOf(['a1', 'a2', 'a3', 'b1', 'b2', 'b3'], [
   // invariant under a different seed, a different trial budget, a different perturbation threshold,
   // a scatter that runs in the wrong half, an unsnapshotted scatter, and a link scan that records
   // only one direction — every one of those still cuts the bridge, and all of them change this line.
-  assert.deepStrictEqual(clusters(graph, {}), [['b2', 'b3', 'b1'], ['a1', 'a3', 'a2']],
+  //
+  // THIS LINE MOVED WHEN A PORT ERROR IN `createSeededRandom` WAS REVERSED, and that is the best
+  // evidence the reversal mattered. It read `[['b2', 'b3', 'b1'], ['a1', 'a3', 'a2']]` while
+  // `coreUtils.createSeededRandom` carried an added `Math.floor` on the second term of artifact:465.
+  // The artifact truncates neither term, the two streams diverge from the first draw, and both callers
+  // seed with `CONSISTENT_SEED` — so the trial trajectory here is different, both in which community
+  // is found first and in each community's member order. Everything this assertion was written to
+  // catch it still catches; the partition it lands on is unchanged, which is why the normalised
+  // comparison above did not move.
+  assert.deepStrictEqual(clusters(graph, {}), [['a1', 'a3', 'a2'], ['b1', 'b2', 'b3']],
     'the seeded trajectory, not just the partition it lands on');
 }
 {
@@ -1101,10 +1110,25 @@ const bridgedTriangles = () => modelOf(['a1', 'a2', 'a3', 'b1', 'b2', 'b3'], [
     { id: 'l4', id1: 'n3', id2: 'n5', d: { w: 3 } }, { id: 'l5', id1: 'n3', id2: 'n6', d: { w: 3 } },
     { id: 'l6', id1: 'n5', id2: 'n6', d: { w: 1 } },
   ]);
+  // BOTH OF THESE MOVED WHEN THE `createSeededRandom` PORT ERROR WAS REVERSED, and unlike the
+  // trajectory snapshot above, **the partition itself changed** — four communities became three:
+  //
+  //   floored port (Schrage)     [['n0','n1'], ['n2','n6'], ['n3','n5'], ['n4']]
+  //   artifact:465 (as written)   [['n0','n3','n5'], ['n1','n2','n6'], ['n4']]
+  //
+  // This is the honest cost of the reversal and the reason it is worth stating loudly: `clusters` is a
+  // stochastic modularity search, this fixture was chosen precisely because its perturbation moves fire
+  // and matter, and a different random stream therefore finds a different local optimum. The new
+  // partition is the one the artifact's own generator produces, which is the only correctness criterion
+  // this project has. Both are defensible modularity-wise (internal weight 5 and 6 against a 1-weight
+  // bridge), so nothing here says the old answer was wrong — only that it was not the library's.
+  //
+  // `n4` stays a singleton in both, so the `count === 1 ||` short circuit this fixture exists to
+  // exercise is still exercised in the same direction.
   assert.deepStrictEqual(normalisedClusters(clusters(sparse, { value: 'w' })),
-    [['n0', 'n1'], ['n2', 'n6'], ['n3', 'n5'], ['n4']]);
+    [['n0', 'n3', 'n5'], ['n1', 'n2', 'n6'], ['n4']]);
   assert.deepStrictEqual(clusters(sparse, { value: 'w' }),
-    [['n4'], ['n1', 'n0'], ['n6', 'n2'], ['n5', 'n3']], 'bookkeeping order, seeded');
+    [['n4'], ['n5', 'n3', 'n0'], ['n6', 'n2', 'n1']], 'bookkeeping order, seeded');
   // `n4` is isolated, so `weightedDegrees` scores it zero while its neighbours carry real weight.
   assert.deepStrictEqual(weightedDegrees(sparse, { value: 'w' }),
     { n0: 4, n1: 5, n2: 3, n3: 6, n4: 0, n5: 6, n6: 10 });

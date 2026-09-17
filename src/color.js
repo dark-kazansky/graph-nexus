@@ -59,8 +59,36 @@ export const NAMED_COLORS = Object.freeze({
   touch: 'rgba(255,0,0,0.6)',
 });
 
-const RGB_PATTERN = /^(?:rgb)?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)$/i;
-const RGBA_PATTERN = /^(?:rgba)?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*([\d.]+)\s*\)$/i;
+/**
+ * artifact:655, transcribed character for character.
+ *
+ * PORT ERROR, REPAIRED. This reconstruction previously wrote both patterns loosely, as
+ *
+ *   const RGB_PATTERN  = /^(?:rgb)?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)$/i;
+ *   const RGBA_PATTERN = /^(?:rgba)?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*([\d.]+)\s*\)$/i;
+ *
+ * and that disagrees with the artifact in three observable ways. The artifact spells each channel as
+ * an explicit 0-255 alternation, not `\d{1,3}`; it allows at most ONE space either side of a comma
+ * (`\s?`, not `\s*`); and its alpha group is the closed set `(0|1|0\.\d{0,20}|1\.0)` rather than
+ * `[\d.]+`. It also has no whitespace allowance before the closing paren of the rgba form.
+ *
+ * The difference is not cosmetic — an unmatched pattern makes `parseColorChannels` return `[]`, which
+ * is a different answer, not a stricter one:
+ *
+ *   parseColorChannels('rgb(300, 0, 0)')   artifact []            loose port [300, 0, 0]
+ *   parseColorChannels('rgb(  1, 2, 3)')   artifact []            loose port [1, 2, 3]
+ *   parseColorChannels('rgba(0,0,0,.5)')   artifact []            loose port [0, 0, 0, 0.5]
+ *   parseColorChannels('rgba(0,0,0,1.5)')  artifact []            loose port [0, 0, 0, 1.5]
+ *
+ * Every entry of `NAMED_COLORS` above still matches, which is the corroboration that the strict
+ * reading is the right one: the table is written with exactly one space after each comma, and the
+ * `rgba` entries put no space before the closing paren. The alternation and the `\s?` were written
+ * to accept that table and nothing sloppier.
+ */
+const RGB_PATTERN =
+  /^(?:rgb)?\(\s?([0-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5])\s?,\s?([0-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5])\s?,\s?([0-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5])\s?\)$/i;
+const RGBA_PATTERN =
+  /^(?:rgba)?\(\s?([0-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5])\s?,\s?([0-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5])\s?,\s?([0-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5]),\s?(0|1|0\.\d{0,20}|1\.0)\)$/i;
 const HEX_SHORT_PATTERN = /^#([0-9a-f])([0-9a-f])([0-9a-f])$/i;
 const HEX_LONG_PATTERN = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i;
 

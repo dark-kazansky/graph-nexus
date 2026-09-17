@@ -25083,3 +25083,499 @@ cell should lose them too if it is carrying them separately.)
    three-level crossing fixture — true of the right answer and of any mutant that stops early, including one
    that does nothing at all. The `cr32` block pins the exact vertex order of every one of 103 levels, which
    is what makes "the cap cut it off at level 2" a statement rather than a hope.
+
+## Item A begins — the first-wave queue, and its first four modules
+
+The second-wave queue is closed, so what is left is the **first wave**: 65 modules that carry a test file but no
+mutation evidence under the current protocol. `tests/rank-firstwave.mjs` derives that queue the way
+`rank-unmeasured.mjs` derived the second-wave one, and `npm run rank-firstwave -- --audit` proves the two
+partition `src/` with nothing lost and nothing double-counted.
+
+**Writing the queue script found two things before a single mutant was run.**
+
+First, an **ownership bug in my own first draft**. I classed `regression.mjs` and `cross-check.mjs` as tools
+rather than test files, and the `--audit` mode immediately reported twelve modules as "referenced by no test at
+all" — which `audit-suites.mjs` denies, because both are in the `npm test` chain and `regression.mjs` alone owns
+those twelve. The audit mode exists precisely because that mistake is invisible without it: the queue would have
+looked shorter and cleaner while hiding thirteen modules. **A derived list still needs a cross-check against an
+independently derived list.**
+
+Second, a **false claim in `rank-unmeasured.mjs`'s own docstring**, load-bearing for its central exclusion. It
+justified excluding first-wave modules by saying `coreUtils.js`, `color.js` and `box.js` "have had their own
+suite and their own mutation run for a long time", and called `coreUtils.js` "the single best-tested module in
+the tree". Of the three, only `box.js` had a mutation row. `coreUtils.js` — **fan-in 124, the most-imported
+module in the tree** — had no mutation evidence and *no dedicated test file at all*: nine files import it and
+not one owned it. The exclusion was still correct (it is not second-wave work) but the reason given was wrong,
+and the wording had turned "not our job this wave" into "already done". Corrected in place.
+
+### The first four modules: 662 mutants, 96.8% killed, and two port errors
+
+| module | fan-in | test file | run | killed | survivors |
+|---|---|---|---|---|---|
+| `coreUtils.js` | 124 | `core-utils.mjs` (new) | 205 | 199 | 6 equivalent |
+| `constants.js` | 39 | `core-constants.mjs` (new) | 85 | 85 | — |
+| `color.js` | 33 | `core-colour.mjs` (new) | 184 | 175 | 9 equivalent |
+| `textMeasurement.js` | 25 | `core-text-measurement.mjs` (new) | 188 | 185 | 2 equivalent, 1 unresolved |
+
+**All four needed new dedicated files, and the reason generalises.** Not one of the nominated owners was
+characterising the module it owned: `chart-wiring.mjs` imports a single `coreUtils` function as a collaborator,
+`core-auto-fit-font-size.mjs` reads one member of `constants.js`, `component-builder.mjs` touches three
+`textMeasurement` setters. **`core-image-recolouring.mjs` was worse than incidental — it computed ten expected
+values with the same `hslToRgb`/`rgbToHsl` pair it was exercising, so those assertions held however wrong the
+conversion was.** That is the strongest form of the tautological-assertion failure seen on this project: not a
+weak oracle but the code under test *as* the oracle.
+
+**Two port errors, in the very first modules the queue pointed at.** Both are described in PROGRESS.md under
+`### Eight port errors were found and fixed`. The `color.js` one is a loose regex where the artifact is strict,
+which changes answers rather than tightening them. The `coreUtils.createSeededRandom` one is the more
+interesting of the two and the most consequential repair in the project so far:
+
+- The port had added `Math.floor` to the second term of artifact 465 — correct as *Schrage's algorithm*, absent
+  from the artifact. **Reversed**, on the `textureAtlas` precedent: the artifact is the specification, and a
+  reconstruction that silently improves on it disagrees with the library while looking more correct.
+- The corroboration is the artifact's own **sibling** generator at 1880, which truncates *both* terms
+  (`e * (i % n | 0) - o * (i / n | 0)`). The author knew how to truncate and did not do it at 465, so the
+  omission is the library's defect. **A second implementation of the same idea inside the artifact is the
+  strongest evidence available about intent** — this is the same kind of argument as reading the callee to
+  adjudicate the `leafletInput` gate, and the second time in two items that the decisive evidence was somewhere
+  other than the line in question.
+- Reversing it moved **eight seeded snapshots** across two suites, and one of them was not an ordering but a
+  **result**: a sparse weighted graph clusters into three communities under the artifact's stream where it made
+  four under the floored one. Everything downstream of `consistent: true` shifts. Each moved snapshot is
+  annotated in place with its previous value.
+- The rewrite of six coordinate triples was done by a script that reads each assertion's own reported `actual`
+  and `expected` objects and swaps the literal, matching on the expected values so it can only rewrite the
+  assertion that failed. Hand-transcribing a dozen float tuples out of diff output is where errors come from.
+  Two details worth keeping: the script had to blank comment lines before searching, because documenting a
+  rewrite necessarily quotes the old values and they then collide with the literal being looked for; and it
+  must verify the match is unique, which is what caught that collision instead of silently rewriting a comment.
+- The permutation invariant survived the rewrite: two assertions that deliberately hold the *same* coordinates
+  by different routes (`mode: 'incremental'` and `structural`, the latter with `a` and `b` swapped) still do.
+  That is the check worth running after any mechanical snapshot update — **the values change, the relationships
+  between them must not.**
+
+Eleven mutants now sit on those two lines. Ten die outright, including all three ways of reintroducing a
+truncation (`Math.floor` on one term, on both, and `| 0` on both). The eleventh, `SEED-wrap-gte`, is
+**equivalent by enumeration** rather than by hand-waving: `seed` is confined to `(0, MODULUS]`, on each band
+`floor(seed/quotient) === k` the update is linear with slope `MULTIPLIER - remainder/quotient = 48270.9235974955`
+— never zero, so at most one root per band — and evaluating the real double arithmetic at the root of all 48,272
+bands that fit the range yields exactly one exact zero, at `seed = 0`, which the `if (!seed)` guard intercepts
+before the arithmetic runs. So no reachable seed makes `next === 0` and `>` cannot be told from `>=`.
+
+### One thing left half-done, recorded rather than hidden
+A concurrent wave on the thirteen `regression.mjs`-owned modules died on a transport error after writing seven
+new test files but before producing any counts. Six of the seven pass and are wired into the chain as genuine
+coverage; the seventh, `core-glyph-widgets.mjs`, was unfinished and carried a demonstrably wrong expected value
+(`61.37286570317839` against an actual `61.20776575263543`, and it fails identically against the pre-repair
+`src/`, so it is not fallout from either port error). It was **deleted rather than wired or left lying around**:
+an unwired failing test file is worse than no file, because it looks like coverage and never runs.
+`glyphWidgets.js` stays on the queue.
+# First wave, batch 1 — the four highest fan-in unmeasured modules
+
+`npm run rank-firstwave -- --by-file` put these at the head of the queue by fan-in. All four carried a
+test file and no mutation evidence. **All four needed a dedicated suite**; none of the nominated owning
+files was characterising the module it was said to own.
+
+## Header
+
+| module | lines | fan-in | nominated owner | suite actually used | banner |
+|---|---|---|---|---|---|
+| `src/coreUtils.js` | 573 | 124 | `tests/chart-wiring.mjs` | **`tests/core-utils.mjs` (new)** | `core-utils: all assertions passed` |
+| `src/constants.js` | 96 | 39 | `tests/core-auto-fit-font-size.mjs` | **`tests/core-constants.mjs` (new)** | `core-constants: all assertions passed` |
+| `src/color.js` | 289 | 33 | `tests/core-image-recolouring.mjs` | **`tests/core-colour.mjs` (new)** | `core-colour: all assertions passed` |
+| `src/textMeasurement.js` | 369 | 25 | `tests/component-builder.mjs` | **`tests/core-text-measurement.mjs` (new)** | `core-text-measurement: all assertions passed` |
+
+Driver line (one per module; the mutant JSON lives in the private tmp dir `/tmp/fw18/`):
+
+```
+node tests/mutate.mjs src/coreUtils.js       tests/core-utils.mjs            "$(cat /tmp/fw18/coreUtils.json)"  'core-utils: all assertions passed'
+node tests/mutate.mjs src/constants.js       tests/core-constants.mjs        "$(cat /tmp/fw18/constants.json)"  'core-constants: all assertions passed'
+node tests/mutate.mjs src/color.js           tests/core-colour.mjs           "$(cat /tmp/fw18/color.json)"      'core-colour: all assertions passed'
+node tests/mutate.mjs src/textMeasurement.js tests/core-text-measurement.mjs "$(cat /tmp/fw18/tm.json)"         'core-text-measurement: all assertions passed'
+```
+
+Every `find` was checked for `original.split(find).length - 1 === 1` before the run, by
+`/tmp/fw18/mk.py`, which refuses to emit a set containing a 0-match or 2+-match triple, a duplicate
+label or a no-op. Four triples were rejected on the first pass and rewritten; the driver reported no
+`SKIP` lines in any run.
+
+## Results
+
+Counts are from one final pass of the full mutant set per module against the finished tests.
+
+| module | test file | run | killed | survivors |
+|---|---|---|---|---|
+| `src/coreUtils.js` | `tests/core-utils.mjs` | 194 | 189 | 5 |
+| `src/constants.js` | `tests/core-constants.mjs` | 85 | 85 | 0 |
+| `src/color.js` | `tests/core-colour.mjs` | 184 | 175 | 9 |
+| `src/textMeasurement.js` | `tests/core-text-measurement.mjs` | 188 | 185 | 3 |
+| **total** | | **651** | **634** | **17** |
+
+97.4% killed. **16 of the 17 survivors are argued EQUIVALENT; 1 is recorded `unresolved`.**
+
+`npm test --silent` passes the whole chain: 100 banners, exit 0. Runtime cost of the four new files,
+measured three times each on the same machine with `/usr/bin/time -p` over the chain with and without
+them: **8.37 s → 8.49 s, so ~0.12 s added (~1.4%)**. Run alone the four total 0.11 s.
+
+One fixture was rewritten purely on measured cost: pinning `wrapTextByEstimate`'s non-termination by
+letting it run to `RangeError` took **21.3 s**, which would have been 21.3 s *per mutant*. Replaced by
+a counting accumulator that throws after six pushes; the same fact, 0.03 s.
+
+---
+
+## Survivors
+
+### `src/coreUtils.js` — 5, all equivalent
+
+1. **`deepEqual-undefined-guard-dropped`** — removed `if (left === undefined && right === undefined) return true;`.
+   *Containment.* With the guard gone, `(undefined, undefined)` reaches the final `return left === right`,
+   which answers `true`. No intermediate branch can intercept it: `isPlainObject(undefined)` is false,
+   `typeof undefined === 'number'` is false, `Array.isArray(undefined)` is false and
+   `undefined instanceof Date` is false. The guard is a shortcut to an answer the fall-through already
+   gives.
+
+2. **`idSuffix-falsy-guard`** — `if (id === null || id === undefined)` → `if (!id)`.
+   *Containment over the falsy set.* The added values are `''`, `0`, `-0`, `NaN` and `false`. Each
+   stringifies to `''`, `'0'`, `'0'`, `'NaN'`, `'false'` — none contains `U+2704`, so
+   `lastIndexOf(ID_SUFFIX_SEPARATOR)` is `-1` and the function returns `null`, which is exactly what
+   the widened guard returns. Note the asymmetry: the identical mutant on **`idWithoutSuffix` was
+   killed**, because there the fall-through returns the *text* (`'0'`) rather than `null`.
+
+3. **`sign-lte`** — `value < 0 ? -1 : 1` → `value <= 0 ? -1 : 1`.
+   *Reachability.* The two readings differ only at `value === 0`, and `if (value === 0) return 0;` on
+   the line above means 0 never reaches the expression. `-0 === 0` is true, so negative zero is
+   guarded too, and `NaN` fails both comparisons identically.
+
+4. **`random-wrap-gte`** — `next > 0 ? next : next + MODULUS` → `next >= 0 ? ...`.
+   *Reachability, measured.* The two differ only when `next` is exactly `0`, where the original wraps
+   the state to `MODULUS` (returning 1) and the mutant leaves it at 0. Reachable seeds: the only two
+   callers are `clusters.js:131` and `layoutDispatcher.js:172`, both `random.setSeed(consistent ? CONSISTENT_SEED : null)`,
+   and `null` is falsy so it returns from `Math.random()` before reaching this line. The reachable
+   seed set is therefore the single orbit of `900736044081`. Iterating that orbit **10,000,000 steps
+   found 0 exact zeros, closest approach 263.24** (0.4 s). An exact `0.0` requires bit-identical
+   cancellation of two products in a floating-point recurrence whose state is non-integral from the
+   second step.
+
+5. **`random-initial-seed-zero`** — `createSeededRandom(initialSeed = null)` → `= 0`.
+   *Containment.* `seed` is read in exactly one place, `if (!seed) return Math.random();`. `null` and
+   `0` are both falsy, so both defaults take the same branch, and any caller that cares calls
+   `setSeed` which overwrites before any other read.
+
+### `src/constants.js` — 0 survivors.
+
+### `src/color.js` — 9, all equivalent
+
+6. **`named-gray-alias-broken`** — `gray: GREY` → `gray: 'rgb(128, 128, 128)'`.
+   *Containment.* `GREY` is that exact string literal. Two equal primitive strings are
+   indistinguishable by any observation in the language, including `===`, so no assertion can separate
+   an aliased constant from an inlined equal one.
+
+7. **`clearCaches-only-channels`** and 14. **`fade-cache-never-read`** — the same argument.
+   *Containment.* `fade`'s result depends only on `color` and `opacity`, both of which are in the cache
+   key, and on `parseColorChannels`/`getAlpha`, which are pure. It returns a **string**, so there is no
+   identity to observe either. A retained entry can therefore only equal a recomputed one, and never
+   reading the cache can only be slower. Contrast **`clearCaches-only-fade`, which was killed**: the
+   channel cache hands out its own mutable array, so a corrupted entry is observable and clearing it
+   is not.
+
+9. **`getAlpha-transparent-lowercased`** — `color === 'transparent'` → `String(color).toLowerCase() === 'transparent'`.
+   *Containment through the table.* The widened guard only adds other casings of the word, and
+   `NAMED_COLORS.transparent` is `'rgba(255,255,255,0.0)'`, whose parsed alpha is `0` — so both paths
+   answer `0` for `'Transparent'`, `'TRANSPARENT'` and every other casing. The suite pins that
+   coincidence explicitly rather than leaving it implicit.
+
+10. **`getAlpha-gte`** — `channels.length === 4` → `>= 4`.
+    *Containment on the callee.* `parseColorChannels` has exactly four `return` statements, producing
+    arrays of length 0 (`[]`), 3 (the rgb map), 4 (the rgba map plus one `push`) and 3 (the hex map).
+    No path can produce a length above 4, so the two comparisons agree on every reachable value.
+
+11. **`rgbToHsl-sat-branch-gte`** — `lightness > 0.5` → `>= 0.5`.
+    *Algebraic.* The two arms are `span / (2 - max - min)` and `span / (max + min)`. `lightness` is
+    `(max + min) / 2`, so `lightness === 0.5` ⟺ `max + min === 1` ⟺ `2 - max - min === 1 === max + min`.
+    At the boundary the two denominators are the same number.
+
+12. **`hueToChannel-band1-lte`** — `hue < 1/6` → `<=`.
+    *Algebraic.* At `hue === 1/6` the first band returns `low + (high - low) * 6 * (1/6)`, which is
+    `high`, and the second band returns `high`.
+
+13. **`hslToRgb-sat-guard-dropped`** — removed the whole `if (saturation === 0)` short circuit.
+    *Algebraic.* At `s === 0`, `high` is `l * (1 + 0) = l` on one branch and `l + 0 - 0 = l` on the
+    other, and `low = 2l - high = l`. Every band of `hueToChannel` then returns a convex combination
+    of two equal values: band 1 gives `l + 0`, band 2 gives `high = l`, band 3 gives `l + 0`, the tail
+    gives `low = l`. All three channels come out as `round(255 * l)`, which is what the short circuit
+    returns.
+
+15. **`hslToRgb-high-branch-gte`** — `lightness < 0.5` → `<= 0.5`.
+    *Algebraic.* At `l === 0.5`: `l * (1 + s) = 0.5 + 0.5s`, and `l + s - l*s = 0.5 + s - 0.5s = 0.5 + 0.5s`.
+
+### `src/textMeasurement.js` — 2 equivalent, 1 unresolved
+
+16. **`measure-cache-null-check`** — `if (size === undefined)` → `if (!size)`.
+    *Containment on the writer.* `textSizeCache[cacheKey]` is written in exactly one place, as
+    `size = { width, height }` — an object literal, always truthy. So the entry is either `undefined`
+    or truthy, and `!size` and `size === undefined` agree on both.
+
+17. **`measure-applyFont-resolved-family`** — `applyFont(context, REFERENCE_FONT_SIZE, bold, fontFamily)`
+    → `..., family)`, where `family = fontFamily || FALLBACK_FONT_FAMILY`.
+    *Containment on the callee.* `applyFont`'s first statement is
+    `quoteIfNeeded(fontFamily || FALLBACK_FONT_FAMILY)`, the same coalesce, and it is idempotent:
+    `FALLBACK_FONT_FAMILY || FALLBACK_FONT_FAMILY` is `FALLBACK_FONT_FAMILY`. Passing the resolved
+    value or the raw one produces the same font string for every input.
+
+18. **`estimate-floor`** — `Math.ceil((remaining.length * maxWidth) / remainingWidth)` → `Math.floor(...)`.
+    **`unresolved`.**
+    *Measured reason, not an estimate.* The starting break is a proportional guess that the surrounding
+    bidirectional walk then corrects, and in every fixture tried the walk reached the same break from
+    both starting points. Concretely:
+    - In the main harness the width is one unit per character, so the ratio
+      `length * maxWidth / remainingWidth` reduces to `maxWidth` exactly and `ceil` and `floor` are
+      *identically equal*. That is a harness property, and it was found and worked around rather than
+      read as a property of the code.
+    - Switching to the `wide` family (2 units per character) makes the ratio `maxWidth / 2` and forces
+      a genuine 1-character difference. Four fixtures were run this way — `'aa bb cc dd'` at widths 5
+      and 7, `'a bb ccc dddd'` at 9, `'aa bb cc dd ee ff'` at 11 — with `ceil`/`floor` estimates of
+      3/2, 4/3, 5/4 and 6/5. All four produced identical line arrays, because the right-walk
+      (`nextWidth < maxWidth && nextWidth > 0`) recovers the extra character.
+    - **What is missing is precise:** a fixture in which the right-walk *cannot* recover, i.e. one where
+      the `floor` estimate falls to the left of the string's **last** space while the `ceil` estimate
+      falls at or right of it. At that position `nextBreakAt` is `-1`, `substring(0, -1)` is `''`, and
+      `nextWidth` is `0` — which fails the `nextWidth > 0` half of the walk condition and freezes the
+      break one word short. Constructing it needs the estimate to straddle the final space with the
+      remaining text still over-wide. Three attempts (`'aaaa b'` at widths 5 and 7, `'aaaaaa bb'` at 7,
+      all with the 2× family) all hit the module's own non-termination defect instead — the unbreakable
+      first segment makes the function spin, so it returns nothing to compare. That is the measured
+      obstacle: the region of input where the two estimates differ observably overlaps the region where
+      the function does not terminate, and separating them needs a fixture with at least two spaces
+      *and* a final space positioned between `floor(maxWidth/2)` and `ceil(maxWidth/2)`. Left open with
+      that statement rather than declared equivalent, because the walk demonstrably does *not* always
+      converge — the over-stated-`textWidth` case in the suite produces a different wrap, so
+      "the walk corrects any starting point" is false as a general argument.
+
+---
+
+## New test files
+
+**Four created, and `chart-wiring.mjs`, `core-auto-fit-font-size.mjs`, `core-image-recolouring.mjs` and
+`component-builder.mjs` were left untouched.** In each case the nominated owner is a coherent suite
+about a *different* module, and appending 200-600 lines about a shared utility would have made it two
+suites in one file. Wired into the `npm test` chain immediately after `callback-adapter.mjs`, before
+`core-geometry.mjs`, with a per-module `test:` script alongside each neighbour.
+
+What the nominated owners were actually doing with the module they "owned":
+
+- **`chart-wiring.mjs`** imports one function, `applyDefaults`, and uses it as a real collaborator
+  because `chartQueryHelpers` is built on it. Its comment says so: *"The REAL applyDefaults, because
+  its exact semantics are the point here"* — the point being `chartQueryHelpers`'s behaviour, not
+  `coreUtils`'s. Nothing else in `coreUtils` is mentioned.
+- **`core-auto-fit-font-size.mjs`** reads exactly one member of `constants.js`, and says why:
+  `assert.strictEqual(STYLE.textPaddingFactor, 0.08, 'so a line occupies size * 1.08')`. That is a
+  premise for the font-size search, not a characterisation of a 28-member style table.
+- **`core-image-recolouring.mjs`** is the worst case, and not merely incidental but **circular**: it
+  computes its expected values with the same functions it exercises —
+  `assert.deepStrictEqual(returned, hslToRgb(targetHsl[0], targetHsl[1], BRAND_HSL[2]))` — which holds
+  for any `hslToRgb`, however wrong. That is the right shape for what it *is* testing (which array the
+  recolouring reads from), but it means the conversion was never compared against an independent value.
+- **`component-builder.mjs`** imports three members of `textMeasurement.js`
+  (`getBrowserFontState`, `setMinimumFontChecked`, `setBrowserMinimumFontSize`) for the start-up
+  font-size probe. Nothing there measures, wraps or caches any text.
+
+---
+
+## Port errors
+
+**One repaired, one found and reported but deliberately not applied.**
+
+### REPAIRED — `src/color.js`, the `rgb()`/`rgba()` patterns
+
+`artifact:655`, transcribed character for character:
+
+```
+const mn = /^(?:rgb)?\(\s?([0-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5])\s?,\s?([0-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5])\s?,\s?([0-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5])\s?\)$/i, yn = /^(?:rgba)?\(\s?([0-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5])\s?,\s?([0-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5])\s?,\s?([0-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5]),\s?(0|1|0\.\d{0,20}|1\.0)\)$/i, …
+```
+
+The reconstruction had:
+
+```js
+const RGB_PATTERN  = /^(?:rgb)?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)$/i;
+const RGBA_PATTERN = /^(?:rgba)?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*([\d.]+)\s*\)$/i;
+```
+
+Three disagreements, all observable, because an unmatched pattern makes `parseColorChannels` return
+`[]` — a *different* answer, not a stricter one, which callers then spread into
+`rgb(undefined,undefined,undefined)`:
+
+| input | artifact | loose port |
+|---|---|---|
+| `rgb(300, 0, 0)` | `[]` | `[300, 0, 0]` |
+| `rgb(  1, 2, 3)` | `[]` | `[1, 2, 3]` |
+| `rgba(0,0,0,.5)` | `[]` | `[0, 0, 0, 0.5]` |
+| `rgba(0,0,0,1.5)` | `[]` | `[0, 0, 0, 1.5]` |
+
+Corroboration for the strict reading: every entry of `NAMED_COLORS` still matches. The table is written
+with exactly one space after each comma and no space before an `rgba` closing paren, which is precisely
+what `\s?` and the alternation accept. Repaired; the full chain passes; the suite pins 23 rejections
+and the `255` / `256` boundary, plus the surviving one-space forms (`rgb(1 , 2 , 3)`, `rgb( 1,2,3 )`).
+
+### FOUND, REPORTED, NOT APPLIED — `src/coreUtils.js`, `createSeededRandom`
+
+This is the fan-in-124 module, and this is a real disagreement.
+
+```
+artifact:460   const n = 48271, o = 2147483647, i = o / n, r = o % n, s = 1 / o;
+artifact:465   const t = n * (e % i) - r * (e / i);
+```
+
+The reconstruction writes:
+
+```js
+const next = MULTIPLIER * (seed % quotient) - remainder * Math.floor(seed / quotient);
+```
+
+`Math.floor` is not in line 465. Neither term is truncated there, and `i` is `o / n` = 44488.19…, a
+**fraction** rather than the integer 44488 — so the recurrence runs in floating point.
+
+The absence of truncation is a defect of the *original library*, not damage to the bundle. The
+correctly written sibling generator is `Ar` at `artifact:1878-1883`, ported as
+`random.js:createSeededGenerator`:
+
+```
+artifact:1879   const e = 48271, n = 44488, o = 3399;
+artifact:1880   const t = e * (i % n | 0) - o * (i / n | 0);
+```
+
+— a hardcoded integer quotient and `| 0` on **both** terms. The author knew the truncation was required
+where they wanted it, and line 1880 shows the truncated form survives transcription intact. `48271`,
+`2147483647` and `o / n` carry no substitution or folded-index signature.
+
+The divergence is observable and reaches real output. From seed 1 the two readings agree on the first
+two draws and split on the third — **0.5184543605536186** as ported against **0.42905791372160623** as
+written. Both callers, `clusters.js:131` and `layoutDispatcher.js:172`, seed with `CONSISTENT_SEED`
+(900736044081) and use the stream to choose communities and nodes.
+
+**The repair was made and then reverted.** With `Math.floor` removed, `npm test` fails at
+`tests/suite-graph-analysis.mjs:1022`, which snapshots the seeded community trajectory produced by the
+floored reading (`['b2','b3','b1'], ['a1','a3','a2']` against the artifact's
+`['a1','a3','a2'], ['b1','b2','b3']`) under the message *"the seeded trajectory, not just the partition
+it lands on"*. That file is outside this wave's edit scope, and a concurrent wave may be in it. Rather
+than leave the chain red or edit a file I was told not to touch, `src/coreUtils.js` was restored to a
+clean `git status` and the finding recorded here.
+
+For whoever picks this up: `tests/core-utils.mjs` pins the current (floored) stream *and* names the
+artifact value on the line below it, so the repair surfaces as two deliberate failures with the correct
+value in the assertion message rather than as a silent drift. Repairing it means changing that one
+golden trajectory in `suite-graph-analysis.mjs` and the two snapshots in `core-utils.mjs`.
+
+### Recorded, not repaired — two unobservable enum key names in `constants.js`
+
+`artifact:201` declares `t.rect = "rectangle"` where the port writes `rectangle: 'rectangle'`, and
+`artifact:207` declares `t.smootharea = "smootharea"` where the port writes `smoothArea: 'smootharea'`.
+Nothing reads the *keys* of either enum — `suite-rendering.mjs:1011` reads
+`Object.values(PrimitiveType)` and every other access is a static member access the port renamed
+consistently — so the spellings are interchangeable at every reachable site, and renaming them back
+would mean editing every consumer in `src/` to no effect. The port also drops the artifact's
+`__proto__: null` on the frozen `STYLE` (`artifact:214`), observable only as `STYLE.hasOwnProperty`
+being a function rather than `undefined`; nothing looks. All three are noted in the suite's header.
+
+---
+
+## What the tests were doing wrong
+
+This is the part that matters, and for `coreUtils` in particular, because none of its coverage was ever
+written to characterise it.
+
+1. **`coreUtils.js`, fan-in 124, had no suite at all — and the queue's own tooling said the opposite.**
+   Nine test files import it; none owns it. `rank-unmeasured.mjs` had called it *"the best-tested module
+   in the tree"* on the strength of nine importers, which is exactly backwards: nine files each using
+   one helper as a collaborator is nine files with no reason to characterise any of it. Treating an
+   import as ownership is what kept the single most-imported module in the project unmeasured. 194
+   mutants later, 189 die.
+
+2. **The nominated owner for `color.js` proves its expectations with the function under test.**
+   `core-image-recolouring.mjs:115`:
+   ```js
+   assert.deepStrictEqual(returned, hslToRgb(targetHsl[0], targetHsl[1], BRAND_HSL[2]),
+   ```
+   and again at 154, 213, 214, 227-228, 236, 252, 261, 267, 277. Ten assertions in which `hslToRgb` and
+   `rgbToHsl` appear on *both* sides. Every one holds if the conversion is wrong in the same way twice.
+   Nothing in the repository compared either function against an independent channel value until
+   `core-colour.mjs` did, with literals for all six hue sextants, both lightness branches and the
+   greyscale short circuit. That alone accounts for 40-odd of the killed mutants.
+
+3. **A constant table asserted one member at a time is a survivor nest, exactly as predicted.**
+   The only assertion `constants.js` had was
+   ```js
+   assert.strictEqual(STYLE.textPaddingFactor, 0.08, 'so a line occupies size * 1.08');
+   ```
+   — one member of twenty-eight, plus `COMPASS_DIRECTIONS`, `ID_SUFFIX_SEPARATOR`, `FRAME_DURATION_MS`,
+   four enums and a ten-key default style, all unasserted. Snapshotting the tables whole took 85
+   mutants to 85 kills with no survivors and no cleverness.
+
+4. **The measurement module's suites used it as a ruler and never checked the ruler.**
+   `core-auto-fit-font-size.mjs` builds a beautifully predictable `measureText` harness — and then
+   asserts against the *search*, not the measurement. Its own header says the derived formulas are
+   what it checks "rather than checking recorded constants that would tell a reader nothing". Right for
+   that suite; but it means the cache key, the `|| fontSize` zero-height fallback, both wrap loops'
+   boundaries and the entire WebGL/Arabic path were untested. `component-builder.mjs` touched three
+   setters and nothing else.
+
+5. **`assert.ok(x > 0)` on a size — written, caught, replaced.** The first draft of `core-colour.mjs`
+   had `assert.ok(STYLE.borderRadiusFactor > 0)` and `core-text-measurement.mjs` had
+   `assert.ok(candidates.length >= 4, …)` for the estimate walk. The second one *survived*
+   `estimate-*` mutants until it was replaced by an ordered snapshot,
+   `['aa bb', 'aa bb cc', 'cc dd']`, which is the walk itself: probe the estimate, probe one break to
+   its right to see whether there is room, then the remainder.
+
+6. **A relational assertion where a snapshot belonged, in a version comparator.**
+   ```js
+   assert.ok(compareVersions('1.10.0', '1.9.0') > 0);
+   ```
+   True of the right answer (`1`) and of `parseInt(…, 16)`'s answer (`7`). `compareVersions-radix`
+   survived on it and died the moment the assertion became `strictEqual(…, 1)`.
+
+7. **Bucketed assertions could not see a missing call.** In the Arabic WebGL path the first draft used
+   `sizes.find(([text]) => text === '\u0627')` — a lookup into an unordered bag. It missed two things:
+   the character never arrives as `U+0627` (bidi shapes it to the presentation form `U+FE8D`), and the
+   *order* of the calls is the only observable consequence of the `resolveBidi(graphemes, text, false)`
+   base-direction argument, since a sum over the same characters is order-independent. Replaced with
+   `['a', 'b', '\ufedd', '\ufe8d', 'c', 'd']` in order, which killed `shaped-bidi-rtl-flag`.
+
+8. **A cache tested by value where only identity could see it.** `toRgbaChannelsCached` returns its own
+   mutable cache entry. A `deepStrictEqual` on the returned array passes whether the cache exists or
+   not. The suite now writes through the returned array (`first[0] = 111`) and reads the corruption
+   back — which is both the proof the cache is real and the pinning of a genuine hazard — and asserts
+   `notStrictEqual` for the `skipCache` path. Symmetrically, `fade` returns a **string**, so identity
+   is useless there; its cache is instead probed through key collisions, which is why
+   `fade-cache-key-no-separator` needed a contrived pair (`'rgb(1,2,3)1'` at 0.5 against `'rgb(1,2,3)'`
+   at 10.5, both concatenating to `rgb(1,2,3)10.5`) and why `fade-cache-never-read` is genuinely
+   equivalent rather than merely untested.
+
+9. **Fixtures whose values all agreed.** `STYLE.bubbleTriangleXOffset` and `bubbleTriangleWidth` are
+   both `10`, so any assertion comparing them to each other is blind to a swap — recorded in the suite
+   as such, with the two absolute values asserted separately. Same discipline for
+   `rgb(1,2,3)`/`rgba(10,20,30,0.25)` (three distinct channels, so an operand swap shows) and for the
+   `applyFont` guard, which needed each of its four fields changed *alone*.
+
+10. **State asserted after it had been overwritten.** `core-text-measurement.mjs`'s first draft called
+    `setBrowserMinimumFontSize(1); setMinimumFontChecked(false);` and *then* asserted the state — so
+    both `fontState-initial-*` mutants survived. The module-load values are only observable before the
+    first setter runs; the assertion moved to the top of the file. The same applies to
+    `document.createElement('span')`: the probe span is created once per process, so `probeSpan-div`
+    is only killable at the first probe.
+
+11. **A trim distinction that only tabs can see.** `wrapTextGreedy` has three separate trims —
+    `firstWord.trimEnd()` on the first line, `firstWord.trim()` on later ones, `line.trimEnd()` on the
+    finished line. `text.split(/ +/)` splits on **spaces only**, so no word can ever contain a space
+    and all three trims are indistinguishable on space-separated fixtures. Three mutants
+    (`greedy-first-line-trim`, `greedy-first-line-branch-inverted`, `greedy-push-untrimmed`) survived
+    the whole space-only fixture set and all died on `'\taa bb'`, `'aa \tbb \tcc'` and `'aa b\t c'`.
+
+12. **A boundary asserted in the wrong direction.** `wrapTextGreedy`'s early exit is `<=` and its loop
+    test is `>`, which agree on every non-empty input: at exactly `maxWidth` the mutant falls through
+    the exit, the loop declines to run, and the tail push produces the same single line.
+    `greedy-early-exit-lt` is killable only at `wrapTextGreedy('', …, 0)`, where the original returns
+    `['']` and the mutant returns `[]` because the tail push is guarded by `remaining !== ''`.
+
+13. **`Number.isFinite` as a stand-in for a value check.** Avoided here on purpose, and the reason is
+    visible: `measureText`'s size fallback needed `undefined`, `NaN`, `Infinity`, the *string* `'26'`
+    and the finite `0` asserted as five different answers. A "the size is finite" loop would have
+    passed for all five and left `measure-scale-*` alive.

@@ -522,10 +522,19 @@ const levelledGraph = () => ({
   const first = dispatch('standard', { consistent: true, tightness: 5 });
   const second = dispatch('standard', { consistent: true, tightness: 5 });
   assert.deepStrictEqual(positionsAfter(first.graph), positionsAfter(second.graph));
+  // THESE THREE COORDINATES MOVED WHEN THE `createSeededRandom` PORT ERROR WAS REVERSED. They read
+  // `a: [0.8629437376807942, 41.470105600169134]`, `b: [23.9834630944234, -0.21385649301007703]`,
+  // `c: [89.13705626231922, -1.4701056001691306]` while `coreUtils.createSeededRandom` carried an added
+  // `Math.floor` on the second term of artifact:465. The artifact truncates neither term, so the stream
+  // differs from the first draw, and `consistent: true` feeds that stream straight into placement.
+  //
+  // This assertion is doing exactly its job by moving: it exists to pin the seed constant, and it turns
+  // out to pin the generator's arithmetic too. Reproducibility (the `first`/`second` comparison above) is
+  // unaffected either way, which is precisely why the exact coordinates are here.
   assert.deepStrictEqual(positionsAfter(first.graph), {
-    a: [0.8629437376807942, 41.470105600169134],
-    b: [23.9834630944234, -0.21385649301007703],
-    c: [89.13705626231922, -1.4701056001691306],
+    a: [-1.8134503523953356, 39.44519436891697],
+    b: [32.01264536465178, 5.860877200746389],
+    c: [91.81345035239534, 0.5548056310830276],
   });
 
   const clockA = dispatch('standard', { tightness: 5 });
@@ -563,17 +572,17 @@ const levelledGraph = () => ({
   const wide = dispatch('standard', { consistent: true, tightness: 5 }, chain(), wideBoxes());
   assert.strictEqual(wide.seen.length, 1, 'a three-node chain finishes in one batch');
   assert.deepStrictEqual(positionsAfter(wide.graph), {
-    a: [4.477322544398035, -1.500071784370789],
-    b: [38.0110078582868, 13],
-    c: [3.98899214171319, 27.50007178437079],
+    a: [-0.2982626319804744, -4.7653905792771525],
+    b: [42.29826263198047, 13],
+    c: [0.38842159598417325, 30.765390579277152],
   });
   // With small boxes the node count sets the temperature instead, and the result is different — so the
   // measurement really is being used above rather than ignored.
   const narrow = dispatch('standard', { consistent: true, tightness: 5 }, chain(), uniformSizes());
   assert.deepStrictEqual(positionsAfter(narrow.graph), {
-    a: [-1.7387017828747098, -4.7759814963871605],
-    b: [10.484054526399467, 30.775981496387164],
-    c: [43.73870178287471, 13.000000000000004],
+    a: [52.09033452743967, 12.99999999999999],
+    b: [14.882777900427357, 0.8846042265406666],
+    c: [-10.090334527439673, 25.115395773459337],
   });
 }
 {
@@ -582,16 +591,16 @@ const levelledGraph = () => ({
   // see this: both paths complete and both produce finite coordinates.
   const adaptive = dispatch('standard', { consistent: true, tightness: 5, mode: 'adaptive' });
   assert.deepStrictEqual(positionsAfter(adaptive.graph), {
-    a: [-35.79474264380815, 2.0394719590610815],
-    b: [1.2809704135479518, 1.2108785918405123],
-    c: [90.39503360489252, 39.38585170761393],
+    a: [-37.433692966663095, 2.352964304889067],
+    b: [2.1656516907010603, 0.5928237687448309],
+    c: [89.33241861588691, 42.19451070053993],
   });
   // An unrecognised mode takes the component path, i.e. the same result as no mode at all.
   const other = dispatch('standard', { consistent: true, tightness: 5, mode: 'incremental' });
   assert.deepStrictEqual(positionsAfter(other.graph), {
-    a: [0.8629437376807942, 41.470105600169134],
-    b: [23.9834630944234, -0.21385649301007703],
-    c: [89.13705626231922, -1.4701056001691306],
+    a: [-1.8134503523953356, 39.44519436891697],
+    b: [32.01264536465178, 5.860877200746389],
+    c: [91.81345035239534, 0.5548056310830276],
   });
 }
 {
@@ -638,9 +647,9 @@ const levelledGraph = () => ({
   // packing runner IS supplied, unlike tweak's.
   const structural = dispatch('structural', { consistent: true, tightness: 5 });
   assert.deepStrictEqual(positionsAfter(structural.graph), {
-    a: [23.9834630944234, -0.21385649301007703],
-    b: [0.8629437376807942, 41.470105600169134],
-    c: [89.13705626231922, -1.4701056001691306],
+    a: [32.01264536465178, 5.860877200746389],
+    b: [-1.8134503523953356, 39.44519436891697],
+    c: [91.81345035239534, 0.5548056310830276],
   });
 }
 {

@@ -458,7 +458,22 @@ export function createSeededRandom(initialSeed = null) {
     },
     next() {
       if (!seed) return Math.random();
-      const next = MULTIPLIER * (seed % quotient) - remainder * Math.floor(seed / quotient);
+      // artifact:465 `const t = n * (e % i) - r * (e / i);` — NO truncation on either term, so `seed`
+      // stops being an integer after the first draw and this is Lehmer-with-float-drift rather than
+      // Schrage's algorithm.
+      //
+      // PORT ERROR, REVERSED. This read `remainder * Math.floor(seed / quotient)`, which is what
+      // Schrage's method requires and what the artifact's own SIBLING generator at 1880 does — `Ar`
+      // spells it `e * (i % n | 0) - o * (i / n | 0)`, truncating BOTH terms. That sibling is the
+      // corroboration: the author demonstrably knew to truncate and did not do it here, so the
+      // un-truncated form is the library's own defect and not damage in the bundle.
+      //
+      // The floor was not a harmless tidy-up. From seed 1 the two readings agree on the first draw and
+      // split on the SECOND (0.0850290144 as written, 0.0850308664 floored), diverging completely by
+      // the third (0.4290579137 vs 0.5184543606). Both callers seed with `CONSISTENT_SEED`, so the
+      // difference reaches layout output — `clusters()`'s trial trajectory among them, whose member
+      // ordering is snapshotted in `suite-graph-analysis.mjs`.
+      const next = MULTIPLIER * (seed % quotient) - remainder * (seed / quotient);
       seed = next > 0 ? next : next + MODULUS;
       return seed * scale;
     },
