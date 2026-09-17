@@ -832,6 +832,38 @@ const fresh = () => { clearTextMeasurementCaches(); clearAppliedFont(); dom.log.
   assert.deepStrictEqual(context.measured.map(([text]) => text), ['aa bb', 'aa bb cc', 'cc dd']);
 }
 {
+  // THE STARTING ESTIMATE IS `Math.ceil`, NOT `Math.floor`, and here is the input that shows it. Every
+  // other fixture in this block measures one width unit per character, so the estimate reduces to a
+  // multiple of maxWidth that lands on the same space whether it is rounded up or down, and the walk
+  // reaches the same break from either seed. A per-character width breaks that symmetry.
+  //
+  // With widths a=1, b=2, c=3 and space=1, `'a b c'` is 8 wide. At maxWidth 4 the first estimate is
+  // `ceil(5 * 4 / 8) = 3` but `floor(...) = 2`. The spaces sit at indices 1 and 3, so
+  // `lastIndexOf(' ', 3)` seeds the break at index 3 (`'a b'`) while `lastIndexOf(' ', 2)` seeds it at
+  // index 1 (`'a'`) — and from `'a'` the left/right walk cannot climb back to `'a b'`, because moving
+  // right to `'a b'` measures 4, which is not `< maxWidth`. So `ceil` wraps to `['a b', 'c']` and
+  // `floor` to `['a', 'b', 'c']`. This kills the `estimate-floor` mutant, previously the one
+  // `unresolved` survivor in this module: the whole 2x-uniform family recovered from both seeds, and
+  // the region where they diverge needed a non-uniform width to reach without hitting the hang below.
+  fresh();
+  const perChar = { ' ': 1, a: 1, b: 2, c: 3 };
+  const ruler = {
+    fontString: '',
+    measureText(value) {
+      let width = 0;
+      for (const ch of value) width += perChar[ch];
+      return { width };
+    },
+    set font(value) { this.fontString = value; },
+    get font() { return this.fontString; },
+  };
+  const lines = [];
+  wrapTextByEstimate('a b c', lines, 4, 8, ruler, 26, 'f');
+  assert.deepStrictEqual(lines, ['a b', 'c'],
+    'ceil seeds the break at the right-hand space; floor would seed it one space left and wrap to '
+    + "['a', 'b', 'c']");
+}
+{
   fresh();
   const context = makeContext();
   // ⚠️ DEFECT, transcribed, and it is a HANG. A single word wider than maxWidth has no space to break

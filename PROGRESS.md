@@ -55,7 +55,7 @@ list in fan-in order.
 
 | | |
 |---|---|
-| Mutation testing | **21,109** mutants across the 252 modules whose runs are tabulated below, **96.8%** killed; 664 were proved equivalent or dead code, and **2 survived unexplained** — neither killed nor argued away, listed as `unresolved` in the rows below. The other 0 covered modules have **not** been mutation-tested under the current protocol: some were tested under the earlier one, which deleted the suite afterwards and left its evidence as prose in `GAPS.md`, and the rest carry a suite but no mutation evidence. Nothing here can tell those two groups apart — treat the distinction as unknown per module |
+| Mutation testing | **21,109** mutants across the 252 modules whose runs are tabulated below, **96.8%** killed; 665 were proved equivalent or dead code. The other 0 covered modules have **not** been mutation-tested under the current protocol: some were tested under the earlier one, which deleted the suite afterwards and left its evidence as prose in `GAPS.md`, and the rest carry a suite but no mutation evidence. Nothing here can tell those two groups apart — treat the distinction as unknown per module |
 | Suites in the `npm test` chain | **115** |
 | Modules in `src/` | 252 (plus the `index.js` barrel) |
 | Exports from `src/index.js` | 1,300 |
@@ -82,7 +82,7 @@ What is genuinely left is small, and none of it blocks anything:
 
 | # | outstanding | scale | blocked on |
 |---|---|---|---|
-| i | Two `unresolved` survivors — one in `nodeWidgetBuilder.js`, one in `textMeasurement.js` (`estimate-floor`) | 2 mutants | nothing; each has a named missing input. The `textMeasurement` one needs a width model where `ceil` and `floor` differ, which the current 2×-width family recovers from in every fixture tried. Left as the honest residue rather than folded into the equivalents |
+| ~~i~~ | ~~Two `unresolved` survivors~~ | **closed** | `estimate-floor` **killed** with a per-character width ruler (`'a b c'` at maxWidth 4: `ceil` seeds the break at the right-hand space, `floor` one space left), and `NW21-style-no-clone` **reclassified equivalent** — the deepest overlay write is a reassignment of `styled.oc`, not an in-place mutation, now pinned from the caller's side. **Zero `unresolved` in the project** |
 | ii | The pinned artifact defects have never been re-read as a set | ~40 findings | nothing. Each is pinned with an assertion and an artifact line, and several are load-bearing, but they were found module-by-module across sixteen batches and never cross-checked for the same defect appearing twice under different names |
 | iii | `GAPS.md` is 40k+ lines and append-only | organisational | nothing. Every batch appends a section and its fragments. It is complete and auditable but no longer readable front-to-back; an index derived from the batch headings would fix that without rewriting anything (past scripted rewrites destroyed ~80 lines, so it must be derived, not edited) |
 
@@ -558,7 +558,7 @@ so that two runs never edited the same file. `npm run rank-unmeasured` derives t
 | `coreUtils.js` | 124 | `core-utils.mjs` | 205, 6 equivalent |
 | `constants.js` | 39 | `core-constants.mjs` | 85, 0 survived |
 | `color.js` | 33 | `core-colour.mjs` | 184, 9 equivalent |
-| `textMeasurement.js` | 25 | `core-text-measurement.mjs` | 188, 2 equivalent + 1 unresolved |
+| `textMeasurement.js` | 25 | `core-text-measurement.mjs` | 188, 2 equivalent |
 | `styleProperties.js` | 11 | `core-style-properties.mjs` | 81, 0 survived |
 | `nodeShape.js` | 9 | `core-node-shape.mjs` | 81, 3 equivalent |
 | `itemStyleRendering.js` | 7 | `core-style-rendering.mjs` | 67, 1 equivalent |
@@ -618,7 +618,7 @@ so that two runs never edited the same file. `npm run rank-unmeasured` derives t
 | `chartViewportApi.js` | 1 | `chart-viewport.mjs` | 114, 3 equivalent |
 | `chartItemsApi.js` | 1 | `chart-items.mjs` | 172, 1 equivalent |
 | `chartExpandApi.js` | 1 | `chart-expand.mjs` | 225, 6 equivalent |
-| `nodeWidgetBuilder.js` | 0 (entry point) | `node-widgets.mjs` | 181, 14 equivalent + 1 unresolved |
+| `nodeWidgetBuilder.js` | 0 (entry point) | `node-widgets.mjs` | 181, 15 equivalent |
 | `leafletMapController.js` | 1 | `core-leaflet-map-controller.mjs` | 264, 7 equivalent |
 
 `crossingSweep.js` carried the project's only **unresolved** survivors for a while, and closing them is worth

@@ -989,6 +989,26 @@ const GLYPH_STEPS = 3;
     'while the overlay did get the selection colour');
 }
 {
+  // The `oc` overlay branch is the one place styleOverItem does more than a top-level assignment:
+  //   styled.oc = applyDefaults(overrides.oc, styled.oc || {})
+  // The concern behind the `NW21-style-no-clone` mutant (`cloneDeep(item, ...)` -> `{ ...item }`) is
+  // that a SHALLOW copy would share the caller's nested `oc` object, so this branch could restyle the
+  // model's copy. It does not, and this pins WHY it does not from the caller's side: `applyDefaults`
+  // clones its own first argument and reads its second, and the result is REASSIGNED to `styled.oc`
+  // rather than merged into the existing object. So the caller's `oc` — including a nested `re` — is
+  // observably unchanged after a select. This is the deepest write the overlay makes, and the mutant
+  // survives it precisely because the write is a reassignment, not an in-place mutation; the mutant
+  // is therefore equivalent (see GAPS.md), and this assertion is what keeps that a fact rather than an
+  // assumption about the caller's data.
+  const oc = { c: 'comboFill', re: { keep: 'me' } };
+  const node = { id: 'n', type: 'node', c: 'red', w: 100, h: 100, oc };
+  const ocBefore = JSON.stringify(oc);
+  B.getTransientWidgets(node, true, false);
+  assert.strictEqual(node.oc, oc, "the caller's oc object is still the same reference");
+  assert.strictEqual(node.oc.re.keep, 'me', 'and its nested contents are untouched');
+  assert.strictEqual(JSON.stringify(oc), ocBefore, 'nothing inside oc changed');
+}
+{
   // The clone SKIPS the caller's `d` data object, sharing it by reference. That is why a cyclic `d` --
   // which a caller can easily produce, since `d` is arbitrary -- does not blow the stack.
   const node = { id: 'n', type: 'node', c: 'red', w: 100, h: 100, d: {} };

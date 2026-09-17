@@ -28923,3 +28923,49 @@ defects remain pinned, and the new fixtures add two more observations of the sam
   one-step/walk distinction rests on;
 - `anchorSize` grants no border allowance at all to a label that is `outside-*` on one axis and
   numeric on the other, because both axes must be strings before either is examined.
+
+## Residue item i closed — the last two `unresolved` survivors, and the project reaches zero
+
+Both are resolved. One killed, one reclassified equivalent with the argument pinned. **The project now has
+zero `unresolved` mutation survivors across all 252 modules.**
+
+**`estimate-floor` (`textMeasurement.wrapTextByEstimate`) — KILLED.** The starting break is
+`Math.ceil((remaining.length * maxWidth) / remainingWidth)`, and the mutant floors it. It had resisted every
+fixture because the suite's measurement double returns a uniform width per character, which makes the estimate
+a clean multiple of `maxWidth` that lands on the same space whether rounded up or down — and the surrounding
+left/right walk then reaches the same break from either seed. The previous wave had noticed this was "a harness
+property" and reached for a 2×-uniform family, which still recovered, and then hit the module's own
+non-termination hang trying to push further.
+
+The fix was a **per-character width ruler**, which is a legitimate double — real font metrics are not uniform
+per character — and it breaks the symmetry the uniform model imposed. With widths `a=1, b=2, c=3` and space `1`,
+`'a b c'` is 8 wide; at `maxWidth` 4 the estimate is `ceil(5*4/8) = 3` against `floor = 2`. The spaces are at
+indices 1 and 3, so `lastIndexOf(' ', 3)` seeds the break at `'a b'` while `lastIndexOf(' ', 2)` seeds it at
+`'a'` — and from `'a'` the walk cannot climb back, because moving right to `'a b'` measures exactly 4, which is
+not `< maxWidth`. So `ceil` wraps to `['a b', 'c']` and `floor` to `['a', 'b', 'c']`. **The lesson is the same
+one that recurred through the unresolved sweep: a uniform-per-unit double is a filter, and a proportional
+rounding is only observable when the units are not uniform.** The estimate straddles a boundary that a uniform
+ruler cannot place between two spaces.
+
+**`NW21-style-no-clone` (`nodeWidgetBuilder.styleOverItem`) — reclassified EQUIVALENT.** The mutant replaces
+`cloneDeep(item, undefined, cloneDeep.dPropFilter)` with `{ ...item }`, a shallow copy. It was left unresolved
+out of caution: the wave traced every nested read on the overlay path and found no leak, but declined to claim
+equivalence against an input it might not have imagined. The claim is now solid, and it rests on one fact about
+the only write that could matter. `styleOverItem` makes exactly two kinds of write to the copy: `styled[key] =
+value` for stylable keys (a top-level assignment, which a shallow copy handles identically), and, for `oc`,
+`styled.oc = applyDefaults(overrides.oc, styled.oc || {})`. The second is the deepest write, and it is a
+**reassignment**, not an in-place mutation — `applyDefaults` clones its own first argument and only reads its
+second. So the caller's nested `oc`, including a nested `re`, is provably untouched, whether the copy was deep
+or shallow. Everything else the overlay produces (`donut` via `describeDonut`, glyph and halo descriptors) is
+freshly built, so nothing shared by the shallow copy escapes into the widgets by reference either. The suite
+now pins this from the caller's side: after selecting a node with a nested `oc.re`, the `oc` object is asserted
+to be the same reference with its contents unchanged. The mutant still survives that assertion — which is the
+point: it survives because it is equivalent, and the assertion makes the equivalence a checked property rather
+than a reasoned hope.
+
+**Why the reclassification is honest and not a downgrade of the standard.** The unresolved-survivor discipline
+on this project is that a survivor is equivalent only with a reachability/containment argument or a whole-surface
+sweep with a diverging control — never a value-only claim over a few fixtures. This is a containment argument:
+it is about which writes the code can make (reassignments, not mutations) and which objects can escape (only
+freshly-built ones), not about what a sample of inputs happened to produce. That is the same footing as the
+other 664 equivalents.
