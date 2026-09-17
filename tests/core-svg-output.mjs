@@ -34,6 +34,7 @@
  * Run: node core-svg-output.mjs   (also run by `npm test`)
  */
 import assert from 'node:assert';
+import { createHash } from 'node:crypto';
 
 /**
  * A DOM double installed before the modules are imported.
@@ -174,19 +175,21 @@ const tokens = d => d.trim().split(/\s+/);
   assert.strictEqual(pathFromPoints([], true), 'Z', 'no points is still a valid, empty, closed path');
   assert.strictEqual(pathFromPoints([]), '');
   // Arcs are CIRCULAR ONLY: one radius written twice, flags fixed at `0 0 1`.
+  // x and y are DISTINCT here: an arc target of (5, 5) would pass a transposed pair, and transposing
+  // the endpoint is the one arc mutation the flags and radius assertions cannot see.
   assert.strictEqual(
-    pathFromPoints([{ type: 'M', x: 0, y: 0 }, { type: 'A', x: 5, y: 5, radius: 3 }]),
-    'M 0 0 A 3 3 0 0 1 5 5',
+    pathFromPoints([{ type: 'M', x: 0, y: 0 }, { type: 'A', x: 5, y: 9, radius: 3 }]),
+    'M 0 0 A 3 3 0 0 1 5 9',
   );
   // A radius-less arc degenerates to radius 0, which SVG draws as a straight line -- so a malformed
   // arc quietly becomes a line instead of breaking the whole path.
   assert.strictEqual(
-    pathFromPoints([{ type: 'A', x: 5, y: 5 }]),
-    'A 0 0 0 0 1 5 5',
+    pathFromPoints([{ type: 'A', x: 5, y: 9 }]),
+    'A 0 0 0 0 1 5 9',
   );
   assert.strictEqual(
-    pathFromPoints([{ type: 'A', x: 5, y: 5, radius: 0 }]),
-    pathFromPoints([{ type: 'A', x: 5, y: 5 }]),
+    pathFromPoints([{ type: 'A', x: 5, y: 9, radius: 0 }]),
+    pathFromPoints([{ type: 'A', x: 5, y: 9 }]),
     'an explicit zero and an absent radius agree',
   );
   // An unrecognised type is passed through verbatim rather than dropped or rejected.
@@ -618,6 +621,69 @@ const noGradient = () => 'unused';
     } else {
       assert.strictEqual(isPng, true, `${name} decodes to a real PNG`);
     }
+  }
+}
+
+{
+  // WHICH PAYLOAD BELONGS TO WHICH NAME.
+  //
+  // Everything above is about the table's shape: every value is a well-formed base64 PNG, and the names
+  // pair up. None of it can see two payloads swapped between their names, or one asset's payload
+  // duplicated onto another -- both leave every structural assertion true while shipping the wrong image
+  // under the right name. The table is verbatim artifact data, so the only honest oracle is the artifact:
+  // the expected `[name, uriLength, sha256(uri).slice(0, 16)]` triples below were computed from
+  // `test.js` line 14457 (the single 47KB line that holds the whole table) and are written here as
+  // literals. They are NOT derived from `src/cursorAssets.js`, so the module cannot vouch for itself.
+  const EXPECTED_ASSETS = [
+  ['Arrow-ne.png', 402, 'c5b9f65948bd3211'],
+  ['Arrow-neDM.png', 566, '89c94f2e67a47d19'],
+  ['Arrow-nw.png', 390, '81927533599c3379'],
+  ['Arrow-nwDM.png', 462, 'ed797cb37f3dbd0a'],
+  ['Arrow-se.png', 398, '3296343f5a22ebef'],
+  ['Arrow-seDM.png', 502, 'b932bd86237e45f5'],
+  ['Arrow-sw.png', 402, '34d68ce8b7987d3d'],
+  ['Arrow-swDM.png', 578, '0a94cf8b77eaecf8'],
+  ['Arrow.png', 650, '6971bdc25c80900d'],
+  ['ArrowDM.png', 1114, 'b91d65c1259a80b9'],
+  ['Hand.png', 850, '865804bbf23f20dd'],
+  ['HandDM.png', 1298, '09b4064cdac47206'],
+  ['Nav-Control-Head.png', 2742, '4084dca29bcda0d0'],
+  ['Nav-Control-HeadDM.png', 6518, '0f758867b78acd80'],
+  ['Nav-Control-Short-Zoom.png', 1890, '9c7698f17b7a6aeb'],
+  ['Nav-Control-Short-ZoomDM.png', 3810, 'bc1e6f8eb872f3b0'],
+  ['Nav-Control-Zoom.png', 2314, 'f5a8c52c8891935e'],
+  ['Nav-Control-ZoomDM.png', 6074, '6c7e23352358b385'],
+  ['Slider.png', 254, '3e436954610f5cc7'],
+  ['SliderDM.png', 350, '297728800f2f132f'],
+  ['TBFit.png', 738, 'd38ec1fb062fb2a6'],
+  ['TBFitDM.png', 1086, '77e1da769309d752'],
+  ['TBNext.png', 758, 'e7e5d4678b1b4917'],
+  ['TBNextDM.png', 1078, 'cc8f2b1c5c6ee9f3'],
+  ['TBPause.png', 662, 'da1b8c27016767bc'],
+  ['TBPauseDM.png', 926, 'a3fa4e4554a4fb8f'],
+  ['TBPlay.png', 734, 'fb32d753082116e4'],
+  ['TBPlayDM.png', 1118, '64145f23fe2a4cb8'],
+  ['TBPlayExtend.png', 746, 'ba5e738000f7e0a3'],
+  ['TBPlayExtendDM.png', 1042, '931fa8e598f004ee'],
+  ['TBPrev.png', 754, 'eddb161e9947ec64'],
+  ['TBPrevDM.png', 1078, '412eba7fdefc3719'],
+  ['TBZoomIn.png', 902, 'd1ce8346ac77fc4a'],
+  ['TBZoomInDM.png', 926, '6187c8eee100dc5a'],
+  ['TBZoomOut.png', 882, '6ecaacd680239086'],
+  ['TBZoomOutDM.png', 914, '8a0ef148fd3dcf26'],
+  ['openhand.png', 458, '8c0c76cf7cf5c2cd'],
+  ];
+  assert.strictEqual(EXPECTED_ASSETS.length, 37);
+  assert.deepStrictEqual(CURSOR_ASSET_NAMES, EXPECTED_ASSETS.map(([name]) => name),
+    'names and their declaration order, as the artifact has them');
+  for (const [name, uriLength, digest] of EXPECTED_ASSETS) {
+    const uri = CURSOR_ASSETS[name];
+    assert.strictEqual(typeof uri, 'string', `${name} is present`);
+    assert.strictEqual(uri.length, uriLength, `${name} data URI length`);
+    assert.strictEqual(
+      createHash('sha256').update(uri).digest('hex').slice(0, 16), digest,
+      `${name} carries the artifact's own payload`,
+    );
   }
 }
 

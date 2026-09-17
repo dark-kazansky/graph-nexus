@@ -110,6 +110,13 @@ globalThis.document = {
   privateCharts['graphvizs-chart-12'] = { api: 'private' };
   assert.strictEqual(nextComponentId('chart'), 'graphvizs-chart-12');
   delete privateCharts['graphvizs-chart-12'];
+
+  // The registry check reads the VALUE, not the key — unlike `forgetChart`, which uses `in`. So an
+  // entry present with a falsy value does not make the candidate taken. This is the only input on
+  // which the two tests differ, and the asymmetry between the two functions is worth pinning.
+  publicCharts['graphvizs-chart-13'] = undefined;
+  assert.strictEqual(nextComponentId('chart'), 'graphvizs-chart-13');
+  delete publicCharts['graphvizs-chart-13'];
 }
 
 // --- image base path ------------------------------------------------------------------------------

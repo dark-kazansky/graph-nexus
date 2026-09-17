@@ -255,6 +255,90 @@ const BUBBLE_ID = `n1${ID_SUFFIX_SEPARATOR}bu`;
   const west = bubble({ t: 'AB', fs: 10, g: { c: '#fff', t: 'G' }, p: 'nw' }).calls[1][1];
   assert.strictEqual(west[0], -309);
   assert.strictEqual(west[2], -9);
+  // The quadrant is read one character at a time, not as a suffix: a position with anything trailing
+  // is still western. Transcribed as found — the position is stringified rather than validated.
+  assert.deepStrictEqual(
+    bubble({ t: 'AB', fs: 10, p: 'nwx' }).calls[1][1],
+    bubble({ t: 'AB', fs: 10, p: 'nw' }).calls[1][1],
+    'only character 1 decides west',
+  );
+  assert.deepStrictEqual(
+    bubble({ t: 'AB', fs: 10, p: 'sxx' }).calls[1][1],
+    bubble({ t: 'AB', fs: 10, p: 'se' }).calls[1][1],
+    'and only character 0 decides south',
+  );
+}
+
+// --- truncation reaches the line splitter ---------------------------------------------------------
+{
+  /** As `bubble`, but with the truncation options that the main fixture switches off. */
+  const truncating = (style, truncateLabel, showFullLabel) => {
+    const emitter = recorder();
+    emitBubble(
+      emitter, ctx, 'n1', 5, 2, style, false,
+      { unzoom: 3, easingValue: 1 },
+      { truncateLabel, fontFamily: 'Chart-Face' },
+      { showFullLabel }, unicode, 14, 7, { getImage: () => undefined },
+    );
+    return emitter;
+  };
+  const textOf = (e) => e.calls.find(([name]) => name === 'text')[1][2];
+  // `truncateAndSplitLines` only truncates an item whose `type` is `node` or `link`, and the bubble
+  // style is what it receives as that item — so the limit has to reach it to have any effect.
+  // 20 characters at a limit of 8 becomes 5 kept plus an ellipsis.
+  assert.strictEqual(textOf(truncating({ t: 'A'.repeat(20), fs: 10, type: 'node', id: 'n1' }, 8, null)),
+    'AAAAA...', 'the truncation limit reaches the splitter');
+  // ...and it is the OPTION's limit, not a hardcoded absence of one.
+  assert.strictEqual(textOf(truncating({ t: 'A'.repeat(20), fs: 10, type: 'node', id: 'n1' }, false, null)),
+    'A'.repeat(20), 'no limit, no truncation');
+  // `showFullLabel` exempts the named id, and it is passed through as the exempt id rather than as a
+  // flag: naming a DIFFERENT item does not exempt this one.
+  assert.strictEqual(textOf(truncating({ t: 'A'.repeat(20), fs: 10, type: 'node', id: 'n1' }, 8, 'n1')),
+    'A'.repeat(20), 'the exempt id suppresses truncation');
+  assert.strictEqual(textOf(truncating({ t: 'A'.repeat(20), fs: 10, type: 'node', id: 'n1' }, 8, 'other')),
+    'AAAAA...', 'a different exempt id does not');
+  // A non-truncatable type is never truncated, which is what makes the style double as the item.
+  assert.strictEqual(textOf(truncating({ t: 'A'.repeat(20), fs: 10, id: 'n1' }, 8, null)),
+    'A'.repeat(20), 'only nodes and links are truncatable');
+}
+
+// --- the descriptor path's font family fallback ----------------------------------------------------
+{
+  // CORRUPTION PINNED. The measurement's family argument is `fontFamily || unicode`, so when neither
+  // the bubble nor `fontFamilies.text` supplies a family, the *unicode helper object* is handed to
+  // `measureText` as a font name. That is invisible in the measured width — the width depends on the
+  // text, not the family — so it is observed here through the font string the context is given.
+  const fontProbe = () => {
+    const fonts = [];
+    return {
+      fonts,
+      font: '',
+      measureText(text) { fonts.push(this.font); return { width: String(text).length * 6 }; },
+    };
+  };
+  const named = fontProbe();
+  buildBubbleDescriptor({ t: 'AB' }, 'n1', 100, 50, named, unicode, false, FONTS);
+  assert.ok(named.fonts.some(f => f.includes('T-Face')), 'a resolved family reaches measureText');
+  assert.ok(!named.fonts.some(f => f.includes('[object Object]')), 'and the fallback is not used');
+  assert.ok(named.fonts.every(f => f.includes('px')), 'the probe sees a real font string');
+
+  // With no family at all the `|| unicode` operand is taken, and `applyFont` then calls `.includes`
+  // on it — so the corruption does not merely mis-name the font, it throws. Dropping the operand
+  // would make this case measure against the fallback family instead and return normally.
+  assert.throws(
+    () => buildBubbleDescriptor({ t: 'AB' }, 'n1', 100, 50, fontProbe(), unicode, false, { text: '', icon: 'I' }),
+    TypeError,
+    'the unicode helper reaches applyFont as a font name',
+  );
+  // The `emitBubble` twin has no such operand, so the same input is measured against the fallback.
+  const survives = recorder();
+  emitBubble(
+    survives, fontProbe(), 'n1', 5, 2, { t: 'AB', fs: 10 }, false,
+    { unzoom: 3, easingValue: 1 }, { truncateLabel: false, fontFamily: '' },
+    { showFullLabel: null }, unicode, 14, 7, { getImage: () => undefined },
+  );
+  assert.strictEqual(survives.names().filter(n => n === 'text').length, 1,
+    'the emitter path has no unicode operand and does not throw');
 }
 
 // --- the descriptor twin --------------------------------------------------------------------------
@@ -448,6 +532,31 @@ const BUBBLE_ID = `n1${ID_SUFFIX_SEPARATOR}bu`;
 
   // ONE positive value is a full CIRCLE, not an arc, and it takes that value's colour and index —
   // even when the value is not first.
+  // A NEGATIVE value is not counted as positive — the count uses `> 0`, not truthiness — but it is
+  // not skipped either, because the skip tests `0 === value`. So it takes an arc while contributing
+  // no gap to the budget, and since it also reduces the total the arcs run right around the circle.
+  // Transcribed as found, and pinned exactly: counting it would change every angle in the ring.
+  const negative = describeDonut({ id: 'n1', donut: { w: 4, bw: 2, c: ['r', 'g', 'b'], v: [1, -1, 1] } }, shape);
+  assert.strictEqual(negative.length, 3, 'a negative value still gets an arc');
+  const negGap = 2 / 20.5;
+  const negAvailable = 2 * Math.PI - 2 * negGap;
+  near(negative[0].startAngle, -Math.PI / 2 + negGap / 2, 'two gaps budgeted, not three');
+  near(negative[0].endAngle, negative[0].startAngle + negAvailable, 'the total of 1 makes each unit a full ring');
+  near(negative[1].endAngle, negative[1].startAngle - negAvailable, 'and a negative value runs backwards');
+  // A NaN value is likewise not skipped, since the skip is an exact `0 ===` test, and the NaN then
+  // spreads through every following start angle.
+  const withNaN = describeDonut({ id: 'n1', donut: { w: 4, bw: 2, c: ['r', 'g', 'b'], v: [1, NaN, 1] } }, shape);
+  assert.strictEqual(withNaN.length, 3, 'a NaN value is not skipped');
+  assert.ok(Number.isNaN(withNaN[1].startAngle) && Number.isNaN(withNaN[2].startAngle));
+  near(withNaN[0].startAngle, -Math.PI / 2 + negGap / 2, 'the first segment is still placed');
+
+  // NO positive value at all: an empty list, not a full circle. The single-segment shortcut is an
+  // exact `1 ===` test, so a count of zero falls through to the loop, where every zero is skipped.
+  assert.deepStrictEqual(
+    describeDonut({ id: 'n1', donut: { w: 4, c: ['r', 'g'], v: [0, 0] } }, { halfWidth: 30, halfHeight: 20 }),
+    [],
+  );
+
   const single = describeDonut({ id: 'n1', donut: { w: 4, c: ['r', 'g'], v: [0, 5] } }, { halfWidth: 30, halfHeight: 20 });
   assert.deepStrictEqual(single, [{
     id: `n1${ID_SUFFIX_SEPARATOR}do1`,
@@ -459,6 +568,15 @@ const BUBBLE_ID = `n1${ID_SUFFIX_SEPARATOR}bu`;
   }]);
   // With no gap and no node border the radius is the plain half-extent.
   assert.strictEqual(single[0].r, 20);
+  // The single-segment colour is looked up at the RAW index, without the cycling the arc path uses.
+  // With one colour and the positive value third, the lookup falls off the end and the circle has no
+  // colour at all — where a cycled lookup would give it the first one.
+  const offEnd = describeDonut(
+    { id: 'n1', donut: { w: 4, c: ['r', 'g'], v: [0, 0, 5] } }, { halfWidth: 30, halfHeight: 20 },
+  );
+  assert.strictEqual(offEnd[0].id, `n1${ID_SUFFIX_SEPARATOR}do2`);
+  assert.deepStrictEqual(offEnd[0].border, { width: 4, colour: undefined },
+    'the single-segment colour is not cycled');
   // A gap still reduces the single-segment radius.
   assert.strictEqual(
     describeDonut({ id: 'n1', donut: { w: 4, bw: 3, c: ['r'], v: [5] } }, { halfWidth: 30, halfHeight: 20 })[0].r,

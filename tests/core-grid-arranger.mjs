@@ -26,7 +26,9 @@ import assert from 'node:assert';
 import {
   visitExpandingGroups, normaliseGridShape, gridDimensions, createGridArranger,
 } from '../src/gridArranger.js';
-import { tightnessToSpacing } from '../src/layoutSizing.js';
+import {
+  GROUP_SHAPE, assignLegacyRadii, enclosingCircleOf, sizeAndCentre, sizeAround, tightnessToSpacing,
+} from '../src/layoutSizing.js';
 
 /** An item with a bounding box centred on its own origin. */
 const sized = (width, height) => ({
@@ -561,9 +563,14 @@ const round = (value, places = 6) => Number(value.toFixed(places)) + 0;
     arranger.arrange(items, { columns: 2 }, 1, false, tightness);
     return (items[1].x - items[0].x) - 20;
   };
-  assert.strictEqual(round(gapAt(undefined)), round(10 * tightnessToSpacing(undefined)));
-  assert.strictEqual(round(gapAt(10)), round(10 * tightnessToSpacing(10)), 'tightest');
-  assert.strictEqual(round(gapAt(0)), round(10 * tightnessToSpacing(0)), 'loosest');
+  // The expected factors are LITERALS, not `tightnessToSpacing(...)` calls. Written as calls, these
+  // three assertions held for any spacing curve whatsoever -- including a constant one -- because the
+  // function under test supplied both sides. The multipliers are 1 at neutral, 0.2 at maximum tightness
+  // and 7 at minimum, which is the curve pinned independently in the `tightnessToSpacing` block below.
+  assert.strictEqual(round(gapAt(undefined)), 10, 'neutral tightness leaves the base padding alone');
+  assert.strictEqual(round(gapAt(10)), 2, 'tightest: base padding times 0.2');
+  assert.strictEqual(round(gapAt(0)), 70, 'loosest: base padding times 7');
+  assert.strictEqual(round(gapAt(7.5)), 6, 'and the segment between');
   assert.ok(gapAt(10) < gapAt(0), 'a tighter dial is a smaller gutter');
 }
 {
@@ -640,6 +647,316 @@ const round = (value, places = 6) => Number(value.toFixed(places)) + 0;
   const arranger = createGridArranger(10, 0);
   const items = [];
   assert.strictEqual(arranger.arrange(items, 'auto', 1, false, undefined), items);
+}
+
+/* ==================================================================================================
+ * src/layoutSizing.js
+ *
+ * The spacing dial this suite already imports, plus the group-sizing functions that sit beside it and
+ * had no assertions anywhere. Covered here because `tightnessToSpacing` is the arranger's own gap
+ * multiplier and the two have to stay in step -- but the existing arranger assertions used
+ * `tightnessToSpacing` on BOTH sides of the comparison, which made them true of any curve at all. The
+ * literals above and the curve below replace that.
+ *
+ * Artifact provenance (8916-8988):
+ *   `kg` -> `enclosingCircleOf`   `Cg` -> `sizeAndCentre`   `Sg` -> `sizeAround`
+ *   `Lg` -> `assignLegacyRadii`   `Bg` -> `tightnessToSpacing`
+ *
+ * The facts worth pinning:
+ *
+ *  - `sizeAndCentre` reports the SPAN between the extremes; `sizeAround` reports TWICE THE FURTHEST
+ *    REACH from a given centre. For an off-centre group the second is larger, and that difference is
+ *    the whole reason both exist. A centred fixture cannot see it, so none of the fixtures below are
+ *    centred.
+ *  - Dimensions are rounded **UP**, because a size reserves space. Fractional fixtures throughout.
+ *  - `sizeAndCentre`'s shape test is `=== 'rectangle'`, so ANY other value -- including a typo -- takes
+ *    the CIRCLE branch. Pinned, because it means the rectangle spelling is load-bearing.
+ *  - The circle branch calls `enclosingCircleOf` WITHOUT the padding and applies it as
+ *    `2 * Math.ceil(r + padding)`, so the padding is not doubled and the ceiling happens after it.
+ *  - `enclosingCircleOf` VALIDATES its inputs and throws, rather than letting a NaN reach the solver.
+ *  - `tightnessToSpacing` is TWO segments meeting at 1, deliberately ASYMMETRIC: sevenfold looser,
+ *    only fivefold tighter.
+ * ================================================================================================== */
+
+/** An item at `(x, y)` with a box of the given half-extents, in the shape `boundsOfCachedBoxes` reads. */
+const boxedAt = (x, y, halfWidth, halfHeight) => ({
+  x, y, bb: { x1: -halfWidth, y1: -halfHeight, x2: halfWidth, y2: halfHeight },
+});
+
+// --- tightnessToSpacing: the curve, as literals ---------------------------------------------------
+{
+  // NEUTRAL IS 1, at the middle of the 0..10 dial, so tightness 5 leaves a layout's natural spacing
+  // untouched. Everything else is measured against that.
+  assert.strictEqual(tightnessToSpacing(5), 1);
+  // THE TWO ENDS, and they are NOT symmetric: loosening stretches sevenfold, tightening only compresses
+  // to a fifth. Swapping the two constants, or making them symmetric, is the plausible tidy-up.
+  assert.strictEqual(round(tightnessToSpacing(10)), 0.2, 'tightest');
+  assert.strictEqual(tightnessToSpacing(0), 7, 'loosest');
+  assert.notStrictEqual(tightnessToSpacing(0), 1 / tightnessToSpacing(10), 'deliberately asymmetric');
+  // THE LOOSE SEGMENT is linear from 7 at 0 to 1 at 5, so a step of 1 on the dial is a step of 1.2.
+  assert.strictEqual(round(tightnessToSpacing(1)), 5.8);
+  assert.strictEqual(round(tightnessToSpacing(2)), 4.6);
+  assert.strictEqual(round(tightnessToSpacing(2.5)), 4);
+  assert.strictEqual(round(tightnessToSpacing(4)), 2.2);
+  // THE TIGHT SEGMENT is linear from 1 at 5 to 0.2 at 10, so a step of 1 is a step of 0.16.
+  assert.strictEqual(round(tightnessToSpacing(6)), 0.84);
+  assert.strictEqual(round(tightnessToSpacing(7.5)), 0.6);
+  assert.strictEqual(round(tightnessToSpacing(9)), 0.36);
+  // THE JOIN. The test is `> 5`, so 5 itself takes the LOOSE segment -- which agrees at the join, and
+  // is asserted from both sides so a boundary flip has nowhere to hide.
+  assert.strictEqual(tightnessToSpacing(5), 1);
+  assert.strictEqual(round(tightnessToSpacing(5.0001)), round(1 - 0.0001 * 0.16));
+  assert.strictEqual(round(tightnessToSpacing(4.9999)), round(1 + 0.0001 * 1.2));
+  // OUT OF RANGE AND UNUSABLE VALUES ARE CLAMPED to the dial rather than extrapolated, so a dial of 20
+  // is not a spacing of -1.4 and a missing dial is neutral rather than NaN.
+  assert.strictEqual(round(tightnessToSpacing(20)), 0.2);
+  assert.strictEqual(tightnessToSpacing(-5), 7);
+  assert.strictEqual(tightnessToSpacing(undefined), 1, 'unusable is treated as 5, not as 0');
+  assert.strictEqual(tightnessToSpacing(null), 1);
+  assert.strictEqual(tightnessToSpacing(NaN), 1);
+  assert.strictEqual(tightnessToSpacing('7'), 1, 'a numeric string is not a number');
+  // MONOTONIC DECREASING across the whole dial, which is what makes the dial a dial.
+  for (let dial = 0; dial < 10; dial += 0.5) {
+    assert.ok(tightnessToSpacing(dial) > tightnessToSpacing(dial + 0.5), `decreasing at ${dial}`);
+  }
+}
+
+// --- GROUP_SHAPE ---------------------------------------------------------------------------------
+{
+  assert.deepStrictEqual({ ...GROUP_SHAPE }, { rectangle: 'rectangle', circle: 'circle' });
+  assert.strictEqual(Object.isFrozen(GROUP_SHAPE), true);
+}
+
+// --- enclosingCircleOf ---------------------------------------------------------------------------
+{
+  // The smallest circle containing every item's circle. Two radius-5 discs 10 apart give a radius-10
+  // circle centred between them -- and the centre is NOT the origin, so a fixture-independent centre
+  // calculation is visible.
+  const items = [{ x: 0, y: 0, r: 5 }, { x: 10, y: 0, r: 5 }];
+  assert.deepStrictEqual(enclosingCircleOf(items), { x: 5, y: 0, r: 10 });
+  // PADDING GROWS EVERY RADIUS, so the enclosing radius grows by the same amount -- once, not twice.
+  assert.deepStrictEqual(enclosingCircleOf(items, 2), { x: 5, y: 0, r: 12 });
+  assert.strictEqual(enclosingCircleOf(items, 0).r, 10, 'and zero padding is the default');
+  // A MISSING RADIUS IS ZERO, not undefined: a point item still participates.
+  assert.deepStrictEqual(enclosingCircleOf([{ x: 0, y: 0 }, { x: 10, y: 0 }]), { x: 5, y: 0, r: 5 });
+  assert.deepStrictEqual(enclosingCircleOf([{ x: 4, y: 6 }]), { x: 4, y: 6, r: 0 });
+  // NOTHING TO ENCLOSE is a zero circle at the origin, rather than undefined.
+  assert.deepStrictEqual(enclosingCircleOf([]), { x: 0, y: 0, r: 0 });
+  assert.deepStrictEqual(enclosingCircleOf({}), { x: 0, y: 0, r: 0 });
+  // Padding is applied to the radii, so an empty collection is still a ZERO circle -- the padding has
+  // nothing to pad.
+  assert.deepStrictEqual(enclosingCircleOf([], 5), { x: 0, y: 0, r: 0 });
+}
+{
+  // A KEYED OBJECT works as well as an array, because layouts hold node collections in both shapes.
+  assert.deepStrictEqual(
+    enclosingCircleOf({ a: { x: 0, y: 0, r: 5 }, b: { x: 10, y: 0, r: 5 } }),
+    { x: 5, y: 0, r: 10 },
+  );
+  // THE OPTIONAL OFFSET is added to the position, which is how a layout sizes a provisional move
+  // without committing it. `dx` and `dy` are separate and distinct here.
+  assert.deepStrictEqual(enclosingCircleOf([{ x: 1, y: 2, r: 0, dx: 10, dy: 20 }]),
+    { x: 11, y: 22, r: 0 });
+  // A missing offset contributes 0, not NaN.
+  assert.deepStrictEqual(enclosingCircleOf([{ x: 1, y: 2, r: 0, dx: 10 }]), { x: 11, y: 2, r: 0 });
+  // A ZERO offset is honoured rather than being replaced by the default -- `?? 0`, not `|| 0`, so this
+  // is the same answer either way; asserted because a `||` spelling would also drop a NEGATIVE offset
+  // of -0 and is the plausible respelling.
+  assert.deepStrictEqual(enclosingCircleOf([{ x: 1, y: 2, r: 0, dx: 0, dy: 0 }]), { x: 1, y: 2, r: 0 });
+}
+{
+  // INPUTS ARE VALIDATED AT THE DOOR. A NaN anywhere would otherwise poison the enclosing-circle solver
+  // and surface as a NaN size far from its cause. All three coordinates are checked, so each is
+  // exercised alone.
+  assert.throws(() => enclosingCircleOf([{ x: NaN, y: 0, r: 1 }]), /Inputs must be finite/);
+  assert.throws(() => enclosingCircleOf([{ x: 0, y: NaN, r: 1 }]), /Inputs must be finite/);
+  assert.throws(() => enclosingCircleOf([{ x: 0, y: 0, r: NaN }]), /Inputs must be finite/);
+  assert.throws(() => enclosingCircleOf([{ x: Infinity, y: 0, r: 1 }]), /Inputs must be finite/);
+  // The PADDED radius is what is checked, so an infinite padding is caught even with finite radii.
+  assert.throws(() => enclosingCircleOf([{ x: 0, y: 0, r: 1 }], Infinity), /Inputs must be finite/);
+  // And the OFFSET is checked as part of the position rather than separately.
+  assert.throws(() => enclosingCircleOf([{ x: 0, y: 0, r: 1, dx: NaN }]), /Inputs must be finite/);
+  // A valid item alongside an invalid one still throws -- the check is per item, not on the result.
+  assert.throws(
+    () => enclosingCircleOf([{ x: 0, y: 0, r: 1 }, { x: NaN, y: 0, r: 1 }]),
+    /Inputs must be finite/,
+  );
+}
+
+// --- sizeAndCentre -------------------------------------------------------------------------------
+{
+  // RECTANGULAR SIZING is the SPAN of the union of the items' boxes. Two 10x10 boxes at (0,0) and
+  // (20,10) span x from -5 to 25 and y from -5 to 15: 30 by 20. Deliberately unequal, and deliberately
+  // not centred on the origin.
+  const items = [boxedAt(0, 0, 5, 5), boxedAt(20, 10, 5, 5)];
+  assert.deepStrictEqual(sizeAndCentre(items, GROUP_SHAPE.rectangle, false), { width: 30, height: 20 });
+  // PADDING IS ADDED ON BOTH SIDES -- `2 * padding`, not one.
+  assert.deepStrictEqual(sizeAndCentre(items, GROUP_SHAPE.rectangle, false, 3),
+    { width: 36, height: 26 });
+  // ROUNDED UP, because a size reserves space and rounding down would let content spill out. A
+  // fractional span is the only fixture that can see it.
+  const fractional = [boxedAt(0, 0, 0.25, 1.75)];
+  assert.deepStrictEqual(sizeAndCentre(fractional, GROUP_SHAPE.rectangle, false),
+    { width: 1, height: 4 }, '0.5 and 3.5 both round up');
+  assert.deepStrictEqual(sizeAndCentre([boxedAt(0, 0, 5, 5)], GROUP_SHAPE.rectangle, false, 0.5),
+    { width: 11, height: 11 }, 'and so does a fractional padding');
+  // NOTHING TO SIZE is a zero size rather than undefined or a throw.
+  assert.deepStrictEqual(sizeAndCentre([], GROUP_SHAPE.rectangle, false), { width: 0, height: 0 });
+  assert.deepStrictEqual(sizeAndCentre({}, GROUP_SHAPE.rectangle, false), { width: 0, height: 0 });
+  // Padding does not conjure a size out of an empty group.
+  assert.deepStrictEqual(sizeAndCentre([], GROUP_SHAPE.rectangle, false, 10), { width: 0, height: 0 });
+}
+{
+  // RECENTRING moves the items so the group's centre lands on the ORIGIN, and it is OPT-IN. The centre
+  // of the fixture above is (10, 5), so the items end up at (-10, -5) and (10, 5) -- distinct numbers
+  // in x and y, so a transposed centre cannot pass.
+  const items = [boxedAt(0, 0, 5, 5), boxedAt(20, 10, 5, 5)];
+  const size = sizeAndCentre(items, GROUP_SHAPE.rectangle, true);
+  assert.deepStrictEqual(size, { width: 30, height: 20 }, 'the size is unchanged by recentring');
+  assert.deepStrictEqual(items.map(item => [item.x, item.y]), [[-10, -5], [10, 5]]);
+  // Without the flag, nothing moves.
+  const still = [boxedAt(0, 0, 5, 5), boxedAt(20, 10, 5, 5)];
+  sizeAndCentre(still, GROUP_SHAPE.rectangle, false);
+  assert.deepStrictEqual(still.map(item => [item.x, item.y]), [[0, 0], [20, 10]]);
+  // The MOVE IS APPLIED TO x AND y, not to the offsets -- an offset is provisional and is not committed.
+  const offset = [{ x: 10, y: 20, dx: 1, dy: 2, bb: { x1: 0, y1: 0, x2: 0, y2: 0 } }];
+  sizeAndCentre(offset, GROUP_SHAPE.rectangle, true);
+  assert.deepStrictEqual([offset[0].x, offset[0].y, offset[0].dx, offset[0].dy], [0, 0, 1, 2]);
+  // A keyed collection recentres too.
+  const keyed = { a: boxedAt(0, 0, 5, 5), b: boxedAt(20, 10, 5, 5) };
+  sizeAndCentre(keyed, GROUP_SHAPE.rectangle, true);
+  assert.deepStrictEqual([keyed.a.x, keyed.a.y], [-10, -5]);
+  // An EMPTY group with recentring on is a no-op rather than a move by NaN.
+  const empty = [];
+  assert.deepStrictEqual(sizeAndCentre(empty, GROUP_SHAPE.rectangle, true), { width: 0, height: 0 });
+}
+{
+  // CIRCULAR SIZING reports a SQUARE whose side is the diameter, so a caller can treat both shapes
+  // uniformly. Two radius-5 discs 11 apart enclose in a radius-10.5 circle: diameter 21, but the radius
+  // is ceilinged FIRST, so the answer is 22 rather than 21.
+  const items = [{ x: 0, y: 0, r: 5 }, { x: 11, y: 0, r: 5 }];
+  assert.deepStrictEqual(sizeAndCentre(items, GROUP_SHAPE.circle, false), { width: 22, height: 22 });
+  // `2 * Math.ceil(r + padding)`: the padding is added BEFORE the ceiling and the doubling, so 1.5 of
+  // padding on a 10.5 radius is ceil(12) = 12, i.e. 24 -- not 21 + 3 and not 22 + 3.
+  assert.deepStrictEqual(sizeAndCentre(items, GROUP_SHAPE.circle, false, 1.5),
+    { width: 24, height: 24 });
+  // Recentring uses the CIRCLE's centre, which is (5.5, 0) here -- not the box centre and not the mean.
+  const recentred = [{ x: 0, y: 0, r: 5 }, { x: 11, y: 0, r: 5 }];
+  sizeAndCentre(recentred, GROUP_SHAPE.circle, true);
+  assert.deepStrictEqual(recentred.map(item => [item.x, item.y]), [[-5.5, 0], [5.5, 0]]);
+  // An empty group is a zero-by-zero square, via the zero circle.
+  assert.deepStrictEqual(sizeAndCentre([], GROUP_SHAPE.circle, false), { width: 0, height: 0 });
+}
+{
+  // THE SHAPE TEST IS `=== 'rectangle'`, so ANY other value falls through to the circle branch --
+  // including a misspelling. That is worth pinning rather than "fixing": a caller passing `'rect'`
+  // gets a circle, silently.
+  const items = [{ x: 0, y: 0, r: 5 }, { x: 11, y: 0, r: 5 }];
+  const circular = sizeAndCentre(items, GROUP_SHAPE.circle, false);
+  assert.deepStrictEqual(sizeAndCentre(items, 'rect', false), circular, 'a typo is a circle');
+  assert.deepStrictEqual(sizeAndCentre(items, undefined, false), circular);
+  assert.deepStrictEqual(sizeAndCentre(items, 'Rectangle', false), circular, 'and it is case sensitive');
+}
+
+// --- sizeAround: TWICE THE REACH, not the span ---------------------------------------------------
+{
+  // The same fixture as `sizeAndCentre`, measured about the ORIGIN, which is not its natural centre.
+  // Reaches are 5 left / 25 right and 5 up / 15 down, so the size is 2*25 by 2*15 -- LARGER than the
+  // 30x20 span, which is the entire point: the space has to hold the group without moving it.
+  const items = [boxedAt(0, 0, 5, 5), boxedAt(20, 10, 5, 5)];
+  assert.deepStrictEqual(sizeAround(items, GROUP_SHAPE.rectangle, { x: 0, y: 0 }),
+    { width: 50, height: 30 });
+  assert.deepStrictEqual(sizeAndCentre(items, GROUP_SHAPE.rectangle, false), { width: 30, height: 20 },
+    'and the span is smaller, which is the difference between the two functions');
+  // PADDING IS INSIDE THE DOUBLING: `2 * (max + padding)`, so 2 of padding adds 4 to each dimension.
+  assert.deepStrictEqual(sizeAround(items, GROUP_SHAPE.rectangle, { x: 0, y: 0 }, 2),
+    { width: 54, height: 34 });
+  // THE MAXIMUM OF THE TWO REACHES, so a centre outside the group entirely still reports a size that
+  // contains it. Here both x reaches are to the right of the centre, and the further one wins.
+  assert.deepStrictEqual(sizeAround(items, GROUP_SHAPE.rectangle, { x: -100, y: 0 }),
+    { width: 250, height: 30 }, '2 * (100 + 25)');
+  // At the natural centre the two agree -- which is exactly why a centred fixture proves nothing.
+  assert.deepStrictEqual(sizeAround(items, GROUP_SHAPE.rectangle, { x: 10, y: 5 }),
+    { width: 30, height: 20 });
+  // ROUNDED UP here too.
+  assert.deepStrictEqual(sizeAround([boxedAt(0, 0, 0.25, 0.25)], GROUP_SHAPE.rectangle, { x: 0, y: 0 }),
+    { width: 1, height: 1 }, '2 * 0.25 = 0.5, ceiled to 1');
+  // No boxes at all is a zero size, returned EARLY rather than falling through to the circle branch.
+  assert.deepStrictEqual(sizeAround([], GROUP_SHAPE.rectangle, { x: 0, y: 0 }), { width: 0, height: 0 });
+  assert.deepStrictEqual(sizeAround([], GROUP_SHAPE.rectangle, { x: 0, y: 0 }, 10),
+    { width: 0, height: 0 });
+}
+{
+  // CIRCULAR: the reach is the DISTANCE TO THE ITEM'S FAR EDGE -- centre distance plus its radius --
+  // and the largest wins. A disc of radius 5 at (11, 0) reaches 16 from the origin; the one at the
+  // origin reaches 5. So 2 * ceil(16) = 32.
+  const items = [{ x: 0, y: 0, r: 5 }, { x: 11, y: 0, r: 5 }];
+  assert.deepStrictEqual(sizeAround(items, GROUP_SHAPE.circle, { x: 0, y: 0 }),
+    { width: 32, height: 32 });
+  // Padding is inside the ceiling, as in `sizeAndCentre`: ceil(16 + 1.5) = 18, so 36.
+  assert.deepStrictEqual(sizeAround(items, GROUP_SHAPE.circle, { x: 0, y: 0 }, 1.5),
+    { width: 36, height: 36 });
+  // THE RUNNING MAXIMUM, not the last item's reach. The fixture above happens to end on its furthest
+  // item, so it passes a "last one wins" implementation; this one puts the furthest FIRST.
+  const furthestFirst = [{ x: 11, y: 0, r: 5 }, { x: 0, y: 0, r: 5 }];
+  assert.deepStrictEqual(sizeAround(furthestFirst, GROUP_SHAPE.circle, { x: 0, y: 0 }),
+    { width: 32, height: 32 }, 'the first item still sets the size');
+  // THE DISTANCE IS EUCLIDEAN, not axis-aligned: a disc at (3, 4) is 5 away, not 7 and not 4.
+  assert.deepStrictEqual(sizeAround([{ x: 3, y: 4, r: 1 }], GROUP_SHAPE.circle, { x: 0, y: 0 }),
+    { width: 12, height: 12 }, '2 * (5 + 1)');
+  // And the centre is subtracted from the item, so an offset centre shortens the reach.
+  assert.deepStrictEqual(sizeAround([{ x: 3, y: 4, r: 1 }], GROUP_SHAPE.circle, { x: 3, y: 4 }),
+    { width: 2, height: 2 });
+  // THE OFFSET participates here too.
+  assert.deepStrictEqual(
+    sizeAround([{ x: 0, y: 0, r: 1, dx: 3, dy: 4 }], GROUP_SHAPE.circle, { x: 0, y: 0 }),
+    { width: 12, height: 12 },
+  );
+  // THE REACH STARTS AT ZERO, so an empty group is zero-by-zero rather than negative or NaN.
+  assert.deepStrictEqual(sizeAround([], GROUP_SHAPE.circle, { x: 0, y: 0 }), { width: 0, height: 0 });
+  assert.deepStrictEqual(sizeAround({}, GROUP_SHAPE.circle, { x: 5, y: 5 }), { width: 0, height: 0 });
+  // A keyed collection, again.
+  assert.deepStrictEqual(
+    sizeAround({ a: { x: 0, y: 0, r: 5 }, b: { x: 11, y: 0, r: 5 } }, GROUP_SHAPE.circle,
+      { x: 0, y: 0 }),
+    { width: 32, height: 32 },
+  );
+  // And the same `=== 'rectangle'` fall-through.
+  assert.deepStrictEqual(sizeAround(items, 'rect', { x: 0, y: 0 }), { width: 32, height: 32 });
+}
+
+// --- assignLegacyRadii ---------------------------------------------------------------------------
+{
+  // Writes `r` onto each of a component's vertices, from the metrics' own `legacyRadius(id, includeLabels)`.
+  // Written rather than returned because the force and circular layouts read `r` in their inner loops.
+  const asked = [];
+  const metrics = {
+    legacyRadius(id, includeLabels) {
+      asked.push([id, includeLabels]);
+      return includeLabels ? { a: 10, b: 20 }[id] : { a: 5, b: 7 }[id];
+    },
+  };
+  const component = { vertices: { a: { id: 'a', x: 1 }, b: { id: 'b', x: 2 } } };
+  assert.strictEqual(assignLegacyRadii(component, metrics, true), undefined, 'nothing is returned');
+  assert.strictEqual(component.vertices.a.r, 10);
+  assert.strictEqual(component.vertices.b.r, 20, 'and the two radii differ');
+  assert.strictEqual(component.vertices.a.x, 1, 'existing properties survive the assign');
+  // THE ID COMES FROM THE VERTEX, and `includeLabels` is passed THROUGH -- so a hardcoded `true` or a
+  // vertex key used as the id would be visible. The keys and the ids are deliberately the same here,
+  // so a third case separates them below.
+  assert.deepStrictEqual(asked, [['a', true], ['b', true]]);
+  // With labels EXCLUDED the radii are different, which is what makes the flag observable at all.
+  assignLegacyRadii(component, metrics, false);
+  assert.strictEqual(component.vertices.a.r, 5);
+  assert.strictEqual(component.vertices.b.r, 7);
+  // THE VERTEX'S OWN `id`, not its key in the collection.
+  const renamed = { vertices: { key1: { id: 'a' } } };
+  assignLegacyRadii(renamed, metrics, true);
+  assert.strictEqual(renamed.vertices.key1.r, 10, 'looked up by id, not by key');
+  // An empty component is a no-op.
+  const bare = { vertices: {} };
+  assignLegacyRadii(bare, metrics, true);
+  assert.deepStrictEqual(bare.vertices, {});
 }
 
 console.log('MODULE: all assertions passed');

@@ -25579,3 +25579,774 @@ written to characterise it.
     visible: `measureText`'s size fallback needed `undefined`, `NaN`, `Infinity`, the *string* `'26'`
     and the finite `0` asserted as five different answers. A "the size is finite" loop would have
     passed for all five and left `measure-scale-*` alive.
+
+## Item A waves 2 and 3 — 19 first-wave modules, and a ninth port error
+
+1,877 mutants over nineteen modules, 1,826 killed, **51 proved equivalent, zero `unresolved`.** Two new test
+files in wave 3 (`core-style-properties.mjs`, `core-style-rendering.mjs`) and one rebuilt in wave 2
+(`core-glyph-widgets.mjs`). Total added runtime measured at 0.27 s; `npm test` is now 9.4 s over 106 banners.
+
+**The ninth port error, and it generalises the last one.** `itemStyleRendering.makeRectangleDescriptor` inlined
+its corner-radius clamp as `cornerRadii?.map(radius => Math.min(radius, halfHeight, halfWidth))`, where artifact
+20588 calls the shared helper `ge` and `ge` (artifact 412) short-circuits a zero entry without invoking the
+mapper at all: `t.map((t, n, o) => 0 === t ? 0 : e(t, n, o))`. On an inverted rectangle — `x2 < x1`, so a
+negative half-extent — a zero radius came out negative instead of staying zero.
+
+What makes it worth stating as a rule: **`ge` is already ported.** It is `mapNonZero` in `src/geometry.js`, and
+`itemGenerator.js` already calls it. So the evidence was entirely inside the reconstruction — one call site
+inlines a helper that another call site uses. That is the same class of evidence as the `createSeededRandom`
+sibling generator at artifact 1880, arrived at from the opposite direction. **When a shared helper is inlined
+rather than called, the inlining is the thing to check**, because an inline paraphrase silently drops whatever
+the helper did beyond the obvious.
+
+### Ownership by alphabetical default keeps being wrong, and now there is a pattern
+Three waves in, **every** module whose queue-assigned owner was chosen alphabetically has needed a different
+home, and the diagnosis has been the same each time: the nominated file imports one symbol as a collaborator
+rather than characterising the module. Wave 1: all four. Wave 3: `styleProperties` (nominated to
+`core-label-alignment.mjs` on one incidental constant import), and `itemStyleRendering` + `styleAnimation`
+(nominated to `cross-check.mjs`, which is the two-independent-ports comparison harness and must not be turned
+into a characterisation suite — the two share one new file because they are one pipeline over one item-style
+shape, both driven by `ALL_HALO_KEYS`). The five modules that kept their owners were the five whose owners were
+already characterising them. **`rank-firstwave.mjs`'s ownership column is a starting point for a judgement, not
+an assignment** — that is now written into its docstring.
+
+### What the tests were doing wrong
+- **The gutter asserted against the same curve that produced it.** `core-grid-arranger.mjs` checked the computed
+  gutter against `tightnessToSpacing` on *both* sides of the assertion, which is true of any curve at all,
+  including a constant one. Same family as wave 1's `core-image-recolouring.mjs` computing ten expected values
+  from the `hslToRgb`/`rgbToHsl` pair it was exercising: **the code under test used as its own oracle.** Third
+  instance found; worth a grep for the shape rather than waiting to trip over a fourth.
+- **`cursorAssets.js` had no name-to-payload binding at all.** Any cursor could have returned any other cursor's
+  asset. Now pinned with 37 digest literals computed from `test.js` line 14457 — from the artifact, deliberately,
+  not from the module.
+- **An assertion written specifically to prove a guard was vacuous, because the test helper defaulted the value
+  first.** The `|| 0` on `minSourceTrim` was covered by a fixture whose own destructuring default substituted
+  `0` before the call, so the guard never ran. The most expensive kind of false confidence: a comment naming the
+  exact thing being tested, over a test that cannot reach it.
+- **Thirty of the forty survivors killed in wave 2 were fixture gaps, not weak assertions.** The six inherited
+  files were exact-tuple throughout — genuinely good assertions — but written by an agent that never got to run
+  a mutant against them, so nothing had checked that a *branch* was reachable. Good assertions over fixtures
+  that cannot distinguish the branches is a distinct failure from weak assertions, and it is invisible without
+  mutation testing.
+
+### The equivalents are mostly dead code, and several are worth knowing as facts
+`joinPointUnusable`'s angle and thickness arguments are unreachable because its shape list is the literal `[]`,
+so `shapesExitFraction` iterates zero times. `alignOffset` returns 0 for both `'centre'` and `'middle'`, which
+makes two keyword-list mutants and two default-value mutants indistinguishable by construction.
+`COLOUR_PROPERTIES ⊆ ANIMATABLE_PROPERTIES` — asserted, so the conjunct testing both can never decide anything.
+`hslaToRgbaString` already normalises hue mod 1, so `hue -= Math.floor(hue)` is dead for non-negative hues,
+while the `Math.ceil` variant of the same line *dies*, because it goes negative. And five of `bubbleRendering`'s
+seven follow from its own documented "measure the array, not the line" defect making every `lineWidths` entry
+identical — three of those five the module's comments already predicted.
+
+**No port error in wave 2**, and the report says how it looked: the artifact was spot-checked for the constants
+and arithmetic most likely to drift — `1.41421` (9681), `9007199254740` (17925), `Math.PI / 256` (22591),
+`.00001` (17847, 17986), `Math.ceil(r / 8)`, the `1.5` clearance, `Math.max(Math.min(6 / b, 0.1), E)`,
+`p.cx2 = n + A * -m`, and all of `ZI` at 23046-23065 including `(Math.SQRT2 - 1) * (w - h)`. All matched. A
+port-error hunt that only ever reports errors is not being run honestly.
+# First-wave mutation evidence, batch 2 (11 modules)
+
+Eleven first-wave modules: a test file existed for each, but no mutation evidence had been recorded
+under the current protocol. Six of the test files were inherited from an earlier attempt at this same
+group that died on a transport error before running a single mutant; `tests/core-glyph-widgets.mjs`
+was **created here** (the earlier attempt's copy carried a wrong expected value and had been deleted).
+
+## Driver
+
+```
+node tests/mutate.mjs <target-src-file> <test-file> "$(cat /tmp/fw20/<module>.json)" '<banner>'
+```
+
+Mutant sets live in `/tmp/fw20/*.json` as `[label, find, replace]` triples. Every `find` was checked
+to occur exactly once in the target before the run; the driver skips and reports any that do not.
+
+| module | test file | banner |
+|---|---|---|
+| `src/nodeShape.js` | `tests/core-node-shape.mjs` | `core-node-shape: all assertions passed` |
+| `src/glyphSizing.js` | `tests/core-glyph-sizing.mjs` | `core-glyph-sizing: all assertions passed` |
+| `src/glyphPlacement.js` | `tests/core-glyph-sizing.mjs` | `core-glyph-sizing: all assertions passed` |
+| `src/linkEndpoints.js` | `tests/core-link-geometry.mjs` | `core-link-geometry: all assertions passed` |
+| `src/linkPrimitives.js` | `tests/core-link-geometry.mjs` | `core-link-geometry: all assertions passed` |
+| `src/linkClipping.js` | `tests/core-link-geometry.mjs` | `core-link-geometry: all assertions passed` |
+| `src/chartRegistry.js` | `tests/core-chart-registry.mjs` | `core-chart-registry: all assertions passed` |
+| `src/labelAlignment.js` | `tests/core-label-alignment.mjs` | `core-label-alignment: all assertions passed` |
+| `src/bubbleRendering.js` | `tests/core-bubble-rendering.mjs` | `core-bubble-rendering: all assertions passed` |
+| `src/donutRing.js` | `tests/core-bubble-rendering.mjs` | `core-bubble-rendering: all assertions passed` |
+| `src/glyphWidgets.js` | `tests/core-glyph-widgets.mjs` (created) | `core-glyph-widgets: all assertions passed` |
+
+## Results
+
+| module | test file | run | killed | survivors |
+|---|---|---|---|---|
+| `src/nodeShape.js` | `core-node-shape.mjs` | 81 | 78 | 3 |
+| `src/glyphSizing.js` | `core-glyph-sizing.mjs` | 102 | 102 | 0 |
+| `src/linkEndpoints.js` | `core-link-geometry.mjs` | 146 | 141 | 5 |
+| `src/linkPrimitives.js` | `core-link-geometry.mjs` | 106 | 106 | 0 |
+| `src/chartRegistry.js` | `core-chart-registry.mjs` | 46 | 41 | 5 |
+| `src/labelAlignment.js` | `core-label-alignment.mjs` | 162 | 155 | 7 |
+| `src/linkClipping.js` | `core-link-geometry.mjs` | 124 | 119 | 5 |
+| `src/bubbleRendering.js` | `core-bubble-rendering.mjs` | 199 | 192 | 7 |
+| `src/glyphPlacement.js` | `core-glyph-sizing.mjs` | 117 | 115 | 2 |
+| `src/donutRing.js` | `core-bubble-rendering.mjs` | 88 | 85 | 3 |
+| `src/glyphWidgets.js` | `core-glyph-widgets.mjs` (created) | 246 | 243 | 3 |
+
+| **total** | | **1417** | **1377** | **40** |
+
+All eleven sets were re-run against the finished tests in one final pass and reproduce these numbers
+exactly. Every survivor is argued below; none is recorded `unresolved`.
+
+`npm test --silent` passes the whole chain in **9.4 s** wall. The seven suites in this batch account
+for **0.20 s** of that, measured per file: `core-node-shape` 0.02, `core-glyph-sizing` 0.03,
+`core-glyph-widgets` 0.03, `core-link-geometry` 0.03, `core-label-alignment` 0.03,
+`core-bubble-rendering` 0.04, `core-chart-registry` 0.02. The newly created
+`core-glyph-widgets.mjs` is the only *added* entry and costs 0.03 s. No suite prints anything but its
+banner; the `ok …` lines in the chain's output come from `tests/regression.mjs` and are pre-existing.
+
+`git status --porcelain src/` reports one modified file, `src/itemStyleRendering.js`. That is **not
+this batch's change** — it is a port repair (a dropped zero short-circuit in `mapNonZero`) made by the
+wave running concurrently on other first-wave files, and it was already present when this batch's
+final pass ran. Nothing under `src/` was touched here.
+
+## Survivors
+
+### `src/nodeShape.js`
+
+- **`earlyreturn-le-to-lt`** — `if (radii.every(radius => radius <= maxRadius))` → `radius < maxRadius`.
+  EQUIVALENT by containment. The guard only decides whether the fixed-point loop runs. The loop's cap
+  is non-decreasing (`nextMax = min(w + left + right, h + top + bottom) / 2 >= min(w, h) / 2 = maxRadius`,
+  since every padding is non-negative), and each side's contribution is
+  `S * min(radius, cap)`. If every radius is already `<= cap`, `min(radius, cap) === radius` for the
+  initial cap and for every larger cap the loop could reach, so no iteration can change `padding`.
+  The two forms differ only on inputs where some radius equals the cap exactly — precisely the case
+  where entering the loop is a no-op.
+- **`earlyreturn-removed`** — the same guard replaced by `if (false)`. Same argument, generalised: the
+  guard's true branch is only taken when the loop would be a no-op, so deleting it changes no result,
+  only the round count. (The `atCap` fixture pins the returned value either way.)
+- **`epsilon-no-abs`** — `Math.abs(nextMax - maxRadius) <= EPSILON` → `nextMax - maxRadius <= EPSILON`.
+  EQUIVALENT by containment. `nextMax >= maxRadius` at every iteration, by the monotonicity argument
+  above: `paddingFor` is non-decreasing in `maxRadius`, so the padded box never shrinks and the cap
+  sequence is non-decreasing. The difference is therefore never negative and `Math.abs` is a no-op.
+
+### `src/glyphWidgets.js`
+
+- **`selflink-combo-y-uses-insetx`** — `y: -pushOut - insetY` → `- insetX`.
+  EQUIVALENT by containment. `insetX` and `insetY` are provably equal on every path into that branch:
+  both are initialised from `xoff`/`yoff`, which start at the same `BASE_GLYPH_INSET` and are only ever
+  adjusted in pairs by the same amount (`+= NON_AUTO_EXTRA_INSET` on both, `xoff++`/`yoff++` together),
+  and the branch then applies `-= NON_AUTO_EXTRA_INSET` to both. There is no input for which the two
+  differ, so no fixture can separate the two expressions. (`selflink-plain-y-uses-dx`, which reads the
+  *other* pair — the secondary adjustment, whose `dx` and `dy` genuinely differ — was killed.)
+- **`selflink-plain-y-uses-xoff`** — `y: -halfHeight + (yoff - …)` → `(xoff - …)`. Same argument.
+- **`bubble-nolabel-drops-string-test`** — `!item.t || ('string' == typeof item.t && 0 === item.t.length)`
+  → `!item.t`. EQUIVALENT by containment. The second disjunct is only true when `item.t` is a string of
+  length 0, i.e. `''`, and `!item.t` is already true for `''`. The clause can never contribute a `true`
+  the first one did not. (`bubble-nolabel-drops-falsy-test`, which drops the *other* disjunct and so
+  loses `undefined`, `0` and `null`, was killed.)
+
+### `src/linkEndpoints.js`
+
+- **`selected-border-node-first`** — `borderColour = options.selectedNode.b || node.b` →
+  `node.b || options.selectedNode.b`. EQUIVALENT by containment. `borderColour` is read exactly once,
+  in `!borderColour && !fillColour`, so only its truthiness escapes the function. `a || b` and
+  `b || a` are truthy on exactly the same inputs, so no observable value can change. (The same is
+  *not* true of the fill, whose mutant `selected-fill-from-border` reads a different property and
+  was killed.)
+- **`source-clip-xy-swapped`** — `endpointClipFraction(..., x1, y1)` → `(..., y1, x1)`.
+  EQUIVALENT by reachability. Those two arguments are `offsetX`/`offsetY`, which
+  `endpointClipFraction` forwards to `shapesExitFraction` and thence only to `boxBandExitFraction`,
+  where each box coordinate is offset by the origin *and* the projection is taken from that same
+  origin (`left = box.x1 + originX`, then `bandExitFraction(..., originX, originY, left, ...)`), so
+  they cancel algebraically. `circleExitFraction` never receives them at all. This cancellation is
+  already documented as a DEVIATION FLAG in `linkClipping.js` and pinned by two assertions in the
+  `rayExitFraction` and `boxBandExitFraction` blocks of this suite.
+- **`target-clip-uses-source-point`** — the target end's `x2, y2` → `x1, y1`. Same argument.
+- **`join-angle-args-swapped`** — `Math.atan2(joinY - node.y, joinX - node.x)` → arguments swapped.
+  EQUIVALENT by reachability. `angle` is used only in the call
+  `endpointClipFraction(0, distance + width, angle, node._c, [], node.x, node.y)`, whose shape list
+  is the **literal empty array**. `endpointClipFraction` passes `angle` on to `shapesExitFraction`,
+  which derives sin/cos and then iterates `shapes` — zero iterations — so `angle` cannot reach any
+  arithmetic. The bounding-radius branch is `boundingRadius / length`, angle-free. This is the
+  "PRESERVED COARSENING" the module documents, and it makes the angle dead at this call site.
+- **`join-clip-thickness-width`** — the same call's first argument `0` → `width`. EQUIVALENT by the
+  same reachability argument: `thickness` only sets the half-band inside `boxBandExitFraction`, which
+  is only reached from the empty shape list.
+
+### `src/chartRegistry.js`
+
+- **`forget-guard-removed`** — `if (id in publicCharts) delete publicCharts[id];` → the bare
+  `delete`. EQUIVALENT by containment. `delete` on an object that has no own property of that name is
+  a no-op: it removes nothing, creates nothing, and returns `true`. `publicCharts` is a plain object
+  literal, so no setter or proxy can observe the operation. The guard therefore has no effect on any
+  reachable state; it only documents intent. (The `in`-vs-truthiness distinction *is* observable and
+  is killed by `forget-in-to-truthy`, whose fixture stores a `undefined` value under `c2`.)
+- **`rendermode-returns-argument`** — `return renderMode;` → `return mode || renderMode;`.
+  EQUIVALENT by containment. When `mode` is truthy the line above has just assigned
+  `renderMode = mode`, so the two expressions are the same value; when `mode` is falsy the `||`
+  falls through to `renderMode`. No input separates them.
+- **`imagepath-returns-argument`** — the identical mutation on `imageBasePath`. Same argument.
+- **`counters-shared-key`** — `const idCounters = { chart: 0, timebar: 0 };` → `{ chart: 0 }`.
+  EQUIVALENT by containment. The first statement of `nextComponentId` is
+  `if (idCounters[type] === undefined) idCounters[type] = 0;`, so a missing `timebar` key is seeded
+  to exactly the value the literal would have given it before it is ever read. The suite's
+  `graphvizs-timebar-1` assertion holds either way, and it holds for the same reason the
+  `graphvizs-map-1` assertion does.
+- **`unknown-type-seed-null-check`** — `idCounters[type] === undefined` → `!idCounters[type]`.
+  EQUIVALENT by containment. A counter's value is either absent or a positive integer: it is only
+  ever written by this seed (to `0`) and by `idCounters[type]++`, and the increment runs
+  unconditionally on the very next line, so no counter is ever observed at `0` on entry. The two
+  predicates therefore agree on every reachable state, and where they could differ — a stored `0` —
+  the assignment writes back the same `0`.
+
+### `src/labelAlignment.js`
+
+- **`stack-seed-box-1`** — `let previousBox = createUniformBox(0);` → `createUniformBox(1)`.
+  EQUIVALENT by reachability. The seed is read only as `previousBox.y2` inside `positionLabel`'s
+  `else` branch, which runs only when `isFirst` is false. `stackLabelOffsets` passes
+  `0 === index`, so the first iteration takes the `if` branch and the last statement of that
+  iteration overwrites `previousBox` with `boxAroundCenter(...)`. The seed value is therefore never
+  read on any path. The module comment says exactly this ("unused, since the first label takes the
+  alignment branch, but it must not be `undefined`").
+- **`stack-horizontal-default-middle`** — the horizontal default `'centre'` → `'middle'`.
+  EQUIVALENT by containment. `positionLabel` passes `horizontal` to exactly one place,
+  `alignOffset(horizontal, nodeWidth, width, 0)`, whose first line is
+  `if ('centre' === alignment || 'middle' === alignment) return 0;`. Both spellings are accepted
+  there, deliberately, because the vertical axis says "middle" and the horizontal says "centre" and
+  both arrive at the same function.
+- **`stack-vertical-default-centre`** — the vertical default `'middle'` → `'centre'`. The mirror
+  image of the above, same argument.
+- **`specs-nullish-kept`** — the guard `'' === value || null === value || undefined === value` →
+  `'' === value` alone. EQUIVALENT by containment. With the nullish arm removed, a `null` or
+  `undefined` value reaches `toArray(isString(value) ? ... : value)`, and `toArray` is
+  `Array.isArray(value) ? value : [value]` (`coreUtils.js:290`), so it produces `[null]` /
+  `[undefined]` — which the very next line filters out with
+  `!(null === spec || undefined === spec)`. The result is `[]` either way.
+- **`specs-defaults-override-text`** — `{ ...LABEL_BOX_DEFAULTS, t: value }` →
+  `{ t: value, ...LABEL_BOX_DEFAULTS }`. EQUIVALENT by containment. `LABEL_BOX_DEFAULTS` is
+  `Object.freeze({ margin, padding })` (`styleProperties.js:101`) and has no `t` key, so neither
+  spread order can shadow the other's properties. The only difference is the insertion order of the
+  resulting object's keys, which no consumer and no `deepStrictEqual` observes.
+- **`vertical-keyword-list-drops-middle`** — `'middle' === vertical` removed from the
+  in-node keyword list in `verticalLabelOffset`. EQUIVALENT by containment. With it removed,
+  `'middle'` falls through to `return 0`; with it present, it calls
+  `alignOffset('middle', nodeExtent, labelExtent, offset)`, whose first line returns `0` for
+  `'middle'` regardless of the extents or the offset. Both paths yield `0` for every input.
+- **`horizontal-keyword-drops-centre`** — `'centre' === horizontal` removed from the same list in
+  `horizontalLabelOffset`. Same argument: `alignOffset` returns `0` for `'centre'`, which is the
+  fallback value.
+
+### `src/linkClipping.js`
+
+- **`band-upper-guard-ge`** — `const fromUpper = halfBand < upper.y ? <interpolate> : upper.x;` →
+  `halfBand <= upper.y`. EQUIVALENT by containment. The two forms differ only when
+  `upper.y === halfBand`, and on that input the interpolation is
+  `upper.x - ((upper.y - halfBand) * ...) / ...` whose numerator factor `(upper.y - halfBand)` is
+  exactly `0`, so the expression evaluates to `upper.x` — the same value the `else` arm supplies.
+  (The denominator `upper.y - lower.y` is non-zero here, because the near-horizontal case has already
+  returned via the `Math.abs(b.y - a.y) < 0.00001` shortcut, so this is not a `0/0`.)
+- **`band-lower-guard-le`** — `lower.y < -halfBand` → `<=`. The mirror image: at equality the
+  numerator `(lower.y - -halfBand)` is `0` and the interpolation collapses to `lower.x`.
+- **`shrunk-box-positive-ge`** — `if (boxFraction > 0) fraction = boxFraction;` → `>= 0`.
+  EQUIVALENT by containment, in two parts. (a) `rayExitFraction` can only return `-Infinity` or a
+  value `>= 0`: every crossing it keeps has passed a `value >= 0` filter, and the only other exit is
+  `-Infinity`. So the two guards differ on exactly one input, `boxFraction === 0`. (b) On that input
+  the mutant assigns `fraction = 0`, which the next line's `if (fraction)` rejects as falsy, so
+  nothing is contributed. The only remaining difference is that the mutant *clears* the stale
+  `fraction` from a previous iteration — and a stale value can never change the outcome, by the
+  argument under `shrunk-stale-fraction-fixed` below.
+- **`shrunk-box-guard-removed`** — the same guard deleted entirely. Same argument, extended to
+  `boxFraction === -Infinity`: assigning it makes `if (fraction)` truthy, but `-Infinity > 1` is
+  false and `Math.max(best, -Infinity) === best`, so it contributes nothing either.
+- **`shrunk-stale-fraction-fixed`** — `let fraction;` hoisted outside the loop moved inside it, i.e.
+  the documented defect repaired. EQUIVALENT by containment. A stale `fraction` is only ever read at
+  `if (fraction) { if (fraction > 1) return fraction; best = Math.max(best, fraction); }`. Any value
+  that reaches that block was, on the iteration that produced it, either (a) `> 1`, in which case the
+  function returned then and there and no later iteration exists, or (b) `<= 1` and already folded
+  into `best` by the same `Math.max`. So on any iteration that skips assignment, `fraction > 1` is
+  false and `Math.max(best, fraction) === best`. The module's own note about the one case where the
+  defect "bites" — a first entry above 1 followed by an entry that yields nothing — is therefore
+  unreachable, because a first entry above 1 returns before the second is examined.
+
+### `src/bubbleRendering.js`
+
+Five of the seven are the module's own documented consequences of the "measure the array, not the
+line" defect. The module already lists three of them under *"Consequences of that defect, established
+by mutation testing"*; this run confirms them and adds the equal-constants pair.
+
+- **`widest-uses-first`** — `largestOf(lineWidths)` → `lineWidths[0]`. EQUIVALENT by containment.
+  Every entry of `lineWidths` is produced by `measureText(measureContext, lines, fontSize, ...)` with
+  *identical arguments* on every iteration — the callback ignores its parameter and passes the whole
+  `lines` array — so all entries are the same number and the maximum is the first. The list is also
+  never empty: `truncateAndSplitLines` returns `['']` for falsy text and `content.split(...)` always
+  yields at least one element, so `lineWidths[0]` cannot be `undefined`.
+- **`text-width-uses-first`** — `lineWidths[index]` → `lineWidths[0]` in the `emitter.text` call.
+  Same argument.
+- **`desc-content-width-first`** — `width: lineWidths[index]` → `lineWidths[0]` in
+  `buildBubbleDescriptor`. Same argument, on that function's own copy of the defect.
+- **`desc-coverdx-no-floor`** — `Math.max(bubbleBorderWidth / 2, 1)` → `bubbleBorderWidth / 2`.
+  EQUIVALENT by containment. `bubbleBorderWidth` is the frozen constant `2` in `STYLE`, so
+  `bubbleBorderWidth / 2` is exactly `1` and the floor is exactly the value it floors. There is no
+  seam through which a caller can vary the border width on this path — unlike `emitBubble`, which
+  scales it — so the floor is unreachable dead code. (That the constant is `2` is itself pinned: the
+  `desc-rect-border-width-halved` mutant was killed.)
+- **`desc-coverdx-min`** — `Math.max(..., 1)` → `Math.min(..., 1)`. Same argument: the two operands
+  are equal, so `max` and `min` agree.
+- **`southshift-uses-linepitch`** — `(screenFontSize + lineGap * screenScale)` →
+  `linePitch`. EQUIVALENT by arithmetic given the constants. `screenFontSize + lineGap * screenScale`
+  is `(fontSize + lineGap) * screenScale`, and `linePitch` is
+  `(fontSize + LINE_PITCH_PADDING) * screenScale`; `STYLE.lineGap` is `3` and `LINE_PITCH_PADDING` is
+  `3`. Both constants are independently pinned (the `line-pitch-padding-2` and
+  `southshift-drops-linegap` mutants were killed), so the coincidence is recorded rather than relied
+  on: the two expressions are the same number for every input, and if either constant ever changes
+  the mutant becomes killable.
+- **`desc-issouth-uses-resolved`** — `bubbleStyle.p?.substring(0, 1)` → `position.substring(0, 1)`,
+  i.e. reading the *defaulted* position where the artifact reads the raw one. EQUIVALENT by
+  containment, and the module says so. When `bubbleStyle.p` is present, `applyDefaults` leaves
+  `position === bubbleStyle.p`, so the two expressions are identical. When it is absent, the raw form
+  yields `undefined` and the resolved form yields `'n'`; neither is `'s'`, so `isSouth` is `false`
+  either way. The default `'ne'` being non-southern is what makes the two readings agree, and it is
+  pinned by the `desc-defaults-position-nw` and `position-default-sw` mutants, both killed.
+
+### `src/glyphPlacement.js`
+
+- **`grow-left-not-else`** — `else if (degrees > 180)` → `if (degrees > 180)`. EQUIVALENT by
+  containment. The first branch's condition is `degrees > 0 && degrees < 180`, so it and
+  `degrees > 180` are mutually exclusive for every value including `NaN`; the second assignment can
+  therefore never overwrite the first, and dropping the `else` changes nothing.
+- **`compass-diagonal-ew-not-else`** — `else if (-1 !== ['e', 'w'].indexOf(position))` → `if (...)`.
+  EQUIVALENT by containment. The guards are `['n', 's'].indexOf(position) !== -1` and
+  `['e', 'w'].indexOf(position) !== -1`, tested against the *whole* position string, and the two sets
+  are disjoint — no string is both `'n'`/`'s'` and `'e'`/`'w'`. So at most one branch runs either way.
+
+### `src/donutRing.js`
+
+- **`thickness-guard-strict`** — `if (!thickness || thickness <= 0)` → `thickness < 0`. EQUIVALENT by
+  containment. The two clauses differ only at `thickness === 0`, and `!thickness` is already true
+  there, so the second clause is never reached with a zero. (`!thickness` also covers `undefined`,
+  `null` and `NaN`, which are pinned separately and killed.)
+- **`lastpositive-seed-0`** — `let lastPositiveIndex = -1;` → `= 0`. EQUIVALENT by reachability.
+  `lastPositiveIndex` is read only inside `if (1 === positiveCount)`. If `positiveCount` is 1 then the
+  counting loop assigned `lastPositiveIndex = index` exactly once and the seed has been overwritten;
+  if it is 0 the branch is not taken and the value is never read. No input observes the seed.
+- **`lastpositive-records-first`** — the assignment guarded so it records the *first* positive index
+  rather than the last. EQUIVALENT by reachability, same argument: the two differ only when two or
+  more values are positive, and in that case `positiveCount !== 1` and the variable is never read.
+  (The `lastpositive-records-count` mutant, which changes the value in the `positiveCount === 1` case
+  too, was killed.)
+
+## What the tests were doing wrong
+
+The six inherited suites were written by an agent that never ran a mutant against them. They were
+unusually good for that — thorough, exact-tuple, aware of the fixture traps — and the failure mode was
+consistently *not* weak assertion shapes but **fixtures that could not distinguish the branch under
+test**. 30 of the 40 first-run survivors were of that kind. In order of how much they cost:
+
+1. **A helper's own destructuring default made an assertion vacuous.** `core-link-geometry.mjs`
+   claimed to test the `|| 0` guard on `minSourceTrim`:
+   > `// A falsy minimum is treated as zero rather than as a missing argument.`
+   > `assert.deepStrictEqual(trim({ minSource: undefined }), trim({ minSource: 0 }));`
+
+   but the `trim` helper destructures `const { minSource = 0 } = over`, so `undefined` became `0`
+   *before* the call and both sides were literally the same call. Without the guard,
+   `Math.max(undefined, trim)` is `NaN` and every clipped coordinate with it — a total failure the
+   assertion was written for and could not see. Fixed by calling `trimLinkEnds` directly with
+   `undefined` and with `null`.
+
+2. **Fixtures that straddled a constant too loosely to pin its value.** Three cases, all in
+   `core-link-geometry.mjs`. The 6-pixel visibility floor was bracketed by radii of 48 (4% left) and
+   46 (8% left) —
+   > `assert.strictEqual(trim({ source: node(48), target: node(48) }).skip, true);`
+
+   which holds for a floor of 5, 6 or 7 alike. The 1.5× double-arrow clearance was pinned only by "two
+   arrows fit where one did not", true of any multiplier above 1. The coincidence epsilon of `1e-5` was
+   pinned by inputs at `5e-6` and `2e-5`, and the latter is refused by the *length* floor rather than
+   the epsilon, so the epsilon could be loosened a hundredfold unnoticed. Fixed with radii of 47.25
+   and 46.9, radii of 39.5, and a zero-radius link at `5e-4` (which the length floor accepts, so the
+   epsilon is the only thing that can refuse it).
+
+3. **An `||` guard exercised through one arm only.** `trimLinkEnds`'s arrow clearance is
+   `if (hasSourceArrow || hasTargetArrow)`, and every fixture set `sourceArrow` — `targetArrow` never
+   appeared without it. Narrowing the guard to the source alone survived. The same shape appeared in
+   `describeGlyphWidget`'s dispatch and in `nodeDrawsBorderOrFill`'s selected-style pair.
+
+4. **Both ends of a two-ended computation exercised with the same flag.** `trimLinkEnds` reads
+   `hasSourceArrow` at the source end and `hasTargetArrow` at the target end; no fixture gave the two
+   different values *and* something for the target's clip test to find, so making the target end read
+   the source's flag survived. Fixed with a target-only arrowhead and a clip box beside the centre
+   line at the target end.
+
+5. **A geometry fixture whose two candidate answers coincided.** `core-node-shape.mjs`'s padding
+   solver has two axes; every fixture — including the one written specifically to separate them —
+   happened to have the padded *height* as the minimum, so a `paddedWidth` computed from the vertical
+   paddings answered identically. The comment was explicit about the intent:
+   > `// Two big corners on the same side: the padded WIDTH and the padded HEIGHT now differ`
+
+   and the arithmetic still put the height on the inside of the `min`. Fixed with corner radii
+   `[20, 0, 0, 10]`, where `top + bottom` exceeds `left + right`. The same defect appeared in
+   `core-link-geometry.mjs`'s `boxBandExitFraction` block, where every box had a horizontal edge
+   *inside* the band — and a horizontal edge inside the band returns `max(a.x, b.x)`, the same number
+   the right edge gives, so the right edge could be deleted outright. Fixed with a tall box, and with
+   a leftward link for the fourth edge, which is the only arrangement in which it is the maximum.
+
+6. **Options switched off in the shared fixture, so the code that reads them was never run.**
+   `core-bubble-rendering.mjs` built every bubble with `{ truncateLabel: false }` and
+   `{ showFullLabel: null }`, so both arguments to `truncateAndSplitLines` could be replaced by
+   constants. Fixed with a dedicated block that turns them on — which also required `type: 'node'` on
+   the style, since the style doubles as the item and only nodes and links are truncatable.
+
+7. **A context argument never varied, so passing it could be deleted.** `describeNodeGlyphs` and
+   `describeBubbleGlyphs` thread the node's shape into `glyphRadius`, `glyphStyle`, `glyphContent` and
+   `effectiveScale`. Every fixture used a shape with no `openCombo`, where `effectiveScale` reduces to
+   the glyph's own `e` and the context is inert — five mutants that dropped it survived. Fixed with a
+   round-open-combo shape at `comboScale` 1 and `e` 3, which ramps every measurement by 3 and, as a
+   bonus, exposes that `describeBubbleGlyphs` deliberately does *not* pass the shape to `glyphContent`
+   while it does pass it to `glyphStyle`.
+
+8. **A boundary asserted on one side only.** Four `<` → `<=` mutants survived because no fixture sat
+   exactly on the boundary: `shapesExitFraction`'s `fraction > 1` short-circuit (fixed with a radius
+   of 10 over a length of 10, exactly 1), `endpointClipFraction`'s identical guard,
+   `rayExitFraction`'s `far <= 1` (fixed with a box whose far edge is exactly at the link's end), and
+   `rectEdgeOffset`'s second corner angle (fixed at 135° on a square, where `135 * (PI / 180)` and
+   `Math.atan2(1, -1)` are the same double — the suite already knew this trick for 45° and the first
+   corner, and had not applied it to the second).
+
+9. **A predicate tested for `null`/`undefined` but not for the falsy values that separate it from
+   truthiness.** `labelSpecs` drops `''` and nullish specifically; `describeDonut` counts values with
+   `> 0` and skips them with `0 ===`. No fixture used `0`, `false` or `NaN`, so both could be rewritten
+   as truthiness tests. Fixed with `labelSpecs({ t: 0 })`, `labelSpecs({ t: [0, {…}, null, ''] })`, and
+   a donut whose values are `[1, -1, 1]` and `[1, NaN, 1]` — the latter pinning that a NaN value is
+   *not* skipped and spreads through every following start angle.
+
+10. **An `in`-versus-value distinction pinned for one function and not its neighbour.**
+    `core-chart-registry.mjs` correctly pinned `forgetChart`'s `in` test with a `undefined`-valued
+    entry, then used `nextComponentId`'s registry check — which reads the *value* — without ever
+    storing a falsy one. Fixed by putting `publicCharts['graphvizs-chart-13'] = undefined` in the way
+    and asserting the id is still used.
+
+11. **A copy asserted for one consumer and not the other.** `accumulateEditRegion` copies the box into
+    `item._edit` and, separately, into `item._cl`. The suite proved the first:
+    > `// The box is COPIED, not stored: mutating the caller's box afterwards must not move the region.`
+
+    and checked the second only with `Object.keys(...)`, which a pushed reference also satisfies
+    because the fixture box happened to have exactly those four keys. Fixed by mutating the box after
+    the push.
+
+12. **A tagged value asserted on the first of two identical call sites.** `emitHiddenLink` writes the
+    arrowhead's shape into both triangles. Only the source triangle's tag was checked across shapes;
+    the target's is a separate literal and could be hardcoded to `LinkShape.Line`.
+
+13. **A strict comparison not distinguished from a loose one.** `hasUsableDimensions` uses
+    `value === 'auto'`, and no fixture supplied a value that is `==` but not `===` to it. Fixed with
+    `{ toString: () => 'auto' }` and `['auto']`.
+
+14. **A floor asserted only where it does not bind.** `glyphContent`'s wide-mode budget floors at the
+    *scaled* radius; every wide fixture ran at scale 1 or had text wider than both candidates, so the
+    unscaled base radius answered identically. Fixed with `{ t: 'A', w: true, e: 2 }`.
+
+15. **A "horizontal" shortcut whose axis was never tested.** `bandExitFraction`'s epsilon is on the
+    *y* difference; applying it to *x* instead survived, because no edge was near-vertical in link
+    space with a non-trivial clamp. Fixed with an edge whose link-space `dx` is `1e-6` — inside the
+    epsilon — and which crosses the band steeply, so the clamped answer differs from `max(a.x, b.x)`
+    by more than the suite's `1e-9` tolerance.
+
+16. **A corruption observed through a value that cannot see it.** `buildBubbleDescriptor`'s
+    `fontFamily || unicode` hands the unicode helper object to `measureText` as a font name. The suite
+    could not have caught this through the measured width, because the stub measures by text length
+    and `measureText` caches on the family name. It turns out the corruption *throws* —
+    `applyFont` calls `.includes` on it — so the pin is an `assert.throws`, contrasted against the
+    `emitBubble` twin, which has no such operand and returns normally on the same input.
+
+Two things the inherited suites got right and were rare enough to record: the `emitHiddenLink` block
+judges the emitter on the *ordered* sequence of calls with full argument lists rather than on buckets,
+and every clip fraction is a hand-derived exact value rather than a range. Neither produced a survivor.
+
+The new `core-glyph-widgets.mjs` was written against this list. Its own first run still left 22
+survivors, 19 of them from items 3, 4, 7 and 8 above — the fixture-cannot-distinguish family is the one
+to design against from the start, not the assertion shape.
+# First-wave mutation batch 3 — eight modules
+
+Driver, for every module:
+
+```
+node tests/mutate.mjs <target-src-file> <test-file> "$(cat /tmp/fw21/<module>.json)" 'MODULE: all assertions passed'
+```
+
+All eight owning test files print the same banner, `MODULE: all assertions passed`.
+
+| module | test file | banner |
+|---|---|---|
+| `src/styleProperties.js` | `tests/core-style-properties.mjs` **(new)** | `MODULE: all assertions passed` |
+| `src/itemStyleRendering.js` | `tests/core-style-rendering.mjs` **(new)** | `MODULE: all assertions passed` |
+| `src/styleAnimation.js` | `tests/core-style-rendering.mjs` **(new)** | `MODULE: all assertions passed` |
+| `src/connectedComponents.js` | `tests/core-analysis-graph.mjs` | `MODULE: all assertions passed` |
+| `src/layoutSizing.js` | `tests/core-grid-arranger.mjs` | `MODULE: all assertions passed` |
+| `src/svgPaths.js` | `tests/core-svg-output.mjs` | `MODULE: all assertions passed` |
+| `src/svgElements.js` | `tests/core-svg-output.mjs` | `MODULE: all assertions passed` |
+| `src/cursorAssets.js` | `tests/core-svg-output.mjs` | `MODULE: all assertions passed` |
+
+## Files created, and why
+
+**`tests/core-style-properties.mjs`** — for `src/styleProperties.js` (fan-in 11). The queue nominated
+`tests/core-label-alignment.mjs`, alphabetically, on the strength of one `import { LABEL_BOX_DEFAULTS }`.
+That is incidental: the label-alignment suite never touches `defaultForProperty`, `maxLabelLength` or the
+combo-flag propagation, which is where every decision in the module lives. The other three importers
+(`suite-items-chart.mjs`, `suite-links.mjs`, `regression.mjs`) each reach for one constant for the same
+reason. `core-label-alignment.mjs` also belongs to the concurrent wave, which settles it.
+
+**`tests/core-style-rendering.mjs`** — for `src/itemStyleRendering.js` (fan-in 7) and
+`src/styleAnimation.js` (fan-in 2). Both were nominated to `tests/cross-check.mjs`, which is the
+two-independent-ports comparison harness: it asserts that this reconstruction and a separately-derived
+port agree with each other, a different question from what either does. Adding characterisation there
+would blunt the comparison it exists for. The two modules share one new file rather than getting one
+each because they are one pipeline over one data shape (an item style), both driven by `ALL_HALO_KEYS`,
+and the halo fixture is common to both — the same reasoning that puts four modules in
+`core-svg-output.mjs`. Neither module's coverage is split across files.
+
+The remaining five modules kept their nominated owner. `core-analysis-graph.mjs` already drove
+`connectedComponents` (through `connectedComponents(graph)` only, and through a helper that `.sort()`s
+away member order); `core-grid-arranger.mjs` already imported `tightnessToSpacing`;
+`core-svg-output.mjs` was already a real characterisation suite for the three SVG/asset modules. Adding
+to each keeps one module's coverage in one place.
+
+## Results
+
+Full mutant sets re-run against the finished tests in one final pass.
+
+| module | test file | run | killed | survivors |
+|---|---|---|---|---|
+| `src/styleProperties.js` | `tests/core-style-properties.mjs` | 81 | 81 | 0 |
+| `src/itemStyleRendering.js` | `tests/core-style-rendering.mjs` | 67 | 66 | 1 |
+| `src/styleAnimation.js` | `tests/core-style-rendering.mjs` | 91 | 89 | 2 |
+| `src/connectedComponents.js` | `tests/core-analysis-graph.mjs` | 70 | 66 | 4 |
+| `src/layoutSizing.js` | `tests/core-grid-arranger.mjs` | 81 | 78 | 3 |
+| `src/svgPaths.js` | `tests/core-svg-output.mjs` | 29 | 29 | 0 |
+| `src/svgElements.js` | `tests/core-svg-output.mjs` | 28 | 28 | 0 |
+| `src/cursorAssets.js` | `tests/core-svg-output.mjs` | 13 | 12 | 1 |
+| **total** | | **460** | **449** | **11** |
+
+`npm test --silent` passes the whole chain, exit 0, 9.3 s wall for 113 suites. The two new files add
+**0.07 s** measured (`/usr/bin/time -p`, three runs, 0.07/0.08/0.07 s for the pair). No scratch output:
+each prints only its banner.
+
+## Port error found and repaired
+
+**`src/itemStyleRendering.js`, `makeRectangleDescriptor` — corner-radius clamp bypassed the shared
+zero short-circuit.** One port error, and it was found the way the brief predicted: by a second
+implementation of the same idea inside the artifact.
+
+Artifact 20588:
+
+```
+  function ZM(t, e, n, o, i, r, s, a, l) {
+    const c = (i - n) / 2, u = (o - e) / 2;
+    return {id: t, type: y.rect, ..., cornerRadii: ge(l, t => Math.min(t, c, u))};
+  }
+```
+
+`ge` is artifact 412:
+
+```
+  function ge(t, e) {
+    return null == t ? undefined : t.map((t, n, o) => 0 === t ? 0 : e(t, n, o));
+  }
+```
+
+`ge` is **already ported**, as `mapNonZero` in `src/geometry.js` (its own header records `ge ->
+mapNonZero`), and `src/itemGenerator.js` calls it twice for exactly this purpose. The reconstruction had
+inlined a plain `cornerRadii?.map(radius => Math.min(radius, halfHeight, halfWidth))`, which drops the
+zero short-circuit. Observable: for an inverted rectangle (`x2 < x1` or `y2 < y1`, hence a negative
+half-extent) a corner radius of **zero** came out negative instead of zero —
+`makeRectangleDescriptor('r1', 10, 20, 0, 0, …, [0, 5, 0, 3])` gave `[-10, -10, -10, -10]` where the
+artifact gives `[0, -10, 0, -10]`. Repaired to call `mapNonZero`; pinned by the `THE PORT REPAIR` block
+in `core-style-rendering.mjs`, which is the only fixture shape that can see it. `git status --porcelain
+src/` shows only this file (plus `src/donutRing.js`, which belongs to the concurrent wave).
+
+Two other divergences were checked and left alone, both recorded in the new suites:
+
+- `propagateFlagThroughCombos` returns `changed`; the artifact's `tr` returns nothing. Neither call site
+  (artifact 6716, 20961) reads a return value, so the addition is unobservable in the bundle. The suite
+  asserts on the out-parameter, which is what the artifact actually offers, and checks the return only
+  for identity.
+- `maxLabelLength` drops the artifact's leading `t.maxLength` truthiness test
+  (`if (t && t.maxLength && xt(t.maxLength) && t.maxLength > 0)`). Redundant: any finite number greater
+  than zero is truthy. Both rejected shapes are asserted anyway.
+
+## Survivors
+
+Eleven survivors, all EQUIVALENT by a reachability or containment argument. **No `unresolved`.**
+
+### `src/itemStyleRendering.js`
+
+1. **`apply-label-no-string-branch`** — EQUIVALENT.
+   `typeof itemStyle.t === 'string' ? [{ t: itemStyle.t }] : toArray(itemStyle.t)` →
+   `toArray(itemStyle.t)`.
+   Containment on the *reads*: `textStyles` is consumed only as `textStyles[index]?.fbc` and
+   `textStyles[index]?.fc`. `toArray` is `Array.isArray(v) ? v : [v]` (`src/coreUtils.js:290`), so for a
+   string `t` both spellings produce a one-element array; the element is either `{ t: '…' }` or the
+   primitive string, and **neither has an own or inherited `fbc` or `fc`** — `String.prototype` defines
+   no such properties. Every read therefore returns `undefined` in both versions. A `String` *object*
+   cannot reach the branch either, because `typeof new String('x') !== 'string'` sends it down the
+   `toArray` path in the unmutated code too. No input distinguishes them.
+
+### `src/styleAnimation.js`
+
+2. **`prepare-colour-table-only`** — EQUIVALENT.
+   `COLOUR_PROPERTIES[property] && ANIMATABLE_PROPERTIES[property]` →
+   `COLOUR_PROPERTIES[property]`.
+   Containment between the two tables: `COLOUR_PROPERTIES` is exactly `{b, c2, c, fbc, fc}` and every one
+   of those five is a key of `ANIMATABLE_PROPERTIES`. Both key lists are pinned as exact arrays
+   (`core-style-properties.mjs` and `core-style-rendering.mjs`), so the containment is asserted, not
+   assumed. The conjunct can therefore never be the deciding one. The *converse* relaxations are killed:
+   `prepare-anim-table-only` and `prepare-tables-or` both die on `{ w: '#ff0000' }`, an animatable
+   non-colour holding a parseable colour.
+
+3. **`interp-hue-no-floor`** — EQUIVALENT.
+   `hue -= Math.floor(hue);` → `hue -= 0;`.
+   Reachability of the value: the wrapped `hue` has exactly one consumer, the `hslaToRgbaString([hue,
+   …])` call on the next statement, and that converter normalises hue modulo 1 —
+   `hslaToRgbaString([1.1, 1, 0.5, 1])` and `hslaToRgbaString([0.1, 1, 0.5, 1])` both give
+   `rgba(255,153,0,1)`, likewise `1.6`/`0.6` → `rgba(0,102,255,1)`. The wrap branch produces `hue` in
+   `[end, 1 + start)`, i.e. always non-negative and under 2, so the floor subtraction can only ever
+   remove a whole turn the converter would remove itself. `interp-hue-ceil` is *not* equivalent and is
+   killed, because `Math.ceil` yields a **negative** hue, which the converter does not normalise the
+   same way.
+
+### `src/connectedComponents.js`
+
+4. **`union-direction-boundary`** — EQUIVALENT.
+   `if (leftRoot > rightRoot)` → `if (leftRoot >= rightRoot)`.
+   Reachability: the statement is preceded by `if (leftRoot === rightRoot) return false;`, so the
+   comparison is only ever reached with **distinct** roots, where `>` and `>=` agree. The guard itself is
+   pinned (`union` returns `false` and changes nothing for an already-merged pair, and for `union(p, 2,
+   2)`).
+
+5. **`itergroup-advance-when-finished`** — EQUIVALENT.
+   `if (!finished) {` → `if (true) {`.
+   Reachability of the guarded body once `finished` is true. `finished` starts `false` and is set `true`
+   in exactly one place: the `else` of `if (tours[current] > current) current = tours[current];`. So
+   `finished` can only become true at a `current` where `tours[current] <= current`, and `current` is not
+   reassigned on that step. On every subsequent call the same test is false again, so the body is a
+   no-op and neither `current` nor `finished` moves. Pinned from the observable side: the suite calls
+   `next()` twice past the end and asserts both give `{ done: true, value: 5 }`.
+
+6. **`build-previous-is-root`** — EQUIVALENT.
+   `previous = vertex;` → `previous = root;`.
+   The assignment is inside `if (root === vertex) { … }`. The two expressions are the same value on every
+   path that reaches the statement.
+
+7. **`ccfrom-pair-swap`** — EQUIVALENT.
+   `const [from, to] = step.value;` → `const [to, from] = step.value;`.
+   Containment on the two uses. The guard `from >= 0 && to >= 0` is symmetric in the pair. The only other
+   use is `union(parents, from, to)`, and `union` is symmetric in its arguments by construction: it
+   resolves both to roots and parents the higher root to the lower one regardless of argument order.
+   That symmetry is asserted directly — `union(p, 1, 3)` and `union(p, 3, 1)` produce the identical
+   `parents` array — as is the case where argument order and root order disagree
+   (`union([3,1,2,3], 0, 1)`), which is what kills `union-uses-args-not-roots`.
+
+### `src/layoutSizing.js`
+
+8. **`eachItem-object-only`** — EQUIVALENT.
+   `if (Array.isArray(items)) items.forEach(visit); else forEachValue(items, visit);` →
+   `forEachValue(items, visit);`.
+   Containment: `forEachValue` (`src/coreUtils.js:108`) *is* `if (Array.isArray(collection)) {
+   collection.forEach(visit); return; }` followed by the keyed walk. The deleted array branch is
+   textually the branch `forEachValue` would take. The reverse mutation, `eachItem-array-only`, is killed
+   — `{}.forEach` is not a function.
+
+9. **`sar-reachleft-no-abs`** — EQUIVALENT.
+   `const reachLeft = Math.abs(centreX - x1);` → `const reachLeft = centreX - x1;`.
+   Containment via the `Math.max(reachLeft, reachRight)` that consumes it, plus the invariant `x1 <= x2`
+   from `unionBoxList`. The absolute value only changes `reachLeft` when `centreX < x1`; in that case
+   `centreX < x1 <= x2`, so `reachRight = |centreX - x2| = x2 - centreX >= x1 - centreX =
+   |centreX - x1| >= 0 > centreX - x1`, and `reachRight` is the maximum under **both** spellings. When
+   `centreX >= x1` the absolute value is a no-op. `sar-reachright-no-abs` is *not* equivalent and is
+   killed, because dropping the abs there can make the max a spurious `reachLeft` of 0.
+
+10. **`tts-boundary`** — EQUIVALENT.
+    `return dial > NEUTRAL_TIGHTNESS` → `return dial >= NEUTRAL_TIGHTNESS`.
+    The two branches agree at the join: `interpolate(5, 5, 10, 1, 0.2)` and `interpolate(5, 5, 0, 1, 7)`
+    both return `NEUTRAL_SPACING`, because `dial === NEUTRAL_TIGHTNESS` is the start of each segment's
+    domain and each segment's range starts at `NEUTRAL_SPACING`. The only input the flip can route
+    differently is `dial === 5`, where both give 1 — asserted, along with `5.0001` and `4.9999` so that a
+    *shifted* join (`const-neutral-tightness`) still dies.
+
+### `src/cursorAssets.js`
+
+11. **`names-sorted`** — EQUIVALENT.
+    `Object.keys(CURSOR_ASSETS)` → `Object.keys(CURSOR_ASSETS).slice().sort()`.
+    There is exactly one input: the frozen object literal. Its declaration order already equals its
+    `Array.prototype.sort()` order for these 37 keys (verified against the emitted list, including the
+    cases that are not obviously alphabetical — `'.'` (46) sorts after `'-'` (45), so `Arrow-ne.png` …
+    `Arrow-sw*.png` precede `Arrow.png`, and `'.'` before `'D'` (68) puts `Arrow-ne.png` before
+    `Arrow-neDM.png`). The mutation is a no-op on the only reachable input. The module's own comment says
+    as much and warns that nothing enforces it; a key added out of alphabetical position would break the
+    equivalence *and* be caught by the exact `EXPECTED_ASSETS` name list added below.
+
+## What the tests were doing wrong
+
+1. **The code under test as its own oracle, for the whole spacing curve.**
+   `core-grid-arranger.mjs` measured the arranger's gutter against `tightnessToSpacing` itself:
+
+   ```js
+   assert.strictEqual(round(gapAt(undefined)), round(10 * tightnessToSpacing(undefined)));
+   assert.strictEqual(round(gapAt(10)), round(10 * tightnessToSpacing(10)), 'tightest');
+   assert.strictEqual(round(gapAt(0)), round(10 * tightnessToSpacing(0)), 'loosest');
+   ```
+
+   Those three held for **any** spacing function, including a constant one — the module supplied both
+   sides. Five further blocks in the same file opened with `const spacing = tightnessToSpacing(undefined);`
+   and multiplied by it. Replaced with literals (`10`, `2`, `70`, `6`) plus a segment-by-segment
+   pinning of the curve, its asymmetry, its clamping and its join.
+
+2. **A partially-asserted constant table: `cursorAssets` had no name→payload binding.**
+   The existing block asserted the table's *shape* — frozen, 37 entries, 18 `DM` pairs plus
+   `openhand.png`, every value a well-formed base64 PNG data URI. All of that stays true when two
+   payloads are swapped between their names, or when one asset's payload is duplicated onto another.
+   Both mutants survived. Fixed by adding an `EXPECTED_ASSETS` table of `[name, uriLength,
+   sha256(uri).slice(0,16)]` **computed from the artifact** (`test.js` line 14457, the single 47 KB line
+   holding the whole table) and written into the test as literals — deliberately *not* derived from
+   `src/cursorAssets.js`, so the module cannot vouch for itself. The 37 triples matched the
+   reconstruction exactly.
+
+3. **A fixture whose values all agree, on an SVG arc endpoint.**
+
+   ```js
+   pathFromPoints([{ type: 'M', x: 0, y: 0 }, { type: 'A', x: 5, y: 5, radius: 3 }])
+   ```
+
+   `x === y`, so transposing the endpoint in the emitted `A` command was invisible — the one arc mutation
+   the flag and radius assertions could not see. Changed to `x: 5, y: 9`.
+
+4. **A fixture whose values all agree, on a colour fade.**
+   `defaultForProperty('donut', { b: '#ffffff', … })` — faded, the caller's white border and
+   `DONUT_DEFAULTS.b` (`rgb(255, 255, 255)`) both give `rgba(255,255,255,0)`, so "fade the caller's
+   border" and "fade the default border" were indistinguishable. Changed the fixture to `#0000ff`.
+
+5. **Interpolation asserted only at progress 0.5, where every operand swap is symmetric.**
+   A hue interpolation at the halfway point gives the same answer forwards and backwards, and a linear
+   interpolation at 0.5 gives the same answer with start and end swapped. Six mutants lived there:
+   `interp-hue-direction-flip`, `interp-hue-wrap-start`, `interp-hue-wrap-end`, `donut-c-args-swap`,
+   `nested-interp-args-swap`, and the number branch's `interp-number-args-swap`. Added assertions at
+   progress 0.25 in both directions, with the expected RGB derived from the HSL definition (sector,
+   chroma, X) rather than read off the converter.
+
+6. **`labelledGroups` sorted away the ordering it was there to check.**
+   `core-analysis-graph.mjs`'s helper ends `.map(members => members.sort())`, so nothing in the tree
+   asserted that component members come out in increasing order, that component roots come out
+   ascending, or that a component's root is its lowest vertex — the three facts the whole
+   linked-list-over-an-`Int32Array` representation rests on. Added unsorted assertions over a
+   deliberately uneven fixture (component sizes 2, 1, 3, 1).
+
+7. **A single-component / uniform fixture cannot see ordering or selection.**
+   Everything reaching `connectedComponents` went through `buildAnalysisGraph`, and `layoutSizing` had
+   no fixture at all. Added: components of four different sizes; a group whose centre is *not* the
+   origin (without which `sizeAndCentre`'s span and `sizeAround`'s twice-the-reach are the same number,
+   and the two functions are indistinguishable); a `sizeAround` circle fixture with the furthest item
+   **first**, which is what killed `sar-reach-last-wins`; a rectangle with different half-width and
+   half-height, so a corner clamp against the wrong extent is visible; two labels of which only one
+   overrides its colour, so `applyItemStyleToWidget`'s per-index override is exercised.
+
+8. **A default-valued option is a disabled branch.**
+   `makeBorderDescriptor`'s `widthScale` was only ever going to be exercised at its default of 1, and
+   `assignLegacyRadii`'s `includeLabels` only at one value. Added scales of 2, 0.5 and 0 (with the
+   defaulted `bw` of 4 scaled too, giving 8), and a `legacyRadius` double that returns different radii
+   for `true` and `false`.

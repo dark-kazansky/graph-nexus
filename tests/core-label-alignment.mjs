@@ -220,6 +220,12 @@ const previous = ({ vertical = 'middle', horizontal = 'centre', outside = false 
   // are NOT, since the early return only sees the whole value.
   assert.deepStrictEqual(labelSpecs({ t: [{ t: 'a' }, null, { t: 'b' }, undefined] }), [{ t: 'a' }, { t: 'b' }]);
   assert.deepStrictEqual(labelSpecs({ t: [] }), []);
+  // Only `''` and nullish are dropped, and the filter tests `null`/`undefined` specifically rather
+  // than truthiness — so a `0` or a `false` label survives both gates. Transcribed as found; these
+  // are the only inputs on which the two tests differ.
+  assert.deepStrictEqual(labelSpecs({ t: 0 }), [0]);
+  assert.deepStrictEqual(labelSpecs({ t: false }), [false]);
+  assert.deepStrictEqual(labelSpecs({ t: [0, { t: 'a' }, null, ''] }), [0, { t: 'a' }, '']);
   assert.deepStrictEqual(labelSpecs({ t: ['a', 'b'] }), ['a', 'b'],
     'a LIST of strings is not expanded — only a lone string is');
 
@@ -458,6 +464,10 @@ const previous = ({ vertical = 'middle', horizontal = 'centre', outside = false 
   assert.strictEqual(stretchAxis(undefined, 'stretch', 'middle', 'left', true), 'none');
   // 2. No alignment at all stretches vertically.
   assert.strictEqual(stretchAxis(undefined, 'fit', 'middle', 'left', false), 'vertical');
+  // The test for "no alignment at all" is `undefined ===`, not truthiness: a `null` alignment falls
+  // through to the destructure and throws. Transcribed as found, and pinned because a falsy test
+  // here would quietly turn a caller's `null` into the default instead of a visible error.
+  assert.throws(() => stretchAxis(null, 'fit', 'middle', 'left', false), TypeError);
   // 3. Either axis outside: nothing to fill. Tested on both axes and with a partial keyword.
   assert.strictEqual(stretchAxis({ vertical: 'outside-top', horizontal: 'centre' }, 'stretch', 'middle', 'left', false), 'none');
   assert.strictEqual(stretchAxis({ vertical: 'middle', horizontal: 'outside-right' }, 'stretch', 'middle', 'left', false), 'none');

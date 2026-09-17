@@ -101,6 +101,20 @@ const near = (actual, expected, what) => assert.ok(
   near(lopsided.bottom, 2 * S, 'bottom between two small corners');
   near(lopsided.left, 1.8162338050278541, 'left adjacent to one capped corner');
 
+  // A fixture where the solver's two axes disagree in the OTHER direction: `top + bottom` exceeds
+  // `left + right`, so the padded WIDTH is the smaller dimension and sets the cap. Every fixture
+  // above has the padded height as the minimum, which lets a `paddedWidth` computed from the
+  // vertical paddings answer identically. Corners are top-left 20, bottom-left 10, the other two 0.
+  const widthBound = cornerRadiiToPadding({ width: 10, height: 10 }, [20, 0, 0, 10]);
+  near(widthBound.top, 1.7157287447533993, 'top when the padded width sets the cap');
+  near(widthBound.right, 0, 'right between two zero corners');
+  near(widthBound.bottom, 1.7157287447533993, 'bottom when the padded width sets the cap');
+  near(widthBound.left, 1.7157287447533993, 'left when the padded width sets the cap');
+  // The cap settled at 5.857, below the 10 of the bottom-left corner, so that corner is still
+  // clamped at the fixed point — a solver measuring the width off `top + bottom` settles at
+  // 5 / (1 - S) = 7.071 instead and pads by 2.071.
+  assert.ok(widthBound.top < 2, 'the padded width, not the padded height, bounded the cap');
+
   // The cap is set by the SMALLER dimension, so a taller box with the same width answers the same.
   assert.deepStrictEqual(cornerRadiiToPadding({ width: 10, height: 30 }, [20, 2, 2, 2]), mixed);
   // ...and a wider box with the same height, i.e. min not max, and not width alone.
@@ -178,6 +192,10 @@ const near = (actual, expected, what) => assert.ok(
   assert.strictEqual(hasUsableDimensions('40'), false);
   assert.strictEqual(hasUsableDimensions('AUTO'), false);
   assert.strictEqual(hasUsableDimensions({}), false);
+  // The artifact's comparison is strict (`'auto' === t.w`), so an object that merely stringifies to
+  // `'auto'` is not usable. A `==` here would accept it.
+  assert.strictEqual(hasUsableDimensions({ toString: () => 'auto' }), false);
+  assert.strictEqual(hasUsableDimensions(['auto']), false);
 }
 
 // --- effective scale factor -----------------------------------------------------------------------

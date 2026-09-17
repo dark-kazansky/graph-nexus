@@ -109,6 +109,14 @@ const negated = (angle) => ({ sin: Math.sin(-angle), cos: Math.cos(-angle) });
   // whose two clamps are on the same side of the band.
   near(band(0, 5, 10, -5), 0.7, 'downward slant');
   near(band(3, 0.5, 8, -0.5), 0.8, 'an edge entirely inside the band in x');
+  // The UPPER endpoint wins, and it takes the un-interpolated fallback because it is inside the
+  // band while the lower one is not. Every other fixture here has the two clamps ordered the other
+  // way round, so the upper fallback could be replaced by the lower one unnoticed.
+  near(band(8, 0.5, 3, -5), 0.8, 'the upper endpoint is inside the band and is the further one');
+  // The "horizontal" shortcut is on the y difference, not the x difference. This edge is nearly
+  // VERTICAL in link space (dx of 1e-6, under the 1e-5 epsilon) and steeply crossing in y, so an
+  // epsilon applied to x would return `max(a.x, b.x)` = 1e-6 instead of the clamped 7e-7.
+  near(band(0, -5, 0.00001, 5), 7.000000000000001e-7, 'the shortcut tests y, not x');
   // A zero band degenerates to the centre line: the crossing point, not the endpoints.
   near(band(2, -5, 2, 5, 0), 0.2, 'zero band, vertical edge');
   near(band(0, -5, 10, 5, 0), 0.5, 'zero band, slanted edge crosses at the middle');
@@ -134,6 +142,18 @@ const negated = (angle) => ({ sin: Math.sin(-angle), cos: Math.cos(-angle) });
   near(ray({ x1: -2, y1: -1, x2: 4, y2: 3 }), 0.4, 'one usable crossing when inside');
   // A box the link never leaves within its own length: refused, not clamped.
   assert.strictEqual(ray({ x1: 2, y1: -1, x2: 20, y2: 3 }), -Infinity);
+  // The `far <= 1` bound is inclusive: a box whose far edge sits exactly at the link's end is
+  // accepted, and reported as exactly 1.
+  assert.strictEqual(ray({ x1: 2, y1: -1, x2: 10, y2: 3 }), 1);
+  // A box entirely BEHIND the origin: both crossings are finite and negative, and the `>= 0` filter
+  // drops them, leaving no crossings at all. A filter that merely rejected `-Infinity` would keep
+  // two and report the nearer of them as an exit fraction.
+  assert.strictEqual(ray({ x1: -8, y1: -1, x2: -2, y2: 3 }), -Infinity);
+  // The cancellation asserted below is exact, so it holds on the REJECTING side too. Adding the
+  // origin to the box where it should be added is what keeps the two crossings paired: with the
+  // sign wrong, the near edge lands behind the origin, is filtered, and the single remaining
+  // crossing at 2.0 is returned instead of being rejected for running past the link.
+  assert.strictEqual(rayExitFraction(10, sin, cos, { x1: 2, y1: -1, x2: 20, y2: 3 }, 3, 0), -Infinity);
   // A box entirely off the link's line: no crossings.
   assert.strictEqual(ray({ x1: 2, y1: 5, x2: 4, y2: 7 }), -Infinity);
   // The shift moves the box, and it is SUBTRACTED — a positive shiftX moves the box back toward
@@ -176,6 +196,22 @@ const negated = (angle) => ({ sin: Math.sin(-angle), cos: Math.cos(-angle) });
   // outside a band of 0.2 and inside one of 0.4, so failing to halve it would clip here.
   assert.strictEqual(boxBandExitFraction(4, 10, sin, cos, { x1: 2, y1: 3, x2: 6, y2: 5 }, 0, 0), -Infinity);
   near(boxBandExitFraction(8, 10, sin, cos, { x1: 2, y1: 3, x2: 6, y2: 5 }, 0, 0), 0.6, 'twice the thickness reaches it');
+  // A TALL box, whose horizontal edges are both outside the band: the answer can then only come from
+  // one of the two vertical edges. Every fixture above has a horizontal edge inside the band, and a
+  // horizontal edge inside the band returns `max(a.x, b.x)` — the same number the right edge gives —
+  // so dropping the right edge entirely changes nothing there.
+  near(boxBandExitFraction(4, 10, sin, cos, { x1: 2, y1: -5, x2: 4, y2: 5 }, 0, 0), 0.4,
+    'a tall box is answered by its right edge alone');
+  // A LEFTWARD link, where the box's world-left edge is the one furthest along the link. This is the
+  // only arrangement in which the fourth edge is the maximum, so it is the only fixture that can see
+  // that edge being mis-specified — a diagonal from (left, bottom) to (right, top) is a chord of the
+  // same box and reaches only 0.34.
+  const leftward = negated(Math.PI);
+  near(
+    boxBandExitFraction(4, 10, leftward.sin, leftward.cos, { x1: -4, y1: -5, x2: -2, y2: 5 }, 0, 0),
+    0.4,
+    'the left edge is the exit on a leftward link',
+  );
   // PRESERVED: the origin offsets cancel here too.
   assert.strictEqual(
     boxBandExitFraction(4, 10, sin, cos, { x1: 2, y1: -1, x2: 4, y2: 3 }, 7, -3),
@@ -226,6 +262,9 @@ const negated = (angle) => ({ sin: Math.sin(-angle), cos: Math.cos(-angle) });
   // The threshold is 1, not some larger figure: a fraction of 1.5 already short-circuits, so the
   // 6 behind it is never reached.
   assert.strictEqual(shapesExitFraction(4, 10, 0, [{ r: 15, cx: 0, cy: 0 }, HUGER], 0, 0), 1.5);
+  // ...and the test is STRICT: a fraction of exactly 1 does not short-circuit, so the 6 behind it is
+  // still reached. A radius of 10 over a length of 10 is exactly 1.
+  assert.strictEqual(shapesExitFraction(4, 10, 0, [{ r: 10, cx: 0, cy: 0 }, HUGER], 0, 0), 6);
   // `!!shape.r` is truthiness, so a zero-radius circle is treated as a box — and a shape with
   // neither radius nor box coordinates yields NaN rather than being skipped.
   assert.ok(Number.isNaN(shapesExitFraction(4, 10, 0, [{ r: 0 }], 0, 0)), 'a zero-radius circle takes the box branch');
@@ -277,6 +316,8 @@ const negated = (angle) => ({ sin: Math.sin(-angle), cos: Math.cos(-angle) });
   // A radius bigger than the link short-circuits before the shapes are consulted, so a shape that
   // would give a larger fraction is not seen.
   assert.strictEqual(endpointClipFraction(4, 10, 0, 15, [{ r: 100, cx: 0, cy: 0 }], 0, 0), 1.5);
+  // The short-circuit is strict, so a radius of exactly the link's length does NOT skip the shapes.
+  assert.strictEqual(endpointClipFraction(4, 10, 0, 10, [{ r: 60, cx: 0, cy: 0 }], 0, 0), 6);
   // Shapes can only increase the fraction.
   near(endpointClipFraction(4, 10, 0, 3, [{ r: 3, cx: 5, cy: 0 }], 0, 0), 0.8, 'shapes raise it');
   near(endpointClipFraction(4, 10, 0, 3, [{ r: 1, cx: 0, cy: 0 }], 0, 0), 0.3, 'and never lower it');
@@ -308,6 +349,13 @@ const negated = (angle) => ({ sin: Math.sin(-angle), cos: Math.cos(-angle) });
     0.8,
     'the shape list subtracts the shift itself',
   );
+  // The shrink is handed on to the shape list too, not only applied to the bounding radius. With no
+  // bounding radius at all, the shape list is the whole answer: radius 3 at cx 5 reaches 0.8
+  // unshrunk and 0.7 shrunk by 1.
+  near(endpointClipFractionShrunk(10, 0, 1, 0, [{ r: 3, cx: 5, cy: 0 }], 0, 0, 0, 0, 1), 0.7,
+    'the shrink reaches the shape list');
+  near(endpointClipFractionShrunk(10, 0, 1, 0, [{ r: 3, cx: 5, cy: 0 }], 0, 0, 0, 0, 0), 0.8,
+    'and the same list unshrunk');
 }
 
 // =================================================================================================
@@ -404,6 +452,19 @@ const negated = (angle) => ({ sin: Math.sin(-angle), cos: Math.cos(-angle) });
   assert.deepStrictEqual(trim({ x2: 0, y2: 0 }), { skip: true });
   assert.deepStrictEqual(trim({ x2: 0.000005, y2: 0 }), { skip: true }, 'just inside the epsilon');
   assert.strictEqual(trim({ x2: 0.00002, y2: 0 }).skip, true, 'past the epsilon, but too short to draw');
+  // The epsilon is 1e-5, and it is the ONLY thing that stops a sub-pixel link: with no bounding
+  // radii nothing is trimmed, so `remaining` is 1 and the length floor is satisfied at any length.
+  // A 5e-4 link therefore draws, which a looser epsilon would refuse.
+  assert.deepStrictEqual(
+    trim({ x2: 0.0005, source: node(0), target: node(0) }),
+    { skip: false, cx1: 0, cy1: 0, cx2: 0.0005, cy2: 0 },
+  );
+  // Exactly ON the epsilon draws: the comparison is strict. `Math.sqrt(1e-5 * 1e-5)` is exactly
+  // 1e-5 in doubles, so this really does hit the boundary.
+  assert.deepStrictEqual(
+    trim({ x2: 0.00001, source: node(0), target: node(0) }),
+    { skip: false, cx1: 0, cy1: 0, cx2: 0.00001, cy2: 0 },
+  );
   // The epsilon really is tiny: a half-pixel link between half-pixel nodes still draws.
   assert.deepStrictEqual(
     trim({ x2: 0.5, source: node(0.05), target: node(0.05) }),
@@ -434,13 +495,27 @@ const negated = (angle) => ({ sin: Math.sin(-angle), cos: Math.cos(-angle) });
   const forced = trim({ minSource: 0.3, minTarget: 0.05 });
   near(forced.cx1, 30, 'the caller-supplied source minimum applies');
   near(forced.cx2, 80, 'the target keeps the geometric trim, which is larger');
-  // A falsy minimum is treated as zero rather than as a missing argument.
-  assert.deepStrictEqual(trim({ minSource: undefined }), trim({ minSource: 0 }));
+  // A falsy minimum is treated as zero rather than as a missing argument. Called directly, because
+  // the helper's own destructuring default would substitute 0 before the call and prove nothing:
+  // without the `|| 0` guard, `Math.max(undefined, trim)` is NaN and every clipped coordinate with it.
+  assert.deepStrictEqual(
+    trimLinkEnds(0, 0, 100, 0, 2, 1, node(10), node(20), false, false, undefined, undefined, VIEW, OPTIONS),
+    { skip: false, cx1: 10, cy1: 0, cx2: 80, cy2: 0 },
+  );
+  assert.deepStrictEqual(
+    trimLinkEnds(0, 0, 100, 0, 2, 1, node(10), node(20), false, false, null, null, VIEW, OPTIONS),
+    { skip: false, cx1: 10, cy1: 0, cx2: 80, cy2: 0 },
+  );
 
   // Too little left: 6px of a 100px link is 6%, and the fraction cap of 10% is larger, so the 6px
   // floor governs. Trims of 0.48 each leave 4%.
   assert.strictEqual(trim({ source: node(48), target: node(48) }).skip, true);
   assert.strictEqual(trim({ source: node(46), target: node(46) }).skip, false, '8% of 100px is over the 6px floor');
+  // The floor is 6px and not 5: trims of 0.4725 each leave 5.5px, which is refused. The two
+  // fixtures above straddle 6px too loosely to see a one-pixel change.
+  assert.strictEqual(trim({ source: node(47.25), target: node(47.25) }).skip, true,
+    '5.5px left of a 100px link is under the 6px floor');
+  assert.strictEqual(trim({ source: node(46.9), target: node(46.9) }).skip, false, '6.2px is over it');
   // On a SHORT link the fraction cap takes over: 6px of a 40px link would be 15%, so the 10% cap
   // relaxes the requirement instead of tightening it.
   const short = { x2: 40, y2: 0 };
@@ -461,6 +536,17 @@ const negated = (angle) => ({ sin: Math.sin(-angle), cos: Math.cos(-angle) });
   const radius = (100 * (1 - (oneArrow + bothFloor) / 2)) / 2;
   assert.strictEqual(trim({ sourceArrow: true, source: node(radius), target: node(radius) }).skip, false);
   assert.strictEqual(trim({ sourceArrow: true, targetArrow: true, source: node(radius), target: node(radius) }).skip, true);
+  // The clearance multiplier is 1.5 and not 2: at radii of 39.5 the remaining 21% clears
+  // 1.5 * 12.07% but not 2 * 12.07%, so this fixture is the one that pins the value rather than
+  // merely its being greater than 1.
+  assert.strictEqual(trim({ sourceArrow: true, targetArrow: true, source: node(39.5), target: node(39.5) }).skip,
+    false, 'two arrowheads fit inside 1.5x the single-arrow clearance');
+  // An arrowhead on the TARGET alone demands the same clearance — the guard is an `||`, so a
+  // source-only test cannot see it being narrowed.
+  assert.strictEqual(trim({ targetArrow: true, source: node(44.7), target: node(44.7) }).skip, true,
+    'a target-only arrowhead still applies the clearance');
+  assert.strictEqual(trim({ source: node(44.7), target: node(44.7) }).skip, false,
+    'and the same geometry draws with no arrowhead at all');
   // The arrow size name and the view's unzoom both reach `arrowLength`, and `unzoom` is its size
   // FACTOR — the third argument — while `scale` is the second.
   const large = trim({ sourceArrow: true, options: { arrows: 'large' }, source: node(40), target: node(40) });
@@ -516,6 +602,27 @@ const negated = (angle) => ({ sin: Math.sin(-angle), cos: Math.cos(-angle) });
   // is ignored and the full band is used again.
   const noArrow = trimLinkEnds(0, 0, 100, 0, 20, 1, banded, node(1), false, false, 0, 0, VIEW, tightOpts, 0);
   assert.strictEqual(noArrow.cx1, 30, 'without an arrowhead the band is measured at full thickness');
+  // So is tight routing: the same call under NON-tight options ignores the differing thickness.
+  const looseOpts = { arrows: 'normal' };
+  assert.strictEqual(
+    trimLinkEnds(0, 0, 100, 0, 20, 1, banded, node(1), true, false, 0, 0, VIEW, looseOpts, 0).cx1,
+    30,
+    'without tight routing the differing thickness is ignored',
+  );
+  // The two ends read their OWN arrowhead flag. A target-only arrowhead, with a clip box beside the
+  // centre line at the target end: the target's test goes to zero thickness and misses the box,
+  // while a target end that consulted `hasSourceArrow` would measure the full band and clip to 70.
+  const targetBanded = { _c: 0, _cl: [{ x1: -30, y1: 4, x2: -10, y2: 8 }] };
+  assert.strictEqual(
+    trimLinkEnds(0, 0, 100, 0, 20, 1, node(1), targetBanded, false, true, 0, 0, VIEW, tightOpts, 0).cx2,
+    100,
+    'the target end reads hasTargetArrow, not hasSourceArrow',
+  );
+  assert.strictEqual(
+    trimLinkEnds(0, 0, 100, 0, 20, 1, node(1), targetBanded, false, true, 0, 0, VIEW, tightOpts).cx2,
+    70,
+    'and at full thickness the same box does clip',
+  );
 }
 
 // --- backing off for an arrowhead -----------------------------------------------------------------
@@ -651,6 +758,15 @@ const negated = (angle) => ({ sin: Math.sin(-angle), cos: Math.cos(-angle) });
   assert.deepStrictEqual(avoided._cl, [{ x1: 10, y1: 20, x2: 30, y2: 26 }]);
   // ...and the entry has no `fs` or `hib`, unlike the edit region.
   assert.deepStrictEqual(Object.keys(avoided._cl[0]), ['x1', 'y1', 'x2', 'y2']);
+  // The avoidance entry is a COPY too, as the edit region is: pushing the caller's box would let a
+  // caller that reuses one scratch box for every label overwrite the whole list.
+  const reused = { x1: 1, y1: 2, x2: 3, y2: 4 };
+  const reusing = { _cl: [] };
+  accumulateEditRegion(reusing, reused, 12, true, { avoidLabels: true });
+  reused.x1 = 77;
+  reused.y2 = 88;
+  assert.deepStrictEqual(reusing._cl[0], { x1: 1, y1: 2, x2: 3, y2: 4 });
+  assert.notStrictEqual(reusing._cl[0], reused);
   accumulateEditRegion(avoided, BOX, 12, false, { avoidLabels: true });
   assert.strictEqual(avoided._cl.length, 1, 'an invisible label is not avoided');
   accumulateEditRegion(avoided, BOX, 12, true, {});
@@ -725,6 +841,11 @@ const recorder = () => {
   assert.strictEqual(hidden('arc').calls[2][1][12], LinkShape.Arc);
   assert.strictEqual(hidden('bezier').calls[2][1][12], LinkShape.Bezier);
   assert.strictEqual(hidden('spline').calls[2][1][12], LinkShape.Line);
+  // Both arrowheads carry it, not just the source one — the second triangle's tag is a separate
+  // literal in the source and can be hardcoded without any source-side assertion noticing.
+  assert.strictEqual(hidden('arc').calls[3][1][12], LinkShape.Arc);
+  assert.strictEqual(hidden('bezier').calls[3][1][12], LinkShape.Bezier);
+  assert.strictEqual(hidden('line').calls[3][1][12], LinkShape.Line);
 
   // The ids: base id, separator, then `a1` and `a2`.
   assert.strictEqual(hidden('line').calls[2][1][10], `L1${ID_SUFFIX_SEPARATOR}a1`);

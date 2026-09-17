@@ -28,8 +28,10 @@ import {
   components, linkWeight, inverseLinkWeight, weightSelector, validateWeights,
   resolveTraversalOptions, cheapestLinksBetween,
 } from '../src/analysisGraph.js';
-import { connectedComponents } from '../src/connectedComponents.js';
-import { drainToArray, map as mapIterator } from '../src/lazyIterators.js';
+import {
+  ComponentGroups, all, connectedComponents, connectedComponentsFrom, find, union,
+} from '../src/connectedComponents.js';
+import { drainToArray, fromArray, map as mapIterator } from '../src/lazyIterators.js';
 
 /** Component membership as arrays of labels, which is the readable form of a grouping. */
 const labelledGroups = (groups, vertexMap) => drainToArray(
@@ -490,6 +492,293 @@ const weightedModel = (adjacency, links) => ({
     cheapestLinksBetween(model, 'a', 'b', { direction: 'any', value: 'w', weights: true }),
     { value: 0.2, links: ['L1'] },
   );
+}
+
+/* ==================================================================================================
+ * src/connectedComponents.js
+ *
+ * The union-find and the `ComponentGroups` grouping that `components` above is built on. Covered here
+ * because this suite already drives it -- but only THROUGH `connectedComponents(graph)`, and only via
+ * the `labelledGroups` helper at the top of the file, which `.sort()`s each component's members and so
+ * cannot see member order at all. Its own API -- `find`, `union`, `groupSize`, `countGroups`, `get`,
+ * `has`, `set`, `all`, `ComponentGroups.build` -- had no assertions anywhere in the tree.
+ *
+ * Artifact provenance (3158-3253), from the `ka` namespace object at 3466:
+ *   `ga` -> `ComponentGroups`   `pa` -> `find`   `ma` -> `union`
+ *   `ba` -> `connectedComponentsFrom`   `xa` -> `all`
+ *   `ya` -> `connectedComponents`  (RECONSTRUCTED; declaration lost, see GAPS.md section 1)
+ *
+ * What matters here is the REPRESENTATION, not the partition. Components are threaded as linked lists
+ * over a single `Int32Array`, and iteration terminates on `tours[v] <= v` rather than on a length or a
+ * sentinel. That only works because:
+ *
+ *  - `union` always parents the HIGHER root to the LOWER one, so a component's root is its
+ *    lowest-numbered vertex. Reverse it and the root is no longer the entry point the tours were built
+ *    from.
+ *  - `build` threads vertices in INCREASING order, appending each to its root's chain, so every link
+ *    points forwards. A chain therefore ends exactly where a link stops increasing.
+ *  - `iterateGroups` scans upwards for self-parents and stops after `nTours` of them -- so the ROOT
+ *    ORDER is ascending, which is the component ordering every consumer inherits.
+ *
+ * A multi-component fixture with components of different sizes is the minimum: a single component
+ * cannot see ordering, and equal-sized ones cannot see which chain a vertex was appended to.
+ * ================================================================================================== */
+
+/** Seven vertices: {0,1}, {2}, {3,4,5}, {6}. Sizes 2, 1, 3, 1 -- deliberately all different. */
+const fourComponents = () => connectedComponentsFrom(fromArray([[0, 1], [3, 4], [4, 5]]), 7);
+
+// --- find -----------------------------------------------------------------------------------------
+{
+  // A root points at itself; everything else walks up. No compression, so the array is left as it was.
+  const parents = Int32Array.from([0, 0, 1, 3]);
+  assert.strictEqual(find(parents, 0), 0, 'a root is its own answer');
+  assert.strictEqual(find(parents, 2), 0, 'two hops up');
+  assert.strictEqual(find(parents, 3), 3);
+  assert.deepStrictEqual(Array.from(parents), [0, 0, 1, 3], 'untouched without compression');
+  // WITH compression, every node on the path is re-pointed AT THE ROOT -- not at its grandparent, and
+  // not only the starting node. Vertex 2's chain was 2 -> 1 -> 0, and afterwards both 2 and 1 point
+  // straight at 0.
+  const compressed = Int32Array.from([0, 0, 1, 2]);
+  assert.strictEqual(find(compressed, 3, true), 0);
+  assert.deepStrictEqual(Array.from(compressed), [0, 0, 0, 0], 'the whole path was flattened');
+  // A longer chain, so "flattened" is not just "the parent happened to be the root".
+  const chain = Int32Array.from([0, 0, 1, 2, 3, 4]);
+  assert.strictEqual(find(chain, 5, true), 0);
+  assert.deepStrictEqual(Array.from(chain), [0, 0, 0, 0, 0, 0]);
+  // Compression is OPT-IN and the flag is a plain truthy test, so the default is no rewriting.
+  const untouched = Int32Array.from([0, 0, 1]);
+  find(untouched, 2);
+  assert.deepStrictEqual(Array.from(untouched), [0, 0, 1]);
+  // A NEGATIVE parent stops the walk and is returned as-is: that is how a removed vertex is
+  // represented, and the `root >= 0` guard is what stops the loop reading off the front of the array.
+  const removed = Int32Array.from([-1, 0, 1]);
+  assert.strictEqual(find(removed, 2), -1, 'the walk stops at the negative marker');
+  assert.strictEqual(find(removed, 0), -1);
+}
+
+// --- union: the DIRECTION is the invariant --------------------------------------------------------
+{
+  // THE HIGHER ROOT IS PARENTED TO THE LOWER ONE, whichever order the arguments come in. Everything
+  // downstream -- the tours, `iterateGroups`, `get` as a component id -- depends on a component's root
+  // being its lowest-numbered vertex.
+  const ascending = Int32Array.from([0, 1, 2, 3]);
+  assert.strictEqual(union(ascending, 1, 3), true, 'a genuine merge reports true');
+  assert.deepStrictEqual(Array.from(ascending), [0, 1, 2, 1], '3 now points at 1, not the reverse');
+  const descending = Int32Array.from([0, 1, 2, 3]);
+  assert.strictEqual(union(descending, 3, 1), true);
+  assert.deepStrictEqual(Array.from(descending), [0, 1, 2, 1], 'and the argument order does not matter');
+  // Already-merged reports FALSE and changes nothing -- callers use the return value to count edges
+  // that actually joined something.
+  assert.strictEqual(union(ascending, 1, 3), false);
+  assert.strictEqual(union(ascending, 3, 1), false);
+  assert.deepStrictEqual(Array.from(ascending), [0, 1, 2, 1]);
+  // A vertex with itself is the same no-op.
+  assert.strictEqual(union(ascending, 2, 2), false);
+  // Merging two NON-ROOTS finds both roots first, and the lower ROOT wins -- not the lower argument.
+  // Here vertex 5's root is 4 and vertex 1's root is 0, so 4 is parented to 0 even though 5 > 1.
+  const nested = Int32Array.from([0, 0, 0, 4, 4, 4]);
+  assert.strictEqual(union(nested, 5, 1), true);
+  assert.strictEqual(nested[4], 0, 'the higher ROOT was parented to the lower ROOT');
+  assert.strictEqual(find(nested, 3), 0);
+  // Compression happens BEFORE the merge, so vertex 5 -- whose parent was already its root at that
+  // point -- still points at 4 rather than at the new root 0. Two hops, and the next compressing
+  // `find` is what flattens it. Pinned because it looks like a compression bug and is not one.
+  assert.strictEqual(nested[5], 4);
+  assert.strictEqual(find(nested, 5, true), 0);
+  assert.strictEqual(nested[5], 0, 'now flattened');
+}
+{
+  // BOTH `find` calls compress. A two-hop chain on the LEFT argument is flattened as a side effect of
+  // the merge, which is what stops repeated unions degrading into linear walks. Vertex 2's chain is
+  // 2 -> 1 -> 0, so the compression is observable on `parents[2]`.
+  const parents = Int32Array.from([0, 0, 1, 3]);
+  assert.strictEqual(union(parents, 2, 3), true);
+  assert.strictEqual(parents[2], 0, 'the left argument\'s path was compressed');
+  // And on the right argument, with the roles swapped.
+  const mirrored = Int32Array.from([0, 0, 1, 3]);
+  assert.strictEqual(union(mirrored, 3, 2), true);
+  assert.strictEqual(mirrored[2], 0, 'the right argument\'s path too');
+}
+{
+  // THE COMPARISON IS BETWEEN ROOTS, NOT ARGUMENTS. Here vertex 0's root is 3 and vertex 1's root is 1,
+  // so the ARGUMENT order (0 < 1) and the ROOT order (3 > 1) disagree -- which is the only shape that
+  // separates the two. Root 3 is the higher, so it is parented to root 1.
+  const parents = Int32Array.from([3, 1, 2, 3]);
+  assert.strictEqual(union(parents, 0, 1), true);
+  assert.strictEqual(parents[3], 1, 'the higher root was parented to the lower');
+  assert.strictEqual(parents[1], 1, 'and the lower root is still a root');
+  assert.strictEqual(find(parents, 0), 1);
+}
+
+// --- connectedComponentsFrom ----------------------------------------------------------------------
+{
+  const groups = fourComponents();
+  // FOUR components over seven vertices, and the isolated ones are components in their own right
+  // rather than being dropped.
+  assert.strictEqual(groups.countGroups(), 4);
+  assert.strictEqual(groups.nTours, 4);
+  // ROOT ORDER IS ASCENDING, because `iterateGroups` scans upwards. Every consumer's component
+  // ordering is this list, so it is asserted as an exact array rather than as a set.
+  assert.deepStrictEqual(drainToArray(groups.iterateGroups()), [0, 2, 3, 6]);
+  // MEMBERS ARE IN INCREASING ORDER within each component -- which is what makes `tours[v] <= v` a
+  // valid terminator. Asserted unsorted, unlike `labelledGroups` above.
+  assert.deepStrictEqual(drainToArray(groups.iterateGroup(0)), [0, 1]);
+  assert.deepStrictEqual(drainToArray(groups.iterateGroup(2)), [2], 'a singleton is one member, not zero');
+  assert.deepStrictEqual(drainToArray(groups.iterateGroup(3)), [3, 4, 5]);
+  assert.deepStrictEqual(drainToArray(groups.iterateGroup(6)), [6]);
+  // Every vertex is in exactly one component, and the four sizes are all different so a size read off
+  // the wrong chain is visible.
+  assert.strictEqual(groups.groupSize(0), 2);
+  assert.strictEqual(groups.groupSize(2), 1);
+  assert.strictEqual(groups.groupSize(3), 3);
+  assert.strictEqual(groups.groupSize(6), 1);
+  assert.strictEqual([0, 2, 3, 6].reduce((sum, root) => sum + groups.groupSize(root), 0), 7);
+}
+{
+  const groups = fourComponents();
+  // `iterateGroup` and `groupSize` START FROM THE ROOT, so asking about a non-root member gives the
+  // whole component rather than a tail of it. That is `t = this.tourStart[t]` on entry, and it is why
+  // a caller never has to find the root itself.
+  assert.deepStrictEqual(drainToArray(groups.iterateGroup(5)), [3, 4, 5]);
+  assert.deepStrictEqual(drainToArray(groups.iterateGroup(4)), [3, 4, 5]);
+  assert.strictEqual(groups.groupSize(5), 3);
+  assert.strictEqual(groups.groupSize(1), 2);
+  // `get` is the component id, and it is the ROOT -- so two vertices are in the same component exactly
+  // when their `get` agrees.
+  assert.strictEqual(groups.get(0), 0);
+  assert.strictEqual(groups.get(1), 0);
+  assert.strictEqual(groups.get(4), 3);
+  assert.strictEqual(groups.get(5), 3);
+  assert.strictEqual(groups.get(2), 2, 'a singleton is its own id');
+  assert.notStrictEqual(groups.get(1), groups.get(4));
+}
+{
+  // NEGATIVE ENDPOINTS ARE IGNORED, which is how a removed vertex is skipped: the pair is dropped
+  // rather than merging vertex 0 with something. BOTH ends are checked, so each is exercised alone.
+  const fromLeft = connectedComponentsFrom(fromArray([[-1, 2], [0, 1]]), 3);
+  assert.strictEqual(fromLeft.countGroups(), 2, '{0,1} and {2}');
+  assert.deepStrictEqual(drainToArray(fromLeft.iterateGroup(2)), [2], '2 was not joined to anything');
+  const fromRight = connectedComponentsFrom(fromArray([[2, -1], [0, 1]]), 3);
+  assert.strictEqual(fromRight.countGroups(), 2);
+  assert.deepStrictEqual(drainToArray(fromRight.iterateGroup(2)), [2]);
+  // And a pair with both ends negative is dropped too.
+  assert.strictEqual(connectedComponentsFrom(fromArray([[-1, -2]]), 2).countGroups(), 2);
+}
+{
+  // No edges at all: every vertex is its own component, in ascending order.
+  const isolated = connectedComponentsFrom(fromArray([]), 3);
+  assert.strictEqual(isolated.countGroups(), 3);
+  assert.deepStrictEqual(drainToArray(isolated.iterateGroups()), [0, 1, 2]);
+  // No vertices at all is an empty grouping rather than an error.
+  const empty = connectedComponentsFrom(fromArray([]), 0);
+  assert.strictEqual(empty.countGroups(), 0);
+  assert.strictEqual(empty.size, 0);
+  assert.deepStrictEqual(drainToArray(empty.iterateGroups()), []);
+  // A duplicated edge does not merge twice, and a self-edge merges nothing.
+  const duplicated = connectedComponentsFrom(fromArray([[0, 1], [0, 1], [2, 2]]), 3);
+  assert.strictEqual(duplicated.countGroups(), 2);
+  // ONE CHAIN, whatever order the edges arrive in: the same partition from a reversed edge list.
+  const forwards = connectedComponentsFrom(fromArray([[0, 1], [1, 2], [2, 3]]), 4);
+  const backwards = connectedComponentsFrom(fromArray([[2, 3], [1, 2], [0, 1]]), 4);
+  assert.deepStrictEqual(drainToArray(forwards.iterateGroup(0)), [0, 1, 2, 3]);
+  assert.deepStrictEqual(drainToArray(backwards.iterateGroup(0)), [0, 1, 2, 3]);
+  assert.strictEqual(backwards.get(3), 0, 'and the root is still the lowest vertex');
+}
+{
+  // The iterator PROTOCOL, since it is hand-rolled rather than a generator: the first `next()` yields
+  // the first member with `done: false`, and the run ends with a `done: true` step. `drainToArray`
+  // hides that, so it is asserted directly once.
+  const groups = fourComponents();
+  const iterator = groups.iterateGroup(3);
+  assert.deepStrictEqual({ ...iterator.next() }, { done: false, value: 3 });
+  assert.deepStrictEqual({ ...iterator.next() }, { done: false, value: 4 });
+  assert.deepStrictEqual({ ...iterator.next() }, { done: false, value: 5 });
+  // THE FINISHING STEP repeats the last value rather than clearing it. A consumer that reads `value`
+  // before checking `done` therefore sees a duplicate rather than `undefined`, which is the artifact's
+  // shape and is why the assignment order inside `next` matters.
+  assert.deepStrictEqual({ ...iterator.next() }, { done: true, value: 5 });
+  // And it stays there however many times it is asked -- the advance is skipped once finished, and the
+  // vertex it finished on is by construction one whose link does not increase.
+  assert.deepStrictEqual({ ...iterator.next() }, { done: true, value: 5 });
+  // A singleton yields exactly one member before finishing -- the `tours[v] > v` test has to fail on
+  // the first step, not after it.
+  const singleton = groups.iterateGroup(2);
+  assert.deepStrictEqual({ ...singleton.next() }, { done: false, value: 2 });
+  assert.deepStrictEqual({ ...singleton.next() }, { done: true, value: 2 });
+}
+
+// --- the ComponentGroups surface ------------------------------------------------------------------
+{
+  const groups = fourComponents();
+  // The property-map interface a `ComponentGroups` also satisfies: a -1 default, a zero start, and a
+  // size and end that are both the vertex count. `end` and `size` are separate fields with the same
+  // value, and different consumers read each.
+  assert.strictEqual(groups.defaultValue, -1);
+  assert.strictEqual(groups.start, 0);
+  assert.strictEqual(groups.size, 7);
+  assert.strictEqual(groups.end, 7);
+  // `has` is a RANGE test, not a membership test -- it answers "is this a vertex of the graph", so it
+  // is false past the end and for anything negative. Both ends of the range are asserted.
+  assert.strictEqual(groups.has(0), true, 'the range is inclusive at the start');
+  assert.strictEqual(groups.has(6), true, 'and inclusive of the last vertex');
+  assert.strictEqual(groups.has(7), false, 'but exclusive at the end');
+  assert.strictEqual(groups.has(-1), false);
+  // READ-ONLY: `set` throws rather than silently doing nothing, because a grouping written to would
+  // desynchronise the tours from the parents.
+  assert.throws(() => groups.set(0, 1), /Readonly/);
+}
+{
+  // `ComponentGroups.build` is the threading step, and it can be driven directly from a parents array.
+  // Here the parents are ALREADY a valid union-find forest with root 0 for {0,1,2} and root 3 for {3}.
+  const groups = ComponentGroups.build(Int32Array.from([0, 0, 1, 3]));
+  assert.strictEqual(groups.countGroups(), 2);
+  assert.deepStrictEqual(drainToArray(groups.iterateGroups()), [0, 3]);
+  assert.deepStrictEqual(drainToArray(groups.iterateGroup(0)), [0, 1, 2]);
+  // build COMPRESSES the parents array it is given, as a side effect of finding each root -- so
+  // vertex 2, which pointed at 1, points at 0 afterwards. Callers rely on that: `get` reads the same
+  // array and expects one hop.
+  const parents = Int32Array.from([0, 0, 1, 3]);
+  const built = ComponentGroups.build(parents);
+  assert.strictEqual(parents[2], 0, 'compressed in place');
+  assert.strictEqual(built.get(2), 0, 'which is what makes `get` a single lookup');
+  assert.strictEqual(built.tourStart, parents, 'and the grouping keeps that very array');
+}
+{
+  // `all` is the degenerate grouping: ONE component containing everything, made by zero-filling the
+  // parents so vertex 0 is everyone's root. Used when a caller wants to treat a graph as connected.
+  const everything = all(4);
+  assert.strictEqual(everything.countGroups(), 1);
+  assert.deepStrictEqual(drainToArray(everything.iterateGroups()), [0]);
+  assert.deepStrictEqual(drainToArray(everything.iterateGroup(0)), [0, 1, 2, 3]);
+  assert.deepStrictEqual(drainToArray(everything.iterateGroup(3)), [0, 1, 2, 3],
+    'asked from any member');
+  assert.strictEqual(everything.groupSize(0), 4);
+  assert.strictEqual(everything.get(3), 0, 'every vertex reports component 0');
+  assert.strictEqual(everything.size, 4);
+  assert.strictEqual(everything.has(3), true);
+  assert.strictEqual(everything.has(4), false);
+  // Zero vertices is an empty grouping with no components, not one empty component.
+  assert.strictEqual(all(0).countGroups(), 0);
+  assert.deepStrictEqual(drainToArray(all(0).iterateGroups()), []);
+  // One vertex is one component of one.
+  assert.strictEqual(all(1).countGroups(), 1);
+  assert.strictEqual(all(1).groupSize(0), 1);
+}
+{
+  // `connectedComponents(graph)` is the RECONSTRUCTED entry point: it supplies the graph's adjacent
+  // pairs and its vertex count to `connectedComponentsFrom`, in that order. Driven above through
+  // `buildAnalysisGraph`; here the two arguments are pinned against a graph double, since a
+  // reconstruction is exactly where an argument could have been guessed wrong.
+  const calls = [];
+  const graph = {
+    iterateAdjacentPairs() { calls.push('pairs'); return fromArray([[0, 1]]); },
+    countVertices() { calls.push('count'); return 3; },
+  };
+  const groups = connectedComponents(graph);
+  assert.deepStrictEqual(calls, ['pairs', 'count'], 'both asked, pairs first');
+  assert.strictEqual(groups.size, 3, 'the vertex count sized the grouping');
+  assert.strictEqual(groups.countGroups(), 2, 'and the pairs merged 0 with 1');
+  assert.deepStrictEqual(drainToArray(groups.iterateGroup(0)), [0, 1]);
 }
 
 console.log('MODULE: all assertions passed');

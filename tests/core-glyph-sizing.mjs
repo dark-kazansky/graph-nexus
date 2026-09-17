@@ -270,6 +270,14 @@ const nearPair = (offset, gdx, gdy, what) => {
   // Wide mode scales its font size, unlike the round table lookup.
   assert.strictEqual(glyphContent({ c: '#fff', t: 'AB', w: true, e: 2 }, ctx, true, FONTS).content.size, 18);
 
+  // The floor under `maxWidth` is the SCALED radius, not the base one. Short text on a scaled glyph
+  // is the only fixture that separates them: at `e: 2` the floor is 18 rather than 9, and the text
+  // measures 4, so the pill is 18 + the bordered radius of 20. Every other wide fixture either runs
+  // at scale 1 or has text wider than both candidates.
+  const shortScaled = glyphContent({ c: '#fff', t: 'A', w: true, e: 2 }, ctx, true, FONTS);
+  assert.strictEqual(shortScaled.content.width, widthOf('A', 18), 'the text is far narrower than the floor');
+  assert.strictEqual(shortScaled.glyphWidth, 18 + 20, 'the floor is the scaled radius');
+
   // Denied by the caller -> round mode, four characters and the length table.
   const denied = glyphContent({ c: '#fff', t: 'ABCDEFGH', w: true }, ctx, false, FONTS);
   assert.strictEqual(denied.content.text, 'ABCD');
@@ -404,6 +412,12 @@ const nearPair = (offset, gdx, gdy, what) => {
   const corner = rectEdgeOffset(45, 10, 10, 0);
   assert.strictEqual(corner.gdx, 10, 'the corner ray leaves through the east edge, pinning x');
   assert.strictEqual(corner.gdy, -10.000000000000002, 'y is derived, not pinned');
+  // The SECOND corner angle is exclusive in the same way, and 135 degrees on a square hits it
+  // exactly too (`135 * (PI / 180)` and `Math.atan2(1, -1)` are the same double). So the ray is
+  // handled by the SOUTH branch, pinning y and deriving x — the mirror image of the case above.
+  const corner2 = rectEdgeOffset(135, 10, 10, 0);
+  assert.strictEqual(corner2.gdy, 10, 'the second corner ray leaves through the south edge');
+  assert.strictEqual(corner2.gdx, 10.000000000000002, 'x is derived there, not pinned');
 
   // A DEGENERATE zero-width rectangle at due north. Transcribed as found: the corner angles collapse
   // onto +0 and -0, the north branch is skipped because both comparisons are exclusive, and the east
@@ -505,6 +519,23 @@ const nearPair = (offset, gdx, gdy, what) => {
   // An unknown position becomes indexOf -1, i.e. -45 degrees, not 0.
   nearPair(glyphOffset('middle', 40, 10, 10, false, CIRCLE, 0),
     -10 * Math.sin(Math.PI / 4), -10 * Math.cos(Math.PI / 4), 'an unknown point is -45 degrees');
+  // The "is this already degrees" test is `Number.isFinite`, not a `typeof`: a NaN position is NOT
+  // taken as degrees, it falls through to `indexOf` and becomes -45 like any other unknown point.
+  // A `typeof` test would place the glyph at NaN instead.
+  assert.deepStrictEqual(
+    glyphOffset(NaN, 40, 10, undefined, false, CIRCLE, 0),
+    glyphOffset('middle', 40, 10, undefined, false, CIRCLE, 0),
+    'NaN is not degrees',
+  );
+  assert.deepStrictEqual(
+    glyphOffset(Infinity, 40, 10, undefined, false, CIRCLE, 0),
+    glyphOffset('middle', 40, 10, undefined, false, CIRCLE, 0),
+    'nor is Infinity',
+  );
+  // The inset reaches the rectangle branch, which is the only branch that receives it as an argument
+  // rather than folding it into a radius.
+  nearPair(glyphOffset('e', 40, 10, undefined, false, RECT, 5), 45, 0, 'the inset reaches rectEdgeOffset');
+  nearPair(glyphOffset('e', 40, 10, undefined, false, RECT, 0), 40, 0, 'and is zero when not asked for');
   // A numeric position is already degrees.
   nearPair(glyphOffset(90, 40, 10, 10, false, CIRCLE, 0), 10, 0, 'a numeric position is degrees');
 

@@ -10,6 +10,7 @@
 
 import { ID_SUFFIX_SEPARATOR, PrimitiveType, STYLE } from './constants.js';
 import { toArray } from './coreUtils.js';
+import { mapNonZero } from './geometry.js';
 import { ALL_HALO_KEYS } from './styleProperties.js';
 
 /** Argument order: `(id, x, y, radius, border, fill, content)`. */
@@ -33,7 +34,14 @@ export function makeRectangleDescriptor(
     border,
     fill,
     content,
-    cornerRadii: cornerRadii?.map(radius => Math.min(radius, halfHeight, halfWidth)),
+    // PORT REPAIR. Artifact 20588 clamps through the shared `ge` helper, ported as `mapNonZero`:
+    //   `cornerRadii: ge(l, t => Math.min(t, c, u))`
+    // and `ge` (artifact 412) short-circuits a zero radius without calling the mapper:
+    //   `return null == t ? undefined : t.map((t, n, o) => 0 === t ? 0 : e(t, n, o));`
+    // The inlined `cornerRadii?.map(...)` this replaces dropped that short-circuit, so a zero radius on
+    // an inverted rectangle (x2 < x1 or y2 < y1, hence a negative half-extent) came out negative
+    // instead of zero. `mapNonZero` is already the port of `ge` and is used by `itemGenerator.js`.
+    cornerRadii: mapNonZero(cornerRadii, radius => Math.min(radius, halfHeight, halfWidth)),
   };
 }
 
