@@ -22951,3 +22951,590 @@ subsequent `update` that reaches a real render, which is the same blocked path a
     exercised on this path. Recorded rather than fixed: the arrow values reaching it come from an
     injected model method whose id-order semantics this module does not own (the suite already
     records that limitation), so a fixture driving it would be asserting the double, not the module.
+
+## Mutation batch 14 — layout infrastructure wave 2, combos wave 2
+
+883 mutants over fifteen modules (428 layout infrastructure, 455 combos), 843 killed, 36 proved equivalent by
+reachability or containment, 4 left `unresolved`. Second batch under the sweep ban, and again it landed every
+module it was given — fifteen for fifteen — where the two sweep-era attempts at a four-module wave had landed
+one. No port error in either wave, though two suspicious spots in `layoutOrchestrator` were checked against the
+artifact and both are faithful: the `arrange` argument order (14787) and the `undefined, 'toplevel'` extract
+arguments (14727), which means `'toplevel'` genuinely lands in `aggregateLinks`.
+
+- **`Number.isFinite` loops standing in for geometry checks cost 23 survivors in one wave.** Two of them, over
+  radial radii and structural placements. This is now the *third and fourth* place the pattern has been found —
+  batch 9's bezier corruption guard, batch 13's `tidyArrange` loop, and these. In every case a mutant that
+  moved **nothing at all** passed, because unmoved coordinates are finite. Treat `Number.isFinite` in a test as
+  a red flag on sight: it is a liveness property and it cannot stand in for a value.
+- **`assert.ok(x > 0)` did it again**, on arrow size and class radius, exactly as `assert.ok(group.r > 0)` did
+  two batches ago. A positive number is true of the right answer and of most wrong ones.
+- **79 of 118 `comboConcentricLayout` mutants survived relational assertions over uniform-radius fixtures.**
+  The fix was exact `[x, y, r, dx, dy]` snapshots across eleven fixtures — each fixed arrangement, a four-item
+  ring, both sides of the tail rule, all three hub choices, and a three-ring case. Relational assertions
+  ("outer ring is further out than inner") are cheap to write and nearly free to satisfy; **for geometry, the
+  snapshot is the assertion.**
+- **Bucketed reads could not see `resetAllConnectionOffsets` moving after the offsets it exists to precede.**
+  Fifth batch running that bucketed assertions were a dominant weakness. This instance is a good illustration
+  of why it matters: the call is not wrong in its arguments, it is wrong in its *position*, and a bucket has no
+  position.
+- **Two docblocks claiming untestability were both wrong, and one was costing 27 mutants.**
+  `layoutOrchestrator`'s core was declared untestable and needed about sixty lines of harness;
+  `comboLayoutAdapter`'s "partial coverage, deliberately" note was too pessimistic — it drives end to end
+  through the `radial` and `hierarchy` layouts, which is the only way its argument slots could be pinned. Both
+  notes are corrected in the suites. **A claim of untestability is a claim worth re-testing**, especially where
+  a module's own hooks already expose a seam. That is now three such claims overturned in three batches.
+- **Four more dead things confirmed by reading before asserting.** `openComboShape` is written by the adapter
+  and read nowhere in `src/`; `MIN_FOR_RINGS` is declared and never referenced; `createNodeMetrics`'s third
+  argument is inert for the concentric layout; and `comboPacking` had no coverage at all beyond its two id
+  prefixes. The reading-first tip from batch 13 is now the default order of work: **establish reachability, then
+  write assertions**, because assertions for dead code are the most expensive kind of nothing.
+- **`comboTransfer` is tested against a hand-written double, and the fragment says so.** Its API mismatch with
+  `comboPendingChanges` — eleven methods the store does not have — is preserved and pinned. A module that
+  cannot be composed with its real collaborator has to declare that, or its coverage figure lies about what was
+  exercised.
+- **The four unresolved survivors are all budget or boundary artefacts, not mysteries.** `sl52` needs more than
+  the sweep's 10,000-edge limit; `rh52` needs a fractional jump inside a one-unit window; `lo65` reaches
+  `bodyRadius`, consumed only by engine layouts that were not stood up; `ring-while-ge` needs a ring whose
+  budget lands on exactly 0. Each is one sentence of what was tried, which is the whole point of the
+  `unresolved` label.
+# Mutation testing — `tests/suite-layout-infra.mjs`, wave 2 (layout infrastructure)
+
+**Suite:** `tests/suite-layout-infra.mjs`
+**Banner:** `suite-layout-infra: all assertions passed`
+**Driver:**
+
+```
+node tests/mutate.mjs <target-src-file> tests/suite-layout-infra.mjs "$(cat /tmp/li10/<module>.json)" 'suite-layout-infra: all assertions passed'
+```
+
+Mutant sets live in `/tmp/li10/<module>.json`, one JSON array of `[label, find, replace]` triples per
+module. Every `find` was verified to occur exactly once in the target before running, so no mutant was
+silently skipped. All counts below come from one final pass over the finished suite, after every
+strengthening edit. `git status --porcelain src/` is clean: no source file was touched.
+
+## Counts
+
+| module | run | killed | survivors |
+| --- | --- | --- | --- |
+| `src/layoutGraphBuilder.js` | 32 | 32 | 0 |
+| `src/componentInstantiation.js` | 33 | 33 | 0 |
+| `src/componentFactory.js` | 64 | 63 | 1 |
+| `src/sequentialVertical.js` | 33 | 33 | 0 |
+| `src/sequentialLayout.js` | 71 | 66 | 5 |
+| `src/radialHierarchy.js` | 62 | 60 | 2 |
+| `src/layoutOrchestrator.js` | 69 | 63 | 6 |
+| `src/structuralLayout.js` | 64 | 59 | 5 |
+| **total** | **428** | **409** | **19** |
+
+Of the 19 survivors, **16 are argued equivalent** by a reachability or containment argument and
+**3 are recorded `unresolved`**.
+
+## Survivors
+
+### `componentFactory.js`
+
+**`cf11-id-explicit-after-element` — EQUIVALENT.** Swaps the second and third disjuncts of the id
+resolution:
+
+```js
+definition.id || (!hasContainer && definition.element && definition.element.id) || …
+```
+
+The order can only matter when both operands are truthy. Reaching the second disjunct requires
+`!hasContainer` and a truthy `definition.element`; combined with a truthy `definition.id` that
+combination falls into one of the two throws immediately below the id computation — `isDomElement(element)
+&& definition.id` raises *"please pass only one"*, and a non-element raises *"must pass a DOM element"*.
+So on every execution where the two disjuncts differ, `normaliseDefinition` throws before it returns, and
+the resolved id is never observed.
+
+### `sequentialLayout.js`
+
+**`sl02-packing-modes-drop-aligned` — EQUIVALENT.** Removes `'aligned'` from `PACKING_MODES`. The array
+reaches only `oneOf(PACKING_MODES, options.packing, 'aligned')`, whose fallback *is* `'aligned'`. So
+dropping it maps the input `'aligned'` to the default `'aligned'`; `settings.packing` is unchanged for
+every input.
+
+**`sl10-adaptive-no-run` — EQUIVALENT.** Deletes `proxy.run({})` from `adaptiveStateFor`. The only inner
+layout any proxy in the `sequential` slot can hold is `noopLayout` — `adaptiveStateFor` is the sole writer
+of `adaptiveState[SEQUENTIAL_LAYOUT_NAME]` and passes `noopLayout` both to the constructor and to
+`reset`. `run` therefore does two things: it calls `noopLayout.run`, which is `() => {}`, and it sets
+`this.props` via `addAdaptiveProps` (whose writes go into a discarded `{}` bag). `this.props` is read only
+as the argument to `previous.state(this.props)` in a later `reset`, where `previous` is `noopLayout` and
+`state` is `() => '<noop>'`, ignoring its argument.
+
+**`sl13-default-stretchType` — EQUIVALENT.** Changes the default `stretchType` from `'equal'` to
+`'proportional'`. `settings.stretchType` is passed as `runSequentialCoordinates`'s `verticalMode`, which
+becomes `assignVerticalCoordinates`'s `spacingMode` and is tested only as `spacingMode !== 'auto'`. Both
+`'equal'` and `'proportional'` are non-`'auto'`, so both force uniform level gaps. (The `'auto'` /
+non-`'auto'` split is itself pinned by test, on an explicit option rather than the default.)
+
+**`sl41-incremental-size-boundary` — EQUIVALENT.** `adaptive.vMap?.size > 0` → `>= 0`. The two differ only
+when the mapping exists and is empty, and `vMap` is built from the factory's own vertex map, so
+`size === 0` implies the graph has no vertices. `isIncremental` affects only per-vertex work — the
+adjacency seeding, the twin-merge crowding flag, the new-node set, and the by-position component ordering —
+none of which has anything to act on when the vertex set is empty. Pinned by an empty-graph incremental
+run that asserts `vMap.size === 0` and an empty result.
+
+**`sl52-sweep-edge-budget` — UNRESOLVED.** `reduceCrossingsBySweeping(levels, itemsById, edges.length, …)`
+→ `0`. Containment gets most of the way: `edgeCount` reaches exactly one expression,
+`edgeCount < REFINEMENT_EDGE_LIMIT`, and `REFINEMENT_EDGE_LIMIT` is `1e4` — so `0` and `edges.length`
+agree for every graph with fewer than ten thousand aggregated edges. I did not build a ten-thousand-edge
+fixture to close the remaining case, and would not want one in a fast suite.
+
+### `radialHierarchy.js`
+
+**`rh47-inner-count-boundary` — EQUIVALENT.** `if (ids.length > 1) radius += ringSeparation / 2` →
+`> 0`. The two differ only when `ids.length === 1`, and in that case the next statement is
+`radiusToFit(ids, radius, spacing, true)`, whose first line is `if (isInnermost && ids.length === 1)
+return 0` — discarding whatever `radius` the guard had accumulated. An *empty* level 0 (reachable: a level
+bucket is created for an edge alone, and that case is pinned by test) satisfies neither `> 1` nor `> 0`.
+
+**`rh52-jump-boundary` — UNRESOLVED.** `if (radius - previousRadius > widestJump)` → `>=`. Differs only
+when a ring's jump exactly equals the running `widestJump`, and at that boundary the only divergence is
+`widestJump` becoming `jump + 1` instead of staying `jump`, since `ringSeparation = max(sep, widestJump/2)`
+is unchanged when `jump === sep`. Propagating that one-unit difference to a coordinate needs a *later*
+ring whose jump falls strictly between the two thresholds — a fractional jump engineered to sit in a
+one-unit window. I could not construct one without a search, so it is recorded rather than argued.
+
+### `layoutOrchestrator.js`
+
+**`lo04-extract-fixed-default` — EQUIVALENT.** `fixed: []` → `undefined` in the `applyDefaults` bag. The
+value reaches only `buildLayoutGraph`'s `fixed` parameter, guarded by `if (fixed) for (let at = 0; at <
+fixed.length; at++) …`. A zero-length array and a falsy value both produce an empty `fixedLookup`.
+
+**`lo18-warm-cache-dropped` — EQUIVALENT.** Removes the first statement of `boundsAfterLayout`,
+`if (positions[id]) nodeBoxAt(positions[id], metrics.box)`, whose result is already discarded. `metrics.box`
+is `nodeBox` closed over the widget cache; it reads only its arguments and returns a fresh box, so the call
+has no effect an observer can reach. (The source comment speculates about cache warming; there is no
+memoisation on this path.)
+
+**`lo27-apply-empty-guard-and` and `lo28-apply-empty-no-callback` — EQUIVALENT (dead guard).** Both mutate
+`if (!result || !options) { onDone(); return; }` at the top of `applyResult`. `applyResult` has exactly one
+call site: the deferred callback inside `makeCompletionHandler`, invoked with that handler's own two
+parameters. Those are supplied by the dispatcher's completion handler as
+`onComplete(result, context)` where `result` is the object literal `{ vertices, updatedEdges }` and
+`context` is the layout's own options object. Both are always truthy, so the guard body is unreachable and
+neither its condition nor its contents can be observed.
+
+**`lo65-layout-metrics-tightness` — UNRESOLVED.** `createNodeMetrics(cache, nodes, settings.tightness)` →
+`undefined`. The third argument lands in `includeLabels`, which is consumed only as the second argument of
+`measure(node, includeLabels)`; of the four accessors, three ignore it and `bodyRadius` forwards it to
+`nodeBodyRadius(node, tightness)`, where it genuinely changes the radius. `metrics.bodyRadius` is called
+only from `layoutProperties` (the engine-layout property bag) and `comboConcentricLayout` — neither
+reachable through the two layout names this harness drives (`'tweak'` and the `arrange` path). It *is*
+reachable through `orchestrator.layout('organic' | 'lens')`, and I did not stand an engine layout up to
+distinguish it.
+
+**`lo67-arrange-no-flag-set` — EQUIVALENT.** Adds `layingOut = true` at the top of `arrange`. `arrange`'s
+`dispatcher.arrange` call invokes the completion handler synchronously, and that handler's first statement
+is `layingOut = false`; only the *apply* is deferred. So there is no point at which an external caller can
+read the flag between the mutant's assignment and the handler's. Pinned empirically: `isLayingOut()` read
+immediately after `arrange` returns is `false`.
+
+### `structuralLayout.js`
+
+**`st20-members-component-kept` and `st21-members-type-not-node` — EQUIVALENT.** Both mutate the member
+records built for the class packing:
+`.map(item => ({ ...item, c: undefined, type: 'node' }))`. Those records go only to
+`concentric.concentricLayout(indexById(members), sizes, { tightness })`, which reads `child.id`, `child.x`
+and `child.y` and nothing else — every size is fetched from the caller's sizer by id. Neither `c` nor
+`type` is ever read.
+
+**`st25-bounds-fallback-dropped` — EQUIVALENT.** `boundsOfCachedBoxes(positions) ?? createUniformBox(0)` →
+without the fallback. `boundsOfCachedBoxes` returns null only for an empty item set, and `positions` is the
+concentric layout of a class's members — necessarily non-empty, because the centroid loop immediately above
+dereferenced `itemsById[memberIds[at]]` for every member and `memberIds.length >= 1` for every class.
+
+**`st52-expand-edgeless-uses-collapsed-fixed` — EQUIVALENT.** `graph.vertices[key].fixed` →
+`collapsed.fixed` on the edgeless-node branch of `expand`. The collapsed vertex for an edgeless node is
+constructed in `buildStructuralGraph` as `fixed: item.fixed` from that same `graph.vertices[key]`, and
+nothing between construction and expansion writes to it — the inner organic run positions vertices but
+does not repin them. The two expressions are the same value on every reachable execution.
+
+**`st61-inner-tidy-on` — EQUIVALENT.** `Object.assign({}, options, { tidy: false })` → `{ tidy: true }` for
+the inner organic run. Inside `runOrganicComponents`, `options.tidy` reaches exactly one expression,
+`const progressEnd = options.tidy ? layoutShare : 1`, which only carves the per-component progress range
+into `params[at].start` / `.stop`. `layoutStructural` passes no progress callback, so nothing consumes
+those values; the test asserts zero progress events from this driver either way, and identical placements.
+
+## What the tests were doing wrong
+
+Numbered roughly by how much they cost.
+
+1. **`Number.isFinite` standing in for a geometry check.** Third batch running. Both the radial and the
+   structural end-to-end tests placed nodes and then checked only that the coordinates were numbers:
+
+   ```js
+   Object.values(result).forEach((item) => {
+     assert.ok(Number.isFinite(item.x) && Number.isFinite(item.y), `${item.id} placed`);
+   });
+   ```
+
+   ```js
+   ringRadii.forEach((radii, level) => {
+     radii.forEach((radius) => {
+       assert.ok(Number.isFinite(radius), `level ${level} radius is a real number`);
+   ```
+
+   A mutant that moves nothing at all passes both, because an unmoved coordinate is finite. Between them
+   these two assertions were the whole defence for the radial ring solve and the structural expansion —
+   eleven of the twenty radial survivors and twelve of the twenty structural ones. Replaced by exact
+   `deepStrictEqual` on the whole placement and on whole `{radii, angles}` structures.
+
+2. **`assert.ok(x > 0)` on measured geometry.** Exactly the shape the brief warns about, twice over:
+
+   ```js
+   assert.ok(edges[0].arrowSize > 0);
+   assert.ok(structure.vertices.h.r > 0, 'radius measured from the packed members');
+   ```
+
+   The first accepted any arrow sizing at all — it survived dropping `ARROW_AXIS_RATIO`, replacing the
+   widest member's width with 1, and turning the `Math.max` width floor into a `Math.min`. The second
+   accepted any packing radius, which is what hid the tightness argument, the `sizeAround` shape, and the
+   `width / 2`. Both now assert the exact value, and the arrow one asserts it twice — once symbolically
+   (`ARROW_AXIS_RATIO * arrowLength(5, 1, 1, undefined)`) and once numerically (`ARROW_AXIS_RATIO * 18.5`),
+   so a change in either the formula or the constants shows.
+
+3. **Bucketed reads discarding the interleaving.** The orchestrator's link update was checked through three
+   separate accumulators — `harness.applied`, `harness.resets()`, `harness.buses.priv` — so the *order* of
+   the reset relative to the offsets was invisible:
+
+   ```js
+   harness.orchestrator.updateEdges({ l1: { off: 3 } }, true);
+   assert.strictEqual(harness.resets(), 1);
+   assert.deepStrictEqual(harness.applied, [['l1', 3]]);
+   ```
+
+   Moving `resetAllConnectionOffsets()` to *after* `applyLinkOffsets` — which would wipe every offset the
+   layout just computed — passed. Everything the orchestrator does now lands in one ordered `script` array
+   and is asserted whole, including the animated-versus-immediate scripts, which turned out to differ in
+   four calls and their argument shapes rather than only in timing.
+
+4. **A module written off as untestable.** The orchestrator section opened with a docblock explaining that
+   `applyResult`, `boundsAfterLayout` and the animated/immediate split needed "most of the chart" and so
+   would not be covered:
+
+   ```
+   * PARTIAL COVERAGE, deliberately.
+   * … Standing all that up would be testing a harness rather than this module, so what is pinned here is
+   * the surface reachable without one: the link update, the reconstructed `isLayingOut`, and `destroy`.
+   ```
+
+   The harness turned out to be about sixty lines: a node map, a widget cache, a combo ancestry and four
+   recording stubs. That judgement was costing 27 of the module's 69 mutants. The docblock is gone.
+
+5. **Fixtures whose values all agree.** Several, each hiding a specific operator:
+   - `verticalFixture` gave every node `before === after`, so nothing could see the level gap reading the
+     *upper* level's `after` and the *lower* level's `before` rather than the other way round.
+   - `ringFixture` gave every node radius 10 at an even x spacing of 40, which makes the tightest angular
+     gap indistinguishable from any other and makes `(r1 + r2)` symmetric. Added `unevenRingFixture` plus a
+     level whose tightest pair is *not* the first — necessary because the first node's angle is always 0,
+     so a level decided by its first pair cannot tell an angular difference from an angular sum.
+   - `uniformSizes` is a square box, so the sequential driver's `measureExtents(itemsById, sizes,
+     settings.orientation)` could be replaced by a hardcoded `'down'` and nothing changed. Added an oblong
+     sizer, which also exposed the twin-merging axis.
+   - The structural fixtures were collinear on y with equal radii, so the centroid could average the wrong
+     coordinate and still be right. Added an odd-member-count fixture at differently-signed positions.
+
+6. **Structures shallower than the algorithm.** The sequential driver was exercised only through
+   `treeGraph`: three levels, no same-level edge, no long edge, no twins, one levelled component. That
+   reaches none of the dummy, detour or twin-merging phases the driver wires up, and it is why 32 of 71
+   mutants survived the first pass — including "don't pass the excluded set to the level structure" and
+   "discard the crossing-reduction result". `richSequentialGraph` now carries a same-level edge, a twin
+   pair, a second component of a different depth, and asymmetric starting coordinates in one graph. Two
+   further gaps of the same kind:
+   - Both roots had to be *named* (`top: ['r', 'p']`) before the second component was levelled at all.
+     Until then `'aligned'` and `'circle'` produced byte-identical drawings and the whole `layoutTogether`
+     branch was untested, because the second component was simply never laid out.
+   - The orchestrator's combo ancestry was one level deep, so `firstVisibleItemInAncestry(id)` always
+     returned a node the layout had placed. The reference and the visible item were therefore always the
+     same object and the offset term `(visible.x - reference.x)` was always zero — six mutants of
+     `boundsAfterLayout` lived in that zero. A nested combo fixes it.
+
+7. **Unreachable paths never checked for reachability, and reachable ones assumed unreachable.** Both
+   directions cost something here:
+   - `componentInstantiation`'s entire WebGL branch — nine of thirty-three mutants — was untested because
+     the suite only ever set `renderingMode('canvas')`. It was reachable all along: outside a browser
+     `webglSupported()` returns true, and `resetWebglProbe` is exported precisely to make it repeatable.
+     The fallback path needed one more reading of the module's own docblock: it engages only when *no*
+     callback is supplied, so the test passes `undefined` and lets the builder fail on the first attempt
+     and succeed on the second.
+   - Conversely, four survivors turned out to be dead on inspection rather than under-tested — the
+     `!result || !options` guard in `applyResult`, the discarded `nodeBoxAt` warm-up, `options.tidy` on the
+     structural driver's inner run, and the `c`/`type` fields on structural class members. Checking
+     reachability first would have saved authoring assertions for all four.
+
+8. **Partially-asserted tables.** The radial constant table was pinned by monotonicity
+   (`assert.ok(gapAt(0) > gapAt(5))`) rather than by value, so `GAP_PER_TIGHTNESS_STEP` and
+   `ANGULAR_MARGIN` could change without a failure. Same for the collapsed structural vertex: `fixed` and
+   `x` were asserted but `r`, `lc`, `jit.radius` and `jit.position` were not, and the edgeless vertex's
+   radius detail level (1, not 2) and its `STYLE.baseRadius` fallback were both unpinned. Whole objects are
+   now asserted with `deepStrictEqual`, and the tightness dial is pinned at three points plus both clamps.
+
+9. **Argument order never read back.** `buildLayoutGraph`'s engine query was asserted once, for one call,
+   with `aggregateLinks: undefined` — so passing `undefined` for `aggregateLinks` unconditionally survived.
+   Worse in the orchestrator: nothing recorded the query at all, and the last two arguments of the extract
+   call are `undefined, 'toplevel'`, which means **`'toplevel'` lands in `aggregateLinks` and `combos` is
+   left undefined**. Verified against the artifact
+   (`s.extractStructure(o.getNodes(), o.getLinks(), o.graph, e, undefined, "toplevel")`, line 14727) — the
+   reconstruction is faithful, and only the recorded query can tell the two apart, since `undefined` and
+   `'toplevel'` both exclude combo children from the walk. Now asserted verbatim.
+
+## Notes on the source (no changes made)
+
+- **No port error found.** Two things looked like one and were checked against `test.js`:
+  - `layoutOrchestrator.arrange(items, shape, …)` calls `dispatcher.arrange(items, events, legacyEvents,
+    shape, …)`, while `arrange.js`'s signature is `(shape, events, legacyEvents, idsToArrange, …)` — so the
+    orchestrator's parameter *names* are transposed relative to where the values land. The artifact reads
+    `s.arrange(n, t, e, i, c, r, u, m(a, l))` for `b(n, i, r, a, l)` (line 14787), i.e. the first parameter
+    really does go to `shape`. Behaviour is faithful; only the naming reads oddly. Left alone, and the test
+    documents the real order.
+  - The orchestrator's `undefined, 'toplevel'` extract arguments, above. Also faithful.
+- **The preserved `buildStructuralGraph` defect is pinned unchanged**: collapsed edges are pushed with no
+  `id`, the second inter-class edge collides on `'[object Object]'`, and a four-node path throws
+  `Value must be unique`. Every structural test uses a shape that collapses to at most one inter-class
+  edge, and the throwing four-node path is asserted as a throw.
+- Other preserved deviations pinned by value rather than by comment during this wave: the doubled base gap
+  in `assignVerticalCoordinates`, the trailing `undefined` gap leaving `levelY` NaN, the separator-free
+  structural class key and its `'abc'` collision (now also pinned for its *consequence* — the first member
+  decides the class's edges, and the other member's neighbourhood is lost), `placeUnlessFixed` aliasing its
+  input, class pseudo-nodes being `fixed: false` unconditionally, `createOne` never reporting success when
+  `options()` returns a non-thenable, and `instantiateComponent`'s callback-swallowed error.
+# Mutation testing — combo cluster, wave 2
+
+**Suite:** `tests/suite-combos.mjs`
+**Banner:** `suite-combos: all assertions passed`
+**Driver:**
+
+```
+node tests/mutate.mjs <target-src-file> tests/suite-combos.mjs "$(cat /tmp/cb10/<module>.json)" 'suite-combos: all assertions passed'
+```
+
+Mutant sets live in `/tmp/cb10/<module>.json`. Every `find` was checked to occur exactly once in its
+target before running, and the final pass reported no `SKIP` lines. `src/` was not modified: no port
+error was found in these seven modules (the two reconstructions in `comboGeometry` and `comboLayouts`
+already agree with the artifact evidence quoted in their comments). Counts below come from one final
+run of each complete set against the finished suite.
+
+| module | run | killed | survivors |
+| --- | --- | --- | --- |
+| src/comboPacking.js | 21 | 21 | 0 |
+| src/comboLayoutAdapter.js | 25 | 21 | 4 |
+| src/comboGeometry.js | 63 | 62 | 1 |
+| src/comboLayouts.js | 59 | 57 | 2 |
+| src/comboTransfer.js | 68 | 65 | 3 |
+| src/comboItemBuilders.js | 101 | 99 | 2 |
+| src/comboConcentricLayout.js | 118 | 109 | 9 |
+| **total** | **455** | **434** | **21** |
+
+`npm test --silent` passes the whole chain up to and including `suite-combos`; the only failure in the
+run is inside `tests/suite-layout-infra.mjs`, which another wave is editing concurrently. Run
+individually, every later suite (`suite-items-chart`, `suite-map`) passes.
+
+## Note on `comboTransfer`: preserved defect, hand-written double only
+
+`comboTransfer` calls eleven accumulator methods that `comboPendingChanges` does not have —
+`getNodeProperty`, `getProperty`, `getNodeComboProperty`, `getChangingComboNodeIds`,
+`getIdsToRemove`, `removingItem`, `forEachChild`, `transferNodesToCombo`, `layoutCombo`,
+`getDiameterFromExtents`, `adjustForNewComboSize`. Some of them (`layoutCombo`,
+`adjustForNewComboSize`) belong to the unported sizing half of the artifact's `ex`, and the rename is
+not mechanical: `getProperty` and `getNodeProperty` are used at different sites and may or may not be
+the same call. The suite pins the mismatch with an assertion so that wiring the two together shows up
+as a deliberate change, and then tests the module against a hand-written double speaking its own
+vocabulary. That is the only harness available, so what is measured here is the module's **ordering
+and decision logic**, not the real store's response to it. Left exactly as found.
+
+## Survivors
+
+### src/comboLayoutAdapter.js (4)
+
+1. **`shape-hardcoded`** — `{ fixed: …, openComboShape: comboShape }` → `openComboShape: 'circle'`.
+   EQUIVALENT by containment. `comboShape` has exactly one use: it is written onto the options object
+   handed to `dispatcher.extractStructure`. The built graph builder destructures precisely
+   `{ fixed, overrides, arrowSize }` from that object, and `openComboShape` is read **nowhere** in
+   `src/` (`grep -rn openComboShape src/` matches only the write). The key is dead, so no value of it
+   can change an outcome. Asserted positively: the `'circle'` and `'rectangle'` adapters produce
+   identical structures.
+2. **`shape-key-renamed`** — same expression, key renamed to `comboShape`. Same argument.
+3. **`analysis-rebuild--always`** — the `if (analysis === null)` memo replaced by `if (true)`, so the
+   graph analysis is rebuilt on every call. EQUIVALENT by containment: within a layout request the
+   only reachable consumers of `getGraphAnalysis` are `buildLayoutGraph`, which calls it once for
+   `connections`, and the `getModel` parameter of the repo-implemented layouts, which use read-only
+   measures (`distances`, `shortestPaths`). `createGraphAnalysis` is a pure function of
+   `(nodes, links)` returning a fresh read-through facade; nothing compares its identity or mutates it
+   for another consumer to observe. The memo is a performance cache only.
+4. **`layout-engineOptions-dropped`** — the tenth argument replaced by `undefined`. EQUIVALENT for any
+   graph this harness can run. `engineOptions` reaches only the `'organic'` and `'lens'` branches of
+   `dispatcher.layout`, where it is `layoutFactory.{organic,lens}`'s `synchronous` flag. Per
+   `runLayoutAsync`'s own contract the first batch runs synchronously, so a layout that finishes in one
+   batch completes inline either way — verified by driving `'lens'` with `true`, `false` and
+   `undefined`: the completion callback fires before `layout()` returns in all three. Distinguishing
+   them needs a layout that burns the 100 ms batch budget, which is the layout suites' territory.
+
+### src/comboGeometry.js (1)
+
+5. **`width-height-swap`** — the two `Math.abs` extents exchanged in `comboPadding`. EQUIVALENT: the
+   only use of either is `(width + height) / 2`, a symmetric sum of the two, so exchanging the names
+   cannot change the value.
+
+### src/comboLayouts.js (2)
+
+6. **`lc-tightness-dropped`** — `createNodeMetrics(widgetsById, children, tightness)` → the two-argument
+   form, in `layoutConcentric`. EQUIVALENT by containment. `createNodeMetrics`'s third parameter is
+   `includeLabels`, read only by `legacyRadius`; the concentric layout uses `bodyRadius`, `circle` and
+   `box`, none of which consults it (`grep -n "legacyRadius\|metrics\." src/comboConcentricLayout.js`
+   is empty — it takes `sizes.bodyRadius/circle/box` only). The argument is inert at this call site.
+   Note the tightness that *does* matter is the one in `{ tightness }` passed as the layout options,
+   and that is now pinned numerically.
+7. **`lg-offsets-passed`** — `packableChildren(comboId, null)` → `packableChildren(comboId, {})` in
+   `layoutGrid`. EQUIVALENT: `offsets` is used solely as `offsets && offsets[child.id]`, and an empty
+   object has no entries, so every lookup is `undefined` exactly as with `null`.
+
+### src/comboTransfer.js (3)
+
+8. **`at-show-guard-len`** — `if (toShow.length > 0 && …)` → `>= 0`. EQUIVALENT: the guarded body is
+   `toShow.length = 0`, and the only case the mutation admits is `toShow` already empty, where
+   clearing it is a no-op.
+9. **`at-mark-empty-gone`** — `emptinessCandidates[comboId] = true` deleted before the `toHide.push`.
+   EQUIVALENT, and this is the module's *preserved defect* seen from the other side: the only reader of
+   that `true` is `childAlreadyEmpty`, and candidates are visited shallowest-first, so a parent is
+   always examined before any child has been marked. The write can never be read.
+10. **`at-alreadyempty-dropped`** — `if (!childHidden && !childAlreadyEmpty)` → `if (!childHidden)`.
+    EQUIVALENT for the same reason: `childAlreadyEmpty` is provably always falsy under the shallowest-
+    first order, as the source comment states. The suite pins the resulting one-level collapse, so
+    reversing the sort — the plausible fix — fails a test rather than passing silently.
+
+### src/comboItemBuilders.js (2)
+
+11. **`sids-in-guard-gone`** — `if (!(field in item)) return;` removed from `stringifyIds`. EQUIVALENT:
+    an absent field reads `undefined`, which the very next guard (`=== null || === undefined`) returns
+    on, so the field is still neither coerced nor created.
+12. **`bcn-x-no-fallback`** — `x: placement?.x || 0` → `x: placement.x`. EQUIVALENT by reachability on
+    two counts. `placement` can only be `members[0]` or `centreOfNodes(members, …)`; an empty member
+    list throws earlier, at `template.oc`, because the first member IS the style template — asserted.
+    And if a member carries no `x`, `initialiseComboNode` sets `node.x = 0` for `undefined` anyway, so
+    the fallback is doubly redundant.
+
+### src/comboConcentricLayout.js (9)
+
+13. **`const-minrings-4`** — `MIN_FOR_RINGS = 5` → `4`. EQUIVALENT: the constant is **dead**.
+    `grep -n MIN_FOR_RINGS src/*.js` matches only its declaration; the dispatch is written with
+    literals (`placed.length === 4`, `> 4`). It documents the threshold rather than implementing it.
+14. **`dispatch-gt4-ge4`** — `else if (placed.length > 4)` → `>= 4`. EQUIVALENT: it is the last arm of
+    an `else if` chain whose preceding arm already handles `length === 4`, so the widened test admits
+    nothing new.
+15. **`hub-topthree-4`** — `placed.slice(0, 3)` → `slice(0, 4)`. EQUIVALENT: `placed` is already sorted
+    largest-first and the slice is then sorted descending, so the first three entries — the only ones
+    read, as `topThree[0..2]` — are the same three radii either way.
+16. **`const-sizer-min`** — `SIZER_RANGE.min` 1.5 → 1. EQUIVALENT by containment over the reachable
+    input range. `nodeSizer` returns `Math.min(primary * factor, blend * secondary + (1 - blend) *
+    primary)` with `primary` the body radius and `secondary` the enclosing circle radius, so
+    `primary <= secondary` always. `factor = min + (max - min) * falloff`, `falloff =
+    1 / (1 + basis² * 0.001)`; the second term wins whenever `factor >= secondary / primary`, which for
+    any child count below roughly 236 holds for both 1.5 and 1. Within that range the packing radius is
+    the circle radius regardless of `min`.
+17. **`basis-no-half`** — `Object.keys(childrenById).length / 2` → `length`. EQUIVALENT by the same
+    bound: the basis only moves `falloff`, and the packing radius is pinned to the circle radius for
+    every child count either value can produce here.
+18. **`placed-actual-packing`** — `actualRadius: circles[at].r` → `packingRadii[at]`. EQUIVALENT by the
+    same argument: over the reachable range those two are the *same number*. `actualRadius` is read by
+    `compareCircles` alone, and the sizer is monotone in the radius, so even outside that range the sort
+    order would be unchanged except for ties, which fall through to the id.
+19. **`guard-empty-flip`** — the empty-map half of the entry guard removed. EQUIVALENT: with
+    `childrenById = {}` the function proceeds to `children = []`, matches no arrangement branch, and
+    returns `indexById([])`, which is `{}` — the same value the guard returns.
+20. **`prev-radius-or`** — `pairHalfHeight ?? (…)` → `||`. EQUIVALENT by reachability: the two differ
+    only when `pairHalfHeight` is `0`, and `placeTwo` returns half the summed heights of two boxes whose
+    nodes are the two largest children. The pair-hub branch is entered only when
+    `topThree[1] / largest > 0.5`, which requires `largest > 0`, so the returned half-height is strictly
+    positive.
+21. **`ring-while-ge`** — `while (current && budget > 0)` → `>= 0`. **UNRESOLVED.** The two differ only
+    when the remaining budget is exactly `0`, i.e. when a ring's circumference `2πR` equals the sum of
+    the committed diameters exactly; I could not construct a fixture that lands on it (`R` is itself
+    derived from those radii, so the equality is a measure-zero coincidence rather than something a
+    child-count or radius pattern reaches), and I did not want to spend the budget searching for one.
+
+## What the tests were doing wrong
+
+Every item here was found by a survivor, and each is a pattern rather than a one-off.
+
+1. **`Number.isFinite` standing in for geometry — again, in the module where it mattered most.**
+   `comboConcentricLayout` was tested almost entirely by relational assertions over fixtures whose
+   children all had the *same* radius:
+
+   ```js
+   assert.ok(Object.values(placed).every(p => Number.isFinite(p.x) && Number.isFinite(p.y)));
+   points.forEach(p => assert.ok(Number.isFinite(p.x) && Number.isFinite(p.y)));
+   assert.ok(spread > 10, 'and they are actually spread, not piled at the origin');
+   assert.ok(rings.size <= 3, 'a handful of distinct radii at most');
+   ```
+
+   79 of 118 mutants survived that: every constant in the ring arithmetic, every sign in the diamond,
+   the whole angle allocation, the ring-budget accounting, and the sort itself. Replaced with exact
+   `[x, y, r, dx, dy]` snapshots of every child, at four decimal places, for eleven fixtures. That one
+   change took the module from 39 kills to 92.
+
+2. **Fixtures whose values all agree.** Uniform radii hid the largest-first sort, the ring-width
+   arithmetic and the diamond's equal-trailing swap. `x === y` on the combo (`{ x: 100, y: 100 }`) hid
+   an axis swap in `layoutTopLevel`'s translation. A symmetric bounding box (`y1 === -y2`) hid which of
+   `bb.y1`/`bb.y2` the vertical pair reads. A `getDiameterFromExtents` stub of `Math.max(w, h)` is
+   *symmetric*, so swapping the width and height arguments was invisible:
+
+   ```js
+   getDiameterFromExtents: (w, h) => Math.max(w || 0, h || 0),
+   ```
+
+   Fixtures now use distinct, differently-signed values on each axis and per child.
+
+3. **Bucketed assertions — reading one argument and discarding the call.** The recording layout engine
+   was interrogated field by field:
+
+   ```js
+   assert.strictEqual(calls[0][6], 'toplevel', 'the graph is the top level only');
+   assert.ok(widgets.n1, 'widgets are supplied per child');
+   ```
+
+   `assert.ok(widgets.n1)` cannot tell the widget map from the children map, since both are keyed by
+   id — the `children`/`widgets` swap survived. And reading `calls[0][6]` alone left the layout name,
+   the node and link maps, the metrics and the options untested; three mutants lived there. Now the
+   whole recorded call is asserted, argument by argument including its `length`, and the resize stub
+   records `['layoutCombo', ...args]` rather than just the id.
+
+4. **`assert.ok` on a value that any implementation satisfies.** Restated for the record, because it
+   keeps coming back in new clothes:
+
+   ```js
+   assert.ok(packable[0].bb && Number.isFinite(packable[0].bb.x1), 'each carries a measured box');
+   assert.ok(Number.isFinite(unscaled.width) && unscaled.width > 0, 'a missing `e` defaults to 1');
+   ```
+
+   The first accepts a box measured at any detail mode; the second accepts *any* default scale,
+   including 2 or 0.5. Both are now equalities against a value derived through the same sizing call.
+
+5. **Structures too shallow, and stubs too tolerant, for the code under test.** `applyTransfer`
+   collects a moved combo's descendants *with* intermediate combos; the fixture was one combo deep and
+   had no link attached to an intermediate combo, so `includeCombos: false` passed. Likewise the
+   member-collection in `rerouteNeighbourLinks` was never exercised, because the combo link's member
+   also touched the moved node and arrived as a raw link anyway — the fixture's member link now
+   deliberately touches neither end. And `makeModel`'s neighbour ids always resolve, so the `if (!link)
+   return` guard was unreachable until a phantom id was injected.
+
+6. **Dead options and dead constants asserted as if they were live — or not asserted at all.** The
+   reading tip held: `openComboShape` is written by `comboLayoutAdapter` and read by nothing, and
+   `MIN_FOR_RINGS` is declared and never referenced. Both now carry an assertion or a note saying so,
+   rather than a test that pretends to cover them.
+
+7. **A partially-asserted constant table, and a module with no coverage at all.** `comboPacking` was
+   imported by the suite for its two id prefixes and otherwise untested: `TWO_PI`, `HALF_PI` and the
+   whole of `paddingMultiplier` — the 0.35 damping, the mean, the `- 1` — had no assertions. Its
+   NaN-on-empty behaviour is now pinned as a preserved defect too.
+
+8. **Boundaries tested on one side only.** The shrink guard was tested with a shrink and with a growth
+   but never with growth of exactly zero (`> 0` versus `>= 0`); the ring tail rule was tested with a
+   remainder that gets folded in but never with exactly five remaining, which must open a new ring; the
+   hub thresholds (`> 0.5`, `> 10`) had no fixture on the far side. Each now has a witness either side.
+
+9. **Options forwarded but never observed.** `layoutGrid`'s `gridShape` and `tightness`, and
+   `layoutConcentric`'s `tightness`, were passed through by fixtures too small and too uniform for them
+   to change anything — five mutants to the argument slots and the option names survived. Six children
+   of differing sizes make both visible, and the assertions now pin the resulting spread and row count.

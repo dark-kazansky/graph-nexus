@@ -51,17 +51,37 @@ import {
 import { createComboConcentricLayout } from '../src/comboConcentricLayout.js';
 
 // Support imports: used to build harnesses and to derive expected values rather than transcribe them.
-import { COMBO_ID_PREFIX, COMBO_LINK_ID_PREFIX } from '../src/comboPacking.js';
+import {
+  COMBO_ID_PREFIX, COMBO_LINK_ID_PREFIX, TWO_PI, HALF_PI, paddingMultiplier,
+} from '../src/comboPacking.js';
 import { PrimitiveType, STYLE } from '../src/constants.js';
 import { effectiveScale } from '../src/glyphSizing.js';
 
 /* ================================================================= harnesses */
 
-/** A measurable node widget: a plain circle body of radius `r`, unscaled. */
-const widget = (r = 10) => ({
-  body: { type: PrimitiveType.circle, x: 0, y: 0, r },
+/**
+ * A measurable node widget: a plain circle body of radius `r`, unscaled.
+ *
+ * The body can be placed OFF the widget origin. That matters: `packableChildren` copies the measured
+ * circle's centre into `dx`/`dy`, and a body at the origin makes `dx`, `dy` and 0 indistinguishable.
+ */
+const widget = (r = 10, x = 0, y = 0, labels = null) => ({
+  body: { type: PrimitiveType.circle, x, y, r },
   scaleFactorToApply: 1,
+  ...(labels ? { hasLabel: true, labels } : {}),
 });
+
+/**
+ * A DISJOINT label: a detached caption sitting far from the node.
+ *
+ * The point of it is that it is counted only at `DETAIL.EVERYTHING`, so a widget carrying one measures
+ * differently at each detail mode. Without it every mode agrees, and the mode argument that
+ * `packableChildren` passes to `nodeBox`/`nodeCircle` cannot be pinned at all.
+ */
+const disjointLabel = { x1: 40, y1: 40, x2: 60, y2: 50, disjoint: true };
+
+/** An ATTACHED label, counted at `WITH_LABELS` but not at `BODY`: the other half of the mode pinning. */
+const nearLabel = { x1: -3, y1: 2, x2: 9, y2: 14 };
 
 /**
  * A model over a flat item list, implementing only what the combo modules ask of it.
@@ -98,7 +118,11 @@ function makeModel(items) {
       while (at.parentId && byId[at.parentId]) at = byId[at.parentId];
       return at.id;
     },
-    getNodeWidgets: node => widget(node.r ?? 10),
+    // `bx`/`by` on a fixture item offset the widget's body from its origin.
+    getNodeWidgets: node => widget(node.r ?? 10, node.bx ?? 0, node.by ?? 0,
+      node.farLabel || node.nearLabel
+        ? [...(node.nearLabel ? [nearLabel] : []), ...(node.farLabel ? [disjointLabel] : [])]
+        : null),
   };
   return model;
 }
@@ -225,6 +249,9 @@ const ancestryIdsOfFor = model => (id) => {
   assert.strictEqual(labelTextOf({ style: { t: 'S' }, label: 'L' }), 'S', 'otherwise the style wins');
   assert.strictEqual(labelTextOf({ style: { t: '' }, label: 'L' }), '',
     'an empty string is a value, not an absence');
+  assert.strictEqual(labelTextOf({ label: 0 }), 0,
+    'the fallback is `?? \'\'`, not `|| \'\'`: a falsy label is still a label');
+  assert.strictEqual(labelTextOf({ label: '' }), '', 'and a blank one comes back blank');
 }
 
 // --- geoPositionOf: averaged or first, skipping unusable members ----------------------------------
@@ -244,6 +271,21 @@ const ancestryIdsOfFor = model => (id) => {
   assert.strictEqual(geoPositionOf({ position: 'first' }, [{}]), undefined, 'likewise for first');
   assert.deepStrictEqual(geoPositionOf({}, [{ pos: { lat: 0, lng: 0 } }]), { lat: 0, lng: 0 },
     'and a real zero position survives, so the undefined above is meaningful');
+
+  // BOTH coordinates are required. The unusable member above had a bad `lat`; this one has a good lat
+  // and a bad `lng`, which is what distinguishes the two-sided check from a lat-only one.
+  assert.strictEqual(geoPositionOf({}, [{ pos: { lat: 50, lng: 'x' } }]), undefined,
+    'a member with a longitude that is not a number is unusable, not half-usable');
+  assert.strictEqual(geoPositionOf({ position: 'first' }, [{ pos: { lat: 50, lng: null } }]),
+    undefined, 'and the same rule applies in first mode');
+
+  // The FIRST member is a candidate. Every earlier assertion put an unusable member in front of it,
+  // so a loop starting at index 1 was indistinguishable.
+  assert.deepStrictEqual(geoPositionOf({ position: 'first' }, members), { lat: 10, lng: 20 },
+    'index 0 is examined, and wins when it is usable');
+  assert.deepStrictEqual(geoPositionOf({ position: 'first' },
+    [{ pos: { lat: 1, lng: 2 } }, { pos: { lat: 3, lng: 4 } }]), { lat: 1, lng: 2 },
+    'the FIRST usable one, not the last');
 }
 
 // --- initialiseComboNode ---------------------------------------------------------------------------
@@ -296,6 +338,26 @@ const ancestryIdsOfFor = model => (id) => {
     { openCombos: { w: 999, ls: 'dashed' } });
   assert.strictEqual(node.oc.w, 10, "the caller's own value survives the defaults");
   assert.strictEqual(node.oc.ls, 'dashed', 'and a gap is filled');
+}
+{
+  // Width and height default INDEPENDENTLY to zero. With both absent they agree, so a height taken
+  // from the width was invisible; a finite width and an absent height separates them.
+  const node = initialiseComboNode({ id: 'c', oc: { w: 100 } }, null, undefined, 'T');
+  assert.deepStrictEqual([node.oc.w, node.oc.h], [100, 0],
+    'the missing height is zero, not a copy of the width');
+  const other = initialiseComboNode({ id: 'c', oc: { h: 60 } }, null, undefined, 'T');
+  assert.deepStrictEqual([other.oc.w, other.oc.h], [0, 60]);
+
+  // An existing OPEN glyph list is kept, exactly as the closed one is.
+  const badge = { p: 'sw' };
+  const kept = initialiseComboNode({ id: 'c', oc: { g: [badge] } }, null, undefined, 'T');
+  assert.deepStrictEqual(kept.oc.g, [badge],
+    'the open glyph list is defaulted, not reset -- a template that already had one keeps it');
+  const prepended = initialiseComboNode({ id: 'c', oc: { g: [badge] } }, { c: 'blue' }, undefined,
+    'T', { comboGlyphOnOpen: true });
+  assert.strictEqual(prepended.oc.g.length, 2, 'and a new glyph joins it rather than replacing it');
+  assert.deepStrictEqual(prepended.oc.g[1], badge,
+    'though `applyDefaults` copies `oc`, so the surviving entry is an equal object, not the same one');
 }
 
 // --- styleTemplateFrom -----------------------------------------------------------------------------
@@ -409,6 +471,89 @@ function comboDeps(o = {}) {
   assert.strictEqual(buildComboNode(deps, { d: 'str' }, member).d, undefined);
   assert.strictEqual(buildComboNode(deps, { d: [1] }, member).d, undefined, 'nor an array');
   assert.strictEqual(buildComboNode(deps, { open: true }, member)._combo.open, true);
+}
+{
+  /*
+   * The remaining decisions in `buildComboNode`, each with a fixture in which the two candidate
+   * readings disagree. Everything below was a surviving mutant before.
+   */
+  const member = [{ id: 'a', type: 'node', x: 4, y: -6, c: 'red' }];
+
+  // An explicit style is the TEMPLATE, not merely a source of overrides.
+  const styled = buildComboNode(comboDeps(), { style: { c: 'green', ls: 'dotted' } }, member);
+  assert.strictEqual(styled.c, 'green',
+    'the explicit style displaces the first member as the appearance template');
+  assert.strictEqual(styled.ls, 'dotted');
+
+  // The template's own open-combo caption is stripped, so a fresh combo is not labelled with it.
+  const inherited = buildComboNode(comboDeps(),
+    { style: { oc: { t: 'OLD CAPTION', w: 7 } }, label: 'New' }, member);
+  assert.strictEqual(inherited.oc.t, 'New',
+    'the caption comes from the spec, not from whatever the template was copied from');
+  assert.strictEqual(inherited.oc.w, 7, 'while the rest of the template oc survives');
+
+  // No label at all still gives a STRING caption, not undefined.
+  const unlabelled = buildComboNode(comboDeps(), {}, member);
+  assert.strictEqual(unlabelled.oc.t, '',
+    'an absent label defaults to empty before it reaches initialiseComboNode');
+
+  // `null` glyph means none, and the configured default must not resurrect it.
+  const suppressed = buildComboNode(comboDeps({ defaultStyles: { comboGlyph: { c: 'green' } } }),
+    { glyph: null }, member);
+  assert.deepStrictEqual(suppressed.g, [],
+    'an explicit null is a decision: the default glyph applies only when the spec is SILENT');
+
+  // The chart's defaultStyles reach initialiseComboNode, which is where they fill `oc` and decide
+  // whether the badge is drawn on the open combo too.
+  const withStyles = buildComboNode(
+    comboDeps({ defaultStyles: { openCombos: { ls: 'dashed' }, comboGlyphOnOpen: true } }),
+    { glyph: { c: 'gold' } }, member,
+  );
+  assert.strictEqual(withStyles.oc.ls, 'dashed', 'openCombos defaults are applied');
+  assert.strictEqual(withStyles.oc.g.length, 1, 'and comboGlyphOnOpen is honoured');
+
+  // `hi`/`bg` from the style count only when actually set: null is not a decision.
+  const nulled = buildComboNode(comboDeps(), { style: { hi: null } },
+    [{ id: 'a', x: 0, y: 0, hi: true }]);
+  assert.strictEqual(nulled.hi, true,
+    'a null `hi` in the style is treated as unset, so the members still vote');
+
+  // Background is unanimous too, which only shows when the members disagree.
+  const mixedBg = buildComboNode(comboDeps(), {},
+    [{ id: 'a', x: 0, y: 0, bg: true }, { id: 'b', x: 0, y: 0 }]);
+  assert.strictEqual(mixedBg.bg, false, 'one non-background member makes the combo non-background');
+
+  // A geographic position needs BOTH coordinates, and an explicit one beats the members'.
+  const halfGeo = buildComboNode(comboDeps(), { style: { pos: { lat: 10 } } }, member);
+  assert.strictEqual(halfGeo.pos, undefined,
+    'a latitude with no longitude is not a position, and the members have none either');
+  const explicitGeo = buildComboNode(comboDeps(), { style: { pos: { lat: 1, lng: 2 } } },
+    [{ id: 'a', x: 0, y: 0, pos: { lat: 50, lng: 60 } }]);
+  assert.deepStrictEqual(explicitGeo.pos, { lat: 1, lng: 2 },
+    'and an explicit position wins over the members\' average');
+
+  // The map is consulted only when it is SHOWING, and only with a real position.
+  const hiddenMap = { api: { isShown: () => false, viewCoordinates: () => ({ x: 1e6, y: 1e6 }) } };
+  const notProjected = buildComboNode(comboDeps({ map: hiddenMap }), {},
+    [{ id: 'a', x: 4, y: -6, pos: { lat: 10, lng: 20 } }]);
+  assert.deepStrictEqual([notProjected.x, notProjected.y], [4, -6],
+    'a map that is not shown does not decide placement');
+  const shownMap = { api: { isShown: () => true, viewCoordinates: () => ({ x: 1e6, y: 1e6 }) } };
+  const noGeo = buildComboNode(comboDeps({ map: shownMap }), {}, member);
+  assert.deepStrictEqual([noGeo.x, noGeo.y], [4, -6],
+    'and a shown map with nothing to project falls through to the centre rather than projecting '
+    + 'an undefined position');
+
+  // Zero members is not a supported call at all: the first member IS the style template, so it
+  // throws before placement is even considered. That is what makes the `placement?.` guard below
+  // unreachable rather than load-bearing.
+  assert.throws(() => buildComboNode(comboDeps(), {}, []), TypeError,
+    'combining nothing throws on the missing template, so `placement` is never undefined');
+
+  // The `|| 0` fallbacks: a member with no coordinates yields 0, not undefined.
+  const unplaced = buildComboNode(comboDeps(), { position: 'first' }, [{ id: 'a' }]);
+  assert.deepStrictEqual([unplaced.x, unplaced.y], [0, 0],
+    'a member with no x/y still gives the combo a finite position');
 }
 
 /* ================================================================= comboHelpers */
@@ -1632,6 +1777,13 @@ function pendingFixture() {
     STYLE.openComboFixedPadding + STYLE.openComboFractionalPaddingFactor * 20);
   // Negative extents are absolute, so a box given corners the other way round still measures.
   assert.strictEqual(comboPadding({ a: { bb: { x1: 10, y1: 20, x2: 0, y2: 0 } } }), base);
+  // A box straddling the origin measures the same 10 by 20 -- and this is the fixture that can tell
+  // `x2 - x1` from `x2 + x1`, which the origin-anchored boxes above cannot: -4 + 6 is 2, not 10.
+  assert.strictEqual(comboPadding({ a: { bb: { x1: -4, y1: -9, x2: 6, y2: 11 } } }), base,
+    'extents are differences, not sums');
+  assert.strictEqual(comboPadding({ a: { bb: { x1: -30, y1: -30, x2: -10, y2: -10 } } }),
+    STYLE.openComboFixedPadding + STYLE.openComboFractionalPaddingFactor * 20,
+    'and a box entirely in negative space measures its own size, not its distance from the origin');
 
   // Degenerate: an empty combo has a mean size of zero, so only the absolute base remains.
   assert.strictEqual(comboPadding({}), STYLE.openComboFixedPadding,
@@ -1666,9 +1818,18 @@ function pendingFixture() {
     'a rectangle gets DOUBLE, because a glyph can overhang a corner and needs room on both axes');
   assert.strictEqual(rect.height, circle.height * 2);
 
-  // The node scale defaults to 1 when absent rather than making the arithmetic NaN.
+  // The node scale defaults to 1 when absent. Asserted as a VALUE, derived through the same sizing
+  // call: `Number.isFinite(w) && w > 0` accepted any default at all, including 2 or 0.5.
   const unscaled = glyphAllowance(deps({ oc: { g: [{}] } }, 'circle'), 'c', innerSize);
-  assert.ok(Number.isFinite(unscaled.width) && unscaled.width > 0, 'a missing `e` defaults to 1');
+  assert.strictEqual(unscaled.width, STYLE.glyphBaseRadius * effectiveScale({},
+    { e: 1, openCombo: { meanRadius, comboScale: 1 } }), 'a missing `e` defaults to exactly 1');
+  assert.strictEqual(unscaled.height, unscaled.width);
+
+  // `?? 1`, not `|| 1`: a scale of ZERO is a real value and is kept, so a combo scaled to nothing
+  // reserves nothing. The two spellings agree on every other input, so this is the only witness.
+  const zeroScale = glyphAllowance(deps({ oc: { g: [{}] }, e: 0 }, 'circle'), 'c', innerSize);
+  assert.deepStrictEqual(zeroScale, { width: 0, height: 0 },
+    'an explicit scale of 0 survives the default: `|| 1` would silently promote it to full size');
 }
 
 // --- padByInsets: mutating, and order-dependent ----------------------------------------------------
@@ -1692,10 +1853,12 @@ function pendingFixture() {
 
 // --- applyChildPositions ----------------------------------------------------------------------------
 {
+  // The child starts somewhere non-zero and differently signed on each axis. A child at the origin
+  // makes `- childX` and `+ childX` agree, which is how a sign error here would have passed.
   const model = makeModel([
     { id: 'c1', type: 'node', x: 100, y: 200, _combo: { nodeIds: ['n1', 'hidden'], linkIds: [] } },
-    { id: 'n1', type: 'node', parentId: 'c1', x: 0, y: 0 },
-    { id: 'hidden', type: 'node', parentId: 'c1', x: 0, y: 0, hi: true },
+    { id: 'n1', type: 'node', parentId: 'c1', x: -7, y: 3 },
+    { id: 'hidden', type: 'node', parentId: 'c1', x: 40, y: -60, hi: true },
   ]);
   const pending = createComboPendingChanges(model, 'circle');
   const positions = { n1: { x: 10, y: 20 }, hidden: { x: 999, y: 999 } };
@@ -2373,10 +2536,16 @@ function resizeStub(o = {}) {
     getChangingComboNodeIds: () => o.changing ?? [],
     getNodeComboProperty: id => o.combos[id],
     getNodeProperty: (id, key) => (o.styles[id] || {})[key],
-    getDiameterFromExtents: (w, h) => Math.max(w || 0, h || 0),
-    layoutCombo: (id) => {
-      calls.push(['layoutCombo', id]);
-      return o.required[id];
+    /*
+     * ASYMMETRIC on purpose. The real function takes a width and a height; `Math.max(w, h)` -- what
+     * this stub used to be -- is symmetric, so swapping the two arguments was invisible.
+     */
+    getDiameterFromExtents: (w, h) => (w || 0) + 2 * (h || 0),
+    layoutCombo: (...args) => {
+      // Every argument recorded: the middle one is a deliberate `undefined`, and the options belong
+      // in the third slot.
+      calls.push(['layoutCombo', ...args]);
+      return o.required[args[0]];
     },
     adjustForNewComboSize: (id, growth) => calls.push(['adjust', id, growth]),
   };
@@ -2384,28 +2553,46 @@ function resizeStub(o = {}) {
 }
 {
   // Depth 2 `inner` must settle before depth 1 `outer` is measured, because a parent's size depends
-  // on its children's.
+  // on its children's. Widths and heights differ on every combo, so the extents cannot be swapped
+  // without changing the answer.
   const { pending, calls } = resizeStub({
     changing: ['outer', 'inner'],
     combos: { outer: { open: true }, inner: { open: true } },
-    styles: { outer: { oc: { w: 100, h: 100 } }, inner: { oc: { w: 40, h: 40 } } },
-    required: { outer: 60, inner: 30 },
+    styles: { outer: { oc: { w: 100, h: 20 } }, inner: { oc: { w: 40, h: 10 } } },
+    required: { outer: 80, inner: 45 },
   });
   const depth = { outer: 1, inner: 2 };
-  resizeChangedCombos(pending, id => depth[id], undefined);
+  const options = undefined;
+  resizeChangedCombos(pending, id => depth[id], options);
   assert.deepStrictEqual(calls.map(c => c[1]), ['inner', 'inner', 'outer', 'outer'],
     'deepest first: inner is laid out and adjusted before outer is even measured');
-  // inner: required 30, current radius 40/2 = 20 -> grows by 10. outer: 60 - 50 = 10.
-  assert.deepStrictEqual(calls.filter(c => c[0] === 'adjust'),
-    [['adjust', 'inner', 10], ['adjust', 'outer', 10]],
-    'growth is required radius minus current, where current comes from the stored open dimensions');
+  // The whole call script, with every argument, rather than just the ids.
+  assert.deepStrictEqual(calls, [
+    ['layoutCombo', 'inner', undefined, undefined],
+    ['adjust', 'inner', 15],
+    ['layoutCombo', 'outer', undefined, undefined],
+    ['adjust', 'outer', 10],
+  ], 'the layout is asked for a radius with an explicitly empty second argument and the options '
+    + 'third; growth is required radius minus current, where current is the stored open DIAMETER '
+    + 'halved -- inner 45 - 30, outer 80 - 70');
+
+  // The caller's array is not sorted in place: a caller reusing it would otherwise see it reordered.
+  const ids = ['outer', 'inner'];
+  const second = resizeStub({
+    changing: [],
+    combos: { outer: { open: true }, inner: { open: true } },
+    styles: { outer: { oc: { w: 100, h: 20 } }, inner: { oc: { w: 40, h: 10 } } },
+    required: { outer: 80, inner: 45 },
+  });
+  resizeChangedCombos(second.pending, id => depth[id], undefined, ids);
+  assert.deepStrictEqual(ids, ['outer', 'inner'], 'the id list is copied before sorting');
 }
 {
   // A CLOSED combo is drawn at a fixed size, so its contents cannot change its footprint.
   const { pending, calls } = resizeStub({
     changing: ['c'],
     combos: { c: { open: false } },
-    styles: { c: { oc: { w: 40, h: 40 } } },
+    styles: { c: { oc: { w: 40, h: 10 } } },
     required: { c: 999 },
   });
   resizeChangedCombos(pending, () => 1, undefined);
@@ -2419,21 +2606,36 @@ function resizeStub(o = {}) {
   const shrinking = () => resizeStub({
     changing: ['c'],
     combos: { c: { open: true } },
-    styles: { c: { oc: { w: 100, h: 100 } } },
+    styles: { c: { oc: { w: 100, h: 20 } } },
     required: { c: 10 },
   });
   const noOptions = shrinking();
   resizeChangedCombos(noOptions.pending, () => 1, undefined);
-  assert.deepStrictEqual(noOptions.calls.at(-1), ['adjust', 'c', -40], 'no options: any change goes');
+  assert.deepStrictEqual(noOptions.calls.at(-1), ['adjust', 'c', -60], 'no options: any change goes');
 
   const asked = shrinking();
-  resizeChangedCombos(asked.pending, () => 1, { resize: true });
-  assert.deepStrictEqual(asked.calls.at(-1), ['adjust', 'c', -40], 'resize:true: likewise');
+  const resizeOptions = { resize: true };
+  resizeChangedCombos(asked.pending, () => 1, resizeOptions);
+  assert.deepStrictEqual(asked.calls.at(-1), ['adjust', 'c', -60], 'resize:true: likewise');
+  assert.deepStrictEqual(asked.calls[0], ['layoutCombo', 'c', undefined, resizeOptions],
+    'and the options travel to the layout in the THIRD slot, with the second left empty -- the only '
+    + 'call where the two are distinguishable, since elsewhere the options are undefined too');
 
   const other = shrinking();
   resizeChangedCombos(other.pending, () => 1, { animate: true });
   assert.deepStrictEqual(other.calls.filter(c => c[0] === 'adjust'), [],
     'an unrelated operation may not silently shrink a combo the user sized by hand');
+
+  // The boundary itself: growth of exactly ZERO is not growth, so it does not pass the guard either.
+  const unchanged = resizeStub({
+    changing: ['c'],
+    combos: { c: { open: true } },
+    styles: { c: { oc: { w: 100, h: 20 } } },
+    required: { c: 70 },
+  });
+  resizeChangedCombos(unchanged.pending, () => 1, { animate: true });
+  assert.deepStrictEqual(unchanged.calls.filter(c => c[0] === 'adjust'), [],
+    'strictly greater than zero: a combo already the right size is left alone');
 }
 {
   // The explicit id list overrides the default, and an empty one does nothing at all.
@@ -2465,8 +2667,17 @@ function resizeStub(o = {}) {
   assert.deepStrictEqual(Object.keys(result.nodes), ['n2', 'n1']);
   assert.strictEqual(result.nodes.n1, model.getByID('n1'), 'the map holds the model items themselves');
 
-  assert.deepStrictEqual(validateTransferTargets(deps, null, ['n1']).order, ['n1'],
-    'a NULL destination is valid: it means move to top level');
+  // A NULL destination is valid -- it means top level -- and no ancestry is built for it at all.
+  {
+    const asked = [];
+    const spy = { model, ancestryIdsOf: (id) => { asked.push(id); return ancestryIdsOfFor(model)(id); } };
+    assert.deepStrictEqual(validateTransferTargets(spy, null, ['n1']).order, ['n1'],
+      'a NULL destination is valid: it means move to top level');
+    assert.deepStrictEqual(asked, [],
+      'and the ancestry lookup is SKIPPED for it: top level has no ancestry to walk');
+    validateTransferTargets(spy, 'empty', ['n1']);
+    assert.deepStrictEqual(asked, ['empty'], 'while a real destination is looked up exactly once');
+  }
   assert.throws(() => validateTransferTargets(deps, undefined, ['n1']),
     /valid transfer destination/, 'whereas an absent destination is a caller error');
   assert.throws(() => validateTransferTargets(deps, 'empty', ['nosuchid']), /valid ids/);
@@ -2487,7 +2698,10 @@ function resizeStub(o = {}) {
     { id: 'n1', type: 'node' },
     { id: 'raw', type: 'link', id1: 'n1', id2: 'other' },
     { id: 'cl', type: 'link', id1: 'n1', id2: 'far', _combo: { linkIds: ['member', 'gone'] } },
-    { id: 'member', type: 'link', id1: 'n1', id2: 'far2' },
+    // Deliberately NOT touching n1: the only route by which this link can be collected is the combo
+    // link's own member list. While it was a neighbour of n1 it arrived as a raw link anyway, and the
+    // member collection was never exercised at all.
+    { id: 'member', type: 'link', id1: 'far', id2: 'far2' },
   ]);
   const order = [];
   const routing = {
@@ -2503,6 +2717,18 @@ function resizeStub(o = {}) {
     'and the combo link\'s MEMBERS are collected for re-routing, since they may now belong elsewhere '
     + 'or need no combo link at all; the member id with no item behind it is skipped');
   assert.strictEqual(order.length, 2, 'exactly two passes, whatever the link count');
+
+  // A neighbour id with no link behind it is DROPPED, not routed as a stub. The guard is unreachable
+  // through `makeModel`, whose neighbour ids all resolve, so the phantom is injected here.
+  const phantom = makeModel([{ id: 'n1', type: 'node' }]);
+  phantom.neighbourLinkIds = () => ['ghost'];
+  const phantomRouted = [];
+  rerouteNeighbourLinks({ model: phantom, routing: {
+    routeComboLink: () => phantomRouted.push('combo'),
+    routeRawLinks: links => phantomRouted.push(links.map(l => l.id)),
+  } }, ['n1']);
+  assert.deepStrictEqual(phantomRouted, [[]],
+    'the unresolvable id never reaches routing: one raw pass, empty');
 
   // Degenerate: a node with no links still runs the raw pass, with nothing in it.
   const bare = makeModel([{ id: 'x', type: 'node' }]);
@@ -2661,17 +2887,146 @@ function transferStub(o = {}) {
   );
   assert.deepStrictEqual(toHide, [], 'a combo being removed is skipped');
 }
+{
+  // The move uses `order`, not the key order of `nodes`. Three ids, arranged so that neither the key
+  // order nor its reverse coincides with the caller's order.
+  const model = makeModel([{ id: 'n1', type: 'node' }]);
+  const { pending, calls } = transferStub({ properties: { dest: {} }, children: {} });
+  applyTransfer(
+    { model, routing: { routeComboLink() {}, routeRawLinks() {} }, ancestryDepthOf: () => 1 },
+    pending,
+    { a: { id: 'a' }, b: { id: 'b' }, c: { id: 'c' } },
+    ['b', 'a', 'c'],
+    'dest', [], [],
+  );
+  assert.deepStrictEqual(calls[0], ['transfer', ['b', 'a', 'c'], 'dest'],
+    'the caller\'s order reaches the accumulator verbatim, and the destination is the second '
+    + 'argument -- it decides final placement');
+}
+{
+  // A combo's hidden CHILD does not count as content, and the flag is read under the key `hi`.
+  const model = makeModel([{ id: 'n1', type: 'node' }]);
+  const { pending } = transferStub({
+    properties: { dest: {}, kid: { hi: true } },
+    children: { c1: ['kid'] },
+  });
+  const toHide = [];
+  applyTransfer(
+    { model, routing: { routeComboLink() {}, routeRawLinks() {} }, ancestryDepthOf: () => 1 },
+    pending, { n1: { id: 'n1', parentId: 'c1' } }, ['n1'], 'dest', [], toHide,
+  );
+  assert.deepStrictEqual(toHide, ['c1'],
+    'a combo left with nothing but a hidden child has no visible content and is hidden');
+
+  // And the mirror: one visible child is enough to keep it.
+  const kept = transferStub({
+    properties: { dest: {}, kid: { hi: true }, seen: {} },
+    children: { c1: ['kid', 'seen'] },
+  });
+  const keptHide = [];
+  applyTransfer(
+    { model, routing: { routeComboLink() {}, routeRawLinks() {} }, ancestryDepthOf: () => 1 },
+    kept.pending, { n1: { id: 'n1', parentId: 'c1' } }, ['n1'], 'dest', [], keptHide,
+  );
+  assert.deepStrictEqual(keptHide, [], 'one visible child among hidden ones keeps the combo drawn');
+}
+{
+  // Two emptied combos at different depths: the hide list follows the SHALLOWEST-first traversal, so
+  // its order is part of the contract and not incidental.
+  const model = makeModel([{ id: 'n1', type: 'node' }]);
+  const depth = { shallow: 1, deep: 3 };
+  const { pending } = transferStub({
+    properties: { dest: {} },
+    children: { shallow: [], deep: [] },
+  });
+  const toHide = [];
+  applyTransfer(
+    { model, routing: { routeComboLink() {}, routeRawLinks() {} }, ancestryDepthOf: id => depth[id] },
+    pending,
+    // Listed deep-first, so insertion order alone would give the other answer.
+    { x: { id: 'x', parentId: 'deep' }, y: { id: 'y', parentId: 'shallow' } },
+    ['x', 'y'],
+    'dest', [], toHide,
+  );
+  assert.deepStrictEqual(toHide, ['shallow', 'deep'],
+    'shallowest first, whatever order the candidates were discovered in');
+}
+{
+  /*
+   * Moving a combo collects the INTERMEDIATE combos beneath it, not just the leaf nodes. The witness
+   * is a link attached to the intermediate combo itself: with `includeCombos` false that combo would
+   * not be in the affected set, and its link would keep pointing at the level the branch used to sit
+   * at. The fixture is three deep, so the intermediate really is intermediate.
+   */
+  const model = makeModel([
+    { id: 'top', type: 'node', _combo: { nodeIds: ['mid'], linkIds: [] } },
+    { id: 'mid', type: 'node', parentId: 'top', _combo: { nodeIds: ['leaf'], linkIds: [] } },
+    { id: 'leaf', type: 'node', parentId: 'mid' },
+    { id: 'onMid', type: 'link', id1: 'mid', id2: 'elsewhere' },
+    { id: 'onLeaf', type: 'link', id1: 'leaf', id2: 'elsewhere' },
+  ]);
+  const { pending } = transferStub({ properties: { dest: {} }, children: {} });
+  const routedRaw = [];
+  applyTransfer(
+    {
+      model,
+      routing: {
+        routeComboLink() {},
+        routeRawLinks: links => routedRaw.push(...links.map(l => l.id)),
+      },
+      ancestryDepthOf: () => 1,
+    },
+    pending, { top: model.getByID('top') }, ['top'], 'dest', [], [],
+  );
+  assert.deepStrictEqual(routedRaw.sort(), ['onLeaf', 'onMid'],
+    'the link on the intermediate COMBO is re-routed as well as the one on the leaf');
+}
 
 /* ================================================================= comboConcentricLayout */
 
-/** Sizes for the concentric layout: a circle of radius `radii[id]`, centred on the node. */
-const sizesFor = radii => ({
-  bodyRadius: id => radii[id],
-  circle: id => ({ x: 0, y: 0, r: radii[id] }),
-  box: id => ({ x1: -radii[id], y1: -radii[id], x2: radii[id], y2: radii[id] }),
+/**
+ * Sizes for the concentric layout.
+ *
+ * Three things about this stub are deliberate, and each of them was a hole before:
+ *
+ *   - the box is ASYMMETRIC in y (`y1 = -1.5r`, `y2 = 0.5r`), because the vertical-pair arithmetic
+ *     reads `bb.y1` and `bb.y2` separately and a symmetric box makes those interchangeable;
+ *   - `circle` and `box` honour the DETAIL MODE, so the `1` the layout passes is pinned;
+ *   - a circle may be offset from its node's origin, so `dx`/`dy` are distinguishable from 0.
+ */
+const sizesFor = (radii, offsets = {}) => ({
+  // The BODY radius is deliberately not the circle radius: they were equal before, which made the
+  // two arguments to the size attenuator interchangeable.
+  bodyRadius: id => radii[id] * 0.6,
+  circle: (id, mode) => ({
+    x: (offsets[id] || {}).x ?? 0,
+    y: (offsets[id] || {}).y ?? 0,
+    r: radii[id] * (mode === 2 ? 2 : 1),
+  }),
+  box: (id, mode) => {
+    const r = radii[id] * (mode === 2 ? 2 : 1);
+    return { x1: -r, y1: -1.5 * r, x2: r, y2: 0.5 * r };
+  },
 });
-
 const childrenOf = ids => Object.fromEntries(ids.map(id => [id, { id, x: 0, y: 0 }]));
+
+/** Circle centres offset from their nodes, for the three ids the fixtures below care about. */
+const circleOffsets = { a: { x: 1, y: -2 }, b: { x: -3, y: 4 }, n0: { x: 2, y: 5 } };
+
+/**
+ * The placement of every child, to four decimal places: `[x, y, r, dx, dy]`.
+ *
+ * Snapshotting the whole arrangement is the point. The previous assertions were relational -- "all
+ * equidistant from the centroid", "spread > 10", "every position finite" -- over fixtures whose
+ * children all had the SAME radius, and 79 of 118 mutants survived them: every constant in the ring
+ * arithmetic, every sign in the diamond, and the entire angle allocation. Equal radii also hide the
+ * sort, and `Number.isFinite` accepts an arrangement that moved nothing.
+ */
+const round = v => Math.round(v * 1e4) / 1e4;
+const snap = placed => Object.fromEntries(Object.entries(placed)
+  .map(([id, p]) => [id, [round(p.x), round(p.y), round(p.r), round(p.dx), round(p.dy)]]));
+const arrange = (ids, radii, options) => snap(createComboConcentricLayout()
+  .concentricLayout(childrenOf(ids), sizesFor(radii, circleOffsets), options));
 
 // --- compareCircles: largest first, ties broken by id ---------------------------------------------
 {
@@ -2685,6 +3040,13 @@ const childrenOf = ids => Object.fromEntries(ids.map(id => [id, { id, x: 0, y: 0
     'equal sizes fall back to the ID, so a combo cannot re-arrange itself between renders with no '
     + 'change to the data');
   assert.strictEqual(compareCircles({ id: 'b', actualRadius: 5 }, { id: 'a', actualRadius: 5 }), 1);
+  // The size test reads `actualRadius`, not the padded `r`. Ids in the opposite order to the sizes,
+  // so a comparator that fell through to the id tiebreak would answer the other way.
+  assert.strictEqual(compareCircles({ id: 'z', actualRadius: 20 }, { id: 'a', actualRadius: 5 }), -1,
+    'size beats id, and it is the ACTUAL radius that is compared');
+  assert.strictEqual(compareCircles(
+    { id: 'z', actualRadius: 20, r: 1 }, { id: 'a', actualRadius: 5, r: 1 },
+  ), -1, 'even when the padded radii are equal');
 }
 
 // --- degenerate inputs ----------------------------------------------------------------------------
@@ -2701,117 +3063,296 @@ const childrenOf = ids => Object.fromEntries(ids.map(id => [id, { id, x: 0, y: 0
   assert.deepStrictEqual([placed.only.x, placed.only.y], [0, 0], 'a single member is centred');
   assert.strictEqual(placed.only.r, 12,
     'the reported radius is the real one, not the padded packing value used for placement');
-  assert.deepStrictEqual(placed.only.bb, { x1: -12, y1: -12, x2: 12, y2: 12 },
-    'and the box is unpadded, because callers draw with it');
+  assert.deepStrictEqual(placed.only.bb, { x1: -12, y1: -18, x2: 12, y2: 6 },
+    'and the box is unpadded and measured at detail mode 1, because callers draw with it');
 }
-{
-  // Two members: stacked vertically, touching, symmetric about the origin.
-  const { concentricLayout } = createComboConcentricLayout();
-  const placed = concentricLayout(childrenOf(['a', 'b']), sizesFor({ a: 10, b: 10 }));
-  assert.strictEqual(placed.a.x, 0, 'a pair is stacked, so both sit on the vertical axis');
-  assert.strictEqual(placed.b.x, 0);
-  assert.strictEqual(placed.a.y, -placed.b.y, 'and symmetrically about the centre');
-  assert.ok(placed.a.y < 0 && placed.b.y > 0);
-  assert.ok(Math.abs(placed.a.y - placed.b.y) > 20,
-    'separated by more than their two radii, because the pair is positioned from the PADDED boxes '
-    + 'rather than the radii -- which is what keeps a label under a node clear of its neighbour');
-}
-{
-  // Three members: a triangle. Checkable as a relationship -- three distinct positions, none stacked,
-  // and all roughly equidistant from their own centroid.
-  const { concentricLayout } = createComboConcentricLayout();
-  const placed = concentricLayout(childrenOf(['a', 'b', 'c']), sizesFor({ a: 10, b: 10, c: 10 }));
-  const points = ['a', 'b', 'c'].map(id => placed[id]);
-  const cx = points.reduce((t, p) => t + p.x, 0) / 3;
-  const cy = points.reduce((t, p) => t + p.y, 0) / 3;
-  const distances = points.map(p => Math.hypot(p.x - cx, p.y - cy));
-  distances.forEach(d => assert.ok(Math.abs(d - distances[0]) < 1e-9,
-    'equal-sized children sit on a common circle about their centroid: an equilateral triangle'));
-  assert.ok(new Set(points.map(p => `${p.x},${p.y}`)).size === 3, 'and no two share a position');
-  // The tilt: none of the three sits exactly on the vertical axis through the centroid.
-  assert.ok(points.every(p => Math.abs(p.x - cx) > 1e-9),
-    'the whole figure is tilted off the axes, which is the cosmetic TILT doing its work');
-}
-{
-  // Four members: a diamond -- two on one diagonal, two on the other, all distinct.
-  const { concentricLayout } = createComboConcentricLayout();
-  const placed = concentricLayout(childrenOf(['a', 'b', 'c', 'd']),
-    sizesFor({ a: 10, b: 10, c: 10, d: 10 }));
-  const points = ['a', 'b', 'c', 'd'].map(id => placed[id]);
-  assert.strictEqual(new Set(points.map(p => `${p.x},${p.y}`)).size, 4, 'four distinct positions');
-  points.forEach(p => assert.ok(Number.isFinite(p.x) && Number.isFinite(p.y)));
-  const spread = Math.max(...points.map(p => Math.hypot(p.x, p.y)));
-  assert.ok(spread > 10, 'and they are actually spread, not piled at the origin');
-}
-{
-  // Five or more: a single hub plus a ring. Equal radii means one ring, so every ring member is the
-  // same distance out -- which is the property that makes it a ring rather than a scatter.
-  const { concentricLayout } = createComboConcentricLayout();
-  const ids = ['a', 'b', 'c', 'd', 'e', 'f'];
-  const radii = Object.fromEntries(ids.map(id => [id, 10]));
-  const placed = concentricLayout(childrenOf(ids), sizesFor(radii));
 
-  const distances = ids.map(id => Math.hypot(placed[id].x, placed[id].y));
-  const hubs = distances.filter(d => d < 1e-9);
-  assert.strictEqual(hubs.length, 1,
-    'exactly one node is at the centre: with only six children the single hub is chosen, since a '
-    + 'triangular hub only pays off once there are enough outer nodes to ring it');
-  const ring = distances.filter(d => d >= 1e-9);
-  assert.strictEqual(ring.length, 5);
-  ring.forEach(d => assert.ok(Math.abs(d - ring[0]) < 1e-6,
-    'and the other five sit on ONE ring, equidistant from the centre'));
-  assert.ok(ring[0] > 10, 'the ring clears the hub rather than overlapping it');
+// --- the fixed arrangements, pinned exactly -------------------------------------------------------
+{
+  // Two: stacked vertically, LARGEST FIRST, so `b` (r 21) takes the upper slot even though `a` sorts
+  // first alphabetically. Positioned from the padded boxes, and `dy` is zeroed on both because the
+  // box already expresses the vertical offset -- `dx` is left alone, which is how the two differ.
+  assert.deepStrictEqual(arrange(['a', 'b'], { a: 9, b: 21 }), {
+    b: [0, -5.2556, 21, -3, 0],
+    a: [0, 32.2556, 9, 1, 0],
+  }, 'a vertical pair, biggest on top, both on the axis, dy discarded and dx kept');
+}
+{
+  // Three: a triangle, tilted, and shifted by half the difference of the two largest radii.
+  assert.deepStrictEqual(arrange(['a', 'b', 'c'], { a: 30, b: 18, c: 7 }), {
+    a: [-9.2949, -28.6889, 30, 1, -2],
+    b: [34.6889, 15.2949, 18, -3, 4],
+    c: [-25.3941, 31.3941, 7, 0, 0],
+  }, 'the two largest take the tilted pair of corners and the smallest goes down-left at 1.25pi');
+}
+{
+  // Four: a diamond. Unequal radii, so the equal-trailing swap below does NOT fire here.
+  assert.deepStrictEqual(arrange(['a', 'b', 'c', 'd'], { a: 30, b: 18, c: 7, d: 25 }), {
+    a: [-32.2741, 13.0001, 30, 1, -2],
+    d: [37.2741, -13.0001, 25, 0, 0],
+    b: [-8.0001, -50.2286, 18, -3, 4],
+    c: [18.0001, 50.2286, 7, 0, 0],
+  }, 'anchor and second on one diagonal, third and fourth on the other');
 
-  // Every member, hub included, lies inside the bound the ring implies -- i.e. within the combo.
-  const outerExtent = Math.max(...ids.map(id => Math.hypot(placed[id].x, placed[id].y) + placed[id].r));
-  assert.ok(outerExtent <= ring[0] + 10 + 1e-9,
-    'nothing reaches beyond the outermost ring radius plus its own radius, so the arrangement fits '
-    + 'inside the combo bounds the caller sizes from it');
-  ids.forEach(id => assert.strictEqual(placed[id].r, 10, 'and actual radii are reported throughout'));
+  // Exactly TWO of the trailing radii equal: the swap does NOT fire, because the condition is a
+  // conjunction over all three. Without this fixture a disjunction passed every test.
+  assert.deepStrictEqual(arrange(['a', 'b', 'c', 'd'], { a: 40, b: 12, c: 12, d: 9 }), {
+    a: [-19.0926, 12.0365, 40, 1, -2],
+    b: [47.0926, -12.0365, 12, -3, 4],
+    c: [15.9635, -46.5056, 12, 0, 0],
+    d: [40.0365, 46.5056, 9, 0, 0],
+  }, 'b keeps the anchor diagonal when only two of the three match');
+
+  // With the three trailing radii EQUAL the second and third are exchanged, so the geometry does not
+  // simply follow the id order the sort's tiebreak produced. This is the branch, pinned.
+  assert.deepStrictEqual(arrange(['a', 'b', 'c', 'd'], { a: 40, b: 12, c: 12, d: 12 }), {
+    a: [-19.1704, 12.0734, 40, 1, -2],
+    b: [15.9266, -46.6482, 12, -3, 4],
+    c: [47.1704, -12.0734, 12, 0, 0],
+    d: [40.0734, 46.6482, 12, 0, 0],
+  }, 'b and c change diagonals when all three trailing radii match -- and note the swap indexes '
+    + '`placed` directly, so it is the SORTED order that is exchanged');
+}
+
+// --- rings ----------------------------------------------------------------------------------------
+{
+  // FIVE children: a hub and a ring of exactly four, which is the only ring size that gets the extra
+  // cosmetic tilt. Nothing else in the suite produced a four-item ring, so the tilt was untested.
+  assert.deepStrictEqual(arrange(['a', 'b', 'c', 'd', 'e'], { a: 30, b: 25, c: 20, d: 15, e: 10 }), {
+    a: [0, 0, 30, 1, -2],
+    b: [-18.0004, -67.1784, 25, -3, 4],
+    c: [69.4421, 3.8388, 20, 0, 0],
+    d: [-3.8388, 69.4421, 15, 0, 0],
+    e: [-67.1784, 18.0004, 10, 0, 0],
+  }, 'a four-item ring is rotated off the axes by TILT, the same nudge the fixed arrangements use: '
+    + 'the biggest ring member sits left of top rather than on it');
 }
 {
-  // The tail rule: with fewer than five children left, they join the current ring rather than starting
-  // a lonely new one. Twelve equal children still produce ONE ring around the hub.
-  const { concentricLayout } = createComboConcentricLayout();
-  const ids = Array.from({ length: 12 }, (_, i) => `n${i}`);
-  const placed = concentricLayout(childrenOf(ids), sizesFor(Object.fromEntries(ids.map(id => [id, 8]))));
-  const distances = ids.map(id => Math.hypot(placed[id].x, placed[id].y));
-  const rings = new Set(distances.map(d => Math.round(d * 1e6) / 1e6));
-  assert.ok(rings.size <= 3,
-    'a handful of distinct radii at most -- hub plus rings, never one node per radius');
-  assert.ok(distances.every(Number.isFinite), 'and every position is finite');
+  // EIGHT children, radii 40 down to 33: the ring fills, then fewer than five remain, so the tail rule
+  // forces them into the same ring and regrows it to fit exactly. One ring, seven items, no second
+  // ring of one or two -- which is the whole point of the rule.
+  const ids = Array.from({ length: 8 }, (_, i) => `q${i}`);
+  const placed = arrange(ids, Object.fromEntries(ids.map((id, i) => [id, 40 - i])));
+  assert.deepStrictEqual(placed, {
+    q0: [0, 0, 40, 0, 0],
+    q1: [0, -100.2346, 39, 0, 0],
+    q2: [81.3852, -58.51, 38, 0, 0],
+    q3: [95.6322, 30.0244, 37, 0, 0],
+    q4: [35.2171, 93.8442, 36, 0, 0],
+    q5: [-50.5518, 86.5534, 35, 0, 0],
+    q6: [-98.7121, 17.4039, 34, 0, 0],
+    q7: [-78.3666, -62.4953, 33, 0, 0],
+  }, 'the tail is folded into the current ring, whose radius is recomputed from the total committed '
+    + 'diameter so it fits exactly');
+  const distances = ids.map(id => round(Math.hypot(placed[id][0], placed[id][1])));
+  assert.deepStrictEqual([...new Set(distances.map(d => Math.round(d * 100) / 100))]
+    .sort((l, r) => l - r), [0, 100.23],
+    'a hub and exactly ONE ring for eight children of this size, not a ring plus a remainder');
 }
 {
-  // Very unequal children with enough of them: a triangular hub is chosen when the third largest is
-  // still more than half the largest. Pinned via the count of centre-ish nodes.
-  const { concentricLayout } = createComboConcentricLayout();
-  const ids = Array.from({ length: 11 }, (_, i) => `n${i}`);
-  const radii = Object.fromEntries(ids.map(id => [id, 10]));
-  const placed = concentricLayout(childrenOf(ids), sizesFor(radii));
-  const distances = ids.map(id => Math.hypot(placed[id].x, placed[id].y)).sort((a, b) => a - b);
-  assert.ok(distances[2] < distances[3],
-    'above ten children with similar sizes the hub is a TRIANGLE, so three nodes sit closer in than '
-    + 'the rest rather than one');
-}
-{
-  // Tightness feeds padding, so a tighter dial packs the ring closer in. Relationship, not a number.
-  const { concentricLayout } = createComboConcentricLayout();
-  const ids = ['a', 'b', 'c', 'd', 'e', 'f'];
-  const radii = Object.fromEntries(ids.map(id => [id, 10]));
-  const ringRadius = tightness => {
-    const placed = concentricLayout(childrenOf(ids), sizesFor(radii), { tightness });
-    return Math.max(...ids.map(id => Math.hypot(placed[id].x, placed[id].y)));
-  };
+  // Six, sizes 30 down to 5: one hub plus a single ring of five, with angle allocated in proportion
+  // to each node's padded radius, measured from straight up and centred on each slot.
+  const six = { a: 30, b: 25, c: 20, d: 15, e: 10, f: 5 };
+  assert.deepStrictEqual(arrange(['a', 'b', 'c', 'd', 'e', 'f'], six), {
+    a: [0, 0, 30, 1, -2],
+    b: [0, -69.0296, 25, -3, 4],
+    c: [68.5819, 7.849, 20, 0, 0],
+    d: [3.9673, 68.9155, 15, 0, 0],
+    e: [-60.0975, 33.9615, 10, 0, 0],
+    f: [-65.6511, -21.3313, 5, 0, 0],
+  }, 'the largest is the hub; the rest ring it, the biggest of them starting at the top');
+
+  // `radialPadding` pushes the ring out and nothing else: the angles are unchanged.
+  assert.deepStrictEqual(arrange(['a', 'b', 'c', 'd', 'e', 'f'], six, { radialPadding: 30 }), {
+    a: [0, 0, 30, 1, -2],
+    b: [0, -129.0296, 25, -3, 4],
+    c: [128.1928, 14.6713, 20, 0, 0],
+    d: [7.4157, 128.8164, 15, 0, 0],
+    e: [-112.3337, 63.4805, 10, 0, 0],
+    f: [-122.7145, -39.8723, 5, 0, 0],
+  }, 'radial padding is added once per ring step, so the single ring moves out by exactly it twice '
+    + '-- once for the hub step and once for its own');
+
+  // Tightness shrinks the gap, hence the ring radius, without changing the ordering.
+  assert.deepStrictEqual(arrange(['a', 'b', 'c', 'd', 'e', 'f'], six, { tightness: 9 }), {
+    a: [0, 0, 30, 1, -2],
+    b: [0, -42.0325, 25, -3, 4],
+    c: [41.2123, 8.2633, 20, 0, 0],
+    d: [-2.2856, 41.9703, 15, 0, 0],
+    e: [-38.1985, 17.5388, 10, 0, 0],
+    f: [-39.9753, -12.9888, 5, 0, 0],
+  }, 'a tighter dial pulls the same ring in, and also re-allocates the angles, because the padding '
+    + 'it scales is part of every node\'s slot width');
+
+  // The relationship the numbers above encode, stated so a future reader sees the intent.
+  const ringRadius = tightness => Math.max(...Object.values(
+    arrange(['a', 'b', 'c', 'd', 'e', 'f'], six, { tightness }),
+  ).map(([x, y]) => Math.hypot(x, y)));
   assert.ok(ringRadius(10) < ringRadius(0),
     'tightness 10 is tighter than 0, so the ring sits closer in -- note this dial runs the opposite '
     + 'way to comboPadding\'s');
   assert.ok(ringRadius(999) > 0 && Number.isFinite(ringRadius(-999)), 'and it is clamped, not trusted');
-  // Padding widens the ring without changing what is on it.
-  const wide = concentricLayout(childrenOf(ids), sizesFor(radii), { padding: 40 });
-  const narrow = concentricLayout(childrenOf(ids), sizesFor(radii), { padding: 0 });
-  assert.ok(Math.max(...ids.map(id => Math.hypot(wide[id].x, wide[id].y)))
-    > Math.max(...ids.map(id => Math.hypot(narrow[id].x, narrow[id].y))),
-    'more padding pushes the ring out');
+}
+{
+  const ids = Array.from({ length: 11 }, (_, i) => `n${i}`);
+
+  // ELEVEN nodes of similar size: the third largest is still more than half the largest, so the hub
+  // is a TRIANGLE. Eleven is one past the `> 10` guard, which is why ten of these behaves differently.
+  const similar = Object.fromEntries(ids.map((id, i) => [id, 20 - i]));
+  assert.deepStrictEqual(arrange(ids, similar), {
+    n0: [-7.8467, -28.7843, 20, 2, 5],
+    n1: [29.2843, 8.3467, 19, 0, 0],
+    n2: [-21.4376, 21.9376, 18, 0, 0],
+    n3: [0, -79.2954, 17, 0, 0],
+    n4: [62.199, -49.1838, 16, 0, 0],
+    n5: [77.8098, 15.2771, 15, 0, 0],
+    n6: [41.6325, 67.487, 14, 0, 0],
+    n7: [-18.2818, 77.1591, 13, 0, 0],
+    n8: [-65.8224, 44.2173, 12, 0, 0],
+    n9: [-78.7595, -9.2031, 11, 0, 0],
+    n10: [-56.0703, -56.0703, 10, 0, 0],
+  }, 'a three-node hub, then eight in one ring around it');
+  // Ten of the same shape takes the SINGLE centre instead, which is what the guard is for.
+  const ten = ids.slice(0, 10);
+  const tenPlaced = arrange(ten, similar);
+  assert.strictEqual(ten.filter(id => Math.hypot(...tenPlaced[id].slice(0, 2)) < 1e-9).length, 1,
+    'at exactly ten children the triangular hub does not pay off, so one node sits alone at the '
+    + 'centre -- the boundary of the `> 10` guard');
+
+  // TWO large and nine small: only the second is over half the largest, so the hub is a vertical
+  // PAIR, and the pair reports its own half-height as the first ring\'s starting radius.
+  assert.deepStrictEqual(arrange(ids, Object.fromEntries(ids.map((id, i) => [id, i < 2 ? 40 : 6]))), {
+    n0: [0, -26.4633, 40, 2, 0],
+    n1: [0, 66.4633, 40, 0, 0],
+    n10: [0, -105.3899, 6, 0, 0],
+    n2: [67.7433, -80.7333, 6, 0, 0],
+    n3: [103.7888, -18.3008, 6, 0, 0],
+    n4: [91.2703, 52.6949, 6, 0, 0],
+    n5: [36.0455, 99.0341, 6, 0, 0],
+    n6: [-36.0455, 99.0341, 6, 0, 0],
+    n7: [-91.2703, 52.6949, 6, 0, 0],
+    n8: [-103.7888, -18.3008, 6, 0, 0],
+    n9: [-67.7433, -80.7333, 6, 0, 0],
+  }, 'a paired hub with the nine equal-sized others evenly spaced around it, and n10 -- the last by '
+    + 'id among equals -- taking the top slot');
+
+  // ONE dominant node: single centre, whatever the count.
+  assert.deepStrictEqual(arrange(ids, Object.fromEntries(ids.map((id, i) => [id, i < 1 ? 60 : 5]))), {
+    n0: [0, 0, 60, 2, 5],
+    n1: [0, -77.4741, 5, 0, 0],
+    n10: [45.5381, -62.6778, 5, 0, 0],
+    n2: [73.6822, -23.9408, 5, 0, 0],
+    n3: [73.6822, 23.9408, 5, 0, 0],
+    n4: [45.5381, 62.6778, 5, 0, 0],
+    n5: [-0, 77.4741, 5, 0, 0],
+    n6: [-45.5381, 62.6778, 5, 0, 0],
+    n7: [-73.6822, 23.9408, 5, 0, 0],
+    n8: [-73.6822, -23.9408, 5, 0, 0],
+    n9: [-45.5381, -62.6778, 5, 0, 0],
+  }, 'one clearly dominant node goes in the middle alone, and the ten equal others share the ring '
+    + 'in equal arcs');
+}
+{
+  /*
+   * The tail threshold is FIVE remaining, and both sides of it need a witness. Sixteen equal children
+   * leave four over, which are folded in -- a mutant that waited for three would open a second ring
+   * for them. Eighteen leave exactly five, which DO open a new ring -- a mutant using `<=` would fold
+   * them in instead. These two counts are the boundary either side.
+   */
+  const ringSizes = (n) => {
+    const ids = Array.from({ length: n }, (_, i) => `q${i}`);
+    const placed = arrange(ids, Object.fromEntries(ids.map(id => [id, 10])));
+    const byRadius = {};
+    ids.forEach((id) => {
+      const d = Math.round(Math.hypot(placed[id][0], placed[id][1]) * 100) / 100;
+      byRadius[d] = (byRadius[d] || 0) + 1;
+    });
+    return Object.entries(byRadius)
+      .sort(([left], [right]) => Number(left) - Number(right))
+      .map(([radius, count]) => [Number(radius), count]);
+  };
+  assert.deepStrictEqual(ringSizes(16), [[18.75, 3], [67.19, 13]],
+    'sixteen: a triangular hub and ONE ring of thirteen -- the four left over are folded in and the '
+    + 'ring regrown, rather than left as a ring of four');
+  assert.deepStrictEqual(ringSizes(18), [[18.75, 3], [50.58, 9], [83.06, 6]],
+    'eighteen: exactly five remain after the first ring, which is not fewer than five, so they open a '
+    + 'second ring -- the boundary is strict');
+}
+{
+  // The hub thresholds are RATIOS against the largest, and each has a fixture on the right side of it.
+  // Radii 20, 12, then nine 7s: the third largest is 0.35 of the largest (so no triangle, though a
+  // 0.25 threshold would give one) and the second is 0.6 (so a pair, though a 0.9 threshold would
+  // not). Both mutated thresholds change the hub; the real ones give a vertical pair.
+  const ids = Array.from({ length: 11 }, (_, i) => `n${i}`);
+  const radii = Object.fromEntries(ids.map((id, i) => [id, i === 0 ? 20 : i === 1 ? 12 : 7]));
+  assert.deepStrictEqual(arrange(ids, radii), {
+    n0: [0, -8.0956, 20, 2, 0],
+    n1: [0, 32.0956, 12, 0, 0],
+    n10: [0, -57.2869, 7, 0, 0],
+    n2: [36.8233, -43.8843, 7, 0, 0],
+    n3: [56.4166, -9.9478, 7, 0, 0],
+    n4: [49.6119, 28.6434, 7, 0, 0],
+    n5: [19.5933, 53.832, 7, 0, 0],
+    n6: [-19.5933, 53.832, 7, 0, 0],
+    n7: [-49.6119, 28.6434, 7, 0, 0],
+    n8: [-56.4166, -9.9478, 7, 0, 0],
+    n9: [-36.8233, -43.8843, 7, 0, 0],
+  }, 'a paired hub: the second largest clears half the largest and the third does not');
+}
+{
+  /*
+   * THIRTY nodes of seven different sizes: three rings, which is the only fixture in which the
+   * ring-stepping arithmetic, the budget accounting and the tail rule are all exercised at once. The
+   * last ring holds the remainder that was forced into it rather than starting a fourth.
+   */
+  const ids = Array.from({ length: 30 }, (_, i) => `m${i}`);
+  const radii = Object.fromEntries(ids.map((id, i) => [id, 5 + (i % 7) * 3]));
+  const placed = arrange(ids, radii);
+  assert.deepStrictEqual(placed, {
+    m13: [-8.8462, -33.0145, 23, 0, 0],
+    m20: [33.0145, 8.8462, 23, 0, 0],
+    m27: [-24.1683, 24.1683, 23, 0, 0],
+    m6: [0, -92.2145, 23, 0, 0],
+    m12: [55.8117, -73.4069, 20, 0, 0],
+    m19: [87.9483, -27.7238, 20, 0, 0],
+    m26: [87.8191, 28.1304, 20, 0, 0],
+    m5: [55.4715, 73.6643, 20, 0, 0],
+    m11: [5.969, 92.0211, 17, 0, 0],
+    m18: [-42.6798, 81.7432, 17, 0, 0],
+    m25: [-78.9197, 47.699, 17, 0, 0],
+    m4: [-92.2143, -0.2133, 17, 0, 0],
+    m10: [-80.3183, -45.3044, 14, 0, 0],
+    m17: [-50.5869, -77.1005, 14, 0, 0],
+    m24: [0, -142.4145, 14, 0, 0],
+    m3: [72.4282, -122.6216, 14, 0, 0],
+    m16: [121.96, -73.5367, 11, 0, 0],
+    m2: [141.8788, -12.3408, 11, 0, 0],
+    m23: [132.825, 51.3752, 11, 0, 0],
+    m9: [96.6474, 104.6001, 11, 0, 0],
+    m1: [46.0032, 134.7798, 8, 0, 0],
+    m15: [-7.0052, 142.2421, 8, 0, 0],
+    m22: [-59.0238, 129.6074, 8, 0, 0],
+    m29: [-102.7031, 98.6608, 8, 0, 0],
+    m8: [-131.8718, 53.7747, 8, 0, 0],
+    m0: [-142.2511, 6.821, 5, 0, 0],
+    m14: [-137.898, -35.5814, 5, 0, 0],
+    m21: [-121.1916, -74.7963, 5, 0, 0],
+    m28: [-93.6286, -107.3107, 5, 0, 0],
+    m7: [-57.678, -130.2119, 5, 0, 0],
+  }, 'three rings, largest first throughout, ties by id');
+
+  // Stated as structure as well as numbers: exactly three distinct radii, one being the tilted
+  // triangular hub, and everything inside the outermost ring.
+  const distances = ids.map(id => round(Math.hypot(placed[id][0], placed[id][1])));
+  const distinct = [...new Set(distances)].sort((left, right) => left - right);
+  assert.deepStrictEqual(distinct, [34.1791, 92.2145, 142.4145],
+    'three rings and no more: the tail rule folds the remainder into the outermost rather than '
+    + 'opening a fourth for it');
+  assert.strictEqual(distances.filter(d => d === distinct[0]).length, 3, 'a triangular hub');
+  const outer = Math.max(...ids.map(id => Math.hypot(placed[id][0], placed[id][1]) + placed[id][2]));
+  assert.ok(outer <= distinct[2] + 23 + 1e-9,
+    'nothing reaches beyond the outermost ring radius plus a node radius, so the arrangement fits '
+    + 'inside the combo bounds the caller sizes from it');
 }
 
 /* ================================================================= comboLayouts */
@@ -2824,14 +3365,23 @@ const childrenOf = ids => Object.fromEntries(ids.map(id => [id, { id, x: 0, y: 0
  * result. Running a real graph layout is the layout suites' job, not this one's.
  */
 function layoutHarness(o = {}) {
+  /*
+   * Distinct on every axis: the combo is not square-centred (100, -40), the children have DIFFERENT
+   * radii and off-origin bodies, and the two self-links point opposite ways -- `lself` from the combo
+   * and `lselfBack` to it, so a filter that tests only one end is visible.
+   */
   const model = makeModel(o.items ?? [
-    { id: 'c1', type: 'node', x: 100, y: 100, r: 10, _combo: { nodeIds: ['n1', 'n2', 'hid'], linkIds: ['l12', 'lself'] } },
-    { id: 'n1', type: 'node', parentId: 'c1', x: 90, y: 100, r: 10 },
-    { id: 'n2', type: 'node', parentId: 'c1', x: 110, y: 100, r: 10 },
+    {
+      id: 'c1', type: 'node', x: 100, y: -40, r: 10,
+      _combo: { nodeIds: ['n1', 'n2', 'hid'], linkIds: ['l12', 'lself', 'lselfBack'] },
+    },
+    { id: 'n1', type: 'node', parentId: 'c1', x: 90, y: 30, r: 6, bx: 3, by: -4, nearLabel: true },
+    { id: 'n2', type: 'node', parentId: 'c1', x: 110, y: -70, r: 14, farLabel: true },
     { id: 'hid', type: 'node', parentId: 'c1', x: 100, y: 130, r: 10, hi: true },
     { id: 'l12', type: 'link', parentId: 'c1', id1: 'n1', id2: 'n2' },
     { id: 'lself', type: 'link', parentId: 'c1', id1: 'c1', id2: 'n1' },
-    { id: 'solo', type: 'node', x: 0, y: 0, r: 10 },
+    { id: 'lselfBack', type: 'link', parentId: 'c1', id1: 'n2', id2: 'c1' },
+    { id: 'solo', type: 'node', x: 0, y: 7, r: 10 },
   ]);
   const pending = createComboPendingChanges(model, 'circle');
   const calls = [];
@@ -2859,16 +3409,34 @@ function layoutHarness(o = {}) {
   const packable = layouts.packableChildren('c1', null);
   assert.deepStrictEqual(packable.map(c => c.id), ['n1', 'n2'],
     'hidden children are excluded: they occupy no space, and including them would inflate the combo');
-  assert.deepStrictEqual([packable[0].x, packable[0].y], [90, 100], 'positions are the current ones');
+  // Every field of the entry, at MEASUREMENT SCALE 1 and against a body offset from the origin:
+  // `isFinite(bb.x1)` accepted any measurement at all, including one taken at scale 2.
+  assert.deepStrictEqual(packable[0], {
+    id: 'n1',
+    x: 90,
+    y: 30,
+    // Body box (-3, -10)-(9, 2) unioned with the ATTACHED label (-3, 2)-(9, 14): so the measurement
+    // is taken at DETAIL.WITH_LABELS, neither BODY (which would drop the label) nor EVERYTHING.
+    bb: { x1: -3, y1: -10, x2: 9, y2: 14 },
+    r: 12.750000000000002,
+    actualRadius: 12.750000000000002,
+    dx: 3,
+    dy: 2.75,
+  }, 'positions are the current ones; the box and circle are measured at detail mode 1; `dx`/`dy` are '
+    + 'the measured circle CENTRE, non-zero because the body sits off the origin and the label pulls '
+    + 'the enclosing circle down');
   assert.strictEqual(packable[0].r, packable[0].actualRadius,
     '`r` and `actualRadius` start equal -- the arrangers mutate `r` and compare against the original');
-  assert.ok(packable[0].bb && Number.isFinite(packable[0].bb.x1), 'each carries a measured box');
+  assert.deepStrictEqual(packable[1], {
+    id: 'n2', x: 110, y: -70, bb: { x1: -14, y1: -14, x2: 14, y2: 14 },
+    r: 14, actualRadius: 14, dx: 0, dy: 0,
+  }, 'and the second child is measured from its own radius, not the first one\'s');
 
   // Offsets are applied so the arrangement agrees with a resize batched alongside it.
   const offset = layouts.packableChildren('c1', { n1: { dx: 5, dy: -5 } });
-  assert.deepStrictEqual([offset[0].x, offset[0].y], [95, 95],
+  assert.deepStrictEqual([offset[0].x, offset[0].y], [95, 25],
     'a pending translation is added in, so packing uses where the node is ABOUT to be');
-  assert.deepStrictEqual([offset[1].x, offset[1].y], [110, 100], 'and a node with no offset is unmoved');
+  assert.deepStrictEqual([offset[1].x, offset[1].y], [110, -70], 'and a node with no offset is unmoved');
 }
 {
   // Degenerate: an empty combo packs nothing.
@@ -2903,12 +3471,82 @@ function layoutHarness(o = {}) {
     'omitting options is allowed: tightness is optional throughout');
 }
 {
+  /*
+   * Tightness only bites once there is a ring to place, so with two children it was unobservable and
+   * three mutants to the option's name and forwarding survived. Six children of differing sizes make
+   * a hub plus a ring.
+   */
+  const kids = ['k1', 'k2', 'k3', 'k4', 'k5', 'k6'];
+  const { layouts } = layoutHarness({
+    items: [
+      { id: 'c', type: 'node', x: 0, y: 0, r: 10, _combo: { nodeIds: kids, linkIds: [] } },
+      ...kids.map((id, i) => ({
+        id, type: 'node', parentId: 'c', x: i * 7, y: -i * 3, r: 6 + i * 4,
+      })),
+    ],
+  });
+  const ring = placed => Math.max(...kids.map(id => Math.hypot(placed[id].x, placed[id].y)));
+
+  const loose = layouts.layoutConcentric('c', { tightness: 0 });
+  const tight = layouts.layoutConcentric('c', { tightness: 10 });
+  const unset = layouts.layoutConcentric('c', {});
+  assert.strictEqual(ring(loose).toFixed(2), '144.03',
+    'pinned: tightness 0 puts the outermost member 144.03 from the hub');
+  assert.strictEqual(ring(tight).toFixed(2), '50.74', 'and tightness 10 pulls it in to 50.74');
+  assert.strictEqual(ring(unset).toFixed(2), '61.72',
+    'an unset tightness is neither of those -- so `{ tightness }` really is forwarded as the option '
+    + 'the concentric layout reads, under that name');
+  assert.deepStrictEqual(layouts.layoutConcentric('c', { padding: 0 }), unset,
+    'and an option called `padding` is not read as tightness');
+}
+{
   const { layouts } = layoutHarness();
   const grid = layouts.layoutGrid('c1', { tightness: 5 });
   assert.deepStrictEqual(Object.keys(grid).sort(), ['n1', 'n2'], 'keyed by child id');
   assert.ok(Object.values(grid).every(p => Number.isFinite(p.x) && Number.isFinite(p.y)));
   assert.notStrictEqual(grid.n1.x, grid.n2.x,
     'a grid separates two children horizontally, unlike the concentric pair');
+}
+{
+  /*
+   * Six children of differing sizes, which is the smallest fixture in which the two options this
+   * dispatcher forwards can be SEEN. With two uniform children every grid shape and every tightness
+   * produced the same two cells, so `arrange`'s argument slots were untested.
+   */
+  const kids = ['k1', 'k2', 'k3', 'k4', 'k5', 'k6'];
+  const { layouts } = layoutHarness({
+    items: [
+      { id: 'c', type: 'node', x: 0, y: 0, r: 10, _combo: { nodeIds: kids, linkIds: [] } },
+      ...kids.map((id, i) => ({
+        id, type: 'node', parentId: 'c', x: i * 7, y: -i * 3, r: 6 + i * 4,
+      })),
+    ],
+  });
+  const spread = placed => Math.max(...kids.map(id => Math.abs(placed[id].x)))
+    + Math.max(...kids.map(id => Math.abs(placed[id].y)));
+
+  const loose = layouts.layoutGrid('c', { tightness: 0 });
+  const tight = layouts.layoutGrid('c', { tightness: 10 });
+  const unset = layouts.layoutGrid('c', {});
+  assert.ok(spread(loose) > spread(tight) * 2,
+    'tightness reaches the arranger\'s FIFTH argument: 0 spreads the cells far wider than 10');
+  assert.ok(spread(unset) < spread(loose) && spread(unset) > spread(tight),
+    'and an unset tightness lands mid-scale, not at either end -- so the slot is not being skipped');
+
+  // `gridShape` reaches the SECOND argument. In the third (aspectRatio) slot it would be ignored as a
+  // shape and the layout would stay 3x2; here it becomes 2x3.
+  const threeRows = layouts.layoutGrid('c', { gridShape: { rows: 3 }, tightness: 5 });
+  const auto = layouts.layoutGrid('c', { tightness: 5 });
+  assert.strictEqual(new Set(kids.map(id => auto[id].y)).size, 2,
+    'the automatic shape is two rows of three');
+  assert.strictEqual(new Set(kids.map(id => threeRows[id].y)).size, 3,
+    'and an explicit three-row shape is three rows of two');
+  assert.strictEqual(new Set(kids.map(id => threeRows[id].x)).size, 2);
+  assert.notDeepStrictEqual(threeRows.k3, auto.k3, 'so the option is honoured, not swallowed');
+
+  // The key is `gridShape`, and nothing else: a differently named option must not act as one.
+  assert.deepStrictEqual(layouts.layoutGrid('c', { shape: { rows: 3 }, tightness: 5 }), auto,
+    'an option called `shape` is not a grid shape');
 }
 
 // --- createGraphLayoutRunner ------------------------------------------------------------------------
@@ -2917,24 +3555,41 @@ function layoutHarness(o = {}) {
     vertices: { n1: { id: 'n1', x: 1, y: 2 }, n2: { id: 'n2', x: 3, y: 4 }, hid: { id: 'hid', x: 9, y: 9 } },
   });
   const run = layouts.createGraphLayoutRunner('lens');
-  const placed = run('c1', { tightness: 4 });
+  // `consistent: false` is passed IN deliberately: the forcing has to beat a caller who disagrees,
+  // which a spread in the other order would not.
+  const placed = run('c1', { tightness: 4, consistent: false });
 
-  const [name, children, widgets, links, , options, comboMode, aggregate, , synchronous] = calls[0];
+  assert.strictEqual(calls.length, 1, 'one layout call, and only one');
+  const [name, children, widgets, links, metrics, options, comboMode, aggregate, cb, synchronous]
+    = calls[0];
+  assert.strictEqual(calls[0].length, 10, 'with all ten arguments');
   assert.strictEqual(name, 'lens', 'the layout name is bound by the factory, once');
   assert.deepStrictEqual(Object.keys(children).sort(), ['hid', 'n1', 'n2'],
     'ALL members go to the graph layout, hidden ones included -- unlike packableChildren');
+  // Asserted through the VALUES, not just the keys: both maps are keyed by child id, so a
+  // children/widgets swap passed a key-only check.
+  assert.deepStrictEqual([children.n1.x, children.n1.y], [90, 30], 'the children are the ITEMS');
+  assert.strictEqual(children.n1.parentId, 'c1');
+  assert.deepStrictEqual(widgets.n1, widget(6, 3, -4, [nearLabel]),
+    'and the widgets are the MEASURABLE widgets, in the slot after them');
+  assert.deepStrictEqual(widgets.n2, widget(14, 0, 0, [disjointLabel]));
+  assert.strictEqual(typeof metrics.box, 'function',
+    'metrics are built over those two, in that order');
+  assert.deepStrictEqual(metrics.box('n1', 1), { x1: -3, y1: -10, x2: 9, y2: 14 },
+    'and measure the widget, which is what proves the argument order into createNodeMetrics');
   assert.deepStrictEqual(Object.keys(links), ['l12'],
-    'a link between the combo and its own child is containment, not an edge to satisfy, so it is '
-    + 'filtered out');
+    'a link between the combo and its own child is containment, not an edge to satisfy, so BOTH '
+    + '`lself` (combo first) and `lselfBack` (combo second) are filtered out');
   assert.strictEqual(options.consistent, true,
-    'consistency is FORCED, so laying the same combo out twice gives the same answer');
-  assert.strictEqual(options.tightness, 4, "and the caller's options are carried through");
+    'consistency is FORCED even against an explicit `consistent: false` from the caller, so laying '
+    + 'the same combo out twice gives the same answer');
+  assert.strictEqual(options.tightness, 4, "and the caller's other options are carried through");
   assert.strictEqual(options.validated, true, 'via the validator');
   assert.deepStrictEqual([comboMode, aggregate], ['all', 'underlying']);
+  assert.strictEqual(typeof cb, 'function');
   assert.strictEqual(synchronous, true,
     'the run is SYNCHRONOUS -- the result is captured from the callback and read immediately, which is '
     + 'only safe because of this flag');
-  assert.ok(widgets.n1, 'widgets are supplied per child');
 
   assert.deepStrictEqual(Object.keys(placed).sort(), ['n1', 'n2'],
     'but the RESULT covers only the visible children, since it is built from packableChildren');
@@ -2944,39 +3599,57 @@ function layoutHarness(o = {}) {
 
 // --- layoutTopLevel ---------------------------------------------------------------------------------
 {
+  // Distinct on both axes and in both directions: the combo moves +100 in x and +140 in y, and the
+  // lone node moves +10 in x and +3 in y. Equal deltas, or a combo at x === y, hid an axis swap.
   const vertices = { c1: { id: 'c1', x: 200, y: 100 }, solo: { id: 'solo', x: 10, y: 10 } };
+  const nodes = { c1: { id: 'c1', x: 100, y: -40 }, solo: { id: 'solo', x: 0, y: 7 } };
+  const links = { e1: { id: 'e1', id1: 'c1', id2: 'solo' } };
+  const nodeWidgetsCache = { c1: widget(20), solo: widget(5) };
   const { layouts, pending, calls } = layoutHarness({
     vertices,
-    snapshot: () => ({
-      nodes: { c1: { id: 'c1', x: 100, y: 100 }, solo: { id: 'solo', x: 0, y: 0 } },
-      links: {},
-      nodeWidgetsCache: { c1: widget(10), solo: widget(10) },
-    }),
+    snapshot: () => ({ nodes, links, nodeWidgetsCache }),
   });
 
   const seen = [];
-  layouts.layoutTopLevel('organic', { fit: false },
+  const options = { fit: false };
+  layouts.layoutTopLevel('sequential', options,
     edges => seen.push(['edges', edges]),
     verts => seen.push(['vertices', Object.keys(verts)]),
     bounds => seen.push(['bounds', bounds]));
 
+  // The whole recorded call, in order, rather than the two arguments that happened to be interesting.
+  assert.strictEqual(calls.length, 1);
+  assert.strictEqual(calls[0][0], 'sequential', 'the caller\'s layout name, not a hardcoded one');
+  assert.strictEqual(calls[0][1], nodes, 'the snapshot\'s nodes');
+  assert.strictEqual(calls[0][2], nodeWidgetsCache, 'then its widget cache');
+  assert.strictEqual(calls[0][3], links, 'then its links -- three distinct objects, in that order');
+  assert.strictEqual(typeof calls[0][4].box, 'function', 'then metrics built over widgets, nodes');
+  assert.deepStrictEqual(calls[0][4].box('c1', 1), { x1: -20, y1: -20, x2: 20, y2: 20 },
+    'which measure the WIDGETS: the snapshot nodes carry no body, so a swapped pair would not');
+  assert.strictEqual(calls[0][5], options, 'the options are forwarded unchanged and unwrapped');
   assert.strictEqual(calls[0][6], 'toplevel', 'the graph is the top level only');
   assert.strictEqual(calls[0][7], 'toplevel');
+  assert.strictEqual(typeof calls[0][8], 'function');
+  assert.strictEqual(calls[0].length, 9,
+    'and NINE arguments: unlike the per-combo runner, the top level passes no synchronous flag');
 
   // The RECONSTRUCTED callback: it fires, and it fires BEFORE the positions are applied.
   assert.deepStrictEqual(seen[0], ['vertices', ['c1', 'solo']],
     'onVerticesReady is called with the vertices -- the artifact had a discarded type-guard fragment '
     + 'here, and the parameter was otherwise never referenced');
-  assert.deepStrictEqual(seen[1][0], 'edges');
-  assert.deepStrictEqual(seen[1][1], ['EDGES'], 'then the edge routing');
+  assert.deepStrictEqual(seen[1], ['edges', ['EDGES']], 'then the edge routing');
   assert.strictEqual(seen[2][0], 'bounds');
-  assert.ok(Number.isFinite(seen[2][1].x1) && seen[2][1].x2 > seen[2][1].x1,
-    'and finally a real bounding box');
+  assert.deepStrictEqual(seen[2][1], { x1: 5, y1: 5, x2: 220, y2: 120 },
+    'and finally the bounds of the LAID OUT vertices, each grown by its own widget: the combo at '
+    + '(200, 100) with r 20 and the node at (10, 10) with r 5');
+  assert.strictEqual(seen.length, 3, 'three callbacks, once each, in that order');
 
   // Positions are applied by TRANSLATION, so a combo carries its children.
   assert.deepStrictEqual([pending.propertyOf('c1', 'x'), pending.propertyOf('c1', 'y')], [200, 100]);
-  assert.deepStrictEqual([pending.propertyOf('n1', 'x'), pending.propertyOf('n1', 'y')], [190, 100],
-    'the combo moved +100 in x, and its child moved with it -- assignment would have left it behind');
+  assert.deepStrictEqual([pending.propertyOf('n1', 'x'), pending.propertyOf('n1', 'y')], [190, 170],
+    'the combo moved +100 in x and +140 in y, and its child moved by the same deltas -- assignment '
+    + 'would have left it behind, and a swapped axis would put it at (230, 130)');
+  assert.deepStrictEqual([pending.propertyOf('n2', 'x'), pending.propertyOf('n2', 'y')], [210, 70]);
   assert.deepStrictEqual([pending.propertyOf('solo', 'x'), pending.propertyOf('solo', 'y')], [10, 10],
     'a node in no combo simply moves');
 }
@@ -3034,6 +3707,228 @@ function layoutHarness(o = {}) {
 
   assert.doesNotThrow(() => createComboLayoutAdapter(undefined),
     'construction is side-effect free and needs no chart, which is why it can be built eagerly');
+}
+
+// --- driven end to end through the `radial` layout, which is cheap and terminates -----------------
+/*
+ * The note above was too pessimistic. `radial` is a repo-implemented layout that needs only four
+ * metrics functions, so the adapter CAN be driven for real, and that is the only way to pin what the
+ * module actually decides: which argument goes in which slot on the way into `extractStructure` and
+ * on into `dispatcher.layout`.
+ *
+ * Every observable below comes off the ONE completion call, recorded whole with all its arguments:
+ *   - the vertex SET is decided by `comboMode` (a combo child that is not a link endpoint appears
+ *     only under a non-toplevel mode);
+ *   - each vertex's `lc` is decided by `links` and by `aggregateLinks` (an `_isAggregate` link counts
+ *     only under 'toplevel');
+ *   - each vertex's `fixed` is decided by `options.fixed || []`;
+ *   - each vertex's `r` is decided by `sizes`, distinct per id so a mixed-up slot cannot hide;
+ *   - the options object handed back is the CALLER'S, mutated by the dispatcher.
+ */
+{
+  /** Distinct, non-equal radii: a swapped id or a shared default would be invisible otherwise. */
+  const radii = { P: 31, a: 7, b: 13, c: 19, d: 23 };
+  const sizes = {
+    box: () => ({ x: -12, y: -8, x2: 12, y2: 8 }),
+    legacyRadius: id => radii[id],
+    circle: () => ({ x: 0, y: 0, r: 12 }),
+    bodyRadius: id => radii[id],
+  };
+
+  // Three levels deep, so nothing here can pass by treating the hierarchy as one step:
+  // P (combo) > a, b, d, and c outside every combo. `d` is a member with no links at all.
+  const nodes = {
+    P: { id: 'P', type: 'node', x: 0, y: 0, _combo: { open: true } },
+    a: { id: 'a', type: 'node', x: -40, y: 15, parentId: 'P' },
+    b: { id: 'b', type: 'node', x: 60, y: -25, parentId: 'P' },
+    c: { id: 'c', type: 'node', x: 5, y: 90 },
+    d: { id: 'd', type: 'node', x: 33, y: -77, parentId: 'P' },
+  };
+  const links = {
+    L1: { id: 'L1', type: 'link', id1: 'a', id2: 'c' },
+    L2: { id: 'L2', type: 'link', id1: 'a', id2: 'c' },
+    L3: { id: 'L3', type: 'link', id1: 'b', id2: 'c' },
+    L4: { id: 'L4', type: 'link', id1: 'P', id2: 'c', _isAggregate: true },
+  };
+
+  /** Runs the adapter and returns the recorded completion calls, in order, with every argument. */
+  const drive = (shape, options, comboMode, aggregateLinks, engineOptions) => {
+    const calls = [];
+    createComboLayoutAdapter(shape).layout(
+      'radial', nodes, 'WIDGETS-UNUSED', links, sizes, options, comboMode, aggregateLinks,
+      (...args) => calls.push(args), engineOptions,
+    );
+    return calls;
+  };
+  const summarise = vertices => Object.fromEntries(Object.entries(vertices)
+    .map(([id, v]) => [id, { fixed: v.fixed, lc: v.lc, r: v.r }]));
+
+  // --- toplevel: `d` is excluded, because it is a combo child nothing links to -------------------
+  {
+    const options = { fixed: ['a', 'c'] };
+    const calls = drive('circle', options, 'toplevel', 'underlying', 'ENGINE-OPTS');
+    assert.strictEqual(calls.length, 1, 'the completion callback is invoked exactly once');
+    assert.strictEqual(calls[0].length, 2,
+      'and with two arguments: the result, then the options -- the odd order the dispatcher uses');
+    const [result, passedOptions] = calls[0];
+    assert.deepStrictEqual(summarise(result.vertices), {
+      // a and c are fixed; b is not. lc counts AGGREGATED edges: a-c is one edge despite L1 and L2.
+      a: { fixed: true, lc: 1, r: 7 },
+      c: { fixed: true, lc: 2, r: 19 },
+      b: { fixed: false, lc: 1, r: 13 },
+      P: { fixed: false, lc: 0, r: 31 },
+    }, 'no `d`: under toplevel a combo child only appears if a link drags it in as an endpoint');
+    assert.ok(!('d' in result.vertices));
+    assert.strictEqual(passedOptions, options,
+      'the caller\'s own options object is forwarded, not a copy -- the dispatcher mutates it');
+    assert.deepStrictEqual(passedOptions, {},
+      'and `fixed` was DELETED: radial does not honour it, yet the structure above still shows a '
+      + 'and c fixed, because the adapter read options.fixed BEFORE the dispatcher stripped it');
+  }
+
+  // --- all: `d` joins, unlinked, so the combo mode is genuinely forwarded ------------------------
+  {
+    const calls = drive('rectangle', { fixed: ['a', 'c'] }, 'all', 'underlying');
+    assert.deepStrictEqual(summarise(calls[0][0].vertices), {
+      a: { fixed: true, lc: 1, r: 7 },
+      c: { fixed: true, lc: 2, r: 19 },
+      b: { fixed: false, lc: 1, r: 13 },
+      P: { fixed: false, lc: 0, r: 31 },
+      d: { fixed: false, lc: 0, r: 23 },
+    }, 'every member participates individually, including the one with no links');
+  }
+
+  // --- aggregateLinks decides whether the aggregate link P-c counts ------------------------------
+  {
+    const underlying = summarise(drive('circle', {}, 'all', 'underlying')[0][0].vertices);
+    const toplevel = summarise(drive('circle', {}, 'all', 'toplevel')[0][0].vertices);
+    assert.strictEqual(underlying.P.lc, 0, 'the aggregate link is skipped');
+    assert.strictEqual(underlying.c.lc, 2);
+    assert.strictEqual(toplevel.P.lc, 1, 'and counted, so the slot is not interchangeable');
+    assert.strictEqual(toplevel.c.lc, 3);
+  }
+
+  // --- missing `fixed` becomes an empty list rather than reaching the builder as undefined -------
+  {
+    const calls = drive('circle', {}, 'all', 'underlying');
+    Object.values(calls[0][0].vertices).forEach((v) => {
+      assert.strictEqual(v.fixed, false, 'no options.fixed means nothing is pinned');
+    });
+    assert.doesNotThrow(() => drive('circle', {}, 'all', 'underlying'),
+      'and the `|| []` is what stops the fixed loop dereferencing undefined');
+  }
+
+  // --- the graph analysis is forwarded as the layout's `getModel`, not just to extraction --------
+  /*
+   * `radial` never asks for the model, so it cannot see whether the third argument to
+   * `dispatcher.layout` is the real analysis. `hierarchy` with a nominated root does: levels are
+   * assigned by `model.distances(root)`. Driving it is the only way to pin that slot.
+   */
+  {
+    const calls = [];
+    createComboLayoutAdapter('circle').layout(
+      'hierarchy', nodes, null, links, sizes, { top: ['c'], tidy: true }, 'all', 'underlying',
+      (...args) => calls.push(args), undefined,
+    );
+    assert.strictEqual(calls.length, 1);
+    assert.deepStrictEqual(Object.keys(calls[0][0].vertices).sort(), ['P', 'a', 'b', 'c', 'd'],
+      'a rooted hierarchy completes, which it can only do if `getModel` returns a live analysis '
+      + 'able to answer distances(\'c\')');
+    assert.deepStrictEqual(
+      Object.fromEntries(Object.entries(calls[0][0].vertices).map(([id, v]) => [id, v.r])),
+      { P: 31, a: 7, b: 13, c: 19, d: 23 }, 'radii still come from `sizes`');
+  }
+
+  // --- the name is forwarded, and validated by the dispatcher rather than here -------------------
+  {
+    assert.throws(() => drive('circle', {}, 'all', 'underlying') && createComboLayoutAdapter('circle')
+      .layout('not-a-layout', nodes, null, links, sizes, {}, 'all', 'underlying', () => {}, undefined),
+      /The layout name is not valid\./,
+      'the name reaches the dispatcher unaltered');
+  }
+
+  /*
+   * `openComboShape` is DEAD. `createComboLayoutAdapter`'s only use of `comboShape` is to put it on
+   * the options object handed to `extractStructure`, and the built graph builder destructures exactly
+   * `{ fixed, overrides, arrowSize }` from that object -- `openComboShape` is read nowhere in src/.
+   * So the two shapes above cannot differ in outcome, and the assertion is that they do not.
+   */
+  assert.deepStrictEqual(
+    summarise(drive('circle', {}, 'all', 'underlying')[0][0].vertices),
+    summarise(drive('rectangle', {}, 'all', 'underlying')[0][0].vertices),
+    'DEAD OPTION: openComboShape is written by this module and read by nothing',
+  );
+}
+
+/* ================================================================= comboPacking */
+
+// --- the shared constants: every field pinned, not just the ones that look interesting -----------
+{
+  assert.strictEqual(COMBO_ID_PREFIX, '_combo_');
+  assert.strictEqual(COMBO_LINK_ID_PREFIX, '_combolink_');
+  // The two prefixes must not be prefixes of each other in the direction routing tests, and the
+  // combo-link prefix must be the longer one, or `startsWith(COMBO_ID_PREFIX)` would match both.
+  assert.ok(!COMBO_LINK_ID_PREFIX.startsWith(COMBO_ID_PREFIX),
+    'a combo-link id is not mistakable for a combo id');
+  assert.ok(COMBO_ID_PREFIX.startsWith('_') && COMBO_LINK_ID_PREFIX.startsWith('_'),
+    'both are underscore-marked as synthetic');
+
+  assert.strictEqual(TWO_PI, 2 * Math.PI);
+  assert.strictEqual(HALF_PI, Math.PI / 2);
+  assert.strictEqual(TWO_PI / HALF_PI, 4, 'a full turn is exactly four quarter turns');
+  assert.ok(TWO_PI > 6.283 && TWO_PI < 6.284, 'and TWO_PI is a full turn, not a half or a double');
+  assert.ok(HALF_PI > 1.5707 && HALF_PI < 1.5708);
+}
+
+// --- paddingMultiplier: the mean, the ratio, and the 0.35 damping ---------------------------------
+{
+  const base = STYLE.baseRadius;
+
+  // Default-sized nodes: ratio 1, correction vanishes. Exactly 1, not approximately.
+  assert.strictEqual(paddingMultiplier([base]), 1,
+    'a single default-sized node needs no correction at all');
+  assert.strictEqual(paddingMultiplier([base, base, base, base]), 1,
+    'and neither does any number of them -- the mean of equal radii is the radius');
+
+  // Doubling the size does NOT double the padding: it moves 35% of the way there.
+  assert.strictEqual(paddingMultiplier([2 * base]), 1 + 0.35,
+    'a node of twice the default radius gets 1.35, not 2 -- the 0.35 damping is the point');
+  assert.strictEqual(paddingMultiplier([3 * base]), 1 + 0.7,
+    'and three times gives 1.7, so the correction is linear in the ratio');
+
+  // Halving it pulls the multiplier BELOW 1: the sign of (ratio - 1) matters, not just its size.
+  assert.strictEqual(paddingMultiplier([base / 2]), 1 - 0.175,
+    'small nodes get tighter padding, so the -1 is a subtraction and not an addition');
+  assert.ok(paddingMultiplier([base / 2]) < 1 && paddingMultiplier([2 * base]) > 1,
+    'the multiplier straddles 1, which no sign-flipped variant does');
+
+  // Mixed radii: it is the MEAN that is compared, so an asymmetric spread is the discriminator.
+  // radii 5, 15, 40 -> total 60, mean 20; base is 27, so the ratio is 20/27 and the result < 1.
+  const mixed = [5, 15, 40];
+  const mean = (5 + 15 + 40) / 3;
+  assert.strictEqual(mean, 20);
+  assert.strictEqual(base, 27, 'the pinned figure below depends on the default node radius');
+  assert.strictEqual(paddingMultiplier(mixed), 1 + 0.35 * (20 / 27 - 1));
+  assert.strictEqual(paddingMultiplier(mixed).toFixed(6), '0.909259',
+    'pinned numerically against baseRadius 27, so a changed divisor or a dropped term shows');
+  // The mean, not the first, the last, the max or the sum: each of those gives a different number.
+  assert.notStrictEqual(paddingMultiplier(mixed), paddingMultiplier([5]));
+  assert.notStrictEqual(paddingMultiplier(mixed), paddingMultiplier([40]));
+  assert.notStrictEqual(paddingMultiplier(mixed), paddingMultiplier([60]));
+  // Order-independence: summing over the wrong bound, or skipping index 0, would break this.
+  assert.strictEqual(paddingMultiplier([40, 5, 15]), paddingMultiplier(mixed),
+    'the loop visits every radius exactly once, so order cannot matter');
+  assert.strictEqual(paddingMultiplier([15, 40, 5]), paddingMultiplier(mixed));
+
+  // An accumulator starting anywhere but 0 shows up as soon as a radius is 0.
+  assert.strictEqual(paddingMultiplier([0, 0]), 1 - 0.35,
+    'all-zero radii give mean 0, hence 1 - 0.35, so the total starts at exactly 0');
+
+  // Degenerate: no radii at all. mean is NaN and the result is NaN -- pinned, not fixed.
+  // DEFECT (preserved): there is no guard for an empty list, so packing an empty combo would
+  // produce NaN padding rather than falling back to 1.
+  assert.ok(Number.isNaN(paddingMultiplier([])),
+    'DEFECT preserved: 0/0 propagates, the function does not defend against an empty combo');
 }
 
 console.log('suite-combos: all assertions passed');

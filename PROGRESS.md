@@ -55,13 +55,13 @@ list in fan-in order.
 
 | | |
 |---|---|
-| Mutation testing | **12,631** mutants across the 161 modules whose runs are tabulated below, **96.6%** killed; 420 were proved equivalent or dead code, and **11 survived unexplained** — neither killed nor argued away, listed as `unresolved` in the rows below. The other 91 covered modules have **not** been mutation-tested under the current protocol: some were tested under the earlier one, which deleted the suite afterwards and left its evidence as prose in `GAPS.md`, and the rest carry a suite but no mutation evidence. Nothing here can tell those two groups apart — treat the distinction as unknown per module |
+| Mutation testing | **13,514** mutants across the 176 modules whose runs are tabulated below, **96.5%** killed; 456 were proved equivalent or dead code, and **15 survived unexplained** — neither killed nor argued away, listed as `unresolved` in the rows below. The other 76 covered modules have **not** been mutation-tested under the current protocol: some were tested under the earlier one, which deleted the suite afterwards and left its evidence as prose in `GAPS.md`, and the rest carry a suite but no mutation evidence. Nothing here can tell those two groups apart — treat the distinction as unknown per module |
 | Suites in the `npm test` chain | **97** |
 | Modules in `src/` | 252 (plus the `index.js` barrel) |
 | Exports from `src/index.js` | 1,300 |
 | Reconstructed source lines | 76,188 |
 | Artifact lines | 28,823 |
-| `GAPS.md` | 22,953 lines |
+| `GAPS.md` | 23,540 lines |
 | Audit scripts | 18, plus the `mutate.mjs` driver, the `build-mapping.mjs` generator, the `rank-unmeasured.mjs` queue and this script |
 
 <!-- END GENERATED STATUS -->
@@ -76,7 +76,7 @@ carries risk, not by size.
 
 | # | outstanding | scale | blocked on |
 |---|---|---|---|
-| 1 | Mutation-test the remaining second-wave modules | **26, derived** | nothing — `npm run rank-unmeasured --by-suite` gives the queue |
+| 1 | Mutation-test the remaining second-wave modules | **11, derived** | nothing — `npm run rank-unmeasured --by-suite` gives the queue |
 | ~~2~~ | ~~Unresolved mutants in `crossingSweep.js`~~ | **closed** | 5 killed, 2 swept equivalent |
 | ~~3~~ | ~~Five doc comments describing behaviour the code does not have~~ | **closed** | corrected |
 | ~~4~~ | ~~Four port deviations awaiting a decision~~ | **closed** | 2 confirmed, 1 confirmed-and-strengthened, 1 reversed as a third port error |
@@ -442,6 +442,21 @@ so that two runs never edited the same file. `npm run rank-unmeasured` derives t
 | `gridPlacement.js` | 1 | `suite-packing.mjs` | 48, 1 equivalent |
 | `linkAggregation.js` | 1 | `suite-links.mjs` | 60, 4 equivalent |
 | `timebarComponent.js` | 0 (entry point) | `suite-timebar.mjs` | 67, 2 equivalent + 3 unresolved |
+| `layoutGraphBuilder.js` | 1 | `suite-layout-infra.mjs` | 32, 0 survived |
+| `componentInstantiation.js` | 0 (entry point) | `suite-layout-infra.mjs` | 33, 0 survived |
+| `componentFactory.js` | 1 | `suite-layout-infra.mjs` | 64, 1 equivalent |
+| `sequentialVertical.js` | 1 | `suite-layout-infra.mjs` | 33, 0 survived |
+| `sequentialLayout.js` | 1 | `suite-layout-infra.mjs` | 71, 4 equivalent + 1 unresolved |
+| `radialHierarchy.js` | 1 | `suite-layout-infra.mjs` | 62, 1 equivalent + 1 unresolved |
+| `layoutOrchestrator.js` | 0 (entry point) | `suite-layout-infra.mjs` | 69, 5 equivalent + 1 unresolved |
+| `structuralLayout.js` | 1 | `suite-layout-infra.mjs` | 64, 5 equivalent |
+| `comboPacking.js` | 2 | `suite-combos.mjs` | 21, 0 survived |
+| `comboLayoutAdapter.js` | 0 (entry point) | `suite-combos.mjs` | 25, 4 equivalent |
+| `comboGeometry.js` | 0 (entry point) | `suite-combos.mjs` | 63, 1 equivalent |
+| `comboLayouts.js` | 0 (entry point) | `suite-combos.mjs` | 59, 2 equivalent |
+| `comboTransfer.js` | 0 (entry point) | `suite-combos.mjs` | 68, 3 equivalent |
+| `comboItemBuilders.js` | 1 | `suite-combos.mjs` | 101, 2 equivalent |
+| `comboConcentricLayout.js` | 1 | `suite-combos.mjs` | 118, 8 equivalent + 1 unresolved |
 
 `crossingSweep.js` carried the project's only **unresolved** survivors for a while, and closing them is worth
 reading as a method note. Seven mutants in its round-scoring bookkeeping were neither killed nor provably
