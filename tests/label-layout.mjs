@@ -21,6 +21,7 @@
 import assert from 'node:assert';
 import { buildLabelWidgets } from '../src/labelWidgets.js';
 import { createLabel } from '../src/labelObject.js';
+import { STYLE } from '../src/constants.js';
 import {
   chainsHorizontally, continuesPreviousLine, groupHeight, groupWidth, measureLabelBounds,
   resolveLabelGroup, toLabelLineGroup, unitHeight,
@@ -69,6 +70,11 @@ const build = (styles, o = {}) => {
 };
 
 const LINE_GAP = 3;
+// Imported rather than written as a literal because one fixture below sits EXACTLY on it, and a fixture
+// that has to be an exact tie has to be built from the same number the module compares against. Pinned
+// as a value too, since the tie is only exact in floating point for this one.
+const STYLE_EPSILON = STYLE.epsilon;
+assert.strictEqual(STYLE_EPSILON, 1e-7);
 const GLYPH_OVERLAP = 4;
 const TEXT_PAD = 0.08;
 const CENTRED = { vertical: 'middle', horizontal: 'centre' };
@@ -821,5 +827,207 @@ const CENTRED = { vertical: 'middle', horizontal: 'centre' };
     + `= ${drawnHeight} + ${overlaidLine}`);
   assert.ok(Math.abs(measureLabelBounds(labels).height - drawnHeight) < 1e-9,
     'and the node sizes to the drawn extent, which is what nodeWidgetBuilder consumes');
+}
+// --- anchorSize requires BOTH axes to be strings before either is examined --------------------------
+{
+  // A numeric axis is an absolute coordinate with no notion of inside or outside, and the test is a
+  // CONJUNCTION over the two axes rather than a per-axis test. So a label positioned by number on one
+  // axis and `outside-*` on the other gets NO border allowance at all -- the outside string is never
+  // looked at. Every other fixture here has both axes as strings, where the two readings agree.
+  const mixed = build(
+    [{ t: 'a', position: { vertical: 30, horizontal: 'outside-left' } }],
+    { shape: { halfWidth: 30, halfHeight: 30 } },
+  ).labelWidgetDefs[0];
+  // The anchor is the plain node size, 60 wide: -(60 + 7) / 2 = -33.5, and the label is 7 wide.
+  assert.strictEqual(mixed.x1, -37,
+    'the outside allowance is NOT applied when the other axis is numeric');
+  assert.strictEqual(mixed.x2, -30, 'so the label abuts the node edge exactly');
+  // The same label with a STRING vertical does get the allowance, which is the contrast that shows the
+  // conjunction is doing the work rather than the horizontal being ignored.
+  const bothStrings = build(
+    [{ t: 'a', position: { vertical: 'middle', horizontal: 'outside-left' } }],
+    { shape: { halfWidth: 30, halfHeight: 30 } },
+  ).labelWidgetDefs[0];
+  assert.ok(bothStrings.x1 < mixed.x1, 'a string vertical lets the border allowance through');
+}
+
+// --- the corner sqrt(2) divide applies to the HEIGHT as well as the width --------------------------
+{
+  // Both axes outside on a round node divides both extents, and the height term is separately
+  // observable: the vertical placement reads `anchor.height`. Asserting only `x1` -- which is what this
+  // suite did -- leaves the height divide free.
+  const round = build(
+    [{ t: 'a', position: { vertical: 'outside-top', horizontal: 'outside-left' } }],
+    { shape: { isRect: false, halfWidth: 30, halfHeight: 30 } },
+  ).labelWidgetDefs[0];
+  const rect = build(
+    [{ t: 'a', position: { vertical: 'outside-top', horizontal: 'outside-left' } }],
+    { shape: { isRect: true, halfWidth: 30, halfHeight: 30 } },
+  ).labelWidgetDefs[0];
+  assert.ok(Math.abs(round.x1 - -30.33452377915607) < 1e-9, `round corner x1: ${round.x1}`);
+  assert.ok(Math.abs(round.y1 - -40.45452377915607) < 1e-9, `round corner y1: ${round.y1}`);
+  assert.ok(round.y1 > rect.y1, 'the round corner label is pulled DOWN as well as right');
+  assert.ok(round.x1 > rect.x1);
+}
+
+// --- the height budget's epsilon boundary, hit exactly ---------------------------------------------
+{
+  // `remainingHeight` is `allowance - offset - position - margins`. A numeric vertical equal to the
+  // allowance zeroes the first three, and a top margin of exactly `-STYLE.epsilon` then makes the
+  // result exactly `epsilon` -- the one input where `<= epsilon` and `< epsilon` disagree. Both terms
+  // are exact in floating point, which a value derived by subtraction from a round number would not be.
+  //
+  // The allowance is 2 * halfHeight = 100 with no visible borders, so the position is 100.
+  const def = build([{
+    t: 'a', minHeight: 'stretch', position: { vertical: 100, horizontal: 'centre' },
+    margin: { top: -STYLE_EPSILON, right: 0, bottom: 0, left: 0 },
+    padding: { top: 0, right: 0, bottom: 0, left: 0 },
+  }], { shape: { halfHeight: 50, halfWidth: 40 } }).labelWidgetDefs[0];
+  assert.ok(Math.abs((def.y2 - def.y1) - 100) < 1e-6,
+    `a budget of exactly epsilon is reset to Infinity, so the line keeps its full 100: `
+    + `got ${def.y2 - def.y1}`);
+}
+
+// --- the layout size includes the label's MARGIN, which is what the next label clears --------------
+{
+  // `addPaddingToSize(size, margin)` feeds both the placement and the running width budget. The budget
+  // is the observable that cannot cancel: an edge-anchored label's own offset moves by half its added
+  // width while `offsetPointByPadding` moves it back by the same amount, so a left- or centre-anchored
+  // single label sits in exactly the same place either way. A stretching neighbour does not cancel.
+  const secondWidth = margin => build([
+    { t: 'a', position: { vertical: 'middle', horizontal: 'left' }, ...(margin ? { margin } : {}) },
+    { t: 'b', position: { vertical: 'inherit', horizontal: 'next' }, minWidth: 'stretch' },
+  ]).labelWidgetDefs[1];
+  const bare = secondWidth(null);
+  const withMargin = secondWidth({ top: 0, right: 6, bottom: 0, left: 0 });
+  assert.strictEqual(bare.x2 - bare.x1, 73, 'the whole row less the first label');
+  assert.strictEqual(withMargin.x2 - withMargin.x1, 61,
+    "and less the first label's MARGIN too, not just its box");
+  // A right-anchored label with a right margin moves by the full margin rather than by half of it,
+  // because the anchor offset and the margin nudge pull the same way there.
+  const rightWith = build([{
+    t: 'aa', position: { vertical: 'middle', horizontal: 'right' },
+    margin: { top: 0, right: 6, bottom: 0, left: 0 },
+  }]).labelWidgetDefs[0];
+  assert.strictEqual(rightWith.x2, 34, 'six clear of the node edge at 40');
+}
+
+// --- the legacy shape flag is tested with `===`, not for truthiness -------------------------------
+{
+  // `legacyAutoSize` is reached only when the item has no `tc` and the node has no content, where it
+  // decides below-the-body against centred-on-it. Every other fixture passes `false`, which cannot tell
+  // `true === flag` from `!!flag`.
+  const midY = (item, options) => {
+    const defs = build([{ t: 'abcd' }], { item, options }).labelWidgetDefs;
+    return (defs[0].y1 + defs[0].y2) / 2;
+  };
+  const item = { id: 'n1', t: 'x', w: 10, h: 10 };
+  assert.ok(Math.abs(midY(item, { ...OPTIONS, legacyShapeNodeBehaviour: true }) - 32.56) < 1e-9,
+    'an exactly-true flag places the label below the body');
+  assert.ok(Math.abs(midY(item, { ...OPTIONS, legacyShapeNodeBehaviour: 1 }) - 1.56) < 1e-9,
+    'while a TRUTHY-but-not-true flag does not');
+  assert.ok(Math.abs(midY(item, { ...OPTIONS, legacyShapeNodeBehaviour: 'yes' }) - 1.56) < 1e-9,
+    'nor does a truthy string');
+  // AND THE `w`/`h` TEST IS A CONJUNCTION: one valid dimension is not enough.
+  assert.ok(Math.abs(midY({ id: 'n1', t: 'x', w: 10 },
+    { ...OPTIONS, legacyShapeNodeBehaviour: true }) - 1.56) < 1e-9,
+    'a width with no height does not qualify as legacy auto-sized');
+  assert.ok(Math.abs(midY({ id: 'n1', t: 'x', h: 10 },
+    { ...OPTIONS, legacyShapeNodeBehaviour: true }) - 1.56) < 1e-9, 'nor a height with no width');
+  assert.ok(Math.abs(midY({ id: 'n1', t: 'x', w: 'auto', h: 'auto' },
+    { ...OPTIONS, legacyShapeNodeBehaviour: true }) - 32.56) < 1e-9,
+    "and `'auto'` counts as valid on both axes");
+  assert.ok(Math.abs(midY({ id: 'n1', t: 'x', w: Number.NaN, h: 10 },
+    { ...OPTIONS, legacyShapeNodeBehaviour: true }) - 1.56) < 1e-9, 'while a NaN dimension does not');
+}
+
+// --- the glyph term, as a value ------------------------------------------------------------------
+{
+  // Deep glyphs: `max(halfHeight + halfLabel + allowance, glyphBottom + lineGap + halfLabel)`, plus the
+  // one-pixel nudge. Asserting only that the label moved DOWN leaves both the line gap and the guard
+  // free -- the term is 500 against a body term of 31.56, so almost any arithmetic still wins the max.
+  const deep = build([{ t: 'abcd' }], {
+    item: { id: 'n1', t: 'x', tc: false }, glyphBounds: { bottom: 500, right: 0 },
+  }).labelWidgetDefs[0];
+  const halfLabel = (deep.y2 - deep.y1) / 2;
+  assert.ok(Math.abs(((deep.y1 + deep.y2) / 2) - (500 + LINE_GAP + halfLabel + 1)) < 1e-9,
+    `the glyph term carries the line gap: got ${(deep.y1 + deep.y2) / 2}`);
+
+  // THE GUARD ON THE GLYPH TERM. With no `bottom` at all the term must not be computed, and a `|| 0`
+  // fallback is only distinguishable where `0 + lineGap + halfLabel` BEATS the body term -- which needs
+  // a node whose own half-height plus border is smaller than the line gap. halfHeight 1 and bw 1 give a
+  // body term of 2 against a fallback term of 3.
+  const shallowShape = { halfHeight: 1, bw: 1 };
+  const noGlyphs = build([{ t: 'abcd' }], {
+    item: { id: 'n1', t: 'x', tc: false }, shape: shallowShape,
+  }).labelWidgetDefs[0];
+  assert.ok(Math.abs(((noGlyphs.y1 + noGlyphs.y2) / 2) - (1 + halfLabel + 1 + 1)) < 1e-9,
+    `no glyph bounds, so the body term stands: got ${(noGlyphs.y1 + noGlyphs.y2) / 2}`);
+  // Glyph bounds PRESENT but with no `bottom`: same answer, which is what the `undefined !==` test says
+  // and a `|| 0` does not.
+  const rightOnly = build([{ t: 'abcd' }], {
+    item: { id: 'n1', t: 'x', tc: false }, shape: shallowShape, glyphBounds: { right: 5 },
+  }).labelWidgetDefs[0];
+  assert.strictEqual((rightOnly.y1 + rightOnly.y2) / 2, (noGlyphs.y1 + noGlyphs.y2) / 2,
+    'a glyphBounds without a bottom contributes nothing');
+}
+
+// --- the horizontal glyph arm needs the horizontal to have been INFERRED ---------------------------
+{
+  // A bodyless node with glyphs tucks its label against them -- but only when the caller left the
+  // horizontal unpositioned. An explicit position gets exactly what was asked for. Every glyph fixture
+  // above leaves the position unset, where the flag is true and can be deleted unnoticed.
+  const positioned = { t: 'abcd', position: { vertical: 'middle', horizontal: 'centre' } };
+  const centreX = defs => (defs[0].x1 + defs[0].x2) / 2;
+  assert.strictEqual(
+    centreX(build([positioned], { shape: { hasBody: false }, glyphBounds: { right: 100 } })
+      .labelWidgetDefs),
+    0, 'an explicitly centred label is not tucked against the glyphs');
+  assert.strictEqual(
+    centreX(build([positioned], { shape: { hasBody: false } }).labelWidgetDefs), 0,
+    'with or without them');
+}
+
+// --- the two *WasUndefined flags reach the arms that need them, in that order ----------------------
+{
+  // `shiftForBody(definitions, horizontalWasUndefined, verticalWasUndefined)` -- the horizontal flag
+  // comes SECOND in the call and is used by the horizontal arm, the vertical flag third. With both flags
+  // equal, which every fully-unpositioned single-label fixture has, swapping them is invisible.
+  //
+  // A label that names ONLY its vertical has `verticalWasUndefined: false` and
+  // `horizontalWasUndefined: true`, so the body arm must not fire and only the one-pixel nudge remains.
+  const def = build([{ t: 'abcd', position: { vertical: 'middle' } }],
+    { item: { id: 'n1', t: 'x', tc: false } }).labelWidgetDefs[0];
+  assert.strictEqual((def.y1 + def.y2) / 2, 1,
+    'an explicit vertical means no body shift, whatever the horizontal flag says');
+}
+
+// --- placeLabel takes the GROUP's horizontal, which is the walked one -----------------------------
+{
+  // The override is not defensive: the group's horizontal is `getLastDefinedHorizontal()`, a WALK, while
+  // the label's own is the raw resolved value. They differ whenever a row's first label has an
+  // `'inherit'` horizontal -- which is every bare `'next'` vertical, since `resolveHorizontal` rewrites
+  // `'next'` to `'inherit'`. The label's own value would fall through `horizontalLabelOffset` to 0.
+  const stacked = build([
+    { t: 'aaa', position: { vertical: 'top', horizontal: 'left' } },
+    { t: 'bbb', position: { vertical: 'next' } },
+  ]).labelWidgetDefs;
+  assert.strictEqual(stacked[1].x1, -40,
+    "the second line inherits the LEFT anchor through the walk, rather than falling through to centre");
+  assert.strictEqual(stacked[1].x1, stacked[0].x1, 'so the two lines share a left edge');
+}
+{
+  // ...and the rest of the alignment is load-bearing too: `horizontalLabelOffset` reads `vertical` and
+  // `verticalWasUndefined` for its one special case -- an outside-anchored label whose vertical was
+  // INFERRED as `'next'` is centred on the previous box instead of pushed clear of the node. Replacing
+  // the whole object with just the horizontal loses that.
+  const pair = build([
+    { t: 'aaa', position: { vertical: 'middle', horizontal: 'centre' } },
+    { t: 'bbb', position: { horizontal: 'outside-left' } },
+  ]).labelWidgetDefs;
+  assert.strictEqual(pair[1].x1, -7,
+    'the outside label is centred on the previous box, not pushed clear of the node');
+  assert.strictEqual((pair[1].x1 + pair[1].x2) / 2, (pair[0].x1 + pair[0].x2) / 2,
+    'which is what "continue the previous column" means');
 }
 console.log('MODULE: all assertions passed');

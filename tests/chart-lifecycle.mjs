@@ -17,13 +17,16 @@ function build(o = {}) {
 
   const views = [];
   const createView = (...args) => {
+    const index = views.length;
     const view = {
-      id: `view${views.length}`,
+      id: `view${index}`,
       args,
       cancelScroll: log('view.cancelScroll'),
-      getMinZoom: () => 0.25,
-      getMaxItemZoom: () => 4,
-      settings: () => 'OLD_SETTINGS',
+      // Per-view fingerprints. When every view returned the same `'OLD_SETTINGS'`, reading the NEW view's
+      // settings instead of the old one's was invisible -- the fixtures all agreed.
+      getMinZoom: () => 0.25 + index,
+      getMaxItemZoom: () => 4 + index,
+      settings: () => `SETTINGS_OF_view${index}`,
       setMinZoom: (...a) => { order.push('view.setMinZoom'); view.minZoom = a[0]; },
       setMaxItemZoom: (...a) => { order.push('view.setMaxItemZoom'); view.maxItemZoom = a[0]; },
       fromOldSettings: (...a) => { order.push('view.fromOldSettings'); view.restored = a; },
@@ -44,11 +47,14 @@ function build(o = {}) {
   };
 
   const loadCalls = [];
+  const deferredLoads = [];
   const controller = {
-    setCreateCanvasFn: log('controller.setCreateCanvasFn'),
-    imageGenFn: log('controller.imageGenFn'),
-    setStartGameLoopFn: log('controller.setStartGameLoopFn'),
-    makeBackgroundCanvas: log('controller.makeBackgroundCanvas'),
+    // `log` records only the NAME. Anything whose arguments carry meaning has to keep them, or a swapped
+    // or substituted argument leaves the log identical.
+    setCreateCanvasFn: (...a) => { order.push('controller.setCreateCanvasFn'); [controller.canvasFn] = a; },
+    imageGenFn: (...a) => { order.push('controller.imageGenFn'); [controller.imageGen] = a; },
+    setStartGameLoopFn: (...a) => { order.push('controller.setStartGameLoopFn'); [controller.gameLoop] = a; },
+    makeBackgroundCanvas: (...a) => { order.push('controller.makeBackgroundCanvas'); controller.bgArgs = a; },
     setView: (...a) => { order.push('controller.setView'); controller.view = a[0]; },
     setCanvasContext: (...a) => { order.push('controller.setCanvasContext'); [controller.ctx] = a; },
     setShadowCanvas: (...a) => { order.push('controller.setShadowCanvas'); [controller.shadow] = a; },
@@ -60,8 +66,11 @@ function build(o = {}) {
     load: (...a) => {
       order.push('controller.load');
       loadCalls.push(a);
+      // `deferLoad` HOLDS the completion callback, as a real load does. Invoking it synchronously cannot
+      // tell "renders when the load finishes" from "renders immediately after asking for the load".
+      if (o.deferLoad) deferredLoads.push(a[1]);
       // The model must already be the new one by the time the callback runs.
-      a[1]();
+      else a[1]();
     },
     render: log('controller.render'),
     merge: (...a) => { order.push('controller.merge'); controller.mergeArgs = a; },
@@ -91,6 +100,21 @@ function build(o = {}) {
   const busCalls = [];
   const imageCalls = [];
   const shadowCanvases = [];
+  const mapCalls = [];
+  const interactionCalls = [];
+  // Distinct objects rather than strings, so the two buses can be told apart by identity when the module
+  // forwards them positionally into `createView`.
+  const eventBus = { tag: 'modern-bus', fire: (...a) => { order.push('events.fire'); busCalls.push(['fire', ...a]); } };
+  const legacyBus = { tag: 'legacy-bus', trigger: (...a) => { order.push('legacy.trigger'); busCalls.push(['trigger', ...a]); } };
+  const mapDouble = o.mapComponent ?? {
+    api: { isShown: () => Boolean(o.mapShown), leafletMap: () => ({ remove: log('leaflet.remove') }) },
+    internalUse: {
+      isTransitioning: () => Boolean(o.transitioning),
+      setView: (...a) => { order.push('map.setView'); mapCalls.push(['setView', ...a]); },
+      setSize: (...a) => { order.push('map.setSize'); mapCalls.push(['setSize', ...a]); },
+      preMerge: (payload) => { order.push('map.preMerge'); return { ...payload, projected: true }; },
+    },
+  };
 
   const api = createChartLifecycleApi({
     state,
@@ -98,24 +122,17 @@ function build(o = {}) {
     imageManager: {
       invokeWhenImagesHaveLoaded: (cb) => { order.push('images.wait'); imageCalls.push('wait'); cb(); },
     },
-    events: { fire: (...a) => { order.push('events.fire'); busCalls.push(['fire', ...a]); } },
-    legacyEvents: {
-      trigger: (...a) => { order.push('legacy.trigger'); busCalls.push(['trigger', ...a]); },
-    },
+    events: eventBus,
+    legacyEvents: legacyBus,
     canvasApi: {
       id: () => 'CHART_ID',
       privateSetContainer: (...a) => { order.push('canvasApi.privateSetContainer'); return a; },
     },
-    mapComponent: o.mapComponent ?? {
-      api: { isShown: () => Boolean(o.mapShown), leafletMap: () => ({ remove: log('leaflet.remove') }) },
-      internalUse: {
-        isTransitioning: () => Boolean(o.transitioning),
-        setView: (...a) => { order.push('map.setView'); return a; },
-        setSize: (...a) => { order.push('map.setSize'); return a; },
-        preMerge: (payload) => { order.push('map.preMerge'); return { ...payload, projected: true }; },
-      },
+    mapComponent: mapDouble,
+    interactions: {
+      setCursorFn: (...a) => { order.push('interactions.setCursorFn'); interactionCalls.push(['setCursorFn', ...a]); },
+      destroy: log('interactions.destroy'),
     },
-    interactions: { setCursorFn: log('interactions.setCursorFn'), destroy: log('interactions.destroy') },
     hitTester: { destroy: log('hitTester.destroy') },
     iconAlignmentStore: { clear: log('iconAlignment.clear') },
     unicode: { destroy: log('unicode.destroy') },
@@ -130,7 +147,8 @@ function build(o = {}) {
 
   return {
     api, state, services, controller, order, views, models, cleared, disabled,
-    busCalls, imageCalls, loadCalls, shadowCanvases,
+    busCalls, imageCalls, loadCalls, shadowCanvases, mapCalls, interactionCalls,
+    eventBus, legacyBus, mapDouble, deferredLoads,
   };
 }
 
@@ -154,36 +172,63 @@ const countOf = (order, name) => order.filter(entry => name === entry).length;
 
 // --- initialise records the factories, then sizes ---------------------------------------------------
 {
-  const { api, order, controller } = build();
+  const { api, order, controller, interactionCalls } = build();
   api.initialise('CTX', 800, 400, CANVAS, 'CURSOR', 'IMAGEGEN', 'GAMELOOP');
   // The canvas factory has to be stored before anything uses it: setSize calls it immediately.
   assert.ok(orderOf(order, 'controller.setCreateCanvasFn') < orderOf(order, 'controller.setView'),
     'the factories are handed over before the first resize');
-  assert.ok(order.includes('interactions.setCursorFn'));
-  assert.ok(order.includes('controller.imageGenFn'));
-  assert.ok(order.includes('controller.setStartGameLoopFn'));
+  // Each of the four handoffs gets a DISTINCT value, so none can stand in for another. Asserting only
+  // that the call happened let `setCursorFn(imageGenFn)` through.
+  assert.deepStrictEqual(interactionCalls, [['setCursorFn', 'CURSOR']]);
+  assert.strictEqual(controller.canvasFn, CANVAS);
+  assert.strictEqual(controller.imageGen, 'IMAGEGEN');
+  assert.strictEqual(controller.gameLoop, 'GAMELOOP');
   assert.strictEqual(controller.ctx, 'CTX', 'the context reaches the controller');
   assert.strictEqual(controller.shadow, 'SHADOW_CTX', 'and the shadow canvas its 2d context');
+  // The additive accessor `chartApi` reads to give the export slice the same factory. Not an artifact
+  // member, but the export slice cannot build a canvas without it.
+  assert.strictEqual(api.privateGetCreateCanvasFn(), CANVAS,
+    'and the factory is readable afterwards -- the export slice has no other route to it');
+}
+{
+  // Before `initialise` there is no factory, so the accessor is undefined rather than a stale one.
+  const { api } = build();
+  assert.strictEqual(api.privateGetCreateCanvasFn(), undefined);
 }
 
 // --- the first setSize builds a view and does NOT transfer anything ---------------------------------
 {
-  const { api, state, views, order } = build();
+  const {
+    api, state, views, order, controller, eventBus, legacyBus, mapDouble, mapCalls,
+  } = build();
   api.initialise('CTX', 800, 400, CANVAS);
   assert.strictEqual(views.length, 1, 'one view built');
   assert.strictEqual(state.view, views[0], 'and installed on the shared state');
+  assert.strictEqual(controller.view, views[0],
+    'and the controller is pointed at THAT view -- asserted by identity, since on the first call the '
+    + 'previous view is undefined and passing it instead would look like nothing');
   assert.ok(!order.includes('view.cancelScroll'), 'nothing to cancel on the first call');
   assert.ok(!order.includes('view.fromOldSettings'), 'and nothing to restore');
+  // All six constructor arguments. The two buses are distinct objects, so positional swaps are visible.
   assert.deepStrictEqual(views[0].args.slice(0, 2), [800, 400], 'sized as asked');
+  assert.strictEqual(views[0].args[2], eventBus);
+  assert.strictEqual(views[0].args[3], legacyBus);
   assert.strictEqual(views[0].args[4], 1, 'at scale 1');
+  assert.strictEqual(views[0].args[5], mapDouble,
+    'and the map component, which the viewport needs to project geographic coordinates');
+  // The map is told about the NEW view, by identity.
+  assert.deepStrictEqual(mapCalls, [['setView', views[0]]]);
 }
 
 // --- a later setSize REPLACES the view and transfers its state -------------------------------------
 {
-  const { api, state, views, order } = build();
+  const { api, state, views, order, controller, mapCalls } = build();
   api.initialise('CTX', 800, 400, CANVAS);
   const first = views[0];
   api.setSize('CTX2', 1000, 500, true);
+  assert.strictEqual(controller.view, views[1], 'the controller follows the replacement');
+  assert.deepStrictEqual(mapCalls, [['setView', views[0]], ['setView', views[1]]],
+    'and so does the map -- the NEW view each time, not the one being discarded');
   assert.strictEqual(views.length, 2, 'a viewport cannot be resized, so a new one is built');
   assert.strictEqual(state.view, views[1]);
   assert.notStrictEqual(state.view, first);
@@ -193,22 +238,27 @@ const countOf = (order, name) => order.filter(entry => name === entry).length;
   assert.ok(cancelAt > -1, 'the old view is cancelled');
   assert.ok(cancelAt < order.lastIndexOf('view.fromOldSettings'), 'before anything is restored');
 
+  // The old view's numbers, and they differ from the new view's own -- when every view reported the same
+  // limits and the same settings, reading them off the WRONG view was invisible.
   assert.strictEqual(views[1].minZoom, 0.25, 'the zoom limits are policy and are copied');
   assert.strictEqual(views[1].maxItemZoom, 4);
-  assert.deepStrictEqual(views[1].restored, ['OLD_SETTINGS', false, true],
-    'pan and zoom are re-derived, and the animation flag is forwarded');
+  assert.strictEqual(views[1].getMinZoom(), 1.25, 'and the new view reports different ones of its own');
+  assert.deepStrictEqual(views[1].restored, ['SETTINGS_OF_view0', false, true],
+    'the OLD view supplies the settings; pan and zoom are re-derived and the animation flag forwarded');
 }
 
 // --- setSize's fixed arguments ---------------------------------------------------------------------
 {
   const canvasArgs = [];
   const factory = (...args) => { canvasArgs.push(args); return { context2d: 'SHADOW_CTX' }; };
-  const { api, order } = build();
+  const { api, order, controller } = build();
   api.initialise('CTX', 800, 400, factory);
   assert.deepStrictEqual(canvasArgs[0], [800, 400, false, { willReadFrequently: true }],
     'the shadow canvas is software-backed: it exists to be READ by hit-testing');
-  assert.ok(order.includes('controller.makeBackgroundCanvas'),
-    'and the background canvas is remade at the new size');
+  // Width then height, at a non-square size. Only the log entry was asserted before, so the two
+  // arguments could be swapped freely.
+  assert.deepStrictEqual(controller.bgArgs, [800, 400],
+    'the background canvas is remade at the new size, width first');
   assert.ok(order.includes('cache.clearAppliedFont'),
     'font state is per-context and the context just changed');
   assert.ok(order.includes('map.setView'), 'the map is told about the new view');
@@ -222,19 +272,28 @@ const countOf = (order, name) => order.filter(entry => name === entry).length;
 
 // --- setMapSize and the two api getters -------------------------------------------------------------
 {
-  const { api, order, controller } = build();
+  const { api, order, mapCalls, mapDouble } = build();
   api.setMapSize(300, 200);
   assert.deepStrictEqual(order, ['map.setSize'], 'the map owns its own surface');
+  // The two arguments, at a non-square size. The log entry alone could not see them swapped.
+  assert.deepStrictEqual(mapCalls, [['setSize', 300, 200]], 'width then height');
   assert.strictEqual(api.comboApi(), 'COMBO_API', 'the combo api lives on the CONTROLLER');
-  assert.strictEqual(typeof api.mapApi().isShown, 'function');
-  void controller;
+  assert.strictEqual(api.mapApi(), mapDouble.api,
+    "the PUBLIC map api, not the internalUse half -- asserted by identity, since both are objects");
+  assert.notStrictEqual(api.mapApi(), mapDouble.internalUse);
 }
 
 // --- load replaces the model, and updates the shared service bag -----------------------------------
 {
-  const { api, state, services, models, order, imageCalls } = build();
+  const { api, state, services, models, order, imageCalls, loadCalls, controller } = build();
   const original = state.model;
-  await api.load({ type: 'LinkChart', items: [] });
+  const payload = { type: 'LinkChart', items: ['A', 'B'], layout: 'organic' };
+  await api.load(payload);
+  // The caller's payload reaches the controller UNCHANGED and by identity. Nothing asserted it before, so
+  // a substituted payload would have loaded an empty chart silently.
+  assert.strictEqual(loadCalls.length, 1);
+  assert.strictEqual(loadCalls[0][0], payload);
+  assert.strictEqual(controller.services, services, 'and the same bag object, not a copy');
   assert.ok(order.includes('model.destroy'), 'the old model is destroyed, not emptied');
   assert.strictEqual(models.length, 2, 'and a new one built');
   assert.strictEqual(state.model, models[1]);
@@ -289,8 +348,32 @@ const countOf = (order, name) => order.filter(entry => name === entry).length;
   assert.deepStrictEqual(loadCalls[0][0], {
     type: 'LinkChart', items: [], map: { keepSameMode: true },
   }, 'keepSameMode stops clearing a map chart from dropping back to the plain view');
-  assert.ok(order.lastIndexOf('controller.render') > order.indexOf('controller.load'),
+  assert.ok(orderOf(order, 'controller.render') > orderOf(order, 'controller.load'),
     'and it renders once the load completes');
+}
+{
+  // The render is the load's COMPLETION callback, not a statement that follows the load call. With a
+  // double that runs its callback synchronously the two are indistinguishable, so here the callback is
+  // held -- which is what a real load does while it waits.
+  const { api, order, deferredLoads } = build({ deferLoad: true });
+  api.clear();
+  assert.strictEqual(deferredLoads.length, 1);
+  assert.ok(!order.includes('controller.render'),
+    'nothing is rendered while the load is still outstanding');
+  deferredLoads[0]();
+  assert.ok(order.includes('controller.render'), 'the render is what the load calls back into');
+}
+{
+  // Same for `load`: its own completion work belongs in the callback.
+  const { api, order, deferredLoads } = build({ deferLoad: true });
+  const pending = api.load({ type: 'LinkChart', items: [] });
+  assert.strictEqual(deferredLoads.length, 1);
+  assert.ok(!order.includes('controller.initOverlays'), 'the overlays wait for the load');
+  assert.ok(!order.includes('images.wait'));
+  deferredLoads[0]();
+  await pending;
+  assert.ok(order.includes('controller.initOverlays'));
+  assert.ok(order.includes('images.wait'));
 }
 
 // --- merge ----------------------------------------------------------------------------------------
@@ -342,6 +425,7 @@ const countOf = (order, name) => order.filter(entry => name === entry).length;
 // --- destroy: the ORDER is the behaviour -----------------------------------------------------------
 {
   const { api, order, cleared } = build();
+  api.setRemoveComponentReference(() => { order.push('removeRef'); });
   api.destroy();
   const at = name => orderOf(order, name);
 
@@ -358,12 +442,31 @@ const countOf = (order, name) => order.filter(entry => name === entry).length;
     'and the model is destroyed after the controller that reads it');
 
   // The caches outlive any one chart, so a destroyed chart's metrics must not be readable by the next.
-  for (const name of ['clearBidiCache', 'forgetContainerDirection', 'clearColorCaches',
-    'clearTextMeasurementCaches', 'clearFontSizeCaches']) {
-    assert.ok(order.includes(`cache.${name}`), `${name} is cleared`);
-  }
+  //
+  // ALL SIX, in order, as an exact sequence. Two things make this the right shape. First, `clearAppliedFont`
+  // is also called by `setSize`, so an `order.includes` check on it is satisfied by the wrong call site --
+  // and this is the bag whose being five members short was the project's tenth port error, so an absence
+  // here is precisely the failure worth catching. Second, a bucketed "each of these appears" check has no
+  // positions, and the artifact's sequence at 23634-23640 is what is being reproduced:
+  //
+  //   23634 So()  23635 Si(n.id())  23636 T()  23637 Dn()  23638 Mi()  23639 bi()  23640 Ow()
+  //
+  // `T()` -- `removeComponentReference` -- sits between the second and third, and is interleaved here
+  // rather than asserted separately, because a bucket cannot see it move.
+  assert.deepStrictEqual(cleared.map(entry => entry[0]), [
+    'clearBidiCache', 'forgetContainerDirection', 'clearColorCaches',
+    'clearTextMeasurementCaches', 'clearAppliedFont', 'clearFontSizeCaches',
+  ], 'all six members of the caches bag, in the artifact\'s order');
+  assert.deepStrictEqual(order.filter(entry => entry.startsWith('cache.') || 'removeRef' === entry), [
+    'cache.clearBidiCache', 'cache.forgetContainerDirection', 'removeRef',
+    'cache.clearColorCaches', 'cache.clearTextMeasurementCaches',
+    'cache.clearAppliedFont', 'cache.clearFontSizeCaches',
+  ], 'with the registry detach interleaved where 23636 puts it');
   assert.deepStrictEqual(cleared.find(c => 'forgetContainerDirection' === c[0]),
     ['forgetContainerDirection', 'CHART_ID'], 'the direction cache is keyed by chart id');
+  // And the whole cache sweep runs AFTER the layers are torn down and BEFORE the model is destroyed.
+  assert.ok(at('controller.destroy') < at('cache.clearBidiCache'));
+  assert.ok(at('cache.clearFontSizeCaches') < at('model.destroy'));
 
   // `unicode` is the grapheme service, easy to confuse with the canvas API.
   assert.ok(order.includes('unicode.destroy'));

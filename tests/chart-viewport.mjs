@@ -17,6 +17,7 @@ import { createChartViewportApi } from '../src/chartViewportApi.js';
 /** A controller that records every call and resolves any trailing callback. */
 function recordingController(overrides = {}) {
   const calls = [];
+  const deferredSettings = [];
   const record = name => (...args) => {
     calls.push([name, ...args]);
     const last = args[args.length - 1];
@@ -25,7 +26,17 @@ function recordingController(overrides = {}) {
   return {
     calls,
     labelPosition: (...args) => { calls.push(['labelPosition', ...args]); return 'POS'; },
-    setViewSettings: record('setViewSettings'),
+    // `deferred` HOLDS the completion callback instead of running it, which is what a real animated move
+    // does. With a stub that calls back synchronously, "renders and resolves when the move finishes" and
+    // "renders and resolves immediately after asking for the move" produce the identical call log.
+    deferredSettings,
+    setViewSettings: (...args) => {
+      calls.push(['setViewSettings', ...args]);
+      const last = args[args.length - 1];
+      if ('function' !== typeof last) return;
+      if (overrides.deferSettings) deferredSettings.push(last);
+      else last();
+    },
     render: (...args) => { calls.push(['render', ...args]); },
     options: (...args) => {
       calls.push(['options', ...args]);
@@ -45,7 +56,9 @@ function recordingController(overrides = {}) {
     },
     fitModelHeight: record('fitModelHeight'),
     pan: record('pan'),
-    cancelAnimation: record('cancelAnimation'),
+    // A distinct return value, so `return controller.cancelAnimation()` is not the same as calling it and
+    // returning nothing. The public method is documented as synchronous and value-less.
+    cancelAnimation: (...args) => { calls.push(['cancelAnimation', ...args]); return 'CANCELLED'; },
     layout: record('layout'),
     arrange: record('arrange'),
     ...overrides,
@@ -133,11 +146,35 @@ const mapShown = (shown, transitioning = false) => ({
   const [, target, animate, time] = controller.calls.find(c => 'setViewSettings' === c[0]);
   assert.deepStrictEqual(target, { zoom: 2, offsetX: 0, offsetY: 0 },
     'a partial setting is completed with the ORIGIN at zoom 1, so it recentres');
+  // The DEFAULT zoom needs a setting that does not supply one. Passing `{zoom: 2}` and checking that 2
+  // came through leaves the `zoom: 1` default a disabled branch: any value in the literal would pass.
+  const { api: partial, controller: c3 } = build();
+  await partial.viewOptions({ offsetX: 30 });
+  assert.deepStrictEqual(c3.calls.find(c => 'setViewSettings' === c[0])[1],
+    { offsetX: 30, offsetY: 0, zoom: 1 }, 'an unstated zoom defaults to exactly 1');
   assert.strictEqual(animate, false, 'no animation by default');
   assert.strictEqual(time, 1000, 'but the default duration is still supplied');
   // The explicit render is what makes the promise mean "the chart is in this state".
   assert.deepStrictEqual(controller.calls.at(-1), ['render', 0],
     'render(0) is called before resolving');
+}
+{
+  // The render and the resolution are the MOVE'S completion callback, not statements after the request.
+  // The stub holds the callback here, as a real animated move would while it runs.
+  const controller = recordingController({ deferSettings: true });
+  const { api } = build({ controller });
+  let settled = false;
+  const promise = api.viewOptions({ zoom: 3 }).then(() => { settled = true; });
+  await Promise.resolve();
+  assert.strictEqual(controller.deferredSettings.length, 1, 'the move was asked for');
+  assert.ok(!controller.calls.some(c => 'render' === c[0]),
+    'and nothing is drawn while it is still running');
+  assert.strictEqual(settled, false, 'nor has the caller been told it finished');
+  controller.deferredSettings[0]();
+  await promise;
+  assert.deepStrictEqual(controller.calls.at(-1), ['render', 0]);
+  assert.strictEqual(settled, true,
+    "the promise means 'the chart IS in this state', which is why the explicit render is not redundant");
 }
 
 // --- the animate argument: true, an object, or absent ---------------------------------------------
@@ -180,7 +217,10 @@ const mapShown = (shown, transitioning = false) => ({
   for (const [action, method] of Object.entries(expected)) {
     const { api, controller } = build();
     await api.zoom(action);
-    assert.ok(controller.calls.some(c => method === c[0]), `${action} -> ${method}`);
+    // EXACTLY one controller call, and it is that method. A `some` check is a bucket: it cannot see a
+    // missing `break` sending the action through a second case as well.
+    assert.strictEqual(controller.calls.length, 1, `${action} makes exactly one controller call`);
+    assert.strictEqual(controller.calls[0][0], method, `${action} -> ${method}`);
   }
   // 'one' zooms to exactly 1, passed first.
   const { api, controller } = build();
@@ -249,7 +289,12 @@ const mapShown = (shown, transitioning = false) => ({
 // --- cancelAnimation is a plain synchronous delegation ---------------------------------------------
 {
   const { api, controller } = build();
-  assert.strictEqual(api.cancelAnimation(), undefined);
+  // The stub returns a sentinel, so "value-less" is a real assertion rather than a coincidence of the
+  // double also returning undefined.
+  assert.strictEqual(controller.cancelAnimation(), 'CANCELLED');
+  controller.calls.length = 0;
+  assert.strictEqual(api.cancelAnimation(), undefined,
+    'the public method returns nothing -- it does not forward the controller\'s value');
   assert.deepStrictEqual(controller.calls, [['cancelAnimation']]);
 }
 
@@ -299,6 +344,26 @@ const mapShown = (shown, transitioning = false) => ({
   assert.deepStrictEqual(api.resolveOrderBy({ orderBy: new Date() }), {}, 'a Date');
   assert.deepStrictEqual(api.resolveOrderBy({ orderBy: ['weight'] }), {}, 'an array');
 }
+{
+  // PINNED, NOT ASSERTED AWAY. Two pieces of this slice are unreachable as transcribed, and both are
+  // preserved rather than tidied. Recorded here so a later reader does not mistake either for a live
+  // branch, and so removing one is a deliberate act rather than a cleanup.
+  //
+  //  1. `resolveOrderBy`'s leading `undefined !== orderBy` conjunct is redundant: for `undefined`,
+  //     `'object' !== typeof orderBy` is already true, so the negated disjunction is false regardless.
+  //     Both readings give `{}`.
+  const { api } = build();
+  assert.deepStrictEqual(api.resolveOrderBy({ orderBy: undefined }), {},
+    'undefined yields no ordering, by the typeof test alone');
+  //  2. `layoutOptions`' `orderBy: {}` default can never fire, for the same reason the module's own note
+  //     gives for `tightness: 5`: the explicit write happens first and `resolveOrderBy` never returns
+  //     null or undefined, which is the only condition under which `applyDefaults` fills a key.
+  assert.deepStrictEqual(api.resolveOrderBy({}), {}, 'and the explicit write always supplies an object');
+  assert.deepStrictEqual(api.layoutOptions({}).orderBy, {},
+    'so the default is dead code -- kept as the artifact has it');
+  assert.strictEqual(api.layoutOptions({ tightness: 2 }).tightness, 2,
+    'exactly as the duplicated tightness default is');
+}
 
 // --- layout options ------------------------------------------------------------------------------
 {
@@ -343,6 +408,22 @@ const mapShown = (shown, transitioning = false) => ({
   assert.ok(!('orderBy' in resolved), 'and has no orderBy, which means nothing for a grid');
   assert.ok(!('straighten' in resolved));
   assert.ok(!('pinToFirstFixed' in resolved));
+}
+{
+  // `arrangeOptions` runs the SAME tightness normaliser as `layoutOptions`, and it must -- the two would
+  // otherwise disagree about what `tightness: '4'` means. The `tightness: 5` default masks the call
+  // entirely when nothing is supplied, so this needs a value that has to be coerced.
+  const { api } = build();
+  const caller = { tightness: '4' };
+  const resolved = api.arrangeOptions(caller);
+  assert.strictEqual(resolved.tightness, 4, 'a string tightness is coerced, not passed through');
+  assert.strictEqual(caller.tightness, 4, 'and written back onto the caller\'s object, as in layout');
+  assert.strictEqual(api.arrangeOptions({ tightness: 0 }).tightness, 0,
+    'and zero is honoured rather than defaulted to 5');
+  assert.strictEqual(api.arrangeOptions({ tightness: null }).tightness, 5);
+  // Which is exactly what layoutOptions does with the same input -- the shared helper is the point.
+  assert.strictEqual(api.layoutOptions({ tightness: '4' }).tightness,
+    api.arrangeOptions({ tightness: '4' }).tightness);
 }
 
 // --- layout defaults to 'organic' and passes the resolved options ---------------------------------

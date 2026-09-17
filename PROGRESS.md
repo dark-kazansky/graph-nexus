@@ -55,13 +55,13 @@ list in fan-in order.
 
 | | |
 |---|---|
-| Mutation testing | **19,910** mutants across the 244 modules whose runs are tabulated below, **96.6%** killed; 627 were proved equivalent or dead code, and **42 survived unexplained** — neither killed nor argued away, listed as `unresolved` in the rows below. The other 8 covered modules have **not** been mutation-tested under the current protocol: some were tested under the earlier one, which deleted the suite afterwards and left its evidence as prose in `GAPS.md`, and the rest carry a suite but no mutation evidence. Nothing here can tell those two groups apart — treat the distinction as unknown per module |
+| Mutation testing | **21,109** mutants across the 252 modules whose runs are tabulated below, **96.8%** killed; 664 were proved equivalent or dead code, and **2 survived unexplained** — neither killed nor argued away, listed as `unresolved` in the rows below. The other 0 covered modules have **not** been mutation-tested under the current protocol: some were tested under the earlier one, which deleted the suite afterwards and left its evidence as prose in `GAPS.md`, and the rest carry a suite but no mutation evidence. Nothing here can tell those two groups apart — treat the distinction as unknown per module |
 | Suites in the `npm test` chain | **115** |
 | Modules in `src/` | 252 (plus the `index.js` barrel) |
 | Exports from `src/index.js` | 1,300 |
 | Reconstructed source lines | 76,294 |
 | Artifact lines | 28,823 |
-| `GAPS.md` | 26,352 lines |
+| `GAPS.md` | 28,176 lines |
 | Audit scripts | 18, plus the `mutate.mjs` driver, the `build-mapping.mjs` generator, the `rank-unmeasured.mjs` queue and this script |
 
 <!-- END GENERATED STATUS -->
@@ -76,7 +76,7 @@ five items after it are the previous list, kept because closing them is most of 
 
 | # | outstanding | scale | blocked on |
 |---|---|---|---|
-| A | Mutation-test the **first-wave** modules — the 65 that carry a suite but no evidence under the current protocol | 65 modules | nothing; needs a queue script that ranks them the way `rank-unmeasured.mjs` ranked the second wave. Some were measured under the earlier protocol, which deleted the suite afterwards and left only prose in `GAPS.md`, so their evidence cannot be re-checked. Treat the distinction as unknown per module until each is re-run |
+| ~~A~~ | ~~Mutation-test the first-wave modules~~ | **closed** | all 125 measured; `npm run rank-firstwave` reports the queue empty. 21,109 mutants across 252 of 252 modules. Four more port errors came out of it, and the old protocol's slice counts were shown not to bound suite strength — see below |
 | ~~B~~ | ~~The 32 `unresolved` survivors~~ | **closed** | all 32 resolved: **30 killed, 2 equivalent, 0 unresolved**. Every one was a fixture gap; not one needed a `src/` change, and the recorded reason for leaving it open was wrong in most cases. Total cost to the suite: about 220 ms |
 | ~~C~~ | ~~Decide whether the `leafletInput` map-mode divergence stands~~ | **closed** | split into three and adjudicated separately: the zoom gate was a **sixth port error** and is repaired, the lock gate and the three gesture registrations are accepted permanently with the evidence recorded in the module docstring |
 
@@ -573,8 +573,8 @@ so that two runs never edited the same file. `npm run rank-unmeasured` derives t
 | `onceEvent.js` | 2 | `core-bezier-easing.mjs` | 7, 0 survived |
 | `circlePacking.js` | 2 | `core-circle-packing.mjs` | 172, 9 equivalent |
 | `mapTileCapture.js` | 2 | `core-map-tile-capture.mjs` | 97, 5 equivalent |
-| `labelObject.js` | 1 | `core-label-object.mjs` | 161, 31 unresolved |
-| `labelWidgets.js` | 1 | `label-layout.mjs` | 117, 3 equivalent + 10 unresolved |
+| `labelObject.js` | 1 | `core-label-object.mjs` | 161, 6 equivalent |
+| `labelWidgets.js` | 1 | `label-layout.mjs` | 117, 1 equivalent |
 | `deferredCallbacks.js` | 1 | `core-deferred-callbacks.mjs` | 20, 5 equivalent |
 | `comboHelpers.js` | 1 | `core-deferred-callbacks.mjs` | 27, 0 survived |
 | `layoutMath.js` | 1 | `core-layout-math.mjs` | 29, 0 survived |
@@ -597,6 +597,14 @@ so that two runs never edited the same file. `npm run rank-unmeasured` derives t
 | `apiHandle.js` | 2 | `core-api-handle.mjs` | 27, 1 equivalent |
 | `callbackAdapter.js` | 0 (entry point) | `callback-adapter.mjs` | 63, 3 equivalent |
 | `chartApi.js` | 0 (entry point) | `chart-api.mjs` | 81, 7 equivalent |
+| `emojiRanges.js` | 2 | `core-emoji-ranges.mjs` | 16, 0 survived |
+| `chartExportApi.js` | 1 | `chart-export.mjs` | 103, 0 survived |
+| `chartLifecycleApi.js` | 1 | `chart-lifecycle.mjs` | 124, 2 equivalent |
+| `chartViewportApi.js` | 1 | `chart-viewport.mjs` | 114, 3 equivalent |
+| `chartItemsApi.js` | 1 | `chart-items.mjs` | 172, 1 equivalent |
+| `chartExpandApi.js` | 1 | `chart-expand.mjs` | 225, 6 equivalent |
+| `nodeWidgetBuilder.js` | 0 (entry point) | `node-widgets.mjs` | 181, 14 equivalent + 1 unresolved |
+| `leafletMapController.js` | 1 | `core-leaflet-map-controller.mjs` | 264, 7 equivalent |
 
 `crossingSweep.js` carried the project's only **unresolved** survivors for a while, and closing them is worth
 reading as a method note. Seven mutants in its round-scoring bookkeeping were neither killed nor provably
@@ -2011,6 +2019,20 @@ test uses the wrong notion.
 All nine done, 812 of 812 lines. Ported whole it would be unreadable and untestable; sliced, each piece
 builds against a small stub and gets its own mutation run. The nine are deliberately different testing
 problems, which is most of the argument for the split.
+
+
+> **The `mutants` column below is superseded and was misleading.** These counts come from the earlier
+> protocol, which did not preserve its mutant sets. Every one of these modules has since been re-measured under
+> the current protocol, and the figures are in the main mutation table above. The comparison, module by module,
+> is in `GAPS.md`. The short version: the old numbers **do not bound the strength of the suites**. Slice 3
+> (`chartLifecycleApi`) was scored 68 mutants with one equivalent *while the project's tenth port error was
+> live inside it* — a `caches` bag five members short, so `destroy()` threw and a destroyed chart kept its
+> model. The assertion that should have caught it was an `order.includes` bucket over five of six members,
+> satisfied by the wrong call site. Slice 5 (`chartExpandApi`) was scored 61 mutants with one equivalent; a
+> 225-mutant set left **68 first-run survivors**, 30% of it, because adaptive mode had never been exercised at
+> all. What the old counts do get right is the *ranking* — the two largest slices then are the two that needed
+> the most work now, so the effort was pointed at the right places. Read the column as a record of where work
+> went, never as evidence about coverage.
 
 | slice | module | artifact | mutants | what it is |
 |---|---|---|---|---|

@@ -50,6 +50,24 @@ const charOf = codePoint => String.fromCodePoint(codePoint);
   // asserted rather than a lower bound, because a dropped line during transcription of a ~90-line literal
   // is the realistic failure mode and it would otherwise show up only as one emoji block going missing.
   assert.strictEqual(EMOJI_CODEPOINT_RANGES.length, 79);
+  // The boundary walk further down derives its probe codepoints FROM this table, so it cannot see a bound
+  // that is simply the wrong number -- the table would be acting as its own oracle. These are the numbers
+  // written down independently, straight off artifact 16472/16477/16480, so a single altered digit anywhere
+  // in the literal fails here.
+  assert.strictEqual(EMOJI_CODEPOINT_RANGES.reduce((sum, [low, high]) => sum + low + high, 0),
+    9608557, 'the sum of all 158 bounds, as transcribed');
+  // Plus the individual ranges the rest of this file leans on by name, spelled out as pairs rather than
+  // probed through the lookup.
+  const rangeStartingAt = low => EMOJI_CODEPOINT_RANGES.find(([rangeLow]) => rangeLow === low);
+  assert.deepStrictEqual(rangeStartingAt(169), [169, 169], 'copyright sign');
+  assert.deepStrictEqual(rangeStartingAt(174), [174, 174], 'registered sign');
+  assert.deepStrictEqual(rangeStartingAt(9748), [9748, 9861], 'the umbrella-to-die block');
+  assert.deepStrictEqual(rangeStartingAt(9872), [9872, 9989]);
+  assert.deepStrictEqual(rangeStartingAt(65039), [65039, 65039], 'variation selector 16');
+  assert.deepStrictEqual(rangeStartingAt(126976), [126976, 127231], 'mahjong through playing cards');
+  assert.deepStrictEqual(rangeStartingAt(127561), [127561, 128317]);
+  assert.deepStrictEqual(rangeStartingAt(129351), [129351, 131069], 'the top of the non-tag table');
+  assert.deepStrictEqual(rangeStartingAt(917536), [917536, 917631], 'the flag tag block');
   // Every entry is a well-formed inclusive pair of integers, low first. A reversed pair would match
   // nothing and would be invisible in any test that did not probe that specific range.
   EMOJI_CODEPOINT_RANGES.forEach(([low, high], index) => {

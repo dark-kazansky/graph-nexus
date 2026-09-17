@@ -224,11 +224,25 @@ function build(o = {}) {
     'the render comes BEFORE the dirty flag');
 }
 {
-  const { api, controller, model } = build();
+  const { api, controller, model, order } = build();
   api.setAllLinksDirty();
   assert.ok(!controller.calls.some(c => 'setLastLayout' === c[0]),
     'an undefined argument skips the layout record entirely');
   assert.ok(model.calls.some(c => 'setAllLinksDirty' === c[0]), 'but still redraws');
+  // The render, and its position. Only the model call was asserted, so deleting the render was invisible.
+  assert.deepStrictEqual(order, ['controller.render', 'model.setAllLinksDirty'],
+    'render first, then the flag -- the same backwards-looking order as setAllDirty');
+}
+{
+  // The guard is specifically `undefined !==`, not truthiness, so a falsy-but-present argument still
+  // writes the layout record. `0` is the cheap witness: `(0).linkShape` is undefined, which the record
+  // then stores, and that is a different outcome from skipping the write.
+  const { api, controller } = build();
+  api.setAllLinksDirty(0);
+  const written = controller.calls.find(c => 'setLastLayout' === c[0]);
+  assert.ok(written, 'a falsy-but-present argument is NOT skipped');
+  assert.strictEqual(written[1].linkShape, undefined);
+  assert.strictEqual(written[1].name, 'organic', 'and the previous layout still merges through');
 }
 {
   const { api, controller } = build();
@@ -303,6 +317,57 @@ function build(o = {}) {
   assert.ok(Array.isArray(specs), 'the specifications are passed as an array');
   assert.deepStrictEqual(options, { selfLinks: false },
     'self-links cannot exist for a node that is not in a chart yet');
+  // Two unmeasurable nodes must get two SEPARATE degenerate boxes, not two references to the frozen
+  // constant. A caller adjusting one box would otherwise silently change the other, and every future one.
+  const { api: bare } = build({
+    normalisedNodes: { a: { id: 'a' }, b: { id: 'b' } },
+    nodeWidgetBuilder: { getWidgets: () => undefined },
+  });
+  const [first, second] = bare.getNodeSizes([{ id: 'a' }, { id: 'b' }]);
+  assert.notStrictEqual(first, second, 'a fresh box each time, not the shared constant');
+  first.x2 = 99;
+  assert.strictEqual(second.x2, 0, 'so mutating one does not reach the other');
+  assert.strictEqual(Object.isFrozen(first), false, 'and the returned box is writable');
+}
+{
+  // The specifications are VALIDATED, and validated before they are filtered. A `typeCheck` that is never
+  // called means the measurement is taken from unvalidated input and so need not match what gets drawn.
+  const seen = [];
+  const { api } = build({
+    normalisedNodes: {},
+    itemNormalizer: {
+      typeCheck: (specs) => { seen.push(['typeCheck', specs.map(s => s.id)]); },
+      filterNodesAndLinks: (specs) => {
+        seen.push(['filterNodesAndLinks', specs.map(s => s.id)]);
+        return { nodes: {} };
+      },
+    },
+  });
+  api.getNodeSizes([{ id: 'n1' }, { id: 'n2' }]);
+  assert.deepStrictEqual(seen, [
+    ['typeCheck', ['n1', 'n2']],
+    ['filterNodesAndLinks', ['n1', 'n2']],
+  ], 'validated first, then filtered, both over the same array');
+}
+{
+  // The clone uses `cloneDeep.dPropFilter`, which stops it recursing into `d` -- the caller's own data
+  // object, which may be arbitrarily large or cyclic. So `d` arrives by REFERENCE while everything around
+  // it is copied. A plain deep clone would copy it too, which is the difference asserted here.
+  const data = { deep: { nested: 'payload' } };
+  const caller = { id: 'n1', c: 'red', d: data };
+  let received;
+  const { api } = build({
+    normalisedNodes: {},
+    itemNormalizer: {
+      typeCheck: (specs) => { [received] = specs; },
+      filterNodesAndLinks: () => ({ nodes: {} }),
+    },
+  });
+  api.getNodeSizes(caller);
+  assert.notStrictEqual(received, caller, 'the spec itself is a copy');
+  assert.strictEqual(received.d, data,
+    'but `d` is shared by reference -- the dPropFilter stops the clone recursing into it');
+  assert.strictEqual(received.d.deep, data.deep);
 }
 {
   // The input is CLONED before validation, so a normaliser that rewrites what it is given cannot reach
@@ -349,6 +414,11 @@ function build(o = {}) {
   assert.deepStrictEqual(call[1], ['n1'], 'items are coerced to an array');
   assert.deepStrictEqual(call[2], { time: 250, easing: 'ease', queue: true },
     'options are completed with queue:true');
+  // The DEFAULT easing, which the case above overrides and so cannot see.
+  const { api: bare, controller: c3 } = build();
+  bare.animatePropertiesInternal('n1');
+  assert.deepStrictEqual(c3.calls.find(c => 'animateProperties' === c[0])[2],
+    { time: 1000, easing: 'linear', queue: true }, "easing defaults to 'linear'");
   assert.strictEqual(call[3], 'A');
   assert.strictEqual(call[4], 'B');
   assert.strictEqual(call[5], 'C');
@@ -372,6 +442,10 @@ function build(o = {}) {
   zero.animatePropertiesInternal('n1', { time: 0 });
   assert.strictEqual(c2.calls.find(c => 'animateProperties' === c[0])[2].time, 0,
     'zero is already fine and is left alone');
+  // No test can distinguish `time < 0` from `time <= 0` here, and it is worth saying why rather than
+  // leaving a reader to wonder: the branch's only effect is `resolved.time = 0`, so at exactly 0 both
+  // readings produce 0 -- one by writing it and one by leaving it. `< 0` is what the artifact has.
+  assert.strictEqual(c2.calls.find(c => 'animateProperties' === c[0])[2].time, 0);
 }
 
 // --- ping -----------------------------------------------------------------------------------------
@@ -436,12 +510,37 @@ function build(o = {}) {
   assert.deepStrictEqual(controller.calls.find(c => 'removeItem' === c[0]),
     ['removeItem', ['n1', 'n2']], 'the aggregate is dropped and the rest proceed');
   assert.strictEqual(warnings.length, 1, 'one warning');
-  assert.ok(warnings[0].includes('agg'), 'naming the id');
-  assert.ok(warnings[0].includes('aggregateLinks'), 'and the option that prevents it');
+  // The WHOLE message. `includes('agg')` was satisfied by the word `aggregateLinks` later in the same
+  // sentence, so the id could be dropped from the message and the assertion still passed -- and the id is
+  // the only part that tells the caller which of a batch was refused.
+  assert.strictEqual(warnings[0],
+    "aggregate link agg can't be removed directly. Remove it by removing all its child links, "
+    + 'or prevent its creation by changing your aggregateLinks options.',
+    'naming the id, and naming both ways to actually get rid of one');
   assert.deepStrictEqual(busCalls, [
     ['trigger', 'prechange', 'delete'],
     ['fire', 'prechange', { type: 'delete' }],
   ]);
+}
+{
+  // `info` PRESENT but not an aggregate. The other fixtures return either `{isAggregate: true}` or
+  // `undefined`, so the two conditions agreed and `Boolean(info)` alone passed everything.
+  const { api, controller, warnings } = build({
+    getAggregateInfo: () => ({ isAggregate: false, other: 'metadata' }),
+  });
+  api.removeItem(['n1', 'n2']);
+  assert.deepStrictEqual(controller.calls.find(c => 'removeItem' === c[0]),
+    ['removeItem', ['n1', 'n2']], 'an ordinary link with aggregate metadata is still removable');
+  assert.deepStrictEqual(warnings, [], 'and draws no warning');
+}
+{
+  // The announcement comes BEFORE the removal, and the render after -- a single ordered log, because
+  // `busCalls` and `controller.calls` are separate lists and neither can see the other's position.
+  const { api, order } = build();
+  api.removeItem('n1');
+  assert.deepStrictEqual(order.filter(entry => 'model.getItem' !== entry), [
+    'legacy.trigger', 'events.fire', 'controller.removeItem', 'controller.render',
+  ], 'announced, then removed, then drawn');
 }
 {
   // An id the model does not hold is dropped SILENTLY: already gone is not the same as impossible.
@@ -556,6 +655,14 @@ function build(o = {}) {
   const { api, controller } = build();
   await api.hide([]);
   assert.ok(controller.calls.some(c => 'combo.hide' === c[0]), 'an empty array is still processed');
+  // And so is any other FALSY-but-present id. The guard names three values explicitly rather than testing
+  // falsiness, so `0` and `false` go through -- which the three-value list alone could not show.
+  for (const falsy of [0, false]) {
+    const { api: through, controller: c2 } = build();
+    await through.hide(falsy);
+    assert.deepStrictEqual(c2.calls.find(c => 'combo.hide' === c[0])[1], [falsy],
+      `hide(${JSON.stringify(falsy)}) is processed, not refused`);
+  }
 }
 
 // --- show, and the combo it grows afterwards -------------------------------------------------------
@@ -594,6 +701,42 @@ function build(o = {}) {
     assert.strictEqual(result, undefined);
     assert.strictEqual(controller.calls.length, 0, `show(${JSON.stringify(empty)}) does nothing`);
   }
+  // The same three-value guard, so the same falsy-but-present ids go through.
+  for (const falsy of [0, false]) {
+    const { api, controller } = build({ revealed: [] });
+    await api.show(falsy);
+    assert.deepStrictEqual(controller.calls.find(c => 'combo.show' === c[0])[1], [falsy],
+      `show(${JSON.stringify(falsy)}) is processed`);
+  }
+}
+{
+  // `show` takes the same `true`-means-animate shorthand as `hide`. Nothing exercised it, so the
+  // conditional could be dropped entirely and every object-form fixture still passed.
+  const { api, controller } = build({ revealed: [] });
+  await api.show('n1', false, true);
+  const resolved = controller.calls.find(c => 'show' === c[0])[3];
+  assert.strictEqual(resolved.animate, true, "`true` is shorthand for animating");
+  assert.strictEqual(resolved.time, 1000, 'with the default duration');
+  const { api: plain, controller: c2 } = build({ revealed: [] });
+  await plain.show('n1');
+  assert.strictEqual(c2.calls.find(c => 'show' === c[0])[3].animate, false,
+    'and an absent options object does not animate');
+}
+{
+  // The grow list is a SET. Two revealed nodes under the same parent contribute one id, not two, and a
+  // node that is both a combo and its own parent's child cannot double-count either. With a plain array
+  // the duplicate would reach `ensureMinimumOpenComboSize`, which would then grow the same combo twice.
+  const { api, controller } = build({
+    revealed: ['a', 'b'],
+    nodesById: {
+      a: { id: 'a', parentId: 'p1' },
+      b: { id: 'b', parentId: 'p1' },
+    },
+  });
+  await api.show('n1');
+  assert.deepStrictEqual(
+    controller.calls.find(c => 'combo.ensureMinimumOpenComboSize' === c[0])[1], ['p1'],
+    'the shared parent appears exactly once');
 }
 
 // --- labelPosition --------------------------------------------------------------------------------

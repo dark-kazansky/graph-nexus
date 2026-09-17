@@ -1210,4 +1210,208 @@ const GLYPH_STEPS = 3;
     'and a square node gets none, rather than a default set');
 }
 
+// --- a builder that has never been given options is still usable ----------------------------------
+{
+  // Every case above calls `setOptions` first, so the constructor's SEEDED defaults were dead. They are
+  // not decoration: `chartApi` builds the widget builder before the chart's options exist, and a caller
+  // measuring a node before `load` gets these.
+  const bare = createNodeWidgetBuilder(unicode);
+  bare.setCanvas(ctx);
+  // `truncateLabel` seeds to FALSE, so a hovered node has no truncated label to reveal and gets no
+  // transient widgets at all. Seeded `true` would produce a whole widget set for every hover.
+  assert.strictEqual(bare.getTransientWidgets({ id: 'n', t: 'a long label' }, false, true), undefined,
+    'nothing is truncated by default, so hovering reveals nothing');
+  // The two selection colours seed to distinct values and are NOT interchangeable: the font colour goes
+  // into the label and the selection colour into the fill and the outline.
+  const selected = bare.getTransientWidgets({ id: 'n', t: 'a', c: 'plain', w: 40, h: 40 }, true, false);
+  assert.strictEqual(selected.labels[0].content[0].colour, NAMED_COLORS.white,
+    'the seeded FONT colour goes into the label text');
+  assert.strictEqual(selected.selectionBorder[0].border.colour, NAMED_COLORS.edit,
+    'and the seeded selection colour into the outline -- the two are not interchangeable');
+  assert.notStrictEqual(NAMED_COLORS.edit, NAMED_COLORS.white,
+    'the two seeds differ, which is what makes the assertions above separating');
+}
+{
+  // `truncateLabels: null` -- a caller clearing the option rather than omitting it. The read is
+  // `chartOptions.truncateLabels?.showOnHover`, which yields `undefined` for null; the `&&` paraphrase
+  // yields `null`, and `undefined === showOnHover` is then false, so hover-reveal would be switched OFF
+  // by an option that says nothing about it.
+  const nulled = builderWith({ truncateLabels: null, truncateLabel: undefined });
+  assert.strictEqual(nulled.getTransientWidgets({ id: 'n', t: 'a' }, false, true), undefined,
+    'with nothing truncated there is still nothing to reveal');
+  // The witness has to have truncation ON, so the hover flag is actually consulted.
+  const truncating = builderWith({ truncateLabels: { maxLength: 3 } });
+  assert.ok(truncating.getTransientWidgets({ id: 'n', t: 'abcdefgh' }, false, true),
+    'a truncated label IS revealed on hover');
+  // And an explicit `showOnHover: false` turns it off -- which is the branch that has to stay reachable.
+  const noHover = builderWith({ truncateLabels: { maxLength: 3, showOnHover: false } });
+  assert.strictEqual(noHover.getTransientWidgets({ id: 'n', t: 'abcdefgh' }, false, true), undefined,
+    'unless the caller says not to');
+}
+
+// --- a border with no width takes the default ------------------------------------------------------
+{
+  // `b` without `bw`. Every sized-border case above supplies a `bw`, so `border.width || defaultBorderWidth`
+  // was a disabled branch -- and the width feeds the body's outer extent, so an undefined one makes the
+  // whole descriptor NaN.
+  const widgets = B.getWidgets({ id: 'n', t: 'a', b: 'red', w: 40, h: 40 });
+  assert.strictEqual(widgets.body.border.width, DEFAULT_BW,
+    'an unspecified border width defaults rather than staying undefined');
+  assert.strictEqual(widgets.selectionWidth, DEFAULT_BW, 'and the selection follows it');
+  assert.strictEqual(widgets.body.x1, -(20 + DEFAULT_BW),
+    'the body grows by the full border width on each side, so the number has to be real');
+}
+
+// --- the selection outline's width is the node's, not the default ----------------------------------
+{
+  // `selectionWidth` tracks the border, and the outline is drawn at that width. With a 4-wide border the
+  // default and the real value coincide, so this needs a border that is not 4.
+  const thick = B.getTransientWidgets({ id: 'n', t: 'a', b: 'red', bw: 9, w: 40, h: 40 }, true, false);
+  assert.strictEqual(thick.selectionWidth, 9);
+  assert.strictEqual(thick.selectionBorder[0].border.width, 9,
+    'the highlight is as thick as what it is outlining, not a fixed 4');
+  assert.notStrictEqual(9, DEFAULT_BW);
+}
+
+// --- an open combo's corner radii come from its OPEN style -----------------------------------------
+{
+  // A combo carries a closed `borderRadius` and an open one, and while open it is the open one that is
+  // drawn. Both have to be present and different for the read to be observable.
+  const rectCombos = builderWith({ combos: { shape: 'rectangle' } });
+  const combo = {
+    id: 'c', t: 'a', borderRadius: [3, 3, 3, 3], sh: 'box', c: 'own',
+    _combo: { open: true, comboScale: 1 },
+    oc: { w: 200, h: 120, c: 'f', borderRadius: [9, 9, 9, 9] },
+  };
+  assert.deepStrictEqual(rectCombos.getWidgets(combo).body.cornerRadii, [9, 9, 9, 9],
+    "the OPEN style's radii, not the node's own");
+  assert.deepStrictEqual(rectCombos.getWidgets(combo, false, 'closed').body.cornerRadii,
+    [3, 3, 3, 3], "and a combo drawn closed uses its own");
+}
+
+// --- an open combo's glyphs are placed against its OPEN extents ------------------------------------
+{
+  // `shape.openCombo` carries three derived numbers -- `halfWidth`, `halfHeight` and `meanRadius` -- and
+  // the glyph placement reads a different one depending on the shape. A rectangular combo uses the
+  // half-extents; a circular one uses the mean radius. Nothing asserted any of them, so all three could
+  // be off by a factor of two.
+  const combo = {
+    id: 'c', t: 'a', _combo: { open: true, comboScale: 1 },
+    oc: { w: 400, h: 200, c: 'f', g: [{ p: 'ne', c: 'g' }] },
+  };
+  const rectCombos = builderWith({ combos: { shape: 'rectangle' } });
+  const rectGlyph = rectCombos.getWidgets(combo).glyphs[0];
+  // The north-east glyph sits just outside the half-extents -- not outside the full width and height.
+  assert.ok(rectGlyph.x > 200 && rectGlyph.x < 215,
+    `a rectangular combo's glyph is placed against the HALF width (got ${rectGlyph.x})`);
+  assert.ok(-rectGlyph.y > 100 && -rectGlyph.y < 110,
+    `and against the half height (got ${rectGlyph.y})`);
+  // `meanRadius` is the (width + height) / 4 the glyph SIZER grows glyphs by -- a quarter of the sum, not
+  // a half of it. It reaches `effectiveScale` as the input to a logistic, so a doubled value inflates
+  // every glyph in every open combo. Nothing measured a glyph's radius inside a combo before.
+  assert.strictEqual(rectGlyph.r, 11.497193813749984,
+    'the glyph is grown by the mean of the two half-extents, 150');
+  assert.ok(rectGlyph.r > 10,
+    'which is more than the ordinary radius, so the growth is live rather than inert');
+  const circleGlyph = B.getWidgets(combo).glyphs[0];
+  assert.strictEqual(circleGlyph.r, rectGlyph.r,
+    'and the mean radius does not depend on the shape');
+  // A circle's is placed on a circle of the MEAN radius, (400 + 200) / 4 = 150, at 45 degrees: so both
+  // coordinates are near 150 * cos(45) plus the glyph's own overhang, and equal to each other.
+  assert.ok(Math.abs(circleGlyph.x + circleGlyph.y) < 1e-9,
+    'a circular combo places on the diagonal');
+  assert.ok(circleGlyph.x > 140 && circleGlyph.x < 150,
+    `and against the mean radius of 150 (got ${circleGlyph.x})`);
+  assert.ok(circleGlyph.x < rectGlyph.x,
+    'the two derivations differ, which is what makes each assertion separating');
+}
+
+// --- a half-open combo interpolates from its CLOSED auto size --------------------------------------
+{
+  // While a combo animates open, its size is interpolated from the closed auto size toward the open one.
+  // `autoSizeFromLabels`' auto branch is reached ONLY from here, so a combo that is auto on one axis is
+  // the only witness for it -- and a half-auto one separates the two axes.
+  const rectCombos = builderWith({ combos: { shape: 'rectangle' } });
+  const base = {
+    id: 'c', t: 'a very long combo label indeed here', _combo: { open: true, comboScale: 0.5 },
+    oc: { w: 400, h: 200, c: 'f' },
+  };
+  // Explicit width, auto height: the closed width is 60 as given, and the closed height comes from the
+  // labels, floored to the 54 minimum. Halfway to 400 x 200 is 230 x 127.
+  const halfAutoHeight = rectCombos.getWidgets({ ...base, w: 60, h: 'auto' }).nodeSize;
+  assert.deepStrictEqual(halfAutoHeight, { width: 230, height: 127 },
+    'the explicit axis keeps its own closed value and the auto one comes from the labels');
+  // Auto width, explicit height: now it is the WIDTH that comes from the labels, and it is much wider
+  // than 54 -- so the two axes cannot be reading the same number.
+  const halfAutoWidth = rectCombos.getWidgets({ ...base, w: 'auto', h: 30 }).nodeSize;
+  assert.ok(halfAutoWidth.width > 200,
+    `the label-derived width is large (got ${halfAutoWidth.width})`);
+  assert.strictEqual(halfAutoWidth.height, 115, 'while the explicit height interpolates from 30');
+  assert.notStrictEqual(halfAutoWidth.width, halfAutoHeight.width);
+}
+{
+  // A half-open CIRCULAR combo stays round throughout the animation: the interpolated height is the
+  // interpolated WIDTH, not an interpolation of the heights. With a non-square `oc` and a non-square
+  // closed size the two answers differ, which they did not in any square fixture.
+  const half = {
+    id: 'c', t: 'a very long combo label indeed here', w: 60, h: 'auto',
+    _combo: { open: true, comboScale: 0.5 }, oc: { w: 400, h: 200, c: 'f' },
+  };
+  const size = B.getWidgets(half).nodeSize;
+  assert.strictEqual(size.width, 230);
+  assert.strictEqual(size.height, size.width,
+    'the height mirrors the width, so a circle animating open never goes oval');
+  assert.notStrictEqual(size.height, 127,
+    'and specifically it is NOT the interpolation a rectangle would get');
+}
+{
+  // `shape.e` has exactly one consumer in the whole pipeline -- the radial slack a half-open combo's
+  // glyphs are pushed out by -- so `e: 0` is the only input that separates `item.e ?? 1` from
+  // `item.e || 1`. Measured rather than reasoned: with `e: 0` the glyph's own scale collapses.
+  const rectCombos = builderWith({ combos: { shape: 'rectangle' } });
+  const half = e => rectCombos.getWidgets({
+    id: 'c', t: 'a', w: 'auto', h: 'auto', e,
+    _combo: { open: true, comboScale: 0.5 }, oc: { w: 400, h: 200, c: 'f', g: [{ p: 'ne', c: 'g' }] },
+  }).glyphs[0];
+  const zero = half(0);
+  const one = half(1);
+  assert.notStrictEqual(zero.x, one.x,
+    'a scale of ZERO is a real scale and is not defaulted to 1');
+  assert.strictEqual(zero.border.width, 0, 'it collapses the glyph border');
+  assert.ok(one.border.width > 0);
+}
+
+// --- redundancies, pinned rather than tidied -------------------------------------------------------
+{
+  // The module header already records three provably-equivalent survivors. A second, larger mutant set
+  // found several more, and they are recorded here because each looks like a bug on a first read:
+  //
+  //  1. `options.combos.shape` only ever matters when it is exactly `'rectangle'` -- `resolveNodeShape`
+  //     tests for that one string -- so `'circle'` and `'box'` are interchangeable.
+  assert.strictEqual(
+    builderWith({ combos: { shape: 'box' } }).getWidgets(
+      { id: 'c', t: 'a', _combo: { open: true, comboScale: 1 }, oc: { w: 80, h: 40, c: 'f' } },
+    ).body.type,
+    builderWith({ combos: { shape: 'circle' } }).getWidgets(
+      { id: 'c', t: 'a', _combo: { open: true, comboScale: 1 }, oc: { w: 80, h: 40, c: 'f' } },
+    ).body.type,
+    "any combos shape other than 'rectangle' resolves to a circle",
+  );
+  //  2. `shape.openCombo.halfWidth` and `.halfHeight` have NO consumer -- the glyph and label builders
+  //     read the top-level `shape.halfWidth`, and only `meanRadius` and `comboScale` are taken off the
+  //     `openCombo` sub-object. They are carried because the artifact carries them.
+  //  3. `border.width || defaultBorderWidth` cannot fire: `makeBorderDescriptor` already defaults `bw`
+  //     to `STYLE.defaultBorderWidth`, and returns a descriptor only when `hasVisibleBorder` -- which
+  //     requires `width > 0`. So the width is always a positive number by then.
+  assert.strictEqual(B.getWidgets({ id: 'n', t: 'a', b: 'red', bw: 0, w: 40, h: 40 }).body,
+    undefined, 'a zero-width border is no border at all -- and with no fill, no body either');
+  //  4. `nodeSize`'s closing `width ?? 0` cannot fire either, for the reason the header gives for
+  //     `|| 0`: that return is reached only when `hasUsableDimensions` held for both dimensions, so each
+  //     is `'auto'` -- already replaced above -- or a non-NaN number.
+  //  5. `getTransientWidgets`' opening `if (!selected && !hovered) return undefined` is redundant: with
+  //     both false the `if (selected)` block is skipped and `showFullLabel` is falsy, so the closing
+  //     expression returns `undefined` anyway. Kept because it says what it means.
+  assert.strictEqual(B.getTransientWidgets({ id: 'n', t: 'a' }, false, false), undefined);
+}
+
 console.log('MODULE: all assertions passed');

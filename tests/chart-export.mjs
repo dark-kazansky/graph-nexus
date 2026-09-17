@@ -13,6 +13,8 @@ import { createChartExportApi } from '../src/chartExportApi.js';
 
 function build(o = {}) {
   const order = [];
+  const appendSaw = [];
+  const deferred = [];
   const log = name => (...args) => { order.push(name); return args; };
 
   const canvases = [];
@@ -62,7 +64,10 @@ function build(o = {}) {
       },
       fitToModel: (...a) => { order.push('export.fitToModel'); controller.fitArgs = a; },
       initOverlays: log('export.initOverlays'),
-      drawChart: (...a) => { order.push('export.drawChart'); controller.drawArgs = a; },
+      // EVERY draw's arguments, not just the last. `drawArgs` on its own could not tell the two passes
+      // apart, so a changed argument on the first pass was invisible.
+      drawCalls: [],
+      drawChart: (...a) => { order.push('export.drawChart'); controller.drawArgs = a; controller.drawCalls.push(a); },
     };
     exportControllers.push(controller);
     return controller;
@@ -92,13 +97,34 @@ function build(o = {}) {
     options: () => ({ watermark: 'W', gradient: 'G', logo: 'L', navigation: { shown: true } }),
     backgroundOpacity: () => 0.75,
     imageGenFn: () => 'LIVE_IMAGEGEN',
-    getItemExtents: (cb) => { order.push('live.getItemExtents'); cb(); },
-    appendSerializationData: (into) => { order.push('live.appendSerializationData'); into.layout = 'L'; },
+    // `deferItemExtents` holds the callback instead of running it, which is what the real measuring pass
+    // does. A stub that calls back synchronously cannot tell "renders inside the callback" from "renders
+    // beside it", and the whole point of the recovered `R` is that the render is the callback.
+    getItemExtents: (cb) => {
+      order.push('live.getItemExtents');
+      if (o.deferItemExtents) deferred.push(cb);
+      else cb();
+    },
+    appendSerializationData: (into) => {
+      order.push('live.appendSerializationData');
+      // The keys present AT THE MOMENT OF THE CALL, so the sequence is observable. Comparing only the
+      // finished object cannot see `viewSettings` being attached early, because it is attached either way.
+      appendSaw.push(Object.keys(into).slice());
+      into.layout = 'L';
+    },
     getChartCanvas: () => 'LIVE_CANVAS',
     drawBackground: 'DRAW_BG',
   };
 
   const mapToDataUrlCalls = [];
+  const overlaysCalls = [];
+  const interactionsList = [];
+  // A distinct object, so "the export chart shares the live image cache" can be asserted by identity
+  // rather than by the fact that something truthy was passed.
+  const sharedImageManager = {
+    tag: 'shared-image-manager',
+    waitForImages: (cb) => { order.push('images.wait'); cb(); },
+  };
   // Distinct objects rather than strings, so a mutant that substitutes a literal is visible.
   const exportEvents = { tag: 'export-events' };
   const exportLegacy = { tag: 'export-legacy' };
@@ -106,9 +132,7 @@ function build(o = {}) {
     state: {
       model, view: liveView, controller: liveController, internalApi: 'INTERNAL_API',
     },
-    imageManager: {
-      waitForImages: (cb) => { order.push('images.wait'); cb(); },
-    },
+    imageManager: sharedImageManager,
     mapComponent: {
       api: { isShown: () => Boolean(o.mapShown) },
       internalUse: {
@@ -123,19 +147,29 @@ function build(o = {}) {
     iconAlignmentStore: 'ICONS',
     createCanvas,
     createView,
-    createOverlays: (...args) => { order.push('createOverlays'); return { args, tag: 'OVERLAYS' }; },
+    createOverlays: (...args) => {
+      order.push('createOverlays');
+      const overlays = { args, tag: 'OVERLAYS' };
+      overlaysCalls.push(overlays);
+      return overlays;
+    },
     createController,
-    createInteractions: (...args) => ({
-      args,
-      setServices: (...a) => { order.push('interactions.setServices'); return a; },
-    }),
+    createInteractions: (...args) => {
+      const interactions = {
+        args,
+        setServices: (...a) => { order.push('interactions.setServices'); [interactions.services] = a; },
+      };
+      interactionsList.push(interactions);
+      return interactions;
+    },
     createEvents: () => exportEvents,
     createLegacyEvents: () => exportLegacy,
   });
 
   return {
     api, order, canvases, exportViews, exportControllers, model, selectionState,
-    mapToDataUrlCalls, exportEvents, exportLegacy,
+    mapToDataUrlCalls, exportEvents, exportLegacy, appendSaw, overlaysCalls, interactionsList,
+    imageManager: sharedImageManager, deferred,
   };
 }
 
@@ -149,6 +183,14 @@ function build(o = {}) {
   }, 'the model supplies the items, the controller appends into the SAME object, the view is added last');
   assert.ok(order.includes('live.appendSerializationData'));
   assert.ok(!('map' in out), 'no map block when there is no map data');
+}
+{
+  // The ORDER, not just the result. `viewSettings` is attached LAST, so the controller must not see it --
+  // asserting only the finished object cannot distinguish that, since the key is present either way.
+  const { api, appendSaw } = build();
+  api.serialize();
+  assert.deepStrictEqual(appendSaw, [['type', 'items']],
+    'the controller is handed the model output alone, before viewSettings or map are attached');
 }
 {
   const { api } = build({ mapSerialized: { centre: [1, 2] } });
@@ -293,10 +335,36 @@ function build(o = {}) {
   assert.deepStrictEqual(canvases[0].args.slice(0, 2), [420, 420],
     'the padded extents stand; a smaller watermark reserves nothing');
 }
+{
+  // The mirror of the case above, and the one that separates the two axes. There, only the X growth was
+  // live; a `growY` computed from `watermark.WIDTH` was invisible because the X axis was the short one.
+  // Here the chart is wide and SHORT, so it is `growY` that fires -- and the watermark's two dimensions
+  // are deliberately unequal AND the wrong one is too small to matter.
+  const { api, canvases } = build({
+    fullExtents: { x1: 0, y1: 0, x2: 400, y2: 30 },
+    watermarkSize: { width: 100, height: 300 },
+  });
+  await api.toDataURL(0, 0, { fit: 'oneToOne' });
+  assert.deepStrictEqual(canvases[0].args.slice(0, 2), [420, 300],
+    'the short axis is grown to the watermark HEIGHT, not its width');
+}
+{
+  // Both axes too small at once, with unequal watermark dimensions, so neither growth can borrow the
+  // other's number and still produce this pair.
+  const { api, canvases } = build({
+    fullExtents: { x1: 0, y1: 0, x2: 10, y2: 10 },
+    watermarkSize: { width: 500, height: 250 },
+  });
+  await api.toDataURL(0, 0, { fit: 'oneToOne' });
+  assert.deepStrictEqual(canvases[0].args.slice(0, 2), [500, 250]);
+}
 
 // --- the second chart is built on FRESH event buses ------------------------------------------------
 {
-  const { api, exportControllers, exportViews, exportEvents, exportLegacy } = build();
+  const {
+    api, exportControllers, exportViews, exportEvents, exportLegacy, model,
+    overlaysCalls, interactionsList, imageManager,
+  } = build();
   await api.toDataURL(800, 400);
   const controller = exportControllers[0];
   // Identity, not equality: the buses the view is given must be the ones the factories returned.
@@ -306,10 +374,40 @@ function build(o = {}) {
   assert.strictEqual(controller.args[1], exportEvents, 'and the controller shares them');
   assert.strictEqual(controller.args[2], exportLegacy);
   assert.strictEqual(controller.args[0], 'INTERNAL_API');
-  assert.strictEqual(controller.args[7], 'MODEL' === controller.args[7] ? 'MODEL' : controller.args[7],
-    'the LIVE model is shared, not copied');
+  // Identity against the live model object. This previously read
+  //   assert.strictEqual(controller.args[7], 'MODEL' === controller.args[7] ? 'MODEL' : controller.args[7])
+  // which is `x === x` -- true of whatever was passed, including the export view.
+  assert.strictEqual(controller.args[7], model, 'the LIVE model is shared, not copied');
+  assert.strictEqual(controller.args[8], exportViews[0], 'and the EXPORT view, not the live one');
   assert.strictEqual(controller.args[9], 'ICONS');
   assert.strictEqual(controller.ctx, 'EXPORT_CTX');
+  // The overlays are built on the export buses and share the live image cache -- asserted by identity,
+  // because passing `null` for the cache would leave the export unable to resolve any image.
+  assert.strictEqual(overlaysCalls.length, 1);
+  assert.strictEqual(overlaysCalls[0].args[0], exportEvents);
+  assert.strictEqual(overlaysCalls[0].args[1], exportLegacy);
+  assert.strictEqual(overlaysCalls[0].args[2], null);
+  assert.strictEqual(overlaysCalls[0].args[3], imageManager, 'the shared image cache, by identity');
+  assert.strictEqual(controller.args[3], overlaysCalls[0], 'and the controller gets those overlays');
+  assert.strictEqual(controller.args[5], imageManager);
+  // The services bag both the controller and the interaction layer are handed. `getView` must reach the
+  // EXPORT view: pointed at the live one, the export would draw against the on-screen camera.
+  assert.strictEqual(controller.services.getView(), exportViews[0]);
+  assert.notStrictEqual(controller.services.getView(), undefined);
+  assert.strictEqual(controller.services.model, model);
+  assert.strictEqual(controller.services.controller, controller);
+  assert.strictEqual(controller.services.interactionsController, interactionsList[0]);
+  assert.strictEqual(controller.services.events, exportEvents);
+  assert.strictEqual(controller.services.legacyEvents, exportLegacy);
+  assert.strictEqual(controller.services.overlays, overlaysCalls[0]);
+  assert.strictEqual(controller.services.imageManager, imageManager);
+  // And the interaction layer is given the SAME bag -- a call that was previously only observable as a
+  // log entry nobody asserted, so dropping it entirely was invisible.
+  assert.strictEqual(interactionsList.length, 1);
+  assert.strictEqual(interactionsList[0].services, controller.services,
+    'the interaction layer shares the services object');
+  assert.strictEqual(interactionsList[0].args[0], exportEvents);
+  assert.strictEqual(interactionsList[0].args[1], exportLegacy);
   assert.strictEqual(controller.shadow, null,
     'no shadow canvas: an export is never hit-tested');
   assert.strictEqual(controller.imageGen, 'LIVE_IMAGEGEN',
@@ -337,6 +435,33 @@ function build(o = {}) {
   assert.strictEqual(options.watermark, undefined);
   assert.strictEqual(options.gradient, undefined);
   assert.strictEqual(options.logo, undefined);
+}
+{
+  // The three strips are INDEPENDENT. Turning them all off together cannot see one reading another's
+  // flag, so each is exercised on its own with the other two left on.
+  const { api: a1, exportControllers: c1 } = build();
+  await a1.toDataURL(800, 400, { gradient: false });
+  assert.strictEqual(c1[0].options_.gradient, undefined);
+  assert.strictEqual(c1[0].options_.logo, 'L', 'the logo survives a dropped gradient');
+  assert.strictEqual(c1[0].options_.watermark, 'W');
+  const { api: a2, exportControllers: c2 } = build();
+  await a2.toDataURL(800, 400, { logo: false });
+  assert.strictEqual(c2[0].options_.logo, undefined);
+  assert.strictEqual(c2[0].options_.gradient, 'G', 'and the gradient survives a dropped logo');
+  assert.strictEqual(c2[0].options_.watermark, 'W');
+  const { api: a3, exportControllers: c3 } = build();
+  await a3.toDataURL(800, 400, { watermark: false });
+  assert.strictEqual(c3[0].options_.watermark, undefined);
+  assert.strictEqual(c3[0].options_.gradient, 'G');
+  assert.strictEqual(c3[0].options_.logo, 'L');
+}
+{
+  // The background canvas is made at the EXPORT pixel size, width first. A square export cannot tell the
+  // two arguments apart, so this one is deliberately not square.
+  const { api, exportControllers } = build();
+  await api.toDataURL(800, 400);
+  assert.deepStrictEqual(exportControllers[0].bgArgs, [800, 400],
+    'width then height, at the final export size');
 }
 
 // --- the four fits --------------------------------------------------------------------------------
@@ -416,7 +541,10 @@ function build(o = {}) {
   const wait = order.indexOf('images.wait');
   assert.ok(firstDraw < wait, 'the first pass triggers the image loads');
   assert.ok(order.lastIndexOf('export.drawChart') > wait, 'the second draws them');
-  assert.deepStrictEqual(exportControllers[0].drawArgs, [true, 2, true]);
+  // BOTH passes' arguments. `drawArgs` alone holds only the last call, so a changed argument on the
+  // first pass -- the one that triggers the image loads -- was invisible.
+  assert.deepStrictEqual(exportControllers[0].drawCalls, [[true, 2, true], [true, 2, true]],
+    'the same three arguments on each pass');
 
   assert.ok(order.indexOf('export.initOverlays') < firstDraw, 'overlays before drawing');
   assert.ok(order.indexOf('exportView.scaleFactor') < order.indexOf('export.initOverlays'),
@@ -424,6 +552,26 @@ function build(o = {}) {
 
   // The live chart drew nothing, but its per-item caches were measured at the export scale.
   assert.ok(order.indexOf('model.setAllDirty') > order.lastIndexOf('canvas.toDataURL'));
+}
+
+// --- the render IS the measuring pass's callback ---------------------------------------------------
+{
+  // The recovered `R`: the artifact declared it, never called it, and used its parameter as the promise's
+  // `resolve`. The correction is that the render runs *as the callback of* `getItemExtents`. A stub that
+  // invokes its callback synchronously cannot tell that from a render placed beside the call, so here the
+  // callback is HELD -- as a real measuring pass would hold it -- and nothing may have been drawn yet.
+  const { api, order, deferred } = build({ deferItemExtents: true });
+  const pending = api.toDataURL(800, 400);
+  assert.strictEqual(deferred.length, 1, 'the measuring pass was handed a callback');
+  assert.ok(order.includes('live.getItemExtents'));
+  assert.ok(!order.includes('export.options'),
+    'and NOTHING is configured or drawn until that callback runs');
+  assert.ok(!order.includes('export.drawChart'));
+  assert.ok(!order.includes('canvas.toDataURL'));
+  deferred[0]();
+  assert.strictEqual(await pending, 'data:image/png;base64,EXPORTED',
+    'running the callback is what produces the data URL');
+  assert.ok(order.includes('export.drawChart'));
 }
 
 // --- a tainted canvas becomes a named error --------------------------------------------------------

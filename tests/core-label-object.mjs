@@ -274,21 +274,25 @@ const UNBOUNDED = { width: Number.POSITIVE_INFINITY, height: Number.POSITIVE_INF
   // would be the same either way -- so the probe is a MUTATED STYLE. Styles are plain objects the caller
   // owns, so mutating one between calls is a fair thing to do; and a cache that is intact must return
   // the value computed before the mutation.
+  // THE AVAILABLE WIDTH MUST EXCEED THE CONTENT WIDTH for the probe to say anything. `'identityprobe'`
+  // is 13 characters at 10 each, so at an available width of 100 a stretching label reports 130 either
+  // way -- the stale value and the recomputed one agree, and a cache that invalidated on every call
+  // looks identical. At 300 they separate: 130 stale against 300 stretched.
   const style = { t: 'identityprobe', fs: 20, padding: { left: 0, right: 0, top: 0, bottom: 0 } };
   const label = labelOf(style);
-  label.setAvailableSize({ width: 100, height: 100 });
+  label.setAvailableSize({ width: 300, height: 100 });
   const before = label.getSize().width;
-  assert.ok(before > 0);
+  assert.strictEqual(before, 130, 'the natural content width, wider than nothing and narrower than 300');
 
   style.minWidth = 'stretch';
-  label.setAvailableSize({ width: 100, height: 100 });
+  label.setAvailableSize({ width: 300, height: 100 });
   assert.strictEqual(label.getSize().width, before,
-    'an equal-but-distinct size object left the cache alone, so the stale width stands');
+    'an equal-but-distinct size object left the cache alone, so the stale 130 stands rather than 300');
 
   // And a genuine change picks the mutation up, which is what proves the cache was the reason above
   // rather than the style mutation simply having no effect.
-  label.setAvailableSize({ width: 300, height: 100 });
-  assert.strictEqual(label.getSize().width, 300, 'now it stretches');
+  label.setAvailableSize({ width: 301, height: 100 });
+  assert.strictEqual(label.getSize().width, 301, 'now it stretches');
 }
 {
   // `getSize` MEMOISES ON THE CLOSURE, and with no `setAvailableSize` in between a second call must
@@ -983,6 +987,275 @@ const UNBOUNDED = { width: Number.POSITIVE_INFINITY, height: Number.POSITIVE_INF
   const asNode = labelOf(style, { item: { id: 'n' }, asOpenCombo: false }).getPushContent();
   assert.notStrictEqual(asCombo, asNode,
     `the open-combo gate changes the answer: combo ${asCombo}, node ${asNode}`);
+}
+
+/* ============================================ isSpecified's three arms, one input each */
+{
+  // `isSpecified` REACHES THE OUTSIDE WORLD ONLY THROUGH `getDisjoint`, and clause 1 already rejects a
+  // `NaN` axis via `Number.isFinite`. So each of the three arms needs CLAUSE 2 -- `!isSpecified(
+  // position.vertical)` -- with a detached predecessor to inherit from: correct code treats the axis as
+  // unspecified and inherits the detachment, and a mutant that treats it as specified does not.
+  //
+  // The predecessor is detached by coordinates in every case; only the follower's axis changes.
+  const inherits = vertical => chainOf([
+    { t: 'first', position: { vertical: 10, horizontal: 10 } },
+    { t: 'second', position: { vertical, horizontal: 'centre' } },
+  ])[1].getDisjoint();
+  // THE `NaN` ARM. A numeric axis that failed to parse is no axis at all, so the label continues the
+  // block before it. Dropping the arm makes `NaN` a specified position and the label attaches.
+  assert.strictEqual(inherits(Number.NaN), true, 'a NaN axis is unspecified, so the detachment carries');
+  // THE `null` ARM, which `undefined === value` alone does not cover.
+  assert.strictEqual(inherits(null), true, 'and so is a null axis');
+  // AND IT IS NOT A TRUTHINESS TEST. An empty-string axis is PRESENT, so this label pins itself down on
+  // both axes and inherits nothing -- the one input that separates the seven-term test from `!!value`.
+  assert.strictEqual(inherits(''), false, "an empty string is a specified axis, so nothing is inherited");
+  // The same for a `0` axis, which clause 1 detaches outright rather than inheriting.
+  assert.strictEqual(inherits(0), true, 'while 0 is a real coordinate and detaches on clause 1');
+}
+
+/* ============================================ stretchFillsBox, term by term */
+{
+  // `stretchFillsBox`'s RESULT IS VISIBLE ONLY AS `stretchAxis`'s `suppressed` ARGUMENT, which
+  // short-circuits to `'none'`. So the observable is `getPushContent() !== 'none'`, and every fixture
+  // here has to be an open combo (the gate) with neither axis outside (or `stretchAxis` returns `'none'`
+  // for its own reasons and the suppression is invisible).
+  //
+  // Four terms over `{minWidth, minHeight} x {vertical, horizontal}`, and each needs a combination that
+  // flips its own term while leaving the other three false. A single "does the gate work" contrast --
+  // which is all this file had -- pins none of them.
+  const push = (style) => labelOf(style, { item: { id: 'n' }, asOpenCombo: true }).getPushContent();
+
+  // MIDDLE **AND** CENTRE, not or. Dead centre on one axis only is not a filled box.
+  assert.strictEqual(push({ t: 'a', position: { vertical: 'middle', horizontal: 'left' } }),
+    'horizontal', 'middle without centre does not fill the box');
+  assert.strictEqual(push({ t: 'a', position: { vertical: 'top', horizontal: 'centre' } }),
+    'vertical', 'nor centre without middle');
+  assert.strictEqual(push({ t: 'a', position: { vertical: 'middle', horizontal: 'centre' } }),
+    'none', 'both together do');
+
+  // BOTH MINIMUMS STRETCHING is a conjunction, and the single-axis terms do not cover it: a
+  // width-stretching label that IS middle-aligned fires no term at all, so an `||` here is visible.
+  assert.strictEqual(
+    push({ t: 'a', minWidth: 'stretch', position: { vertical: 'middle', horizontal: 'left' } }),
+    'horizontal', 'one stretching axis on a middle-aligned label fills nothing');
+  // THE WIDTH TERM'S POLARITY: a stretching width fills the box when the vertical is NOT middle. The
+  // fixture above is the negation of this one, and the two together pin the `!==`.
+  assert.strictEqual(
+    push({ t: 'a', minWidth: 'stretch', position: { vertical: 'top', horizontal: 'left' } }),
+    'none', 'a stretching width off the middle does fill it');
+  // AND `stretchWidth` READS `minWidth`. The fixture just above is the one that shows it: swap the
+  // property and the term goes false, because this label's `minHeight` is absent.
+  // THE HEIGHT TERM'S POLARITY, and the argument order. A stretching height fills the box when the
+  // horizontal is NOT centre -- so a centred one does not, which also fails if the resolved vertical and
+  // horizontal arrive the other way round.
+  assert.strictEqual(
+    push({ t: 'a', minHeight: 'stretch', position: { vertical: 'top', horizontal: 'centre' } }),
+    'horizontal', 'a stretching height at centre fills nothing, on either axis order');
+  assert.strictEqual(
+    push({ t: 'a', minHeight: 'stretch', position: { vertical: 'top', horizontal: 'left' } }),
+    'none', 'while off-centre it does');
+}
+
+/* ============================================ the initial available size, and the scale base */
+{
+  // THE AVAILABLE SIZE STARTS UNBOUNDED, so a label asked before `setAvailableSize` reports its natural
+  // size rather than a crushed one. Observed through an `'auto'` font, which is the one path that
+  // distinguishes "unbounded" from "bounded at 0": unbounded returns the item's size untouched, while any
+  // finite bound sends it through the fitter.
+  const early = labelOf({ t: 'abcd', fs: 'auto', padding: { left: 0, right: 0, top: 0, bottom: 0 } },
+    { item: { id: 'n', fs: 24 } });
+  assert.strictEqual(early.toLabelDefinition({}).content[0].size, 24,
+    'the item size, because neither axis is bounded yet');
+  assert.strictEqual(early.getSize().width, 4 * 12, 'and the natural width, not zero');
+}
+{
+  // `applyScaleFactor` MULTIPLIES THE **BASE** SCALE, and the base is only distinguishable from 1 on an
+  // open combo with an `e`. Every plain-node fixture has a base of 1, where `baseScale * factor` and
+  // `factor` are the same number.
+  const combo = labelOf({ t: 'abcd', fs: 20, padding: { left: 0, right: 0, top: 0, bottom: 0 } },
+    { item: { id: 'n', e: 3 }, asOpenCombo: true });
+  combo.setAvailableSize(UNBOUNDED);
+  assert.strictEqual(combo.getSize().width, 120, '4 characters at 10, times the combo scale of 3');
+  assert.strictEqual(combo.applyScaleFactor(2), 6, 'the base times the factor, not the factor');
+  combo.setAvailableSize({ width: 1, height: 1 });
+  combo.setAvailableSize(UNBOUNDED);
+  assert.strictEqual(combo.getSize().width, 240, 'so the label is six times its natural width');
+}
+{
+  // THE OPEN-COMBO FLAG IS PASSED TO `resolveAlignment` TOO, where it defaults an unpositioned label to
+  // OUTSIDE the body -- an open combo's box is full of its children, so there is no room inside it. That
+  // is note 5's fourth effect, and no fixture built as a plain node can see it.
+  const combo = labelOf({ t: 'a' }, { asOpenCombo: true });
+  assert.strictEqual(combo.getPosition().vertical, 'outside-bottom',
+    'an unpositioned combo label is placed below the body');
+  assert.strictEqual(combo.isOutside(), true);
+  assert.strictEqual(labelOf({ t: 'a' }).getPosition().vertical, 'middle',
+    'while a plain node centres it');
+}
+
+/* ============================================ the available-text arithmetic */
+{
+  // THE MINIMUM DEFAULTS TO 0, NOT 1, and the difference is only visible when the available width is
+  // itself below 1 -- everywhere else `Math.min(maxWidth, availableSize.width)` dominates the maximum.
+  // Read through an `'auto'` font size, which is fitted against exactly this number.
+  const fittedAt = width => {
+    const label = labelOf({ t: 'aaaa', fs: 'auto', padding: { left: 0, right: 0, top: 0, bottom: 0 } },
+      { item: { id: 'n', fs: 40 } });
+    label.setAvailableSize({ width, height: 30 });
+    return label.toLabelDefinition({}).content[0].size;
+  };
+  assert.ok(Math.abs(fittedAt(0.5) - 0.234375) < 1e-9, `half a pixel of width: got ${fittedAt(0.5)}`);
+  assert.ok(Math.abs(fittedAt(1) - 0.7421875) < 1e-9, `one pixel: got ${fittedAt(1)}`);
+  assert.ok(fittedAt(0.5) < fittedAt(1), 'and the two are told apart');
+}
+{
+  // THE CLAMP AT 0 IS READ, not merely survived. A `maxWidth` narrower than the padding gives a
+  // NEGATIVE text width before the clamp, and the existing crush fixture only asserted that nothing
+  // threw. An `'auto'` font fitted against that width is where the clamped value actually lands.
+  const crushed = labelOf({
+    t: 'aaaa', fs: 'auto', maxWidth: 4, padding: { left: 10, right: 10, top: 0, bottom: 0 },
+  }, { item: { id: 'n', fs: 40 } });
+  crushed.setAvailableSize({ width: 1000, height: 1000 });
+  const size = crushed.toLabelDefinition({}).content[0].size;
+  assert.ok(Math.abs(size - 0.234375) < 1e-9,
+    `a text width of 0 rather than -16 fits at ${size}`);
+}
+{
+  // `boundedSize` PADS THE CONTENT BEFORE COMPARING IT WITH THE AVAILABLE SIZE, which only matters when
+  // the padded content is WIDER than the space available -- otherwise the maximum picks the available
+  // size and the padding is invisible.
+  const label = labelOf({
+    t: 'abcd', fs: 20, minWidth: 'stretch', padding: { left: 20, right: 20, top: 0, bottom: 0 },
+  });
+  label.setAvailableSize({ width: 30, height: 100 });
+  assert.strictEqual(label.getSize().width, 80,
+    'the padded content, 40 of text and 40 of padding, beats the 30 available');
+}
+{
+  // THE HEIGHT GUARD ASKS ABOUT THE **HEIGHT**. One axis bounded and the other not is the only input
+  // that separates the two guards, and it is what an all-finite or all-infinite fixture cannot do: with
+  // an unbounded height there is nothing to stretch into, so the content height stands.
+  const label = labelOf({
+    t: 'ab', fs: 20, minHeight: 'stretch', padding: { left: 0, right: 0, top: 0, bottom: 0 },
+  });
+  label.setAvailableSize({ width: 100, height: Number.POSITIVE_INFINITY });
+  assert.ok(Math.abs(label.getSize().height - 21.6) < 1e-9,
+    `one padded line, not an infinite stretch: got ${label.getSize().height}`);
+  assert.ok(Number.isFinite(label.getSize().height));
+}
+
+/* ============================================ the auto-font cache and the truncation limit */
+{
+  // `setAvailableSize` CLEARS THE AUTO FONT SIZE along with the other two caches. Observable because a
+  // re-fitted label reports a different size for the same text in a bigger box; a cache left standing
+  // reports the size fitted to the OLD box.
+  const label = labelOf({ t: 'abcd', fs: 'auto', padding: { left: 0, right: 0, top: 0, bottom: 0 } },
+    { item: { id: 'n', fs: 40 } });
+  label.setAvailableSize({ width: 40, height: 40 });
+  const small = label.toLabelDefinition({}).content[0].size;
+  assert.ok(Math.abs(small - 20.234375) < 1e-9, `fitted to the small box: ${small}`);
+  label.setAvailableSize({ width: 400, height: 400 });
+  const big = label.toLabelDefinition({}).content[0].size;
+  assert.ok(Math.abs(big - 200.234375) < 1e-9, `re-fitted to the big one: ${big}`);
+}
+{
+  // AND THE AUTO FONT SIZE **IS** CACHED between calls at the same available size. Same probe as the
+  // other three caches: mutate the style, which the caller owns, and ask again without invalidating.
+  // The fitted size must not move, though the text it is fitted to has grown.
+  const style = { t: 'aaaa', fs: 'auto', padding: { left: 0, right: 0, top: 0, bottom: 0 } };
+  const label = labelOf(style, { item: { id: 'n', fs: 40 } });
+  label.setAvailableSize({ width: 60, height: 60 });
+  const first = label.toLabelDefinition({}).content[0].size;
+  assert.ok(Math.abs(first - 30.234375) < 1e-9, `fitted: ${first}`);
+  style.t = 'aaaaaaaaaaaaaaaaaaaa';
+  assert.strictEqual(label.toLabelDefinition({}).content[0].size, first,
+    'the cached fit, not one recomputed for the longer text');
+  label.setAvailableSize({ width: 61, height: 60 });
+  const refitted = label.toLabelDefinition({}).content[0].size;
+  assert.ok(Math.abs(refitted - 6.1328125) < 1e-9,
+    `and once invalidated the longer text fits much smaller: ${refitted}`);
+}
+{
+  // ONE BOUNDED AXIS IS ENOUGH to reach the fitting path -- the early return needs BOTH unbounded --
+  // and the fitted size is asserted as a value rather than as an inequality against the item's, because
+  // a mutant that takes the early return returns the item's size and any loose bound admits it.
+  const label = labelOf({ t: 'aaaaaaaaaa', fs: 'auto', padding: { left: 0, right: 0, top: 0, bottom: 0 } },
+    { item: { id: 'n', fs: 24 } });
+  label.setAvailableSize({ width: 40, height: Number.POSITIVE_INFINITY });
+  const fitted = label.toLabelDefinition({}).content[0].size;
+  assert.ok(Math.abs(fitted - 8.0625) < 1e-9, `fitted to the bounded width: ${fitted}`);
+  assert.notStrictEqual(fitted, 24, 'not the item size the unbounded early return would have given');
+}
+{
+  // THE TRUNCATION LIMIT REACHES THE WRAP INPUT. Every other fixture in this file passes `false`, which
+  // is a disabled branch: `truncateAndSplitLines` returns the text untouched. It also needs an item that
+  // is truncatable at all -- the helper checks `item.type`, so an item without one is never truncated
+  // however low the limit.
+  const item = { id: 'n', type: 'node' };
+  const truncated = labelOf({ t: 'abcdefgh', fs: 20, padding: { left: 0, right: 0, top: 0, bottom: 0 } },
+    { item, maxLength: 6 });
+  truncated.setAvailableSize(UNBOUNDED);
+  assert.deepStrictEqual(truncated.toLabelDefinition({}).content.map(run => run.text), ['abc...'],
+    'six characters, three of which are the ellipsis');
+  assert.strictEqual(truncated.getSize().width, 60, 'and the label is measured on the truncated text');
+  const whole = labelOf({ t: 'abcdefgh', fs: 20, padding: { left: 0, right: 0, top: 0, bottom: 0 } },
+    { item, maxLength: false });
+  whole.setAvailableSize(UNBOUNDED);
+  assert.strictEqual(whole.getSize().width, 80, 'against 80 with no limit');
+}
+{
+  // A FONT ICON IS RE-FITTED TO THE GLYPH'S **DIAGONAL** before the scale is applied, because an icon is
+  // one glyph inside a circular badge and box-fitting would let it overflow the corners. So an icon's
+  // drawn size is NOT the resolved font size, which is the only thing an assertion on `isFontIcon` or on
+  // the family can see.
+  const iconAt = fs => {
+    const label = labelOf({ fi: { t: 'A' }, fs, padding: { left: 0, right: 0, top: 0, bottom: 0 } });
+    label.setAvailableSize(UNBOUNDED);
+    return label.toLabelDefinition({}).content[0].size;
+  };
+  assert.ok(Math.abs(iconAt(20) - 24.975062189439555) < 1e-9,
+    `the diagonal fit grows the glyph past its nominal size: ${iconAt(20)}`);
+  assert.notStrictEqual(iconAt(20), 20, 'so it is not the resolved size passed through');
+  // Proportional in the size, which is what identifies the fit as the reason rather than a constant.
+  assert.ok(Math.abs(iconAt(100) - iconAt(20) * 5) < 1e-9);
+  // A plain text label of the same size is NOT re-fitted, which is the contrast that localises this to
+  // the icon path.
+  const text = labelOf({ t: 'A', fs: 20, padding: { left: 0, right: 0, top: 0, bottom: 0 } });
+  text.setAvailableSize(UNBOUNDED);
+  assert.strictEqual(text.toLabelDefinition({}).content[0].size, 20);
+}
+
+/* ============================================ positionResolvingNext walks one step only */
+{
+  // `positionResolvingNext` RESOLVES A SINGLE REFERENCE, not a chain: it reads the previous label's
+  // `getPosition()`, not its `getLastDefined*` walk. The two differ only where the previous label's own
+  // vertical is itself unresolved, so a chain of three is the smallest fixture -- and the middle label
+  // has to be `'inherit'` rather than `'next'`, because an `'inherit'` label whose predecessor is
+  // outside is NOT itself outside (its own `'next'` arm never fires) while its walk does reach the
+  // outside value.
+  const chain = chainOf([
+    { t: 'a', position: { vertical: 'outside-top', horizontal: 'centre' } },
+    { t: 'b', position: { vertical: 'inherit', horizontal: 'centre' } },
+    { t: 'c', position: { vertical: 'next', horizontal: 'centre' } },
+  ]);
+  assert.strictEqual(chain[0].isOutside(), true, 'the head is outside');
+  assert.strictEqual(chain[1].isOutside(), false,
+    "an 'inherit' label does not inherit outside-ness -- only a 'next' label does");
+  assert.strictEqual(chain[1].getLastDefinedVertical(), 'outside-top',
+    'though its WALK reaches the outside value, which is what the two readings disagree about');
+  assert.strictEqual(chain[2].isOutside(), false,
+    "so the 'next' label resolves to its predecessor's own 'inherit', not to the walked 'outside-top'");
+}
+{
+  // BOTH INHERITANCE ARMS REQUIRE THE LABEL'S OWN VERTICAL TO BE `'next'`. Dropping that test from arm 3
+  // leaves "my predecessor is outside", which is true of a label that named its own position -- and the
+  // existing `named` fixture cannot see it, because its predecessor is `'bottom'` and not outside.
+  const [, named] = chainOf([
+    { t: 'a', position: { vertical: 'middle', horizontal: 'outside-left' } },
+    { t: 'b', position: { vertical: 'middle', horizontal: 'centre' } },
+  ]);
+  assert.strictEqual(named.isOutside(), false,
+    'a label that names both its own axes is inside, however its outside predecessor sits');
 }
 
 console.log('MODULE: all assertions passed');
