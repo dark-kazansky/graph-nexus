@@ -42,10 +42,17 @@ for (const file of moduleFiles) {
  * Modules already covered by a FIRST-WAVE suite, and therefore already mutation-tested.
  *
  * This exclusion is the point of the script rather than a detail. A second-wave suite imports plenty
- * of support modules — `coreUtils.js`, `color.js`, `box.js` — that have had their own suite and their
- * own mutation run for a long time. Counting a mere import as ownership put `coreUtils.js` at the top
- * of the queue on fan-in 124, which would have meant re-testing the single best-tested module in the
- * tree first. Ownership has to mean "this is the only suite that covers it".
+ * of support modules — `coreUtils.js`, `color.js`, `box.js` — that have had a suite of their own since
+ * the first wave. Counting a mere import as ownership put `coreUtils.js` at the top of the queue on
+ * fan-in 124, ahead of every module the second wave actually introduced. Ownership has to mean "this
+ * is the only suite that covers it".
+ *
+ * **The original wording of this comment also claimed those three had "their own mutation run for a
+ * long time", and called `coreUtils.js` the best-tested module in the tree. Both were false.** Of the
+ * three, only `box.js` has a mutation row; `coreUtils.js` and `color.js` have none, and `coreUtils.js`
+ * has no dedicated test file at all — nine files import it and not one owns it. Excluding it here was
+ * still right, because it is not second-wave work, but it is not *done* work either. It is the top of
+ * the first-wave queue: see `rank-firstwave.mjs`, which is where that queue is now derived.
  */
 const firstWave = new Set();
 for (const test of readdirSync('tests')) {

@@ -125,6 +125,7 @@
     "test:itemschart": "node tests/suite-items-chart.mjs",
     "test:map": "node tests/suite-map.mjs",
     "rank-unmeasured": "node tests/rank-unmeasured.mjs",
+    "rank-firstwave": "node tests/rank-firstwave.mjs",
     "audit:executed": "node tests/audit-executed.mjs",
     "coverage": "rm -rf /tmp/cov && NODE_V8_COVERAGE=/tmp/cov npm test --silent > /dev/null && node tests/audit-executed.mjs /tmp/cov"
   },
