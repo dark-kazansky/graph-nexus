@@ -95,7 +95,18 @@ function makeCanvas() {
         this._2d.fillStyle = '#000000';
       }
     },
-    getContext(kind) {
+    /**
+     * Records `(kind, attributes)` for every request.
+     *
+     * The context attributes are the only observable of `createContext`'s attribute object, and every
+     * one of them is a deliberate choice the module comment defends at length — `depth: false` because
+     * draw order is the only ordering used, `antialias: false` because every edge is either
+     * shader-antialiased or deliberately hard. Without recording them all four are unobservable and
+     * flipping any one survives.
+     */
+    contextRequests: [],
+    getContext(kind, attributes) {
+      this.contextRequests.push([kind, attributes]);
       if (kind === '2d') {
         if (!this._2d) this._2d = make2dContext(this);
         return this._2d;
@@ -307,6 +318,9 @@ const atlasLayers = await import('../src/webglAtlasLayers.js');
 const textureAtlasModule = await import('../src/textureAtlas.js');
 const atlasGlyphsModule = await import('../src/atlasGlyphs.js');
 const { SHADER_SOURCES } = await import('../src/data/shaderSources.js');
+// For the overview backdrop: the renderer copies the cached channel array before forcing its alpha, and
+// the only way to see that it did is to ask the cache afterwards.
+const { toRgbaChannelsCached } = await import('../src/color.js');
 const { LinkShape } = await import('../src/constants.js');
 
 const {
@@ -4875,31 +4889,45 @@ console.log('suite-webgl: atlas layers ok');
 
 const { createWebglRendererCore } = rendererCoreModule;
 
-/** A canvas the core will accept: CSS size, device size, and a fake GL context. */
-function coreCanvas(gl) {
+/**
+ * A canvas the core will accept: CSS size, device size, and a fake GL context.
+ *
+ * The four numbers are deliberately pairwise distinct and the device size is deliberately not the CSS
+ * size — 800/400 gives a device pixel ratio of 2, and 800x600 against 400x320 means a width/height swap
+ * anywhere in the module changes an observable. A square canvas at ratio 1, which is the tempting
+ * fixture, makes `pixelRatio`, both axes and both viewport arguments interchangeable.
+ */
+function coreCanvas(gl, cssHeight = 320) {
   const canvas = makeCanvas();
   canvas.clientWidth = 400;
-  canvas.clientHeight = 300;
+  canvas.clientHeight = cssHeight;
   canvas.width = 800;
   canvas.height = 600;
   currentGlContext = gl;
   return canvas;
 }
 
-/** A drawable layer with non-zero counts in all four buffer families. */
+/** A drawable layer with non-zero, pairwise distinct counts in all four buffer families. */
 function drawableLayer(overrides = {}) {
   const layer = makeLayer(overrides);
   layer.numOfPrimitives = 4;
   layer.id = overrides.id || 'L';
   layer.arcBuffers.totalnumOfVertices = 24;
+  // Every count here is DISTINCT and NON-ZERO on purpose. The four `0 !== a || 0 !== b` guards and the
+  // four `drawItems` argument lists are only separable if no two of the numbers agree: with the
+  // arrowhead counts both left at 0, `||` and `&&` decide the same way, and handing the line buffers to
+  // the bezier shader draws the same vertex count as handing it its own.
   layer.lineBuffers.numOfLines = 1;
-  layer.lineBuffers.numOfArrowheads = 0;
+  layer.lineBuffers.numOfArrowheads = 3;
+  layer.lineBuffers.totalnumOfVertices = 30;
   layer.lineBuffers.needsResize = true;
   layer.bezierBuffers.totalnumOfVertices = 102;
-  layer.bezierBuffers.numOfArrowheads = 0;
+  layer.bezierBuffers.numOfArrowheads = 5;
+  layer.bezierBuffers.numOfLines = 7;
   layer.bezierBuffers.needsResize = true;
   layer.triangleBuffers.numOfTriangles = 2;
   layer.isOverviewImage = false;
+  layer.overview = false;
   layer.useFramebuffer = '';
   layer.drawFramebuffer = '';
   layer.fbAlpha = 1;
@@ -4917,12 +4945,12 @@ const atlasSet = () => ({
   fontIconAtlas: { alphaChannel: false, img: { tag: 'icons' }, rebuild: false },
 });
 
-const viewportDouble = (panX = 10, panY = 20, zoom = 2) => ({
+const viewportDouble = (panX = 10, panY = 20, zoom = 2, width = 100, height = 40) => ({
   offsetXtoWebglPanX: () => panX,
   offsetYtoWebglPanY: () => panY,
   getZoomScale: () => zoom,
-  width: () => 100,
-  height: () => 80,
+  width: () => width,
+  height: () => height,
 });
 
 const renderOptions = (overrides = {}) => ({
@@ -4935,7 +4963,47 @@ const renderOptions = (overrides = {}) => ({
   ...overrides,
 });
 
-const floatSource = () => ({ getTextureSize: () => 64, getData: () => new Float32Array(4) });
+const floatSource = (size = 64) => ({
+  getTextureSize: () => size,
+  getData: () => new Float32Array(4),
+});
+
+/**
+ * A log slice viewed as a context, so `glScript` can render ONE operation rather than the whole run.
+ *
+ * The suite's older core assertions all read `gl.opsOf(name)` over the entire log, which is both
+ * order-blind and history-blind: `opsOf('texImage2D').find(args => args[2] === 'RGB')` was meant to
+ * catch the shadow framebuffer's format and in fact matched an *atlas* upload three calls later, so
+ * making the shadow buffer RGBA survived. Windowing the log is what makes a per-operation script
+ * assertable at all.
+ */
+const since = (gl, mark) => ({
+  log: gl.log.slice(mark),
+  attribName: location => gl.attribName(location),
+});
+
+/** Every camera matrix uploaded in a window, as plain arrays, in order. */
+const matricesIn = window => window.log
+  .filter(entry => entry[0] === 'uniformMatrix4fv').map(entry => [...entry[3]]);
+
+/** Every `uniform4f` in a window, as `[location, ...channels]`. */
+const uniform4fIn = window => window.log
+  .filter(entry => entry[0] === 'uniform4f').map(entry => entry.slice(1));
+
+/**
+ * `cameraFrom({panX, panY, zoom})` as the 16 floats the shaders receive.
+ *
+ * `pan` runs BEFORE `zoom`, and `zoom` does not touch the translation column, so the translation is the
+ * raw pan and the basis is the raw scale. Written out rather than asserted as "some matrix", because
+ * `pan(panY, panX)` and `zoom(-z)` both produce a perfectly plausible-looking matrix.
+ */
+const cameraMatrix = (panX, panY, zoom) => [
+  zoom, 0, 0, 0,
+  0, zoom, 0, 0,
+  0, 0, 1, 0,
+  panX, panY, 0, 1,
+];
+const IDENTITY_MATRIX = cameraMatrix(0, 0, 1);
 
 {
   const gl = makeGl();
@@ -4946,15 +5014,35 @@ const floatSource = () => ({ getTextureSize: () => 64, getData: () => new Float3
     'clearFramebuffers', 'clearTextureAtlas', 'drawShadowCanvas', 'finish', 'getPixels',
     'isFloatingPointSupported', 'render',
   ]);
-  // Context setup, once, at construction. `depth`/`stencil` off and premultiplied blending on are what
-  // the whole pipeline assumes: every colour written by the packers is premultiplied.
   assert.strictEqual(scene.gl, gl, 'the context is published on the scene for the triangle shader');
-  assert.deepStrictEqual(gl.opsOf('blendFunc'), [['ONE', 'ONE_MINUS_SRC_ALPHA']]);
-  assert.deepStrictEqual(gl.opsOf('enable'), [['BLEND']]);
-  assert.deepStrictEqual(gl.opsOf('viewport')[0], [0, 0, 800, 600], 'sized from the drawing buffer');
-  const extensions = gl.opsOf('getExtension').map(([name]) => name);
-  assert.ok(extensions.includes('OES_standard_derivatives'));
-  assert.ok(extensions.includes('OES_element_index_uint'));
+  // EVERY context attribute, exactly. All four are argued for in the module comment — no antialiasing
+  // because every edge is either shader-antialiased or deliberately hard, no depth or stencil because
+  // draw order is the only ordering this renderer uses, no low-power preference because a chart is the
+  // page's main content — and none of them is observable unless the double records them.
+  assert.deepStrictEqual(canvas.contextRequests, [
+    ['webgl', {
+      antialias: false,
+      preferLowPowerToHighPerformance: false,
+      depth: false,
+      stencil: false,
+    }],
+  ], 'one request, for `webgl`, with all four attributes');
+  // Construction as an ORDERED script. The two extension probes come first, then the viewport, then
+  // premultiplied-alpha blending, then blending on, then the transparent clear colour. The repeats are
+  // the line and bezier shaders probing the same extensions for themselves.
+  assert.deepStrictEqual(glScript(gl, ['getExtension', 'viewport', 'blendFunc', 'enable', 'disable',
+    'clearColor', 'getParameter']), [
+    ['getExtension', 'OES_standard_derivatives'],
+    ['getExtension', 'OES_element_index_uint'],
+    ['viewport', 0, 0, 800, 600],
+    ['blendFunc', 'ONE', 'ONE_MINUS_SRC_ALPHA'],
+    ['enable', 'BLEND'],
+    ['clearColor', 0, 0, 0, 0],
+    ['getExtension', 'OES_standard_derivatives'],
+    ['getExtension', 'OES_element_index_uint'],
+    ['getExtension', 'OES_element_index_uint'],
+    ['getParameter', 'MAX_RENDERBUFFER_SIZE'],
+  ]);
   assert.deepStrictEqual(scene.framebuffers, {}, 'and the framebuffer table starts empty');
   // Five programs, each compiled once and cached on the context.
   for (const key of ['arcShader', 'bezierShader', 'lineShader', 'triangleShader', 'rttShader']) {
@@ -4968,16 +5056,14 @@ const floatSource = () => ({ getTextureSize: () => 64, getData: () => new Float3
   // is asked once per frame and `getExtension` is not free.
   const withFloat = makeGl({ extensions: { OES_texture_float: {} } });
   const core = createWebglRendererCore(sceneFor({ canvas: coreCanvas(withFloat) }));
-  const probesBefore = withFloat.opsOf('getExtension')
+  const probes = () => withFloat.opsOf('getExtension')
     .filter(([name]) => name === 'OES_texture_float').length;
-  assert.strictEqual(probesBefore, 0, 'nothing is probed at construction');
+  assert.strictEqual(probes(), 0, 'nothing is probed at construction');
   assert.strictEqual(core.isFloatingPointSupported(true), false, 'the opt-out short-circuits');
-  assert.strictEqual(withFloat.opsOf('getExtension')
-    .filter(([name]) => name === 'OES_texture_float').length, 0, 'without probing at all');
+  assert.strictEqual(probes(), 0, 'without probing at all');
   assert.strictEqual(core.isFloatingPointSupported(false), true);
   assert.strictEqual(core.isFloatingPointSupported(false), true);
-  assert.strictEqual(withFloat.opsOf('getExtension')
-    .filter(([name]) => name === 'OES_texture_float').length, 1, 'probed exactly once');
+  assert.strictEqual(probes(), 1, 'probed exactly once');
 
   const withoutFloat = createWebglRendererCore(sceneFor({ canvas: coreCanvas(makeGl()) }));
   assert.strictEqual(withoutFloat.isFloatingPointSupported(false), false,
@@ -5003,61 +5089,281 @@ const floatSource = () => ({ getTextureSize: () => 64, getData: () => new Float3
   core.clearTextureAtlas(null);
   core.clearTextureAtlas(undefined);
   assert.strictEqual(gl.countOf('deleteTexture'), 3, 'and nothing at all is a no-op');
+  // A NON-array atlas must not be iterated and an array must not be treated as one atlas: with the
+  // `Array.isArray` test inverted the list above would reach `deleteAtlasTexture` whole, whose
+  // `atlas.texture` is undefined, so nothing would be deleted and the count would still look sane.
+  const oneMore = { texture: { kind: 'c' } };
+  core.clearTextureAtlas([oneMore]);
+  assert.strictEqual(oneMore.texture, undefined, 'a one-element list is still a list');
 }
 
 {
+  // FRAMEBUFFER CREATION, as an ordered script, with the device clamp biting.
+  //
+  // `MAX_RENDERBUFFER_SIZE` is 500 against an 800x600 drawing buffer, so both axes clamp. The clamped
+  // values go to the texture, the renderbuffer and the viewport; the UNCLAMPED request — here 0, meaning
+  // "the drawing buffer" — is what lands on the record and is compared next frame. That asymmetry is
+  // the whole point of the size dance: a framebuffer requested larger than the device allows renders
+  // small instead of being torn down and rebuilt every frame.
+  const gl = makeGl({ maxRenderbufferSize: 500 });
+  const scene = sceneFor({ canvas: coreCanvas(gl) });
+  const core = createWebglRendererCore(scene);
+  const atlases = atlasSet();
+  scene.layersToDraw = [drawableLayer({ id: 'bg', drawFramebuffer: 'background' })];
+  const mark = gl.log.length;
+  core.render(viewportDouble(), null, atlases.textAtlas, atlases.fontIconAtlas, [],
+    renderOptions(), false, floatSource(), true, 2);
+  const frame = since(gl, mark);
+  assert.deepStrictEqual(glScript(frame, ['createFramebuffer', 'createRenderbuffer',
+    'bindFramebuffer', 'bindRenderbuffer', 'renderbufferStorage', 'framebufferTexture2D',
+    'framebufferRenderbuffer', 'viewport']), [
+    ['bindFramebuffer', 'FRAMEBUFFER', 'null'],
+    ['viewport', 0, 0, 800, 600],
+    ['createFramebuffer'],
+    ['createRenderbuffer'],
+    ['bindFramebuffer', 'FRAMEBUFFER', 'fb#20'],
+    ['bindRenderbuffer', 'RENDERBUFFER', 'rb#21'],
+    ['renderbufferStorage', 'RENDERBUFFER', 'DEPTH_COMPONENT16', 500, 500],
+    ['framebufferTexture2D', 'FRAMEBUFFER', 'COLOR_ATTACHMENT0', 'TEXTURE_2D', 'texture#22', 0],
+    ['framebufferRenderbuffer', 'FRAMEBUFFER', 'DEPTH_ATTACHMENT', 'RENDERBUFFER', 'rb#21'],
+    // The record is bound AGAIN after the attachments — that trailing bind is `bindFramebuffer(record)`
+    // at the end of `useFramebuffer`, and it is the one that makes the offscreen draw actually land
+    // offscreen. Binding the default framebuffer there instead changes nothing any per-name assertion
+    // can see.
+    ['bindFramebuffer', 'FRAMEBUFFER', 'fb#20'],
+    ['viewport', 0, 0, 500, 500],
+  ]);
+  // The colour texture is allocated at the CLAMPED size, as RGBA — only the shadow buffer is RGB.
+  assert.deepStrictEqual(glScript(frame, ['texImage2D']).filter(entry => entry[9] === 'null'), [
+    ['texImage2D', 'TEXTURE_2D', 0, 'RGBA', 500, 500, 0, 'RGBA', 'UNSIGNED_BYTE', 'null'],
+  ]);
+  // The record carries the UNCLAMPED request.
+  assert.deepStrictEqual(
+    { ...scene.framebuffers.background, framebuffer: 0, renderbuffer: 0, texture: 0 },
+    { framebuffer: 0, renderbuffer: 0, texture: 0, bufferHeight: 0, bufferWidth: 0 },
+  );
+  assert.deepStrictEqual(Object.keys(scene.framebuffers), ['background'],
+    'and only the NAMED buffer is recorded — the many layers asking for `` get no record');
+  // Which is what stops it thrashing: a second identical frame reuses it.
+  core.render(viewportDouble(), null, atlases.textAtlas, atlases.fontIconAtlas, [],
+    renderOptions(), false, floatSource(), true, 2);
+  assert.strictEqual(gl.countOf('createFramebuffer'), 1, 'not recreated on the next frame');
+  assert.strictEqual(gl.countOf('deleteFramebuffer'), 0);
+
+  // Dropping them takes all three attachments down per buffer, in that order.
+  const beforeClear = gl.log.length;
+  core.clearFramebuffers();
+  assert.deepStrictEqual(glScript(since(gl, beforeClear),
+    ['deleteFramebuffer', 'deleteRenderbuffer', 'deleteTexture']), [
+    ['deleteFramebuffer', 'fb#20'],
+    ['deleteRenderbuffer', 'rb#21'],
+    ['deleteTexture', 'texture#22'],
+  ], 'the RECORDS are deleted, not the names — `Object.values`, not `Object.keys`');
+  assert.deepStrictEqual(scene.framebuffers, {});
+  // The table is REPLACED and the module's own alias re-pointed at the replacement. Skipping the
+  // re-point leaves the closure writing new records into the object the consumer already walked away
+  // with, so `scene.framebuffers` would stay empty for the life of the renderer.
+  core.render(viewportDouble(), null, atlases.textAtlas, atlases.fontIconAtlas, [],
+    renderOptions(), false, floatSource(), true, 2);
+  assert.deepStrictEqual(Object.keys(scene.framebuffers), ['background'],
+    'the fresh table is the one the renderer writes to');
+}
+
+{
+  // Resize detection compares the UNCLAMPED request against the record, on either axis. Three frames:
+  // 200x80, then 100x80, then 100x80 again. Only the middle one is a resize.
   const gl = makeGl();
   const scene = sceneFor({ canvas: coreCanvas(gl) });
   const core = createWebglRendererCore(scene);
-  // Drive a render so framebuffers exist, then clear them. The table is REPLACED rather than emptied,
-  // so a consumer holding the old object sees a stable snapshot.
-  scene.layersToDraw = [drawableLayer({ drawFramebuffer: 'background', useFramebuffer: '' })];
   const atlases = atlasSet();
-  core.render(viewportDouble(), null, atlases.textAtlas, atlases.fontIconAtlas, [],
-    renderOptions(), false, floatSource(), true, 2);
-  const created = scene.framebuffers;
-  assert.ok(created.background, 'the layer\'s offscreen buffer was created');
-  core.clearFramebuffers();
-  assert.notStrictEqual(scene.framebuffers, created, 'a fresh table, not the same one emptied');
-  assert.deepStrictEqual(scene.framebuffers, {});
-  // Each framebuffer takes its three attachments down with it.
+  const overviewImage = drawableLayer({ id: 'ov' });
+  overviewImage.isOverviewImage = true;
+  overviewImage.numOfPrimitives = 0;
+  scene.layersToDraw = [overviewImage];
+  const frameAt = (insetWidth) => core.render(
+    viewportDouble(3, 4, 0.5, insetWidth, 40), viewportDouble(3, 4, 0.5, insetWidth, 40),
+    atlases.textAtlas, atlases.fontIconAtlas, [],
+    renderOptions({ overview: { shown: true, p: 'se' } }), false, floatSource(), true, 2,
+  );
+  frameAt(100);
+  frameAt(50);
+  frameAt(50);
+  // `||` not `&&`: a change on ONE axis is a resize. `!==` not `===`: an unchanged size is not.
+  assert.strictEqual(gl.countOf('createFramebuffer'), 2, 'created once, resized once, then reused');
   assert.strictEqual(gl.countOf('deleteFramebuffer'), 1);
-  assert.strictEqual(gl.countOf('deleteRenderbuffer'), 1);
+  assert.deepStrictEqual(Object.keys(scene.framebuffers), ['overview'],
+    '`useFramebuffer(null)` returns to the screen — it does not record a buffer called `null`');
 }
 
 {
+  // ONE `createTexture`, as an ordered script, plus the placeholder atlas it belongs to.
+  //
+  // NEAREST on both filters and CLAMP_TO_EDGE on both wraps: linear filtering on a glyph atlas bleeds
+  // neighbouring glyphs together at fractional positions, and a repeating wrap on a framebuffer texture
+  // wraps the far edge of the chart into the near one. Premultiply is OFF because the atlases arrive
+  // premultiplied and the driver doing it again darkens every edge; flip is OFF because the atlases use
+  // the canvas's top-left origin.
   const gl = makeGl();
   const scene = sceneFor({ canvas: coreCanvas(gl) });
   const core = createWebglRendererCore(scene);
   const atlases = atlasSet();
   const imageAtlases = [];
-  const layer = drawableLayer();
-  scene.layersToDraw = [layer];
+  scene.layersToDraw = [drawableLayer()];
+  const mark = gl.log.length;
   core.render(viewportDouble(), null, atlases.textAtlas, atlases.fontIconAtlas, imageAtlases,
     renderOptions(), false, floatSource(), true, 2);
-
+  const frame = since(gl, mark);
+  const placeholder = imageAtlases[0];
+  assert.deepStrictEqual(glScript(frame, ['createTexture', 'bindTexture', 'pixelStorei',
+    'texParameteri', 'texImage2D']).slice(0, 9), [
+    ['createTexture'],
+    ['bindTexture', 'TEXTURE_2D', `texture#${placeholder.texture.id}`],
+    ['pixelStorei', 'UNPACK_PREMULTIPLY_ALPHA_WEBGL', false],
+    ['pixelStorei', 'UNPACK_FLIP_Y_WEBGL', false],
+    ['texParameteri', 'TEXTURE_2D', 'TEXTURE_WRAP_S', 'CLAMP_TO_EDGE'],
+    ['texParameteri', 'TEXTURE_2D', 'TEXTURE_WRAP_T', 'CLAMP_TO_EDGE'],
+    ['texParameteri', 'TEXTURE_2D', 'TEXTURE_MIN_FILTER', 'NEAREST'],
+    ['texParameteri', 'TEXTURE_2D', 'TEXTURE_MAG_FILTER', 'NEAREST'],
+    // 1x1 RGBA from the four-byte transparent pixel — the placeholder's whole content.
+    ['texImage2D', 'TEXTURE_2D', 0, 'RGBA', 1, 1, 0, 'RGBA', 'UNSIGNED_BYTE', 'Uint8Array[4]'],
+  ]);
   // THREE PLACEHOLDER ATLASES are pushed into the CALLER'S array when the scene has no images, because
   // the triangle shader samples a fixed number and branching in the shader is the alternative.
   assert.strictEqual(imageAtlases.length, 3, 'render mutates its argument — deliberately');
-  assert.ok(imageAtlases.every(atlas => atlas.texture && atlas.alphaChannel === false));
+  for (const atlas of imageAtlases) {
+    assert.deepStrictEqual({ ...atlas, texture: 0, img: 0 },
+      { alphaChannel: false, img: 0, rebuild: false, size: 0, texture: 0 },
+      'the exact stand-in shape: no alpha channel, size 0, and no rebuild pending');
+    assert.strictEqual(atlas.img.length, 4, 'and the source is the shared transparent pixel');
+  }
+  // The three share the one pixel rather than allocating one each.
+  assert.strictEqual(imageAtlases[0].img, imageAtlases[2].img);
+  // Reused across frames rather than re-pushed.
+  core.render(viewportDouble(), null, atlases.textAtlas, atlases.fontIconAtlas, imageAtlases,
+    renderOptions(), false, floatSource(), true, 2);
+  assert.strictEqual(imageAtlases.length, 3);
+}
 
-  // The frame starts on the default framebuffer, sized to the drawing buffer, cleared.
-  assert.deepStrictEqual(gl.opsOf('bindFramebuffer')[0], ['FRAMEBUFFER', null]);
-  assert.ok(gl.opsOf('viewport').some(args => args[0] === 0 && args[2] === 800 && args[3] === 600));
-  assert.ok(gl.opsOf('clear').some(([mask]) => mask === 'COLOR_BUFFER_BIT'));
-  // All four geometry shaders drew: the fixed within-layer z-order is lines, arcs, beziers, triangles.
-  assert.strictEqual(gl.countOf('drawElements'), 2, 'lines and beziers are indexed');
-  assert.strictEqual(gl.countOf('drawArrays'), 2, 'arcs and triangles are not');
-  // The layer's rebuild request is cleared once its buffers have been uploaded.
-  assert.strictEqual(layer.rebuildBuffers, 0);
-  // The frame ends by unbinding all eight texture units — leaving an atlas bound can make the next
-  // framebuffer incomplete rather than merely untidy.
-  const tail = gl.log.slice(-16);
-  assert.strictEqual(tail.filter(entry => entry[0] === 'bindTexture'
-    && entry[2] === null).length, 8);
+{
+  // ONE FRAME, as the ordered sequence of programs and draws.
+  //
+  // Two layers: one following the view, one screen-space chrome. `assignGlobalUniforms` pushes the
+  // frame's uniforms into all four geometry shaders in the order triangle, line, bezier, arc; then each
+  // layer draws in the fixed within-layer z-order line, arc, bezier, triangle. Nothing about that is
+  // visible through `countOf` — swapping which shader gets the line shader's uniforms leaves every
+  // per-name count identical.
+  const gl = makeGl();
+  const canvas = coreCanvas(gl);
+  const scene = sceneFor({ canvas });
+  const core = createWebglRendererCore(scene);
+  const atlases = atlasSet();
+  const programs = {
+    line: `program#${gl.lineShader.program.id}`,
+    arc: `program#${gl.arcShader.program.id}`,
+    bezier: `program#${gl.bezierShader.program.id}`,
+    triangle: `program#${gl.triangleShader.program.id}`,
+    rtt: `program#${gl.rttShader.program.id}`,
+  };
+  const view = drawableLayer({ id: 'view' });
+  const chrome = drawableLayer({ id: 'chrome', useView: false });
+  scene.layersToDraw = [view, chrome];
+  const viewport = viewportDouble(10, 20, 2);
+  const mark = gl.log.length;
+  core.render(viewport, null, atlases.textAtlas, atlases.fontIconAtlas, [],
+    renderOptions(), false, floatSource(), true, 2);
+  const frame = since(gl, mark);
 
-  // The float-texture blob is refreshed only when float textures are available and the mode is not the
-  // plain-redraw one.
+  assert.strictEqual(scene.view, viewport, 'the viewport is published on the scene for the hit test');
+  assert.deepStrictEqual(glScript(frame, ['useProgram']), [
+    // The frame's global uniforms: triangle first, then line, bezier, arc.
+    ['useProgram', programs.triangle],
+    ['useProgram', programs.line],
+    ['useProgram', programs.bezier],
+    ['useProgram', programs.arc],
+    // Layer one, then layer two, each in z-order.
+    ['useProgram', programs.line],
+    ['useProgram', programs.arc],
+    ['useProgram', programs.bezier],
+    ['useProgram', programs.triangle],
+    ['useProgram', programs.line],
+    ['useProgram', programs.arc],
+    ['useProgram', programs.bezier],
+    ['useProgram', programs.triangle],
+  ]);
+  // The draw calls, exactly. Lines and beziers are indexed and their counts come from DIFFERENT fields
+  // of DIFFERENT buffer objects: 6*numOfLines + 3*numOfArrowheads for lines, totalnumOfVertices +
+  // 3*numOfArrowheads for beziers. Passing either family's buffers to the other shader, or swapping
+  // `drawItems(layer, buffers, ...)`, changes only these numbers.
+  assert.deepStrictEqual(glScript(frame, ['drawElements', 'drawArrays']), [
+    ['drawElements', 'TRIANGLES', 6 * 1 + 3 * 3, 'UNSIGNED_INT', 0],
+    ['drawArrays', 'TRIANGLES', 0, 24],
+    ['drawElements', 'TRIANGLES', 102 + 3 * 5, 'UNSIGNED_INT', 0],
+    ['drawArrays', 'TRIANGLES', 0, 6],
+    ['drawElements', 'TRIANGLES', 6 * 1 + 3 * 3, 'UNSIGNED_INT', 0],
+    ['drawArrays', 'TRIANGLES', 0, 24],
+    ['drawElements', 'TRIANGLES', 102 + 3 * 5, 'UNSIGNED_INT', 0],
+    ['drawArrays', 'TRIANGLES', 0, 6],
+  ]);
+  // THE CAMERAS. `pan` runs before `zoom` and `zoom` leaves the translation alone, so the view camera
+  // is the raw pan with the raw scale; the screen camera is the identity, built once and never touched
+  // so that chrome is not inverse-transformed per frame. Four uploads each, one per geometry shader.
+  assert.deepStrictEqual(matricesIn(frame), [
+    ...Array(4).fill(cameraMatrix(10, 20, 2)),
+    ...Array(4).fill(IDENTITY_MATRIX),
+  ], 'view layers get the view camera, chrome gets the identity — in that order');
+  // The frame's resolution uniform: CSS size and the device pixel ratio, once per geometry shader.
+  assert.deepStrictEqual(
+    frame.log.filter(entry => entry[0] === 'uniform3f').map(entry => entry.slice(1)),
+    Array(4).fill(['u:u_resolution', 400, 320, 800 / 400]),
+    'CSS width, CSS height, then the ratio — three values no two of which agree',
+  );
+  // The default framebuffer, sized from the DRAWING buffer rather than the CSS box, all three times.
+  assert.deepStrictEqual(glScript(frame, ['bindFramebuffer']), [
+    ['bindFramebuffer', 'FRAMEBUFFER', 'null'],
+    ['bindFramebuffer', 'FRAMEBUFFER', 'null'],
+    ['bindFramebuffer', 'FRAMEBUFFER', 'null'],
+  ]);
+  assert.deepStrictEqual(glScript(frame, ['viewport']), [
+    ['viewport', 0, 0, 800, 600],
+    ['viewport', 0, 0, 800, 600],
+    ['viewport', 0, 0, 800, 600],
+  ]);
+  // Each layer's rebuild request is cleared once its buffers have been uploaded.
+  assert.strictEqual(view.rebuildBuffers, 0);
+  assert.strictEqual(chrome.rebuildBuffers, 0);
+  // The frame ends by unbinding ALL EIGHT texture units, unit by unit. Leaving an atlas bound means the
+  // next consumer of the context finds a texture on a unit it did not bind, and on some drivers a
+  // framebuffer whose texture is still bound as a sampler is an incomplete-attachment error.
+  assert.deepStrictEqual(glScript(frame, ['activeTexture', 'bindTexture']).slice(-16),
+    [0, 1, 2, 3, 4, 5, 6, 7].flatMap(unit => [
+      ['activeTexture', `TEXTURE${unit}`],
+      ['bindTexture', 'TEXTURE_2D', 'null'],
+    ]));
+}
+
+{
+  // THE FLOAT-TEXTURE BLOB: refreshed only when float textures are available and the mode is not the
+  // plain-redraw one, and re-uploaded every frame because `rebuild` is raised every frame.
+  const gl = makeGl();
+  const scene = sceneFor({ canvas: coreCanvas(gl) });
+  const core = createWebglRendererCore(scene);
+  const atlases = atlasSet();
+  scene.layersToDraw = [drawableLayer()];
+  const luminance = () => gl.opsOf('texImage2D')
+    .filter(args => args[2] === 'LUMINANCE').map(args => [args[3], args[4], args[8].length]);
+  core.render(viewportDouble(), null, atlases.textAtlas, atlases.fontIconAtlas, [],
+    renderOptions(), false, floatSource(64), true, 2);
+  // `size` reaches the sampler's size uniform and the texture's dimensions; `data` reaches its pixels.
+  // Swapping the two assignments puts a Float32Array in the uniform and a 64 in the texture.
+  assert.deepStrictEqual(gl.opsOf('uniform1f')
+    .filter(([name]) => name === 'u:u_anchorTextureSize'), [['u:u_anchorTextureSize', 64]]);
+  assert.deepStrictEqual(luminance(), [[64, 64, 4]]);
+  core.render(viewportDouble(), null, atlases.textAtlas, atlases.fontIconAtlas, [],
+    renderOptions(), false, floatSource(64), true, 2);
+  assert.deepStrictEqual(luminance(), [[64, 64, 4], [64, 64, 4]],
+    '`rebuild` is raised every frame, so the data texture is re-uploaded every frame');
+
+  // No float textures: the source is not consulted at all, and the blob keeps its construction size.
   const noFloatGl = makeGl();
   const noFloatScene = sceneFor({ canvas: coreCanvas(noFloatGl) });
   const noFloatCore = createWebglRendererCore(noFloatScene);
@@ -5066,167 +5372,530 @@ const floatSource = () => ({ getTextureSize: () => 64, getData: () => new Float3
   noFloatCore.render(viewportDouble(), null, atlases.textAtlas, atlases.fontIconAtlas, [],
     renderOptions(), false, source, false, 2);
   assert.strictEqual(source.calls, 0, 'no float textures, no data upload');
+  assert.deepStrictEqual(noFloatGl.opsOf('uniform1f')
+    .filter(([name]) => name === 'u:u_anchorTextureSize'), [['u:u_anchorTextureSize', 2]],
+  'the blob is still handed over, at its construction size');
+
+  // Mode 0 is the incremental path and does not refresh either, even with float textures available.
+  const modeGl = makeGl();
+  const modeScene = sceneFor({ canvas: coreCanvas(modeGl) });
+  const modeCore = createWebglRendererCore(modeScene);
+  modeScene.layersToDraw = [drawableLayer()];
+  modeCore.render(viewportDouble(), null, atlases.textAtlas, atlases.fontIconAtlas, [],
+    renderOptions(), false, floatSource(64), true, 0);
+  assert.deepStrictEqual(modeGl.opsOf('uniform1f')
+    .filter(([name]) => name === 'u:u_anchorTextureSize'), [['u:u_anchorTextureSize', 2]]);
 }
 
 {
-  // Layers with no primitives return immediately, and a layer that does not follow the view is skipped
-  // entirely when the caller asks for view layers only.
+  // Layers with no primitives return immediately.
   const gl = makeGl();
   const scene = sceneFor({ canvas: coreCanvas(gl) });
   const core = createWebglRendererCore(scene);
   const atlases = atlasSet();
   const empty = drawableLayer();
   empty.numOfPrimitives = 0;
-  const chrome = drawableLayer({ useView: false });
-  scene.layersToDraw = [empty, chrome];
+  scene.layersToDraw = [empty];
   core.render(viewportDouble(), null, atlases.textAtlas, atlases.fontIconAtlas, [],
-    renderOptions(), true, floatSource(), true, 2);
+    renderOptions(), false, floatSource(), true, 2);
   assert.strictEqual(gl.countOf('drawArrays'), 0, 'nothing was drawn');
   assert.strictEqual(gl.countOf('drawElements'), 0);
+
+  // Each of the four families is guarded independently, and each guard is `||` — either count being
+  // non-zero draws. A layer with lines but no arrowheads still draws its lines.
+  const partialGl = makeGl();
+  const partialScene = sceneFor({ canvas: coreCanvas(partialGl) });
+  const partialCore = createWebglRendererCore(partialScene);
+  const partial = drawableLayer();
+  partial.lineBuffers.numOfArrowheads = 0;
+  partial.bezierBuffers.totalnumOfVertices = 0;
+  partial.arcBuffers.totalnumOfVertices = 0;
+  partial.triangleBuffers.numOfTriangles = 0;
+  partialScene.layersToDraw = [partial];
+  partialCore.render(viewportDouble(), null, atlases.textAtlas, atlases.fontIconAtlas, [],
+    renderOptions(), false, floatSource(), true, 2);
+  assert.deepStrictEqual(glScript(partialGl, ['drawElements', 'drawArrays']), [
+    ['drawElements', 'TRIANGLES', 6 * 1, 'UNSIGNED_INT', 0],
+    // Beziers still draw, on their arrowheads alone.
+    ['drawElements', 'TRIANGLES', 3 * 5, 'UNSIGNED_INT', 0],
+  ], 'lines on their line count, beziers on their arrowhead count, arcs and triangles skipped');
+}
+
+{
+  // `viewLayersOnly` skips layers that do not follow the view — and ONLY those. The guard is
+  // `!(viewLayersOnly && !layer.useView)`, so a view layer is drawn either way.
+  const gl = makeGl();
+  const scene = sceneFor({ canvas: coreCanvas(gl) });
+  const core = createWebglRendererCore(scene);
+  const atlases = atlasSet();
+  scene.layersToDraw = [drawableLayer({ id: 'v' }), drawableLayer({ id: 'c', useView: false })];
+  core.render(viewportDouble(), null, atlases.textAtlas, atlases.fontIconAtlas, [],
+    renderOptions(), true, floatSource(), true, 2);
+  assert.deepStrictEqual(glScript(gl, ['drawElements', 'drawArrays']), [
+    ['drawElements', 'TRIANGLES', 15, 'UNSIGNED_INT', 0],
+    ['drawArrays', 'TRIANGLES', 0, 24],
+    ['drawElements', 'TRIANGLES', 117, 'UNSIGNED_INT', 0],
+    ['drawArrays', 'TRIANGLES', 0, 6],
+  ], 'exactly one layer drew — the view one');
+  assert.deepStrictEqual(matricesIn(since(gl, 0)), Array(4).fill(cameraMatrix(10, 20, 2)),
+    'and it drew through the view camera, not the screen one');
 }
 
 {
   // THE FRAMEBUFFER HANDSHAKE, matched by POSITION in the layer list rather than by name: a layer that
-  // drew into a buffer raises the pending flag, and the next layer asking to use one consumes it. That
-  // is how the background group is composited under everything else.
+  // drew into a buffer raises the pending flag, and the NEXT layer asking to use one consumes it. Three
+  // layers, one producer and two would-be consumers, so that "consumed" is distinguishable from "any
+  // layer with a `useFramebuffer` composites".
   const gl = makeGl();
   const scene = sceneFor({ canvas: coreCanvas(gl) });
   const core = createWebglRendererCore(scene);
   const atlases = atlasSet();
-  const background = drawableLayer({ drawFramebuffer: 'background', fbAlpha: 1 });
-  // The composite alpha comes from the CONSUMING layer's `fbAlpha`, not the producing one's — the
-  // handshake is positional, and this is the half of it that is easiest to get backwards.
-  const foreground = drawableLayer({ useFramebuffer: 'background', fbAlpha: 0.25 });
-  scene.layersToDraw = [background, foreground];
+  scene.layersToDraw = [
+    drawableLayer({ id: 'bg', drawFramebuffer: 'background' }),
+    // The composite alpha comes from the CONSUMING layer's `fbAlpha`, not the producing one's.
+    drawableLayer({ id: 'mid', useFramebuffer: 'background', fbAlpha: 0.25 }),
+    drawableLayer({ id: 'top', useFramebuffer: 'background', fbAlpha: 0.75 }),
+  ];
+  const mark = gl.log.length;
   core.render(viewportDouble(), null, atlases.textAtlas, atlases.fontIconAtlas, [],
     renderOptions(), false, floatSource(), true, 2);
-  assert.ok(gl.opsOf('uniform1f').some(([name, value]) =>
-    name === 'u:u_globalAlpha' && value === 0.25),
-  'composited at the consuming layer\'s fbAlpha');
-  // The offscreen buffer is cleared to transparent afterwards, so the next frame starts clean without
-  // a separate pass.
-  assert.ok(gl.opsOf('clearColor').some(args => args.join() === '0,0,0,0'));
+  const frame = since(gl, mark);
+  const record = scene.framebuffers.background;
+  assert.strictEqual(frame.log.filter(entry => entry[0] === 'useProgram'
+    && entry[1] === gl.rttShader.program).length, 1, 'exactly ONE composite for one producer');
+  assert.deepStrictEqual(frame.log.filter(entry => entry[0] === 'uniform1f'
+    && entry[1] === 'u:u_globalAlpha').map(entry => entry[2]), [0.25],
+  'at the FIRST consumer\'s alpha; the pending flag is consumed, not left raised');
+  // The buffer's TEXTURE is what gets sampled. Its framebuffer handle is not a texture and binding it
+  // is not something any per-name assertion notices.
+  // Twice: once when `createTexture` allocated it, once when the composite sampled it.
+  assert.strictEqual(frame.log.filter(entry => entry[0] === 'bindTexture'
+    && entry[1] === 'TEXTURE_2D' && entry[2] === record.texture).length, 2);
+  assert.ok(!frame.log.some(entry => entry[0] === 'bindTexture'
+    && entry[2] === record.framebuffer), 'the framebuffer handle is never bound as a texture');
+  // The unclamped layer buffer takes the drawing buffer's size, per axis.
+  assert.deepStrictEqual(glScript(frame, ['texImage2D']).filter(entry => entry[9] === 'null'), [
+    ['texImage2D', 'TEXTURE_2D', 0, 'RGBA', 800, 600, 0, 'RGBA', 'UNSIGNED_BYTE', 'null'],
+  ], 'width from drawingBufferWidth and height from drawingBufferHeight — not both from one');
+  // The offscreen buffer is cleared to TRANSPARENT afterwards, so the next frame starts clean without a
+  // separate pass. Clearing it to opaque anything would show as a block over the tiles behind.
+  assert.deepStrictEqual(glScript(frame, ['clearColor']), [
+    ['clearColor', 0, 0, 0, 0],
+    ['clearColor', 0, 0, 0, 0],
+  ]);
+  // Bind order: screen, the new buffer twice (attachments then select), back to screen for the
+  // composite, then the buffer again to clear it, then back to screen.
+  assert.deepStrictEqual(glScript(frame, ['bindFramebuffer']), [
+    ['bindFramebuffer', 'FRAMEBUFFER', 'null'],
+    ['bindFramebuffer', 'FRAMEBUFFER', `fb#${record.framebuffer.id}`],
+    ['bindFramebuffer', 'FRAMEBUFFER', `fb#${record.framebuffer.id}`],
+    ['bindFramebuffer', 'FRAMEBUFFER', 'null'],
+    ['bindFramebuffer', 'FRAMEBUFFER', 'null'],
+    ['bindFramebuffer', 'FRAMEBUFFER', `fb#${record.framebuffer.id}`],
+    ['bindFramebuffer', 'FRAMEBUFFER', 'null'],
+  ]);
+  // No tint on a layer composite — only the overview passes one.
+  assert.deepStrictEqual(uniform4fIn(frame), [['u:u_backgroundColour', 0, 0, 0, 0]]);
 
-  // On a shadow pass the composite alpha is forced to 1 — a faded debugging view of the hit-test buffer
-  // would be unreadable.
+  // On a shadow pass the composite alpha is forced to 1: the shadow canvas is a debugging view of the
+  // hit-test buffer and a faded one would be unreadable.
   const shadowGl = makeGl();
   const shadowScene = sceneFor({ canvas: coreCanvas(shadowGl) });
   const shadowCore = createWebglRendererCore(shadowScene);
   shadowScene.layersToDraw = [
-    drawableLayer({ drawFramebuffer: 'background', fbAlpha: 1 }),
-    drawableLayer({ useFramebuffer: 'background', fbAlpha: 0.25 }),
+    drawableLayer({ id: 'bg', drawFramebuffer: 'background' }),
+    drawableLayer({ id: 'mid', useFramebuffer: 'background', fbAlpha: 0.25 }),
   ];
   shadowCore.render(viewportDouble(), null, atlases.textAtlas, atlases.fontIconAtlas, [],
     renderOptions({ _showShadowCanvas: true }), false, floatSource(), true, 2);
-  assert.ok(shadowGl.opsOf('uniform1f').some(([name, value]) =>
-    name === 'u:u_globalAlpha' && value === 1));
+  assert.deepStrictEqual(shadowGl.opsOf('uniform1f')
+    .filter(([name]) => name === 'u:u_globalAlpha'), [['u:u_globalAlpha', 1]]);
+  // And `isShadowPass` reaches every geometry shader's hit-test uniform.
+  assert.deepStrictEqual(shadowGl.opsOf('uniform1f')
+    .filter(([name]) => name === 'u:u_hitTest').map(([, value]) => value), [1, 1, 1, 1]);
 }
 
 {
-  // The overview inset renders through its OWN viewport, so the global uniforms are swapped for its
-  // pass and swapped back afterwards — three assignments of the resolution uniform in one frame.
+  // THE OVERVIEW INSET'S QUAD, per corner, to the float.
+  //
+  // The inset is 100x40 CSS pixels in a 400x320 CSS box, so `right` is 1 - (100/400)*2 = 0.5 and
+  // `bottom` is 1 - (40/320)*2 = 0.75. Two DIFFERENT exact binary fractions, from the two DIFFERENT
+  // axes: on a square inset in a square box the two are equal and every axis mix-up in this function is
+  // invisible. `se` is the DEFAULT rather than a listed case, so an unrecognised corner puts chrome in
+  // the bottom right instead of drawing nothing.
+  const quadFor = (corner) => {
+    const gl = makeGl();
+    const scene = sceneFor({ canvas: coreCanvas(gl) });
+    const core = createWebglRendererCore(scene);
+    const atlases = atlasSet();
+    const overviewImage = drawableLayer({ id: 'ov' });
+    overviewImage.isOverviewImage = true;
+    overviewImage.numOfPrimitives = 0;
+    scene.layersToDraw = [overviewImage];
+    core.render(viewportDouble(), viewportDouble(3, 4, 0.5, 100, 40), atlases.textAtlas,
+      atlases.fontIconAtlas, [], renderOptions({ overview: { shown: true, p: corner } }),
+      false, floatSource(), true, 2);
+    const quads = gl.log.filter(entry => entry[0] === 'bufferData'
+      && entry[1] === 'ARRAY_BUFFER' && entry[2] && entry[2].length === 24);
+    // Uploaded once per composite, and both composites use the same quad.
+    assert.strictEqual(quads.length, 2, `${corner}: one quad per composite`);
+    assert.deepStrictEqual([...quads[0][2]], [...quads[1][2]]);
+    return [...quads[0][2]];
+  };
+  // Two triangles of `x, y, u, v`. Each corner anchors to a different pair of edges and runs its
+  // texture coordinates a different way; a sign flip or a `right`/`bottom` swap is a plausible-looking
+  // quad in the wrong place.
+  assert.deepStrictEqual(quadFor('ne'), [
+    0.5, 0.75, 0, 0, 1, 0.75, 1, 0, 0.5, 1, 0, 1,
+    0.5, 1, 0, 1, 1, 0.75, 1, 0, 1, 1, 1, 1,
+  ]);
+  assert.deepStrictEqual(quadFor('nw'), [
+    -1, 0.75, 0, 0, -0.5, 0.75, 1, 0, -1, 1, 0, 1,
+    -1, 1, 0, 1, -0.5, 0.75, 1, 0, -0.5, 1, 1, 1,
+  ]);
+  assert.deepStrictEqual(quadFor('sw'), [
+    -1, -1, 0, 0, -0.5, -1, 1, 0, -1, -0.75, 0, 1,
+    -1, -0.75, 0, 1, -0.5, -1, 1, 0, -0.5, -0.75, 1, 1,
+  ]);
+  const southEast = [
+    0.5, -1, 0, 0, 1, -1, 1, 0, 0.5, -0.75, 0, 1,
+    0.5, -0.75, 0, 1, 1, -1, 1, 0, 1, -0.75, 1, 1,
+  ];
+  assert.deepStrictEqual(quadFor('se'), southEast);
+  assert.deepStrictEqual(quadFor('nowhere'), southEast, 'an unknown corner falls to the default');
+  assert.deepStrictEqual(quadFor(undefined), southEast);
+}
+
+{
+  // THE OVERVIEW PASS. Its own framebuffer at the DEVICE size, only overview-flagged layers, its own
+  // camera for the ones that follow the view, then TWO composites of the same texture — the first with
+  // an opaque background tint, the second without. One pass with the tint would flatten the contents;
+  // no pass with it would let the tiles behind show through.
   const gl = makeGl();
   const scene = sceneFor({ canvas: coreCanvas(gl) });
   const core = createWebglRendererCore(scene);
   const atlases = atlasSet();
-  const overviewLayer = drawableLayer();
-  overviewLayer.isOverviewImage = true;
-  scene.layersToDraw = [overviewLayer];
-  core.render(viewportDouble(), viewportDouble(1, 2, 0.5), atlases.textAtlas,
-    atlases.fontIconAtlas, [], renderOptions({ overview: { shown: true } }), false,
-    floatSource(), true, 2);
-  const resolutions = gl.opsOf('uniform3f').filter(([name]) => name === 'u:u_resolution');
-  // Four shaders x three assignments: the frame's, the overview's, and the frame's again.
-  assert.strictEqual(resolutions.length, 12);
-  assert.ok(resolutions.some(args => args[1] === 100 && args[2] === 80),
-    'the inset\'s own size reached the shaders');
-  assert.ok(resolutions.some(args => args[1] === 400 && args[2] === 300),
-    'and the frame\'s size was restored');
+  const programs = { rtt: `program#${gl.rttShader.program.id}` };
+  const overviewImage = drawableLayer({ id: 'ov' });
+  overviewImage.isOverviewImage = true;
+  overviewImage.numOfPrimitives = 0;
+  const inset = drawableLayer({ id: 'inset', overview: true });
+  const insetChrome = drawableLayer({ id: 'insetChrome', overview: true, useView: false });
+  const excluded = drawableLayer({ id: 'excluded' });
+  scene.layersToDraw = [overviewImage, inset, insetChrome, excluded];
+  const mark = gl.log.length;
+  core.render(viewportDouble(10, 20, 2), viewportDouble(3, 4, 0.5, 100, 40), atlases.textAtlas,
+    atlases.fontIconAtlas, [],
+    renderOptions({ overview: { shown: true, p: 'se' }, backColour: 'red' }),
+    false, floatSource(), true, 2);
+  const frame = since(gl, mark);
+  // The inset's framebuffer is sized in DEVICE pixels: 100x40 CSS at ratio 2.
+  assert.deepStrictEqual(glScript(frame, ['texImage2D']).filter(entry => entry[9] === 'null'), [
+    ['texImage2D', 'TEXTURE_2D', 0, 'RGBA', 200, 80, 0, 'RGBA', 'UNSIGNED_BYTE', 'null'],
+  ]);
+  assert.deepStrictEqual(glScript(frame, ['renderbufferStorage']), [
+    ['renderbufferStorage', 'RENDERBUFFER', 'DEPTH_COMPONENT16', 200, 80],
+  ]);
+  // And its viewport, between the two full-frame ones.
+  // The three trailing full-frame viewports are the three ordinary layers, each of which asks
+  // `useFramebuffer('')` and so re-selects the screen.
+  assert.deepStrictEqual(glScript(frame, ['viewport']), [
+    ['viewport', 0, 0, 800, 600],
+    ['viewport', 0, 0, 200, 80],
+    ['viewport', 0, 0, 800, 600],
+    ['viewport', 0, 0, 800, 600],
+    ['viewport', 0, 0, 800, 600],
+    ['viewport', 0, 0, 800, 600],
+  ]);
+  // Bind order: screen, the inset buffer twice, back to SCREEN before compositing, then screen again
+  // for the layers after the overview. Compositing without returning to the screen first draws the
+  // inset into itself.
+  const overviewFb = `fb#${scene.framebuffers.overview.framebuffer.id}`;
+  assert.deepStrictEqual(glScript(frame, ['bindFramebuffer']), [
+    ['bindFramebuffer', 'FRAMEBUFFER', 'null'],
+    ['bindFramebuffer', 'FRAMEBUFFER', overviewFb],
+    ['bindFramebuffer', 'FRAMEBUFFER', overviewFb],
+    ['bindFramebuffer', 'FRAMEBUFFER', 'null'],
+    ['bindFramebuffer', 'FRAMEBUFFER', 'null'],
+    ['bindFramebuffer', 'FRAMEBUFFER', 'null'],
+    ['bindFramebuffer', 'FRAMEBUFFER', 'null'],
+  ]);
+  // THE TWO COMPOSITES, as a script. Same alpha, same texture, DIFFERENT tint: the chart's background
+  // colour with its alpha forced opaque, then nothing.
+  assert.deepStrictEqual(frame.log
+    .filter(entry => (entry[0] === 'useProgram' && entry[1] === gl.rttShader.program)
+      || entry[0] === 'uniform1f' && entry[1] === 'u:u_globalAlpha'
+      || entry[0] === 'uniform4f')
+    .map(entry => [entry[0], ...entry.slice(1).map(a => (a && a.kind ? programs.rtt : a))]), [
+    ['useProgram', programs.rtt],
+    ['uniform1f', 'u:u_globalAlpha', 1],
+    ['uniform4f', 'u:u_backgroundColour', 255, 0, 0, 255],
+    ['useProgram', programs.rtt],
+    ['uniform1f', 'u:u_globalAlpha', 1],
+    ['uniform4f', 'u:u_backgroundColour', 0, 0, 0, 0],
+  ]);
+  // ONLY overview-flagged layers are drawn into the inset, and each gets the OVERVIEW camera — not the
+  // main view's. A chart wants its nodes and links in the inset but not its handles or watermark.
+  //
+  // Order: the two flagged layers into the inset (view camera then screen camera), then the three
+  // drawable layers in the main pass.
+  assert.deepStrictEqual(matricesIn(frame), [
+    ...Array(4).fill(cameraMatrix(3, 4, 0.5)),
+    ...Array(4).fill(IDENTITY_MATRIX),
+    ...Array(4).fill(cameraMatrix(10, 20, 2)),
+    ...Array(4).fill(IDENTITY_MATRIX),
+    ...Array(4).fill(cameraMatrix(10, 20, 2)),
+  ], 'the inset draws through the inset\'s camera');
+  // Three layers drew twice-over in the inset, three in the main pass.
+  assert.strictEqual(gl.countOf('drawArrays'),
+    2 /* inset layers */ * 2 /* arcs + triangles */
+    + 2 /* composites */
+    + 3 /* main-pass layers */ * 2);
+  // The uniforms are swapped for the inset's own viewport size and swapped BACK afterwards: three
+  // assignments per geometry shader in one frame, and the middle one carries the inset's size.
+  assert.deepStrictEqual(
+    frame.log.filter(entry => entry[0] === 'uniform3f').map(entry => entry.slice(1)),
+    [
+      ...Array(4).fill(['u:u_resolution', 400, 320, 2]),
+      ...Array(4).fill(['u:u_resolution', 100, 40, 2]),
+      ...Array(4).fill(['u:u_resolution', 400, 320, 2]),
+    ],
+  );
 
-  // With the overview hidden the layer is skipped, uniforms and all.
-  const hiddenGl = makeGl();
-  const hiddenScene = sceneFor({ canvas: coreCanvas(hiddenGl) });
-  const hiddenCore = createWebglRendererCore(hiddenScene);
-  const hidden = drawableLayer();
-  hidden.isOverviewImage = true;
-  hiddenScene.layersToDraw = [hidden];
-  hiddenCore.render(viewportDouble(), viewportDouble(), atlases.textAtlas, atlases.fontIconAtlas,
-    [], renderOptions({ overview: { shown: false } }), false, floatSource(), true, 2);
-  assert.strictEqual(hiddenGl.countOf('drawArrays'), 0);
+  // With the overview hidden the layer is skipped entirely, uniforms and all. All THREE conjuncts of
+  // the guard are needed and each is covered here: no `overview` options at all, an `overview` that is
+  // present but not shown even though a viewport was supplied, and a shown one with NO viewport — which
+  // is the case that dereferences null if the third conjunct goes.
+  for (const [overview, overviewView] of [
+    [undefined, null],
+    [{ shown: false }, viewportDouble(3, 4, 0.5, 100, 40)],
+    [{ shown: true }, null],
+  ]) {
+    const hiddenGl = makeGl();
+    const hiddenScene = sceneFor({ canvas: coreCanvas(hiddenGl) });
+    const hiddenCore = createWebglRendererCore(hiddenScene);
+    const hidden = drawableLayer();
+    hidden.isOverviewImage = true;
+    hiddenScene.layersToDraw = [hidden, drawableLayer({ id: 'x', overview: true })];
+    hiddenCore.render(viewportDouble(), overviewView, atlases.textAtlas, atlases.fontIconAtlas,
+      [], renderOptions({ overview }), false, floatSource(), true, 2);
+    assert.deepStrictEqual(Object.keys(hiddenScene.framebuffers), [],
+      'no inset framebuffer was ever created');
+    assert.strictEqual(hiddenGl.countOf('drawArrays'), 2, 'only the ordinary layer drew');
+  }
 }
 
 {
+  // THE OVERVIEW BACKDROP, and the DELIBERATE DEVIATION around it.
+  //
+  // The artifact forces the alpha onto the array `toRgbaChannelsCached` returns, which IS the cache
+  // entry — so every later use of that colour anywhere in the renderer becomes opaque, and when the
+  // overview names no background of its own the chart's colour is corrupted too. A copy is taken here
+  // instead. These three cases pin the resolution order, the alpha forcing, and the copy.
+  const backdropFor = (backColour, overviewBackColour) => {
+    const gl = makeGl();
+    const scene = sceneFor({ canvas: coreCanvas(gl) });
+    const core = createWebglRendererCore(scene);
+    const atlases = atlasSet();
+    const overviewImage = drawableLayer({ id: 'ov' });
+    overviewImage.isOverviewImage = true;
+    overviewImage.numOfPrimitives = 0;
+    scene.layersToDraw = [overviewImage];
+    core.render(viewportDouble(), viewportDouble(3, 4, 0.5, 100, 40), atlases.textAtlas,
+      atlases.fontIconAtlas, [],
+      renderOptions({ overview: { shown: true, p: 'se', backColour: overviewBackColour },
+        backColour }), false, floatSource(), true, 2);
+    return uniform4fIn(since(gl, 0))[0].slice(1);
+  };
+  // Neither named: the opaque-white fallback, which overview compositing needs or the tiles behind the
+  // inset show through.
+  assert.deepStrictEqual(backdropFor(undefined, undefined), [255, 255, 255, 255]);
+  // Only the chart named one: the inset inherits it.
+  assert.deepStrictEqual(backdropFor('red', undefined), [255, 0, 0, 255]);
+  // Both named: the OVERVIEW's wins.
+  assert.deepStrictEqual(backdropFor('red', 'rgba(0,128,64,0.5)'), [0, 128, 64, 255],
+    'the overview\'s own colour, with its alpha forced opaque — slot 3, not slot 0');
+  // And the cache entry it came from is UNCHANGED. Writing the alpha in place would leave every later
+  // use of this colour string fully opaque, anywhere in the renderer.
+  assert.deepStrictEqual([...toRgbaChannelsCached('rgba(0,128,64,0.5)')], [0, 128, 64, 127],
+    'the cached channels were copied before the alpha was forced, not mutated');
+}
+
+{
+  // THE HIT-TEST PASS. The whole scene into the shadow framebuffer with the shadow flag set, one pixel
+  // read back, the buffer cleared, then back to the screen.
   const gl = makeGl();
-  const canvas = coreCanvas(gl);
+  const canvas = coreCanvas(gl, 300);
   const scene = sceneFor({ canvas });
   const core = createWebglRendererCore(scene);
   const atlases = atlasSet();
   scene.textAtlas = atlases.textAtlas;
   scene.fontIconAtlas = atlases.fontIconAtlas;
   scene.imageAtlases = [];
-  scene.layersToDraw = [drawableLayer()];
-  scene.view = viewportDouble();
-  // The shadow framebuffer is created as RGB, not RGBA: the pass encodes an id in the colour channels
-  // and has no use for alpha, which lets the driver pick a tighter format for a full-window buffer.
+  scene.layersToDraw = [drawableLayer({ id: 'v' }), drawableLayer({ id: 'c', useView: false })];
+  scene.view = viewportDouble(10, 20, 2);
+  const mark = gl.log.length;
   const pixel = core.drawShadowCanvas(100, 50);
-  const shadowImage = gl.opsOf('texImage2D').find(args => args[2] === 'RGB');
-  assert.ok(shadowImage, 'the shadow buffer is RGB');
-  // readPixels' origin is bottom-left, so y is subtracted from the buffer height; both coordinates are
-  // scaled from CSS pixels by the device ratio (800 / 400 = 2).
-  const [[readX, readY, readWidth, readHeight]] = gl.opsOf('readPixels');
-  assert.deepStrictEqual([readX, readY, readWidth, readHeight], [200, 600 - 100, 1, 1]);
+  const pass = since(gl, mark);
+  // The shadow framebuffer is RGB, not RGBA: the pass encodes an item id in the colour channels and has
+  // no use for alpha, which lets the driver pick a tighter format for a full-window buffer. Identified
+  // by being the framebuffer upload — the atlas uploads in the same frame are ALSO RGB, which is what
+  // made the old `opsOf('texImage2D').find(args => args[2] === 'RGB')` pass on an RGBA shadow buffer.
+  assert.deepStrictEqual(glScript(pass, ['texImage2D']).filter(entry => entry[9] === 'null'), [
+    ['texImage2D', 'TEXTURE_2D', 0, 'RGB', 800, 600, 0, 'RGB', 'UNSIGNED_BYTE', 'null'],
+  ]);
+  assert.deepStrictEqual(Object.keys(scene.framebuffers), ['shadow']);
+  // `readPixels`' origin is bottom-left, so y is subtracted from the buffer HEIGHT; both coordinates
+  // scale from CSS pixels by the device ratio, which comes from the WIDTHS (800 / 400 = 2).
+  assert.deepStrictEqual(glScript(pass, ['readPixels']), [
+    ['readPixels', 100 * 2, 600 - 50 * 2, 1, 1, 'RGBA', 'UNSIGNED_BYTE', 'Uint8Array[4]'],
+  ]);
   assert.strictEqual(pixel.length, 4, 'and the shared four-byte buffer comes back');
-  // Out of bounds is guarded, because readPixels outside the buffer is undefined behaviour rather than
-  // an error. Note this REASSIGNS the shared buffer, so a caller holding the old one sees it change —
-  // transcribed as found, and asserted here so the aliasing cannot be lost.
-  const readsBefore = gl.countOf('readPixels');
+  // Every layer is drawn with the shadow flag, through the hit-test camera or the screen one.
+  assert.deepStrictEqual(pass.log.filter(entry => entry[0] === 'uniform1f'
+    && entry[1] === 'u:u_hitTest').map(entry => entry[2]), [1, 1, 1, 1]);
+  assert.deepStrictEqual(matricesIn(pass), [
+    ...Array(4).fill(cameraMatrix(10, 20, 2)),
+    ...Array(4).fill(IDENTITY_MATRIX),
+  ], 'the pass uses the scene\'s stored viewport, and chrome still gets the identity');
+  // It ends back on the default framebuffer — leaving the shadow buffer bound would send the next frame
+  // into it.
+  assert.deepStrictEqual(glScript(pass, ['bindFramebuffer']).slice(-1),
+    [['bindFramebuffer', 'FRAMEBUFFER', 'null']]);
+
+  // THE BOUNDS TEST, at each of its four edges. `readPixels` outside the buffer is undefined behaviour
+  // rather than an error, so the guard is the only thing between a stray coordinate and garbage — and
+  // each comparison is exclusive or inclusive for a reason. Device coordinates are twice the CSS ones.
+  const reads = () => gl.countOf('readPixels');
+  const before = reads();
+  core.drawShadowCanvas(0, 10);
+  assert.strictEqual(reads(), before + 1, 'x on the left edge is IN bounds — `>= 0`, not `> 0`');
+  core.drawShadowCanvas(400, 10);
+  assert.strictEqual(reads(), before + 1, 'x at the full width is OUT — `<`, not `<=`');
+  core.drawShadowCanvas(350, 10);
+  assert.strictEqual(reads(), before + 2,
+    'x between the buffer height and its width is IN — the x test is against the WIDTH');
+  core.drawShadowCanvas(10, 300);
+  assert.strictEqual(reads(), before + 3,
+    'y at the very bottom flips to exactly 0, which is IN bounds — `>= 0`, not `> 0`');
+  // Out of bounds returns a FRESH zeroed array and REASSIGNS the shared reference, so a caller holding
+  // the old one sees it change under them. Transcribed as found; asserted so the aliasing cannot be
+  // quietly lost.
+  const outsideBefore = reads();
   const outside = core.drawShadowCanvas(-50, -50);
-  assert.strictEqual(gl.countOf('readPixels'), readsBefore, 'no read attempted');
+  assert.strictEqual(reads(), outsideBefore, 'no read attempted');
   assert.deepStrictEqual([...outside], [0, 0, 0, 0]);
   assert.notStrictEqual(outside, pixel, 'and it is a different array object');
 
-  // With no layers the whole pass is skipped and whatever the buffer last held comes back.
-  const idleScene = sceneFor({ canvas: coreCanvas(makeGl()) });
+  // With NO layers the whole pass is skipped — not merely drawn empty. Nothing is created, nothing is
+  // read, and whatever the buffer last held comes back.
+  const idleGl = makeGl();
+  const idleScene = sceneFor({ canvas: coreCanvas(idleGl) });
   const idleCore = createWebglRendererCore(idleScene);
+  const idleMark = idleGl.log.length;
   assert.deepStrictEqual([...idleCore.drawShadowCanvas(1, 1)], [0, 0, 0, 0]);
+  assert.deepStrictEqual(idleGl.log.slice(idleMark), [], 'not one GL call');
 }
 
 {
+  // The identity camera, for a hit test taken before any frame has published a viewport.
+  const gl = makeGl();
+  const scene = sceneFor({ canvas: coreCanvas(gl, 300) });
+  const core = createWebglRendererCore(scene);
+  const atlases = atlasSet();
+  scene.textAtlas = atlases.textAtlas;
+  scene.fontIconAtlas = atlases.fontIconAtlas;
+  scene.imageAtlases = [];
+  scene.layersToDraw = [drawableLayer({ id: 'v' })];
+  const mark = gl.log.length;
+  core.drawShadowCanvas(10, 10);
+  assert.deepStrictEqual(matricesIn(since(gl, mark)), Array(4).fill(IDENTITY_MATRIX),
+    'no viewport means no pan and UNIT zoom — a zoom of 0 collapses the scene to a point');
+}
+
+{
+  // IMAGE EXPORT: a full redraw onto an opaque white background, then the whole drawing buffer back.
   const gl = makeGl();
   const scene = sceneFor({ canvas: coreCanvas(gl) });
   const core = createWebglRendererCore(scene);
   const atlases = atlasSet();
   scene.layersToDraw = [drawableLayer()];
+  const source = { sizes: 0, getTextureSize() { this.sizes++; return 32; },
+    getData: () => new Float32Array(4) };
+  const mark = gl.log.length;
   const pixels = core.getPixels(viewportDouble(), null, atlases.textAtlas, atlases.fontIconAtlas,
-    [], renderOptions(), false, floatSource(), true);
-  // Opaque white first — an exported PNG with a transparent background is rarely what someone asking
-  // for a picture of their chart wants.
-  assert.ok(gl.opsOf('clearColor').some(args => args.join() === '1,1,1,1'));
+    [], renderOptions(), false, source, true);
+  const pass = since(gl, mark);
+  // Opaque white FIRST, on the default framebuffer — an exported PNG with a transparent background is
+  // rarely what someone asking for a picture of their chart wants.
+  assert.deepStrictEqual(glScript(pass, ['bindFramebuffer', 'clearColor']), [
+    ['bindFramebuffer', 'FRAMEBUFFER', 'null'],
+    ['clearColor', 1, 1, 1, 1],
+    ['bindFramebuffer', 'FRAMEBUFFER', 'null'],
+    ['bindFramebuffer', 'FRAMEBUFFER', 'null'],
+  ]);
+  // The mode is forced to the FULL REDRAW so nothing is left over from the incremental path — which is
+  // observable exactly here, in the float-texture refresh the incremental mode skips.
+  assert.strictEqual(source.sizes, 1, 'the full-redraw mode refreshed the float data');
+  assert.deepStrictEqual(pass.log.filter(entry => entry[0] === 'uniform1f'
+    && entry[1] === 'u:u_anchorTextureSize'), [['uniform1f', 'u:u_anchorTextureSize', 32]]);
   assert.strictEqual(pixels.length, 800 * 600 * 4, 'the whole drawing buffer, as RGBA bytes');
-  const [[x, y, width, height, format]] = gl.opsOf('readPixels');
-  assert.deepStrictEqual([x, y, width, height, format], [0, 0, 800, 600, 'RGBA']);
+  assert.deepStrictEqual(glScript(pass, ['readPixels']), [
+    ['readPixels', 0, 0, 800, 600, 'RGBA', 'UNSIGNED_BYTE', 'Uint8Array[1920000]'],
+  ]);
 }
 
 {
+  // TEARDOWN, cheap level: GPU resources go, the programs stay, so the renderer can be rebuilt without
+  // recompiling. That is what a resize or a context refresh wants.
   const gl = makeGl();
   const scene = sceneFor({ canvas: coreCanvas(gl) });
   const core = createWebglRendererCore(scene);
-  scene.textAtlas = atlasSet().textAtlas;
-  scene.textAtlas.atlases[0].texture = { kind: 'textBank' };
-  scene.fontIconAtlas = { texture: { kind: 'icons' } };
-  scene.imageAtlases = [{ texture: { kind: 'image' } }];
-  scene.layersToDraw = [drawableLayer()];
-  // The cheap level: GPU resources go, the programs stay, so the renderer can be rebuilt without
-  // recompiling.
+  const atlases = atlasSet();
+  scene.textAtlas = atlases.textAtlas;
+  scene.textAtlas.atlases[0].texture = { kind: 'textBank', id: 901 };
+  scene.fontIconAtlas = { texture: { kind: 'icons', id: 902 }, ctx: {}, img: {} };
+  scene.imageAtlases = [{ texture: { kind: 'image', id: 903 } }];
+  scene.allLayers = new Map([['a', {}]]);
+  scene.layersToDraw = [drawableLayer({ id: 'bg', drawFramebuffer: 'background' })];
+  core.render(viewportDouble(), null, atlases.textAtlas, atlases.fontIconAtlas, [],
+    renderOptions(), false, floatSource(), true, 2);
+  const record = scene.framebuffers.background;
+  // Captured before the teardown drops them.
+  const banks = scene.textAtlas.atlases.map(atlas => atlas.texture);
+  const mark = gl.log.length;
   core.finish();
-  assert.strictEqual(gl.countOf('deleteProgram'), 0);
-  assert.deepStrictEqual(scene.layersToDraw, []);
-  assert.strictEqual(scene.allLayers.size, 0);
+  // Everything released, in order, and `flush` THEN `finish` BEFORE any deletion: `finish` blocks until
+  // the GPU has drained, so nothing is deleted while still referenced by an in-flight command.
+  //
+  // The two bare `texture#` entries are the text atlas's other two banks, which the render uploaded.
+  assert.deepStrictEqual(glScript(since(gl, mark), ['deleteFramebuffer', 'deleteRenderbuffer',
+    'deleteTexture', 'flush', 'finish', 'deleteProgram']), [
+    // The framebuffers go first, with all three attachments each.
+    ['deleteFramebuffer', `fb#${record.framebuffer.id}`],
+    ['deleteRenderbuffer', `rb#${record.renderbuffer.id}`],
+    ['deleteTexture', `texture#${record.texture.id}`],
+    // Then the image atlases, the text atlas's banks, and the font-icon atlas.
+    ['deleteTexture', 'image#903'],
+    ['deleteTexture', 'textBank#901'],
+    ['deleteTexture', `texture#${banks[1].id}`],
+    ['deleteTexture', `texture#${banks[2].id}`],
+    ['deleteTexture', 'icons#902'],
+    ['flush'],
+    ['finish'],
+  ], 'and NOT one deleteProgram — the cheap level leaves the programs compiled');
+  // Each atlas loses its texture AND its backing canvas.
+  assert.strictEqual(scene.textAtlas.atlases[0].texture, undefined,
+    'the text atlas is released through its `atlases` LIST, not as a single atlas');
   assert.strictEqual(scene.fontIconAtlas.texture, undefined);
-  // flush THEN finish, before any deletion: finish blocks until the GPU has drained, so nothing is
-  // deleted while still referenced by an in-flight command.
-  const order = gl.log.map(entry => entry[0]);
-  assert.ok(order.indexOf('flush') < order.indexOf('finish'));
+  assert.strictEqual(scene.fontIconAtlas.img, undefined);
+  assert.strictEqual(scene.imageAtlases[0].texture, undefined);
+  assert.deepStrictEqual(scene.layersToDraw, []);
+  assert.strictEqual(scene.allLayers.size, 0, 'and the layer map is replaced, not left populated');
+  assert.strictEqual(scene.gl, undefined);
+  // The context reference is dropped, so the renderer cannot be used again by accident.
+  assert.throws(() => core.clearTextureAtlas({ texture: { kind: 'late' } }), TypeError,
+    'reaching for the context after teardown throws rather than talking to a dead context');
 }
 
 {
@@ -5239,7 +5908,8 @@ const floatSource = () => ({ getTextureSize: () => 64, getData: () => new Float3
   core.finish(true);
   const deleted = gl.opsOf('deleteProgram').map(([program]) => program);
   // DEFECT 1, pinned. The destructive level deletes FOUR programs — arc, line, rtt, triangle — and
-  // never the bezier one, which is leaked on the context for the life of the page. Asserted rather than
+  // never the bezier one, which is leaked on the context for the life of the page, one compiled program
+  // per create/destroy cycle. Artifact 28060-28063 deletes exactly those four. Asserted rather than
   // repaired, since src/ is not to be touched; if the leak is ever fixed this assertion is the flag.
   assert.deepStrictEqual(deleted, programs, 'exactly the four, in that order');
   assert.ok(!deleted.includes(bezierProgram), 'the bezier program is not deleted — a leak');
@@ -5249,6 +5919,7 @@ const floatSource = () => ({ getTextureSize: () => 64, getData: () => new Float3
   assert.deepStrictEqual(Object.keys(scene), ['gl']);
   assert.strictEqual(scene.gl, undefined);
 }
+
 console.log('suite-webgl: renderer core ok');
 
 /* ==================================================== 10. webglRenderer facade */

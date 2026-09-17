@@ -43,7 +43,10 @@ import {
   verticalAnchorOf, verticalBucketOf,
 } from '../src/labelMetrics.js';
 import { NUDGE_LIMITS, createIconAlignmentStore } from '../src/iconAlignment.js';
-import { BUILD_LICENCE, BUILD_VERSION, info, paths, setSize } from '../src/chartControl.js';
+import {
+  BUILD_LICENCE, BUILD_VERSION, info, paths, setSize, webglDiagnostics,
+} from '../src/chartControl.js';
+import { privateCharts, publicCharts, renderingMode } from '../src/chartRegistry.js';
 import {
   COLOUR_OPTIONS, DEFAULT_AGGREGATE_LINKS, DEFAULT_CONTROL_COLOUR, OPTIONS_NEEDING_OVERLAY_UPDATE,
   OPTIONS_NEEDING_REDRAW, SIDE_EFFECTS_BY_OPTION, createChartOptions, defaultBand, defaultBands,
@@ -1766,43 +1769,144 @@ function fadeRig() {
   assert.strictEqual(pushed[0].animate(100), false);
   assert.strictEqual(pushed.length, 1);
 }
+/**
+ * A viewport for the spinner with NOTHING IN AGREEMENT: width and height differ, the scale is not 1,
+ * and `scale(width())` (900) differs from `scale(width() / 2)` (450) and from `width()` (300). The
+ * shared `stubView` has `scale: v => v`, which makes every scaled/unscaled mix-up invisible — the
+ * spinner deliberately mixes the two in one call (GAPS §5), so that distinction is the point.
+ */
+const spinnerView = { width: () => 300, height: () => 220, scale: value => value * 3 };
+
+/** `n` to 9 significant decimals: the two 45-degree dots differ only in the last float bit. */
+const round9 = n => Math.round(n * 1e9) / 1e9;
+
+/** Every recorded layer op as `[name, ...args]`, in order, with coordinates rounded. */
+function spinnerScript(layers) {
+  return layers.calls.map(call => [
+    call.name,
+    ...call.args.map(arg => (typeof arg === 'number' ? round9(arg) : arg)),
+  ]);
+}
+
 {
   // THE OVERLAY IS A NO-OP UNLESS WAITING, so the controller can call it unconditionally from its
-  // generate pass — and when it does draw, it draws the backdrop plus exactly eight dots on the
-  // WAIT layer, each with an alpha inside the documented 0.2..1.0 band.
+  // generate pass. It is also a no-op with no viewport, which is a SEPARATE guard — the two are
+  // OR-ed, so each has to be checked on its own.
   const layers = recordingTarget();
-  const spinner = createWaitSpinner({ viewport: stubView, layers, pushAnimation() {} });
+  const spinner = createWaitSpinner({ viewport: spinnerView, layers, pushAnimation() {} });
   spinner.generateOverlay();
-  assert.deepStrictEqual(layers.calls, []);
+  assert.deepStrictEqual(layers.calls, [], 'not waiting: nothing at all, not even a setLayer');
 
-  spinner.setWaiting(true);
-  spinner.generateOverlay();
-  assert.strictEqual(layers.calls[0].layer, LAYER.WAIT);
-  const circles = layers.calls.filter(c => c.name === 'circle');
-  assert.strictEqual(layers.calls.filter(c => c.name === 'rect').length, 1, 'one backdrop');
-  assert.strictEqual(circles.length, 8);
-  const alphas = circles.map(c => Number(/([\d.]+)\)$/.exec(c.args[5])[1]));
-  assert.ok(alphas.every(a => a >= 0.2 && a <= 1.0), `alphas in band: ${alphas}`);
-  assert.strictEqual(new Set(alphas).size, 8, 'and all different, so the ring reads as rotating');
+  const viewless = recordingTarget();
+  const noView = createWaitSpinner({ viewport: null, layers: viewless, pushAnimation() {} });
+  noView.setWaiting(true);
+  noView.generateOverlay();
+  assert.deepStrictEqual(viewless.calls, [], 'waiting but no viewport: still nothing');
 }
 {
-  // THE HIGHLIGHT TRAVELS, and `brightestDot` is allowed to reach DOT_COUNT because every read goes
-  // through `% DOT_COUNT`. Pinned by checking the alpha pattern shifts rather than repeats.
+  // THE WHOLE OVERLAY, AS AN EXACT ORDERED SCRIPT. A bucketed count ("one rect, eight circles") or a
+  // relational alpha check ("all between 0.2 and 1.0") is satisfied by almost every wrong ring, so
+  // every argument of every call is pinned instead, in position:
+  //   - the layer is WAIT, set once, first;
+  //   - the BACKDROP takes UNSCALED viewport extent from the origin (300 x 220, not 900 x 660) while
+  //     the ring's geometry is SCALED. That mismatch is the preserved oddity of GAPS §5;
+  //   - dots sit at multiples of 45 degrees on a scaled radius of 90 about the scaled centre
+  //     (450, 330), with x from cos and y from sin, so dot 0 is due EAST and dot 2 due SOUTH;
+  //   - alpha is 0.2 + 0.1 * ((dot + brightestDot) % 8) with `brightestDot` at its initial 3, so the
+  //     ring starts at dot 5 dimmest. The float noise is pinned verbatim, not rounded away.
+  const layers = recordingTarget();
+  const spinner = createWaitSpinner({ viewport: spinnerView, layers, pushAnimation() {} });
+  spinner.setWaiting(true);
+  spinner.generateOverlay();
+  assert.deepStrictEqual(spinnerScript(layers), [
+    ['setLayer', 'WAIT'],
+    ['rect', 0, 0, 300, 220, undefined, 0, 'rgba(255, 255, 255, 0.5)', true, null, -1, undefined],
+    ['circle', 540, 330, 30, 'rgb(255, 255, 255)', -1, 'rgba(145, 146, 149, 0.5)', true, null, -1, undefined, false],
+    ['circle', 513.639610307, 393.639610307, 30, 'rgb(255, 255, 255)', -1, 'rgba(145, 146, 149, 0.6000000000000001)', true, null, -1, undefined, false],
+    ['circle', 450, 420, 30, 'rgb(255, 255, 255)', -1, 'rgba(145, 146, 149, 0.7)', true, null, -1, undefined, false],
+    ['circle', 386.360389693, 393.639610307, 30, 'rgb(255, 255, 255)', -1, 'rgba(145, 146, 149, 0.8)', true, null, -1, undefined, false],
+    ['circle', 360, 330, 30, 'rgb(255, 255, 255)', -1, 'rgba(145, 146, 149, 0.9000000000000001)', true, null, -1, undefined, false],
+    ['circle', 386.360389693, 266.360389693, 30, 'rgb(255, 255, 255)', -1, 'rgba(145, 146, 149, 0.2)', true, null, -1, undefined, false],
+    ['circle', 450, 240, 30, 'rgb(255, 255, 255)', -1, 'rgba(145, 146, 149, 0.30000000000000004)', true, null, -1, undefined, false],
+    ['circle', 513.639610307, 266.360389693, 30, 'rgb(255, 255, 255)', -1, 'rgba(145, 146, 149, 0.4)', true, null, -1, undefined, false],
+  ]);
+}
+{
+  // THE HIGHLIGHT TRAVELS BACKWARDS AND WRAPS, pinned as an exact per-frame sequence rather than
+  // "the pattern changed". `brightestDot` is `floor(8 * (1 - phase))` on the elapsed time MODULO the
+  // 1200ms period, which means:
+  //   - at phase 0 it is 8, one past the end of the ring — legal only because every read is `% 8`,
+  //     and the reason dot 0 comes out at the alpha FLOOR of 0.2 on the very first frame;
+  //   - it decreases as time advances (the `1 -`), so the ring turns one way;
+  //   - 100ms of a 1200ms period gives 7.33, which FLOORS to 7 rather than rounding or ceiling;
+  //   - elapsed accumulates and wraps at the period, so 1500ms is the same as 300ms.
+  // Read as the alpha of dot 0, which is exactly `0.2 + 0.1 * (brightestDot % 8)`.
   const layers = recordingTarget();
   const pushed = [];
-  const spinner = createWaitSpinner({ viewport: stubView, layers, pushAnimation: a => pushed.push(a) });
+  const spinner = createWaitSpinner({ viewport: spinnerView, layers, pushAnimation: a => pushed.push(a) });
   spinner.setWaiting(true);
-  const alphasNow = () => {
+  const dotZeroAlpha = () => {
     layers.calls.length = 0;
     spinner.generateOverlay();
-    return layers.calls.filter(c => c.name === 'circle').map(c => c.args[5]);
+    return layers.calls.find(call => call.name === 'circle').args[5];
   };
-  pushed[0].animate(0);
-  const first = alphasNow();
+  const tick = pushed[0];
+  tick.animate(0);
+  assert.strictEqual(dotZeroAlpha(), 'rgba(145, 146, 149, 0.2)', 'phase 0 => brightestDot 8 => 8 % 8 = 0');
+  tick.animate(100);
+  assert.strictEqual(dotZeroAlpha(), 'rgba(145, 146, 149, 0.9000000000000001)', '7.33 floors to 7');
+  tick.animate(500);
+  assert.strictEqual(dotZeroAlpha(), 'rgba(145, 146, 149, 0.6000000000000001)', 'half a turn => 4');
+  tick.animate(900);
+  assert.strictEqual(dotZeroAlpha(), 'rgba(145, 146, 149, 0.8)', '1500ms wraps to 300ms => 6');
+}
+{
+  // THE ALPHA OFFSET IS THE *SUM* `(dot + brightestDot) % 8`, so the ring's dimmest dot moves round it
+  // rather than the whole ring dimming together. Taken at brightestDot 6, where a subtraction would
+  // go negative for the low dots and a dropped offset would put the floor back at dot 0.
+  const layers = recordingTarget();
+  const pushed = [];
+  const spinner = createWaitSpinner({ viewport: spinnerView, layers, pushAnimation: a => pushed.push(a) });
+  spinner.setWaiting(true);
   pushed[0].animate(300);
-  const later = alphasNow();
-  assert.notDeepStrictEqual(first, later, 'a quarter turn changes the pattern');
-  assert.strictEqual(first.length, later.length);
+  spinner.generateOverlay();
+  assert.deepStrictEqual(
+    layers.calls.filter(call => call.name === 'circle').map(call => call.args[5]),
+    [
+      'rgba(145, 146, 149, 0.8)',
+      'rgba(145, 146, 149, 0.9000000000000001)',
+      'rgba(145, 146, 149, 0.2)',
+      'rgba(145, 146, 149, 0.30000000000000004)',
+      'rgba(145, 146, 149, 0.4)',
+      'rgba(145, 146, 149, 0.5)',
+      'rgba(145, 146, 149, 0.6000000000000001)',
+      'rgba(145, 146, 149, 0.7)',
+    ],
+    'the pattern is rotated by six, and every value stays in 0.2..0.9',
+  );
+}
+{
+  // `setWaiting` RETURNS THE STORED STATE, NOT ITS ARGUMENT, which is what makes the no-change and
+  // query calls answerable. Returning the argument would have `setWaiting(undefined)` report
+  // `undefined` where the controller expects a boolean.
+  const spinner = createWaitSpinner({ viewport: spinnerView, layers: recordingTarget(), pushAnimation() {} });
+  assert.strictEqual(spinner.setWaiting(undefined), false);
+  assert.strictEqual(spinner.setWaiting(false), false, 'a no-change call still reports the state');
+  assert.strictEqual(spinner.setWaiting(true), true);
+  assert.strictEqual(spinner.setWaiting(true), true, 'and so does a repeat');
+  assert.strictEqual(spinner.setWaiting(undefined), true);
+}
+{
+  // `null` IS NOT `undefined` HERE — the guard is strict, so `setWaiting(null)` is a real change that
+  // turns waiting OFF and stores `null` rather than being read as a query. Pinned because a loose
+  // `!= undefined` would silently make the two synonyms.
+  const pushed = [];
+  const spinner = createWaitSpinner({ viewport: spinnerView, layers: recordingTarget(), pushAnimation: a => pushed.push(a) });
+  spinner.setWaiting(true);
+  assert.strictEqual(spinner.setWaiting(null), null, 'the raw value is stored, not coerced');
+  assert.strictEqual(spinner.isWaiting(), null);
+  assert.strictEqual(pushed.length, 1, 'and turning it off pushes nothing');
+  assert.strictEqual(pushed[0].animate(50), null, 'the running tick now retires itself');
 }
 
 /* ======================================================== chartOptions ======================================================== */
@@ -2479,7 +2583,8 @@ function overlayRig(deps = {}) {
   const fired = [];
   const events = { privateFire: (...args) => fired.push(['privateFire', ...args]) };
   const legacyEvents = { trigger: (...args) => { fired.push(['trigger', ...args]); return false; } };
-  const manager = createOverlayManager(events, legacyEvents, false, imageManager, 1, deps);
+  const { deviceScale = 1, ...rest } = deps;
+  const manager = createOverlayManager(events, legacyEvents, false, imageManager, deviceScale, rest);
   return { manager, imageCalls, fired };
 }
 
@@ -2623,6 +2728,853 @@ function overlayRig(deps = {}) {
   );
 }
 
+/* --------------------------------------------------------------------------------------------------
+ * overlayManager, second pass.
+ *
+ * The blocks above read overlay output through BUCKETS (`calls.filter(c => c.name === 'image')`) at a
+ * view whose `scale` is the identity, and check geometry RELATIONALLY (`text.args[4] < 40`,
+ * `size.width > 10`). That combination cannot see a scaled/unscaled mix-up, an axis swap on a square
+ * fixture, a misordered call, or any constant that keeps its sign — and `addNavigation`, `addOverview`
+ * and `addMapAttribution`, which between them are more than half the module and hold every hit-region
+ * constant, were not called at all.
+ *
+ * What follows drives all three and asserts the WHOLE ordered layer script, argument by argument, at a
+ * view with a non-identity scale and unequal width and height.
+ * ------------------------------------------------------------------------------------------------- */
+
+/** Every asset either navigation or the overview can name, in both themes, as a traceable url. */
+const OVERLAY_ASSETS = Object.fromEntries([
+  'Nav-Control-Head.png', 'Nav-Control-Zoom.png', 'Nav-Control-Short-Zoom.png', 'Slider.png',
+  'Hand.png', 'Arrow.png', 'Nav-Control-HeadDM.png', 'Nav-Control-ZoomDM.png',
+  'Nav-Control-Short-ZoomDM.png', 'SliderDM.png', 'HandDM.png', 'ArrowDM.png', 'openhand.png',
+  'Arrow-ne.png', 'Arrow-nw.png', 'Arrow-se.png', 'Arrow-sw.png',
+  'Arrow-neDM.png', 'Arrow-nwDM.png', 'Arrow-seDM.png', 'Arrow-swDM.png',
+].map(name => [name, `url:${name}`]));
+
+/** As `overlayRig`, but with the asset table installed and image records of 20x10 (NOT square). */
+function chromeRig(deps = {}) {
+  return overlayRig({ assets: OVERLAY_ASSETS, ...deps });
+}
+
+/**
+ * A view with nothing in agreement: 500x340, and a scale that is not 1 — so `scale(x)` differs from
+ * `x`, and `scale(width())` differs from `scale(width() / 2)`.
+ */
+const overlayScaledView = (width = 500, height = 340, factor = 2) => ({
+  width: () => width, height: () => height, scale: value => value * factor,
+  zoom: () => 1, getMinZoom: () => 0.25, getMaxZoom: () => 4,
+});
+
+/** The whole recorded layer script as `[name, ...args]`, in order. */
+function overlayScript(layers) {
+  return layers.calls.map(call => [
+    call.name,
+    ...call.args.map(arg => (typeof arg === 'number' ? round9(arg) : arg)),
+  ]);
+}
+
+{
+  // `setup` IS ALSO A RESET, and it stores the chart's own colour at FULL ALPHA in channel order —
+  // that colour is the overview box's fallback, so a swapped channel or a halved alpha would show up
+  // only there. Pinned here as the reset, and below as `rgba(1,2,3,1)` on the box.
+  const { manager } = chromeRig();
+  manager.addLogo({ u: 'logo.png' });
+  manager.setup([1, 2, 3]);
+  const target = recordingTarget();
+  manager.generate(target, ctx, overlayScaledView(), {}, undefined);
+  assert.deepStrictEqual(overlayScript(target), [['setLayerPath', null]], 'setup dropped the logo');
+}
+{
+  // THE DEVICE SCALE DEFAULTS TO 1, not to a retina 2. It multiplies the removed-message and band
+  // font sizes, so a wrong default silently doubles chrome text on every non-retina display.
+  const imageManager = { get: () => ({ im: { width: 20, height: 10 } }), getControlColourImage: () => ({ im: {} }) };
+  const manager = createOverlayManager({ privateFire() {} }, { trigger: () => false }, false, imageManager);
+  manager.setup([1, 2, 3]);
+  manager.remove('X', 'red', 'grey');
+  const target = recordingTarget();
+  manager.generate(target, ctx, overlayScaledView(), {}, undefined);
+  const [, , shadow] = target.calls;
+  assert.strictEqual(shadow.args[4], 84, 'scale(42 * 1), not scale(42 * 2)');
+}
+{
+  // THE LOGO'S THREE ANCHORS, EXACTLY. A logo is placed 15px in from its named corner with the user
+  // offset ADDED on both axes, its extent taken from the image record (20x10, deliberately not
+  // square), and the whole rectangle SCALED. The default corner is 'ne', which is neither of the two
+  // named here — and `position[1]` selects the east/west half while `position[0]` selects north/south,
+  // so an index mix-up sends the logo to the wrong corner.
+  const { manager, imageCalls } = chromeRig();
+  manager.setup([1, 2, 3]);
+  manager.addLogo({ u: 'logo.png', p: 'nw', x: 5, y: 7 });
+  manager.addLogo({ u: 'logo.png', p: 'se', x: -3, y: 11 });
+  manager.addLogo({ u: 'logo.png' });
+  const target = recordingTarget();
+  manager.generate(target, ctx, overlayScaledView(), {}, undefined);
+  assert.deepStrictEqual(overlayScript(target), [
+    ['setLayerPath', null],
+    ['setLayer', 'OVERLAYS'],
+    ['image', 40, 44, 80, 64, 'logo.png', '_logo', -1, null, 0, true],
+    ['setLayer', 'OVERLAYS'],
+    ['image', 924, 652, 964, 672, 'logo.png', '_logo', -1, null, 0, true],
+    ['setLayer', 'OVERLAYS'],
+    ['image', 930, 30, 970, 50, 'logo.png', '_logo', -1, null, 0, true],
+  ]);
+  assert.deepStrictEqual(imageCalls, [
+    ['get', 'logo.png', false, true],
+    ['get', 'logo.png', false, true],
+    ['get', 'logo.png', false, true],
+  ], 'requested as an ASSET, and NOT at high resolution: the threshold is devicePixelRatio >= 1.5');
+}
+{
+  // THE HIGH-RESOLUTION THRESHOLD IS 1.5, not 1 — a plain 1x display must not fetch @2x art. Driven
+  // by moving the ambient ratio across the boundary, since that is the only input.
+  const realRatio = window.devicePixelRatio;
+  try {
+    window.devicePixelRatio = 1.4;
+    const below = chromeRig();
+    below.manager.setup([1, 2, 3]);
+    below.manager.addLogo({ u: 'logo.png' });
+    assert.deepStrictEqual(below.imageCalls, [['get', 'logo.png', false, true]], '1.4 is not retina');
+    window.devicePixelRatio = 1.5;
+    const at = chromeRig();
+    at.manager.setup([1, 2, 3]);
+    at.manager.addLogo({ u: 'logo.png' });
+    assert.deepStrictEqual(at.imageCalls, [['get', 'logo.png', true, true]], 'and 1.5 exactly is');
+  } finally {
+    window.devicePixelRatio = realRatio;
+  }
+}
+{
+  // A TEXT WATERMARK, EXACTLY: centred horizontally, with its baseline at `(height + fontSize) / 2`
+  // scaled, the font size multiplied by the device scale, the backing rectangle drawn ABOVE the
+  // baseline (`y - scaledSize` to `y`) and only when `fbc` is set, and the bold flag COERCED to a
+  // boolean. The measured width is passed through to the renderer so it is not measured twice.
+  const { manager } = chromeRig();
+  manager.setup([1, 2, 3]);
+  manager.addTextWatermark({ t: 'DRAFT', fs: 10, fc: 'red', fbc: 'navy', fb: true, ff: 'Serif' }, 'Arial');
+  const target = recordingTarget();
+  manager.generate(target, ctx, overlayScaledView(), {}, undefined);
+  assert.deepStrictEqual(overlayScript(target), [
+    ['setLayerPath', null],
+    ['setLayer', 'UNDERLAYS'],
+    ['rect', 488, 330, 500, 350, undefined, -1, 'navy', true, null, -1],
+    ['text', 500, 340, 'DRAFT', 'red', 20, true, null, -1, 'Serif', true, 12, false, false, 488, 330, 500, 350],
+  ]);
+  assert.deepStrictEqual(manager.getWatermarkSize(ctx), { width: 22, height: 20 },
+    'the reported size is the measured text plus TEN on EACH axis');
+}
+{
+  // THE TWO NAMED ALIGNMENTS ARE DISTINCT AND NEITHER IS THE CENTRED DEFAULT: 'top' puts the baseline
+  // at one scaled line height, 'bottom' one pixel BELOW the scaled view bottom. No backing rectangle
+  // is drawn without `fbc`.
+  const { manager } = chromeRig();
+  manager.setup([1, 2, 3]);
+  manager.addTextWatermark({ t: 'TOP', fs: 10, a: 'top' }, 'Arial');
+  manager.addTextWatermark({ t: 'BOT', fs: 10, a: 'bottom' }, 'Arial');
+  const target = recordingTarget();
+  manager.generate(target, ctx, overlayScaledView(), {}, undefined);
+  assert.deepStrictEqual(overlayScript(target), [
+    ['setLayerPath', null],
+    ['setLayer', 'UNDERLAYS'],
+    ['text', 500, 10, 'TOP', undefined, 20, false, null, -1, undefined, true, 7, false, false, 493, 0, 500, 20],
+    ['setLayer', 'UNDERLAYS'],
+    ['text', 500, 671, 'BOT', undefined, 20, false, null, -1, undefined, true, 7, false, false, 493, 661, 500, 681],
+  ]);
+}
+{
+  // THE REPORTED SIZE IS GATED ON THE *WIDTH*, so a zero-width image watermark reports NO size at all
+  // even though its height is known. Odd, and pinned: the consumer treats null as "nothing to avoid",
+  // and a zero-width mark occupies nothing horizontally.
+  const flatImages = { get: () => ({ im: { width: 0, height: 10 } }), getControlColourImage: () => ({ im: {} }) };
+  const manager = createOverlayManager(
+    { privateFire() {} }, { trigger: () => false }, false, flatImages, 1, { assets: OVERLAY_ASSETS },
+  );
+  manager.setup([1, 2, 3]);
+  manager.addTextWatermark({ u: 'flat.png' }, 'Arial');
+  assert.strictEqual(manager.getWatermarkSize(ctx), null, 'width 0 => no size, height 10 notwithstanding');
+}
+{
+  // MAP ATTRIBUTION IS ANCHORED BY LEAFLET CLASS NAMES, AND THE TEST IS FOR *ABSENCE*: no
+  // 'leaflet-left' means the right-hand edge, no 'leaflet-top' means the bottom. Unscaled, unlike
+  // every other overlay here, and skipped entirely when there is no image — but the layer is still set,
+  // which is why the third generator contributes a `setLayer` and nothing else.
+  const { manager } = chromeRig();
+  manager.setup([1, 2, 3]);
+  manager.addMapAttribution({ src: 'attr.png' }, 60, 12, ['leaflet-bottom', 'leaflet-right']);
+  manager.addMapAttribution({ src: 'attr.png' }, 60, 12, ['leaflet-top', 'leaflet-left']);
+  manager.addMapAttribution(null, 60, 12, ['leaflet-top', 'leaflet-left']);
+  const target = recordingTarget();
+  manager.generate(target, ctx, overlayScaledView(), {}, undefined);
+  assert.deepStrictEqual(overlayScript(target), [
+    ['setLayerPath', null],
+    ['setLayer', 'UNDERLAYS'],
+    ['image', 440, 328, 500, 340, 'attr.png', null, -1, null, 0, false],
+    ['setLayer', 'UNDERLAYS'],
+    ['image', 0, 0, 60, 12, 'attr.png', null, -1, null, 0, false],
+    ['setLayer', 'UNDERLAYS'],
+  ]);
+}
+{
+  // THE REMOVED-CHART MESSAGE IS DRAWN TWICE: shadow FIRST, offset by two, then the foreground on top.
+  // Order and offset are the whole effect, and the 42px base is multiplied by the device scale before
+  // being scaled again for the backing store.
+  const { manager } = chromeRig();
+  manager.setup([1, 2, 3]);
+  manager.remove('EXPIRED', 'red', 'grey');
+  const target = recordingTarget();
+  manager.generate(target, ctx, overlayScaledView(), {}, undefined);
+  assert.deepStrictEqual(overlayScript(target), [
+    ['setLayerPath', null],
+    ['setLayer', 'OVERLAYS_REQUIRED'],
+    ['text', 434, 342, 'EXPIRED', 'grey', 84, true, null, -1, undefined, false, 68, false, false, 434, 300, 502, 384],
+    ['text', 432, 340, 'EXPIRED', 'red', 84, true, null, -1, undefined, false, 68, false, false, 432, 298, 500, 382],
+  ]);
+}
+{
+  // BANDING, EXACTLY, WITH TWO BANDS AND BOTH LABEL ROWS. The load-bearing parts:
+  //   - the font is shrunk once, to a size COMMON to every band, so labels do not disagree in size;
+  //     the fit test reserves `0.75 * size` of slack beyond the half-text width;
+  //   - a band's rectangle spans `x - w/2` to `x + w/2` through the view's world transform, and runs
+  //     from `scale(-1)` to `scale(height + 1)` so it bleeds past both edges;
+  //   - the top row's baseline is `6 + scaled` and its backing rectangle three past that; the bottom
+  //     row's baseline is `height - 3`, its rectangle starting a line and six above;
+  //   - the label layer is restored to BANDS after each band, which is what keeps the SECOND band's
+  //     rectangle out of BANDLABELS;
+  //   - `top` defaults to true and is supplied by this module, not by the caller.
+  const { manager } = overlayRig({
+    assets: OVERLAY_ASSETS,
+    resolveBands: (defaults, value) => ({ ...defaults, ...value }),
+    bandFontSize: 12,
+  });
+  manager.setup([1, 2, 3]);
+  manager.addBanding({
+    bottom: true,
+    bands: [
+      { x: 10, w: 120, t: 'a long caption', fs: 40, c: 'wheat', fc: 'navy', fb: true, ff: 'Serif' },
+      { x: 200, w: 300, t: 'B' },
+    ],
+  }, 'Arial');
+  const target = recordingTarget();
+  const bandView = { ...overlayScaledView(), x: v => v * 2 + 1, worldToViewDistance: v => v * 0.5 };
+  manager.generate(target, ctx, bandView, {}, undefined);
+  assert.deepStrictEqual(overlayScript(target), [
+    ['setLayerPath', null],
+    ['setLayer', 'BANDS'],
+    ['rect', -99, -2, 141, 682, undefined, -1, 'wheat', true, '', -1],
+    ['setLayer', 'BANDLABELS'],
+    ['rect', -99, -2, 141, 33, undefined, -1, 'wheat', true, '', -1],
+    ['text', 21, 18, 'a long caption', 'navy', 24, true, '', -1, 'Serif', true, 39, false, false, 1.5, 4, 241.5, 36],
+    ['rect', -99, 307, 141, 682, undefined, -1, 'wheat', true, '', -1],
+    ['text', 21, 325, 'a long caption', 'navy', 24, true, '', -1, 'Serif', true, 39, false, false, 1.5, 313, 241.5, 325],
+    ['setLayer', 'BANDS'],
+    ['rect', 101, -2, 701, 682, undefined, -1, '#f7f7f7', true, '', -1],
+    ['setLayer', 'BANDLABELS'],
+    ['rect', 101, -2, 701, 33, undefined, -1, '#f7f7f7', true, '', -1],
+    ['text', 401, 18, 'B', 'rgb(211, 211, 211)', 24, undefined, '', -1, 'Arial', true, 3, false, false, 399.5, 4, 999.5, 36],
+    ['rect', 101, 307, 701, 682, undefined, -1, '#f7f7f7', true, '', -1],
+    ['text', 401, 325, 'B', 'rgb(211, 211, 211)', 24, undefined, '', -1, 'Arial', true, 3, false, false, 399.5, 313, 999.5, 325],
+    ['setLayer', 'BANDS'],
+  ]);
+}
+
+/** A navigation control wired to recording collaborators. `mapApi` is null: the non-map arm. */
+function navigationRig({ viewHeight = 340, options = { p: 'nw' }, theme = 'light', handMode = true } = {}) {
+  const { manager, imageCalls } = chromeRig();
+  manager.setup([1, 2, 3]);
+  const controllerCalls = [];
+  const chartOptions = { handMode };
+  const controller = {
+    zoomIn: (...args) => controllerCalls.push(['zoomIn', ...args]),
+    zoomOut: (...args) => controllerCalls.push(['zoomOut', ...args]),
+    pan: (...args) => controllerCalls.push(['pan', ...args]),
+    fitToModel: (...args) => controllerCalls.push(['fitToModel', ...args]),
+    setZoom: (...args) => controllerCalls.push(['setZoom', ...args]),
+    options: (next) => {
+      if (next) { controllerCalls.push(['options=', next.handMode]); Object.assign(chartOptions, next); }
+      return chartOptions;
+    },
+  };
+  const view = {
+    ...overlayScaledView(500, viewHeight), settings: () => ({ s: 1 }), fromSettingsDirect() {},
+  };
+  const eventCalls = [];
+  const eventBus = { trigger: (...args) => { eventCalls.push(args); return false; } };
+  manager.addNavigation(controller, view, null, eventBus, options, theme);
+  return { manager, imageCalls, controllerCalls, view, eventCalls };
+}
+
+{
+  // THE NAVIGATION CONTROL, EXACTLY, IN ITS TALL FORM. Every number here is a hit region a user clicks,
+  // so all of them are pinned in position: the head plate, the zoom strip (drawn at HALF the record's
+  // pixel size, which is what makes the retina asset come out the right size), the mode button drawn
+  // twice — once visible, once on the shadow layer carrying the `_toggleMode` id — then the eight hit
+  // rectangles in their fixed order, and finally the slider thumb with a four-pixel hit halo BEHIND
+  // the visible thumb.
+  //
+  // `handMode` is TRUE here, so the mode button shows the HAND; the arrow is the other arm.
+  const rig = navigationRig();
+  const target = recordingTarget();
+  rig.manager.generate(target, ctx, overlayScaledView(), {}, undefined);
+  assert.deepStrictEqual(overlayScript(target), [
+    ['setLayerPath', null],
+    ['setLayer', 'OVERLAYS'],
+    ['image', 24, 46, 128, 150, 'url:Nav-Control-Head.png', null, -1, 'co', 0, true],
+    ['image', 46, 234, 66, 244, 'url:Nav-Control-Zoom.png', null, -1, 'co', 0, true],
+    ['image', 52, 162, 108, 226, 'url:Hand.png', null, -1, null, 0, true],
+    ['setLayer', 'OVERLAYSSHADOW'],
+    ['image', 52, 162, 108, 226, 'url:Hand.png', '_toggleMode', -1, null, 0, false],
+    ['rect', 60, 244, 92, 280, undefined, -1, 'transparent', true, '_zoomIn', -1],
+    ['rect', 60, 478, 92, 514, undefined, -1, 'transparent', true, '_zoomOut', -1],
+    ['rect', 24, 80, 60, 112, undefined, -1, 'transparent', true, '_panLeft', -1],
+    ['rect', 92, 80, 128, 112, undefined, -1, 'transparent', true, '_panRight', -1],
+    ['rect', 60, 44, 92, 80, undefined, -1, 'transparent', true, '_panUp', -1],
+    ['rect', 60, 112, 92, 148, undefined, -1, 'transparent', true, '_panDown', -1],
+    ['rect', 60, 80, 92, 112, undefined, -1, 'transparent', true, '_fitToWindow', -1],
+    ['rect', 54, 170, 98, 214, undefined, -1, 'transparent', true, '_toggleMode', -1],
+    ['rect', 60, 280, 92, 478, undefined, -1, 'transparent', true, '_scale', -1],
+    ['image', 52, 362, 102, 394, 'url:Slider.png', '_slider', -1, null, 0, false],
+    ['setLayer', 'OVERLAYS'],
+    ['image', 56, 366, 98, 390, 'url:Slider.png', null, -1, null, 0, true],
+  ]);
+  // The pan hit rectangles are a plus-shape around the centre: left of centre, right of centre, above,
+  // below. Asserted separately from the script so a swapped PAIR is named rather than just diffed.
+  const byId = id => overlayScript(target).find(call => call[9] === id).slice(1, 5);
+  assert.deepStrictEqual(byId('_panLeft'), [24, 80, 60, 112]);
+  assert.deepStrictEqual(byId('_panRight'), [92, 80, 128, 112], 'right of the fit button, not left');
+  assert.deepStrictEqual(byId('_panUp'), [60, 44, 92, 80], 'above it');
+  assert.deepStrictEqual(byId('_panDown'), [60, 112, 92, 148], 'below it');
+  assert.deepStrictEqual(rig.imageCalls, [
+    ['getControlColourImage', 'url:Nav-Control-Head.png', false],
+    ['getControlColourImage', 'url:Nav-Control-Zoom.png', false],
+    ['getControlColourImage', 'url:Nav-Control-Short-Zoom.png', false],
+    ['get', 'url:Slider.png', false, true],
+    ['get', 'url:Hand.png', false, true],
+    ['get', 'url:Arrow.png', false, true],
+  ], 'both zoom strips are prepared up front, since the view can be resized past the threshold');
+  assert.strictEqual(rig.manager.getCursor('_slider'), 'grab, url("url:openhand.png"), pointer');
+  assert.strictEqual(rig.manager.getCursor('_zoomIn'), 'pointer');
+}
+{
+  // THE CONTROL IS SUPPRESSED IN THE EXTRAS PASS. Extras is the export/overview pass, where the chrome
+  // must not appear — and the guard is on the generator, so nothing at all is emitted.
+  const rig = navigationRig();
+  const target = recordingTarget();
+  rig.manager.generate(target, ctx, overlayScaledView(), {}, { extras: true });
+  assert.deepStrictEqual(overlayScript(target), [['setLayerPath', null]]);
+}
+{
+  // EVERY BUTTON IS WIRED TO ITS OWN CONTROLLER CALL, in the right DIRECTION, and each animates. The
+  // mode toggle NEGATES the current value and writes the whole options object back. Recorded as one
+  // ordered script: a bucket per method could not see left and right exchanged.
+  const rig = navigationRig();
+  rig.manager.doclick('_zoomIn', {});
+  rig.manager.doclick('_zoomOut', {});
+  rig.manager.doclick('_panLeft', {});
+  rig.manager.doclick('_panRight', {});
+  rig.manager.doclick('_panUp', {});
+  rig.manager.doclick('_panDown', {});
+  rig.manager.doclick('_fitToWindow', {});
+  rig.manager.doclick('_toggleMode', {});
+  assert.deepStrictEqual(rig.controllerCalls, [
+    ['zoomIn', true], ['zoomOut', true],
+    ['pan', 'left', true], ['pan', 'right', true], ['pan', 'up', true], ['pan', 'down', true],
+    ['fitToModel', true],
+    ['options=', false],
+  ]);
+}
+{
+  // THE SLIDER MAPS Y TO ZOOM LOGARITHMICALLY AND UPSIDE DOWN: the TOP of the track is the MAXIMUM
+  // zoom, so the ratio is `1 - (y - top) / (bottom - top)`, and the pointer y is corrected by 6 for the
+  // thumb's own height before being converted. Track top 135, bottom 232 in view units.
+  //   - a click 6 below the track top (141) lands at ratio 1 => the max zoom, 4;
+  //   - a click at the exact centre plus 6 lands at ratio 0.5 => the geometric mean, 1;
+  //   - a click 6 below the track bottom (238) lands at ratio 0 => the min zoom, 0.25.
+  // Exact values, because "monotonic in y" is true of the inverted and the linear version too.
+  const rig = navigationRig();
+  rig.manager.doclick('_scale', {}, 141);
+  rig.manager.doclick('_scale', {}, 189.5);
+  rig.manager.doclick('_scale', {}, 238);
+  assert.deepStrictEqual(rig.controllerCalls.map(call => [call[0], round9(call[1]), call[2]]), [
+    ['setZoom', 4, true],
+    ['setZoom', 1, true],
+    ['setZoom', 0.25, true],
+  ]);
+}
+{
+  // THE SLIDER THUMB'S Y IS FLOORED, not rounded — at the midpoint of a 97-unit track that is the
+  // difference between 183 and 184, i.e. a visible one-pixel shift. Read off the drawn thumb.
+  const rig = navigationRig();
+  const target = recordingTarget();
+  rig.manager.generate(target, ctx, overlayScaledView(), {}, undefined);
+  const thumb = overlayScript(target).at(-1);
+  assert.deepStrictEqual(thumb.slice(1, 5), [56, 366, 98, 390], 'scale(183), not scale(184)');
+}
+{
+  // THE SLIDER DRAGGER HAS TWO INDEPENDENT REFUSALS — too short a view, and a vetoed `dragstart` — and
+  // it only sets the zoom once dragging has actually STARTED, without animating (the pointer is the
+  // animation). Both refusals are checked separately because they are OR-ed.
+  const tall = navigationRig();
+  const dragger = tall.manager.createDragger('_slider', { y: 200, dragging: { started: false } });
+  assert.strictEqual(dragger.type, 'slider');
+  assert.deepStrictEqual(tall.eventCalls, [['dragstart', 'slider']]);
+  dragger.dragMove({ y: 200, dragging: { started: false } });
+  assert.deepStrictEqual(tall.controllerCalls, [], 'not started yet, so no zoom');
+  dragger.dragMove({ y: 238, dragging: { started: true } });
+  assert.deepStrictEqual(
+    tall.controllerCalls.map(call => [call[0], round9(call[1]), call[2]]),
+    [['setZoom', 0.25, false]],
+    'and a drag does NOT animate',
+  );
+  assert.strictEqual(dragger.getLastProps().y, 238, 'the last props are kept for the drag controller');
+
+  const vetoed = navigationRig();
+  vetoed.eventCalls.length = 0;
+  const bus = { trigger: () => true };
+  const vetoManager = chromeRig().manager;
+  vetoManager.setup([1, 2, 3]);
+  vetoManager.addNavigation(
+    { options: () => ({}) }, { ...overlayScaledView(500, 340), settings: () => ({}) }, null, bus,
+    { p: 'nw' }, 'light',
+  );
+  assert.strictEqual(vetoManager.createDragger('_slider', {}), null, 'a vetoed dragstart refuses');
+
+  const short = navigationRig({ viewHeight: 200 });
+  assert.strictEqual(
+    short.manager.createDragger('_slider', { y: 100, dragging: { started: false } }), null,
+    'and so does a view under 300 tall',
+  );
+}
+{
+  // THE SHORT FORM IS A DIFFERENT CONTROL, not a clipped one: a 145-tall plate, the SHORT zoom strip,
+  // the zoom-out button 98 units higher (124 rather than 222 below the top), and NO slider at all.
+  // Also the south-east anchor and the DARK theme's asset suffix, so this block pins the other arm of
+  // four separate conditionals at once. `handMode` false here, so the mode button shows the ARROW.
+  const rig = navigationRig({ viewHeight: 200, options: { p: 'se', x: 4, y: -6 }, theme: 'dark', handMode: false });
+  const target = recordingTarget();
+  rig.manager.generate(target, ctx, overlayScaledView(500, 200), {}, undefined);
+  assert.deepStrictEqual(overlayScript(target), [
+    ['setLayerPath', null],
+    ['setLayer', 'OVERLAYS'],
+    ['image', 880, 76, 984, 180, 'url:Nav-Control-HeadDM.png', null, -1, 'co', 0, true],
+    ['image', 902, 264, 922, 274, 'url:Nav-Control-Short-ZoomDM.png', null, -1, 'co', 0, true],
+    ['image', 908, 192, 964, 256, 'url:ArrowDM.png', null, -1, null, 0, true],
+    ['setLayer', 'OVERLAYSSHADOW'],
+    ['image', 908, 192, 964, 256, 'url:ArrowDM.png', '_toggleMode', -1, null, 0, false],
+    ['rect', 916, 274, 948, 310, undefined, -1, 'transparent', true, '_zoomIn', -1],
+    ['rect', 916, 312, 948, 348, undefined, -1, 'transparent', true, '_zoomOut', -1],
+    ['rect', 880, 110, 916, 142, undefined, -1, 'transparent', true, '_panLeft', -1],
+    ['rect', 948, 110, 984, 142, undefined, -1, 'transparent', true, '_panRight', -1],
+    ['rect', 916, 74, 948, 110, undefined, -1, 'transparent', true, '_panUp', -1],
+    ['rect', 916, 142, 948, 178, undefined, -1, 'transparent', true, '_panDown', -1],
+    ['rect', 916, 110, 948, 142, undefined, -1, 'transparent', true, '_fitToWindow', -1],
+    ['rect', 910, 200, 954, 244, undefined, -1, 'transparent', true, '_toggleMode', -1],
+  ]);
+  assert.deepStrictEqual(rig.imageCalls.map(call => call[1]), [
+    'url:Nav-Control-HeadDM.png', 'url:Nav-Control-ZoomDM.png', 'url:Nav-Control-Short-ZoomDM.png',
+    'url:SliderDM.png', 'url:HandDM.png', 'url:ArrowDM.png',
+  ], 'dark theme => the DM suffix on every asset');
+}
+{
+  // THE HEIGHT THRESHOLD IS STRICT: exactly 300 is TALL. Read off the control height, which is the one
+  // number that differs before any drawing happens.
+  const atThreshold = navigationRig({ viewHeight: 300, options: { p: 'sw' } });
+  const target = recordingTarget();
+  atThreshold.manager.generate(target, ctx, overlayScaledView(500, 300), {}, undefined);
+  const zoomIn = overlayScript(target).find(call => call[9] === '_zoomIn');
+  // top = 300 - 17 - 247 = 36, so the zoom-in button sits at scale(36 + 105) = 282.
+  assert.deepStrictEqual(zoomIn.slice(1, 5), [60, 282, 92, 318], '300 takes the 247-tall plate');
+  assert.ok(
+    overlayScript(target).some(call => call[9] === '_scale'),
+    'and the slider exists at exactly 300, so the `>= 300` gate is inclusive too',
+  );
+}
+
+/** An overview wired to recording collaborators, with the injected `createView` the module demands. */
+function overviewRig(options, theme, fallbackColour, extraDeps = {}) {
+  const scheduled = [];
+  const overviewCalls = [];
+  const overviewView = {
+    worldToViewX: world => world * 0.2, worldToViewY: world => world * 0.3,
+    reset: (...args) => overviewCalls.push(['reset', ...args]),
+    fitExtents: (...args) => overviewCalls.push(['fitExtents', ...args]),
+    setMaxItemZoom: (...args) => overviewCalls.push(['setMaxItemZoom', ...args]),
+    zoom: () => 0.5,
+  };
+  const { manager, imageCalls, fired } = chromeRig({
+    createView: () => overviewView,
+    scheduleInterval: (fn, ms) => { scheduled.push(['interval', ms]); return { fn, ms }; },
+    ...extraDeps,
+  });
+  manager.setup([1, 2, 3]);
+  const currentView = {
+    scale: value => value * 2, width: () => 500, height: () => 340, zoom: () => 3,
+    viewToWorldX: value => value / 10, viewToWorldY: value => value / 10 + 1,
+  };
+  const controllerCalls = [];
+  const controller = {
+    panBy: (...args) => controllerCalls.push(['panBy', ...args]),
+    options: () => ({}),
+  };
+  const renderer = {
+    setOverviewView: view => overviewCalls.push(['setOverviewView', view === overviewView]),
+    options: () => ({ ro: true }),
+  };
+  const canvasFactory = (width, height) => {
+    overviewCalls.push(['canvas', width, height]);
+    return document.createElement('canvas');
+  };
+  manager.addOverview(controller, renderer, currentView, canvasFactory, options, theme, fallbackColour);
+  return { manager, imageCalls, fired, overviewCalls, controllerCalls, scheduled };
+}
+
+{
+  // THE OVERVIEW, EXACTLY, ANCHORED SOUTH-EAST AND OPEN. The load-bearing parts:
+  //   - `anchored` insets by ONE past each far edge, so the border is clipped rather than floating;
+  //   - the border is drawn THREE times — twice on the shadow layer with distinct ids, once on
+  //     OVERVIEW — and the background prefers the option over the injected fallback;
+  //   - the viewport box is placed at the overview's own corner PLUS the projected bounds, with the
+  //     box colour falling back to the chart colour `setup` stored, at half alpha;
+  //   - the icon is HALF the icon image wide, its arrow points the way the panel will move (open =>
+  //     the panel's own corner), and its shadow rectangle is the FULL icon width.
+  const rig = overviewRig({ p: 'se', shown: true, icon: true, size: 80, backColour: 'cyan' }, 'light', 'pink');
+  const target = recordingTarget();
+  rig.manager.generate(target, ctx, { ...overlayScaledView(), getMaxItemZoom: () => 16 }, { webgl: true }, undefined);
+  assert.deepStrictEqual(overlayScript(target), [
+    ['setLayerPath', null],
+    ['setLayer', 'OVERLAYSSHADOW'],
+    ['rect', 840, 520, 1002, 682, undefined, -1, 'cyan', true, '_overviewBorder1', -1],
+    ['rect', 840, 520, 1002, 682, 'rgb(211, 211, 211)', 2, 'cyan', false, '_overviewBorder2', -1],
+    ['setLayer', 'OVERVIEW'],
+    ['rect', 840, 520, 1002, 682, 'rgb(211, 211, 211)', 2, 'cyan', false, null, -1],
+    ['setLayer', 'OVERVIEWSHADOW'],
+    ['rect', 840, 520.6, 880, 561.4, 'rgba(1,2,3,1)', 4, 'rgba(1,2,3,0.5)', true, '_overviewBox', -1],
+    ['setLayer', 'OVERVIEW'],
+    ['rect', 840, 520.6, 880, 561.4, 'rgba(1,2,3,1)', 4, 'rgba(1,2,3,0.5)', true, '_overviewBox', -1],
+    ['setLayer', 'OVERVIEW'],
+    ['rect', 980, 660, 1002, 682, 'rgb(211, 211, 211)', 2, 'white', true, '_overviewIconRect', -1],
+    ['image', 980, 660, 1000, 680, 'url:Arrow-se.png', '_overviewIcon', -1, 'co', 0, true],
+    ['setLayer', 'OVERVIEWSHADOW'],
+    ['rect', 960, 640, 1002, 682, undefined, -1, 'white', true, '_overviewIcon', -1],
+  ]);
+  // The overview view is refitted every frame from the main view's visible box, padded by HALF the
+  // larger view dimension, and its item-zoom ceiling is the main view's EIGHTH — the overview is
+  // roughly eight times zoomed out, so items must not be drawn at full detail.
+  assert.deepStrictEqual(rig.overviewCalls, [
+    ['canvas', 80, 80],
+    ['reset', false],
+    ['fitExtents', { x1: -10, x2: 30, y1: -14.7, y2: 35.699999999999996 }, null, false, false, undefined, undefined, undefined, true],
+    ['setMaxItemZoom', 2],
+    ['setOverviewView', true],
+  ]);
+  assert.deepStrictEqual(rig.imageCalls, [
+    ['get', 'url:Arrow-se.png', false, true],
+    ['getControlColourImage', 'url:Arrow-se.png', undefined],
+  ]);
+}
+{
+  // THE OVERVIEW CONTENT IS BLITTED AT THE SCALED SIZE INTO THE SCALED CORNER, and only when the
+  // panel is open and its canvas exists. Both source and destination extents are the SCALED size —
+  // using the unscaled one for the destination would draw it at a quarter area on a retina display.
+  const rig = overviewRig({ p: 'se', shown: true, icon: true, size: 80 }, 'light', 'pink');
+  rig.manager.generate(recordingTarget(), ctx, { ...overlayScaledView(), getMaxItemZoom: () => 16 }, { webgl: true }, undefined);
+  const drawImageCalls = [];
+  rig.manager.drawOverviewContent(
+    { drawImage: (source, ...rest) => drawImageCalls.push([typeof source, ...rest]) },
+    overlayScaledView(),
+  );
+  assert.deepStrictEqual(drawImageCalls, [['object', 0, 0, 160, 160, 840, 520, 160, 160]]);
+}
+{
+  // A CLOSED OVERVIEW DRAWS ONLY ITS ICON, and the icon then shows the OPPOSITE arrow — the direction
+  // the panel would open in. The default position is 'se', so the closed arrow is 'nw'. The border
+  // line width has a FLOOR of one device pixel, which a scale below 1 is what exposes; the default
+  // size is 100, which is what puts the icon at 490 rather than 420.
+  const rig = overviewRig({ shown: false, icon: true }, 'light', undefined);
+  const target = recordingTarget();
+  rig.manager.generate(target, ctx, { ...overlayScaledView(500, 340, 0.25), getMaxItemZoom: () => Infinity }, { webgl: true }, undefined);
+  assert.deepStrictEqual(overlayScript(target), [
+    ['setLayerPath', null],
+    ['setLayer', 'OVERVIEW'],
+    ['rect', 122.5, 82.5, 125.25, 85.25, 'rgb(211, 211, 211)', 1, 'white', true, '_overviewIconRect', -1],
+    ['image', 122.5, 82.5, 125, 85, 'url:Arrow-nw.png', '_overviewIcon', -1, 'co', 0, true],
+    ['setLayer', 'OVERVIEWSHADOW'],
+    ['rect', 120, 80, 125.25, 85.25, undefined, -1, 'white', true, '_overviewIcon', -1],
+  ]);
+  assert.deepStrictEqual(rig.overviewCalls, [['canvas', 100, 100]], 'the default size is 100');
+  // Nothing is blitted while closed, whatever canvas exists.
+  const blits = [];
+  rig.manager.drawOverviewContent({ drawImage: (...args) => blits.push(args) }, overlayScaledView());
+  assert.deepStrictEqual(blits, []);
+}
+{
+  // THE FOUR CORNERS ARE ALL DISTINCT, and `OPPOSITE` is a genuine 180-degree flip on both axes. Read
+  // through the closed icon, whose url IS the opposite corner's name.
+  const arrowFor = corner => {
+    const rig = overviewRig({ p: corner, shown: false, icon: true, size: 80 }, 'light', undefined);
+    const target = recordingTarget();
+    rig.manager.generate(target, ctx, { ...overlayScaledView(), getMaxItemZoom: () => Infinity }, { webgl: true }, undefined);
+    return overlayScript(target).find(call => call[0] === 'image')[5];
+  };
+  assert.strictEqual(arrowFor('ne'), 'url:Arrow-sw.png');
+  assert.strictEqual(arrowFor('nw'), 'url:Arrow-se.png');
+  assert.strictEqual(arrowFor('se'), 'url:Arrow-nw.png');
+  assert.strictEqual(arrowFor('sw'), 'url:Arrow-ne.png');
+}
+{
+  // AN UNRECOGNISED POSITION FALLS BACK TO 'se' — the guard tests membership of `OPPOSITE`, not mere
+  // truthiness, because the string is indexed by character elsewhere and 'north'[0] is a valid 'n'
+  // that would half-work. Read off the border, which is anchored south-east.
+  const rig = overviewRig({ p: 'north', shown: true, icon: false, size: 80 }, 'light', undefined);
+  const target = recordingTarget();
+  rig.manager.generate(target, ctx, { ...overlayScaledView(), getMaxItemZoom: () => Infinity }, { webgl: true }, undefined);
+  assert.deepStrictEqual(
+    overlayScript(target).find(call => call[0] === 'rect').slice(1, 5), [840, 520, 1002, 682],
+    'south-east, not the north the string starts with',
+  );
+}
+{
+  // NORTH AND WEST READ DIFFERENT CHARACTERS OF THE POSITION: `[0]` is the north/south half and `[1]`
+  // the east/west one. A north-west panel is the case that separates them, since 'se' agrees with a
+  // swapped pair. The dark theme's icon colours are the other arm of two ternaries.
+  const rig = overviewRig({ p: 'nw', shown: true, icon: true, size: 80, borderColour: 'lime' }, 'dark', 'pink');
+  const target = recordingTarget();
+  rig.manager.generate(target, ctx, { ...overlayScaledView(), getMaxItemZoom: () => Infinity }, { webgl: true }, undefined);
+  assert.deepStrictEqual(overlayScript(target), [
+    ['setLayerPath', null],
+    ['setLayer', 'OVERLAYSSHADOW'],
+    ['rect', -2, -2, 160, 160, undefined, -1, 'pink', true, '_overviewBorder1', -1],
+    ['rect', -2, -2, 160, 160, 'lime', 2, 'pink', false, '_overviewBorder2', -1],
+    ['setLayer', 'OVERVIEW'],
+    ['rect', -2, -2, 160, 160, 'lime', 2, 'pink', false, null, -1],
+    ['setLayer', 'OVERVIEWSHADOW'],
+    ['rect', 0, 0.6, 40, 41.4, 'lime', 4, 'rgba(0,255,0,0.5)', true, '_overviewBox', -1],
+    ['setLayer', 'OVERVIEW'],
+    ['rect', 0, 0.6, 40, 41.4, 'lime', 4, 'rgba(0,255,0,0.5)', true, '_overviewBox', -1],
+    ['setLayer', 'OVERVIEW'],
+    ['rect', -2, -2, 20, 20, 'rgb(64, 64, 64)', 2, 'rgb(40, 120, 220)', true, '_overviewIconRect', -1],
+    ['image', 0, 0, 20, 20, 'url:Arrow-nwDM.png', '_overviewIcon', -1, 'co', 0, true],
+    ['setLayer', 'OVERVIEWSHADOW'],
+    ['rect', -2, -2, 40, 40, undefined, -1, 'white', true, '_overviewIcon', -1],
+  ]);
+  // The box colour prefers the OPTION over the chart colour `setup` stored, so an explicit border
+  // colour wins here where `rgba(1,2,3,1)` won in the south-east block.
+  assert.ok(overlayScript(target).some(call => call[5] === 'lime'));
+  // The panel background falls back to the injected colour only when the option is absent.
+  assert.ok(overlayScript(target).some(call => call[7] === 'pink'));
+}
+{
+  // THE OVERVIEW ICON TOGGLES THE OPTION AND ANNOUNCES WHICH WAY IT WENT, then forces a redraw at
+  // priority 0. The event word must match the new state, not the old one.
+  const rig = overviewRig({ p: 'se', shown: true, icon: true, size: 80 }, 'light', 'pink');
+  rig.manager.doclick('_overviewIcon', {});
+  assert.deepStrictEqual(rig.fired, [
+    ['trigger', 'overview', 'close'],
+    ['privateFire', 'redraw', 0],
+  ]);
+  rig.manager.doclick('_overviewIcon', {});
+  assert.deepStrictEqual(rig.fired.slice(2), [
+    ['trigger', 'overview', 'open'],
+    ['privateFire', 'redraw', 0],
+  ]);
+  assert.strictEqual(rig.manager.getCursor('_overviewIcon'), 'pointer');
+}
+{
+  // DRAGGING THE VIEWPORT BOX CLAMPS TO THE PANEL WITH A TWO-PIXEL PAD AND AUTO-SCROLLS OUTWARD past
+  // the clamp — the auto-scroll SIGN is opposite the edge hit, since hitting the left edge scrolls the
+  // world right. A clamped drag starts a 50ms redraw timer; an in-range drag starts none. Track for
+  // this fixture: x in [2, 58], y in [1.7, 57.3].
+  const rig = overviewRig({ p: 'nw', shown: true, icon: true, size: 80, borderColour: 'lime' }, 'dark', 'pink');
+  const drawView = { ...overlayScaledView(), getMaxItemZoom: () => Infinity };
+  rig.manager.generate(recordingTarget(), ctx, drawView, { webgl: true }, undefined);
+  const start = { x: 0, y: 0, dragging: { started: true, startX: 0, startY: 0 } };
+  const dragger = rig.manager.createDragger('_overviewBox', start);
+  assert.strictEqual(dragger.type, 'overview');
+  dragger.dragMove({ x: 30, y: 10, dragging: start.dragging });
+  assert.deepStrictEqual(rig.scheduled, [], 'inside the track: no auto-scroll timer');
+  dragger.dragMove({ x: 0, y: 0, dragging: start.dragging });
+  assert.deepStrictEqual(rig.scheduled, [['interval', 50]], 'clamped low: one timer, at 50ms');
+  dragger.dragMove({ x: 100, y: 100, dragging: start.dragging });
+  assert.deepStrictEqual(rig.scheduled, [['interval', 50], ['interval', 50]], 'clamped high: another');
+  // The pan is the NEGATED clamped delta scaled by the ratio of the two views' zooms — the box moves
+  // one way and the world the other, and one overview pixel is six main-view pixels here.
+  dragger.endDrag(false);
+  assert.deepStrictEqual(
+    rig.controllerCalls.map(call => [call[0], round9(call[1]), round9(call[2]), call[3]]),
+    [['panBy', -348, -343.8, true]],
+  );
+}
+{
+  // WHILE DRAGGING, THE BOX CHANGES ID AND STOPS BEING FILLED — the id switch is what stops the drag
+  // controller re-acquiring the box it is already moving, and the unfilled box lets the user see the
+  // content under it. Both are read from the SAME rectangle, and `!dragging` is the fill flag.
+  const rig = overviewRig({ p: 'nw', shown: true, icon: false, size: 80, borderColour: 'lime' }, 'light', 'pink');
+  const drawView = { ...overlayScaledView(), getMaxItemZoom: () => Infinity };
+  rig.manager.generate(recordingTarget(), ctx, drawView, { webgl: true }, undefined);
+  rig.manager.createDragger('_overviewBox', { x: 0, y: 0, dragging: { started: true, startX: 0, startY: 0 } });
+  const target = recordingTarget();
+  rig.manager.generate(target, ctx, drawView, { webgl: true }, undefined);
+  const boxes = overlayScript(target).filter(call => String(call[9]).startsWith('_overviewBox'));
+  assert.strictEqual(boxes.length, 2, 'shadow layer and overview layer');
+  assert.deepStrictEqual(boxes[0].slice(8), [false, '_overviewBoxDragging', -1]);
+  assert.deepStrictEqual(boxes[1].slice(8), [false, '_overviewBoxDragging', -1]);
+}
+{
+  // THE DEVICE SCALE MULTIPLIES EVERY CHROME FONT SIZE. A rig at 1 makes the multiplication an
+  // identity, so all three consumers are re-driven at 2 here: a 10pt watermark becomes 20 before the
+  // view scale doubles it again to 40, its reported size grows with it, and the removed-message base
+  // of 42 becomes 84 then 168.
+  const retinaWatermark = overlayRig({ assets: OVERLAY_ASSETS, deviceScale: 2 });
+  retinaWatermark.manager.setup([1, 2, 3]);
+  retinaWatermark.manager.addTextWatermark({ t: 'DRAFT', fs: 10, fbc: 'navy' }, 'Arial');
+  const watermarkTarget = recordingTarget();
+  retinaWatermark.manager.generate(watermarkTarget, ctx, overlayScaledView(), {}, undefined);
+  assert.deepStrictEqual(overlayScript(watermarkTarget), [
+    ['setLayerPath', null],
+    ['setLayer', 'UNDERLAYS'],
+    ['rect', 477, 320, 500, 360, undefined, -1, 'navy', true, null, -1],
+    ['text', 500, 340, 'DRAFT', undefined, 40, false, null, -1, undefined, true, 23, false, false, 477, 320, 500, 360],
+  ]);
+  assert.deepStrictEqual(retinaWatermark.manager.getWatermarkSize(ctx), { width: 33, height: 30 });
+
+  const retinaRemove = overlayRig({ assets: OVERLAY_ASSETS, deviceScale: 2 });
+  retinaRemove.manager.setup([1, 2, 3]);
+  retinaRemove.manager.remove('EXPIRED', 'red', 'grey');
+  const removeTarget = recordingTarget();
+  retinaRemove.manager.generate(removeTarget, ctx, overlayScaledView(), {}, undefined);
+  assert.deepStrictEqual(overlayScript(removeTarget), [
+    ['setLayerPath', null],
+    ['setLayer', 'OVERLAYS_REQUIRED'],
+    ['text', 366, 342, 'EXPIRED', 'grey', 168, true, null, -1, undefined, false, 136, false, false, 366, 258, 502, 426],
+    ['text', 364, 340, 'EXPIRED', 'red', 168, true, null, -1, undefined, false, 136, false, false, 364, 256, 500, 424],
+  ]);
+
+  const retinaBand = overlayRig({
+    assets: OVERLAY_ASSETS, deviceScale: 2,
+    resolveBands: (defaults, value) => ({ ...defaults, ...value }), bandFontSize: 7,
+  });
+  retinaBand.manager.setup([1, 2, 3]);
+  retinaBand.manager.addBanding({ bands: [{ x: 10, w: 60, t: 'cap' }] }, 'Arial');
+  const bandTarget = recordingTarget();
+  const bandView = { ...overlayScaledView(), x: v => v * 2 + 1, worldToViewDistance: v => v };
+  retinaBand.manager.generate(bandTarget, ctx, bandView, {}, undefined);
+  assert.deepStrictEqual(overlayScript(bandTarget), [
+    ['setLayerPath', null],
+    ['setLayer', 'BANDS'],
+    ['rect', -39, -2, 81, 682, undefined, -1, '#f7f7f7', true, '', -1],
+    ['setLayer', 'BANDLABELS'],
+    ['rect', -39, -2, 81, 37, undefined, -1, '#f7f7f7', true, '', -1],
+    ['text', 21, 20, 'cap', 'rgb(211, 211, 211)', 28, undefined, '', -1, 'Arial', true, 10, false, false, 16, 4, 136, 40],
+    ['setLayer', 'BANDS'],
+  ], 'the injected band font size of 7 doubles to 14, then the view scale doubles it to 28');
+}
+{
+  // THE BAND SHRINK RESERVES `0.75 * size` OF SLACK BEYOND THE HALF-TEXT WIDTH, and the same 0.75
+  // appears in the divisor — so the factor decides the resulting size, not merely whether to shrink.
+  // A 40pt 'cap' has a half-text of 14 in a half-band of 30: the real rule shrinks to 27, and a 0.5
+  // factor would shrink to 35, a size that does not fit.
+  const { manager } = overlayRig({
+    assets: OVERLAY_ASSETS, resolveBands: (defaults, value) => ({ ...defaults, ...value }),
+  });
+  manager.setup([1, 2, 3]);
+  manager.addBanding({ bands: [{ x: 10, w: 60, t: 'cap', fs: 40 }] }, 'Arial');
+  const target = recordingTarget();
+  manager.generate(target, ctx, { ...overlayScaledView(), x: v => v * 2 + 1, worldToViewDistance: v => v }, {}, undefined);
+  const [text] = overlayScript(target).filter(call => call[0] === 'text');
+  assert.strictEqual(text[5], 54, 'scale(27), not scale(35)');
+}
+{
+  // THE FIT TEST IS STRICT: a label needing EXACTLY the half-band is left alone rather than shrunk. At
+  // an integer size that is invisible, because the shrink of an exactly-fitting label is a no-op — so
+  // this uses a FRACTIONAL 10.5pt size, where the shrink's `Math.floor` would round it down to 10.
+  const { manager } = overlayRig({
+    assets: OVERLAY_ASSETS, resolveBands: (defaults, value) => ({ ...defaults, ...value }),
+  });
+  manager.setup([1, 2, 3]);
+  manager.addBanding({ bands: [{ x: 10, w: 60, t: 'cap', fs: 10.5 }] }, 'Arial');
+  const target = recordingTarget();
+  // half-text 3.5 + 0.75 * 10.5 = 11.375, exactly the half-band width this view reports.
+  manager.generate(target, ctx, { ...overlayScaledView(), x: v => v * 2 + 1, worldToViewDistance: () => 11.375 }, {}, undefined);
+  const [text] = overlayScript(target).filter(call => call[0] === 'text');
+  assert.strictEqual(text[5], 21, 'scale(10.5) — the fractional size survived, so nothing shrank');
+}
+{
+  // A LABEL SHRUNK TO THREE POINTS OR LESS IS DROPPED ENTIRELY rather than drawn illegibly, and the
+  // threshold is inclusive: exactly 3 is dropped. Only the band's own rectangle is emitted, and the
+  // BANDLABELS layer is never even selected.
+  const { manager } = overlayRig({
+    assets: OVERLAY_ASSETS, resolveBands: (defaults, value) => ({ ...defaults, ...value }),
+  });
+  manager.setup([1, 2, 3]);
+  manager.addBanding({ bands: [{ x: 10, w: 8, t: 'cap', fs: 40 }] }, 'Arial');
+  const target = recordingTarget();
+  manager.generate(target, ctx, { ...overlayScaledView(), x: v => v * 2 + 1, worldToViewDistance: v => v }, {}, undefined);
+  assert.deepStrictEqual(overlayScript(target), [
+    ['setLayerPath', null],
+    ['setLayer', 'BANDS'],
+    ['rect', 13, -2, 29, 682, undefined, -1, '#f7f7f7', true, '', -1],
+  ], 'floor(40 * 4 / 44) is 3, so no label at all');
+}
+{
+  // NAVIGATION DEFAULTS TO THE NORTH-WEST corner when no position is given, uses the FULL-HEIGHT zoom
+  // strip on a tall view (the short one is a different size, which is how the wrong record shows up),
+  // and places the slider thumb from the LIVE zoom on a logarithmic track — at zoom 2 of a 0.25..4
+  // range the thumb sits a quarter of the way down, not three quarters.
+  const imageCalls = [];
+  const sizedImages = {
+    get: (url, hiRes, isAsset) => { imageCalls.push(['get', url, hiRes, isAsset]); return { im: { width: 20, height: 10, src: url } }; },
+    getControlColourImage: (url) => {
+      imageCalls.push(['getControlColourImage', url]);
+      // The short strip is deliberately a DIFFERENT size from the tall one.
+      return { im: url.includes('Short') ? { width: 40, height: 30 } : { width: 20, height: 10 } };
+    },
+  };
+  const manager = createOverlayManager(
+    { privateFire() {} }, { trigger: () => false }, false, sizedImages, 1, { assets: OVERLAY_ASSETS },
+  );
+  manager.setup([1, 2, 3]);
+  const view = { ...overlayScaledView(500, 340), settings: () => ({}) };
+  manager.addNavigation(
+    { options: () => ({ handMode: false }), setZoom() {} }, view, null, { trigger: () => false }, {}, 'light',
+  );
+  const target = recordingTarget();
+  manager.generate(target, ctx, { ...overlayScaledView(), zoom: () => 2 }, {}, undefined);
+  assert.deepStrictEqual(overlayScript(target), [
+    ['setLayerPath', null],
+    ['setLayer', 'OVERLAYS'],
+    ['image', 24, 46, 128, 150, 'url:Nav-Control-Head.png', null, -1, 'co', 0, true],
+    ['image', 46, 234, 66, 244, 'url:Nav-Control-Zoom.png', null, -1, 'co', 0, true],
+    ['image', 52, 162, 108, 226, 'url:Arrow.png', null, -1, null, 0, true],
+    ['setLayer', 'OVERLAYSSHADOW'],
+    ['image', 52, 162, 108, 226, 'url:Arrow.png', '_toggleMode', -1, null, 0, false],
+    ['rect', 60, 244, 92, 280, undefined, -1, 'transparent', true, '_zoomIn', -1],
+    ['rect', 60, 478, 92, 514, undefined, -1, 'transparent', true, '_zoomOut', -1],
+    ['rect', 24, 80, 60, 112, undefined, -1, 'transparent', true, '_panLeft', -1],
+    ['rect', 92, 80, 128, 112, undefined, -1, 'transparent', true, '_panRight', -1],
+    ['rect', 60, 44, 92, 80, undefined, -1, 'transparent', true, '_panUp', -1],
+    ['rect', 60, 112, 92, 148, undefined, -1, 'transparent', true, '_panDown', -1],
+    ['rect', 60, 80, 92, 112, undefined, -1, 'transparent', true, '_fitToWindow', -1],
+    ['rect', 54, 170, 98, 214, undefined, -1, 'transparent', true, '_toggleMode', -1],
+    ['rect', 60, 280, 92, 478, undefined, -1, 'transparent', true, '_scale', -1],
+    ['image', 52, 314, 102, 346, 'url:Slider.png', '_slider', -1, null, 0, false],
+    ['setLayer', 'OVERLAYS'],
+    ['image', 56, 318, 98, 342, 'url:Slider.png', null, -1, null, 0, true],
+  ]);
+}
+{
+  // NORTH-EAST IS THE CASE THAT SEPARATES THE TWO ANCHOR AXES IN THE BLIT: the overview canvas goes to
+  // the right-hand edge but the TOP, so a swapped pair of destination coordinates lands it in the
+  // bottom-left instead. 'se' and 'nw' both agree with a swap, which is why neither would catch it.
+  const rig = overviewRig({ p: 'ne', shown: true, icon: false, size: 80 }, 'light', 'pink');
+  const drawView = { ...overlayScaledView(), getMaxItemZoom: () => Infinity };
+  const target = recordingTarget();
+  rig.manager.generate(target, ctx, drawView, { webgl: true }, undefined);
+  assert.deepStrictEqual(
+    overlayScript(target).find(call => call[9] === '_overviewBorder1').slice(1, 5), [840, -2, 1002, 160],
+    'right edge, top edge',
+  );
+  const blits = [];
+  rig.manager.drawOverviewContent({ drawImage: (source, ...rest) => blits.push([typeof source, ...rest]) }, overlayScaledView());
+  assert.deepStrictEqual(blits, [['object', 0, 0, 160, 160, 840, 0, 160, 160]]);
+}
 /* ========================================================= imageStore ========================================================= */
 /** A store over hand-driven image elements, with the elements it produced kept for inspection. */
 function imageRig({ preferHighRes = false, baseUrl = '', resolveCrossOrigin } = {}) {
@@ -3150,6 +4102,169 @@ function imageRig({ preferHighRes = false, baseUrl = '', resolveCrossOrigin } = 
   const element = { id: 'plain', nodeType: 1, style: {} };
   setSize(element, 100.5, 50.25);
   assert.deepStrictEqual(element.style, { width: '100.5px', height: '50.25px' });
+}
+{
+  // THE POSITIVITY GUARD ROUNDS, AND ROUNDS *HALF-UP*, so 0.6 is a legal height while 0.4 is not a
+  // legal width. Both directions matter: `ceil` would let 0.4 through and `floor` would reject 0.6,
+  // and either way the unrounded value is still what lands in the style.
+  const tall = { id: 'plain-tall', nodeType: 1, style: {} };
+  setSize(tall, 100, 0.6);
+  assert.deepStrictEqual(tall.style, { width: '100px', height: '0.6px' }, 'round(0.6) is 1, so this passes');
+  const thin = { id: 'plain-thin', nodeType: 1, style: {} };
+  setSize(thin, 0.4, 100);
+  assert.deepStrictEqual(thin.style, {}, 'round(0.4) is 0, so this is rejected');
+}
+{
+  // THE GUARD IS A DISJUNCTION OVER BOTH AXES — a zero HEIGHT is rejected just as a zero width is,
+  // and a negative one likewise. Checking only the width would size an element to nothing tall.
+  const flat = { id: 'plain-flat', nodeType: 1, style: {} };
+  setSize(flat, 200, 0);
+  assert.deepStrictEqual(flat.style, {}, 'a zero height is ignored');
+  setSize(flat, 200, -50);
+  assert.deepStrictEqual(flat.style, {}, 'and so is a negative one');
+}
+{
+  // `setSize` ON A REGISTERED CHART GOES THROUGH THE *PRIVATE* REGISTRY and forwards the raw
+  // dimensions in (width, height) order, after asking the canvas api whether it is container-backed.
+  // Recorded as an ordered script with distinct dimensions: a bucketed check could not see the
+  // container probe being skipped, and equal dimensions could not see the arguments swapped.
+  const calls = [];
+  const element = { id: 'ic-sized', nodeType: 1, style: {} };
+  privateCharts['ic-sized'] = {
+    privateCanvasApi: {
+      privateGetContainer() { calls.push(['getContainer']); return undefined; },
+      privateInternalSetSize(width, height) { calls.push(['setSize', width, height]); },
+    },
+  };
+  try {
+    setSize(element, 300, 120);
+    assert.deepStrictEqual(calls, [['getContainer'], ['setSize', 300, 120]]);
+    assert.deepStrictEqual(element.style, {}, 'the chart path never touches the element style');
+  } finally {
+    delete privateCharts['ic-sized'];
+  }
+}
+{
+  // A CONTAINER-BACKED CHART IS REFUSED, and refused *before* the size is forwarded — the container
+  // would override it on the next reflow, so a silent no-op is the thing being avoided. The probe
+  // returning any non-undefined value counts, `null` included.
+  const calls = [];
+  const element = { id: 'ic-contained', nodeType: 1, style: {} };
+  const canvasApi = {
+    container: {},
+    privateGetContainer() { return this.container; },
+    privateInternalSetSize(width, height) { calls.push(['setSize', width, height]); },
+  };
+  privateCharts['ic-contained'] = { privateCanvasApi: canvasApi };
+  try {
+    assert.throws(() => setSize(element, 300, 120), /automatically resize to fill its container/);
+    assert.deepStrictEqual(calls, [], 'and nothing was forwarded');
+    canvasApi.container = null;
+    assert.throws(() => setSize(element, 300, 120), /automatically resize to fill its container/,
+      'null is not undefined, so it is still container-backed');
+    assert.deepStrictEqual(calls, []);
+  } finally {
+    delete privateCharts['ic-contained'];
+  }
+}
+{
+  // PRESERVED ORDERING (GAPS §5), THE OTHER HALF: on the CHART path the finite check does run, and it
+  // covers BOTH axes independently. NaN and Infinity both get past the `<= 0` guard — `Math.round(NaN)`
+  // is NaN and Infinity is positive — so this is the only thing standing between them and the canvas.
+  const calls = [];
+  const element = { id: 'ic-finite', nodeType: 1, style: {} };
+  privateCharts['ic-finite'] = {
+    privateCanvasApi: {
+      privateGetContainer() { return undefined; },
+      privateInternalSetSize(width, height) { calls.push(['setSize', width, height]); },
+    },
+  };
+  try {
+    assert.throws(() => setSize(element, NaN, 120), /Invalid width or height/);
+    assert.throws(() => setSize(element, 300, NaN), /Invalid width or height/, 'the height is checked too');
+    assert.throws(() => setSize(element, Infinity, 120), /Invalid width or height/);
+    assert.throws(() => setSize(element, 300, Infinity), /Invalid width or height/);
+    setSize(element, 300, -Infinity);
+    assert.deepStrictEqual(calls, [], 'a NEGATIVE infinity never gets this far: the `<= 0` guard eats it');
+  } finally {
+    delete privateCharts['ic-finite'];
+  }
+}
+{
+  // `paths()` RETURNS THE LIBRARY'S PATH, NOT THE CALLER'S ARGUMENT. A read-only call has no argument
+  // to echo back, so returning the config instead of the stored value shows up only here.
+  const before = paths().images;
+  paths({ images: 'ic-assets/' });
+  assert.strictEqual(paths(undefined).images, 'ic-assets/', 'a read reports the stored path');
+  assert.strictEqual(paths({}).images, 'ic-assets/', 'and so does a read with an empty config');
+  paths({ images: before || './' });
+}
+{
+  // `info()` REPORTS ONE ENTRY PER *PUBLIC* CHART, and reaches each chart's handler registry through
+  // the smuggled `toString` token — pinned as the literal `'ggwp'`, since the two ends of that
+  // convention live in different modules and nothing else would catch them drifting apart.
+  // A chart whose registry is absent reports an EMPTY error list, not `undefined`; the WebGL flag is
+  // coerced to a real boolean. The two charts disagree on every field on purpose.
+  const tokens = [];
+  publicCharts['ic-a'] = {
+    toString(...args) { tokens.push(['a', ...args]); return { getErrors: () => ['boom'] }; },
+    webgl: 0,
+    options: () => ({ backColour: 'red' }),
+  };
+  publicCharts['ic-b'] = {
+    toString(...args) { tokens.push(['b', ...args]); return null; },
+    webgl: {},
+    options: () => ({ backColour: 'blue' }),
+  };
+  const previousMode = renderingMode();
+  renderingMode('force-webgl');
+  try {
+    const report = info();
+    assert.deepStrictEqual(tokens, [['a', 'ggwp'], ['b', 'ggwp']]);
+    assert.deepStrictEqual(report.eventErrors, { 'ic-a': ['boom'], 'ic-b': [] });
+    assert.deepStrictEqual(report.isUsingWebGL, { 'ic-a': false, 'ic-b': true });
+    assert.deepStrictEqual(report.options, { 'ic-a': { backColour: 'red' }, 'ic-b': { backColour: 'blue' } });
+    assert.strictEqual(report.mode, 'force-webgl', 'the live rendering mode, not a baked-in default');
+    assert.strictEqual(report.platform, navigator.platform);
+    assert.strictEqual(report.userAgent, navigator.userAgent);
+    assert.notStrictEqual(report.platform, report.userAgent, 'two distinct navigator fields');
+  } finally {
+    renderingMode(previousMode);
+    delete publicCharts['ic-a'];
+    delete publicCharts['ic-b'];
+  }
+}
+{
+  // `webglDiagnostics` ASKS FOR A CANVAS AND ASKS WITHOUT THE PERFORMANCE CAVEAT, because the point of
+  // the diagnostics report is to describe the software renderer the capability probe would reject.
+  // The tag and the attribute bag are both recorded: the suite's own document stub answers every tag
+  // alike, so nothing else here would notice `createElement('canvas')` becoming something else.
+  const created = [];
+  const requests = [];
+  const driver = {
+    VERSION: 'p-version', VENDOR: 'p-vendor', RENDERER: 'p-renderer',
+    getParameter: parameter => ({
+      'p-version': 'WebGL 1.0', 'p-vendor': 'Acme', 'p-renderer': 'AcmeGPU',
+    }[parameter]),
+    getExtension: () => null,
+  };
+  const realCreateElement = document.createElement;
+  document.createElement = (tag) => {
+    created.push(tag);
+    return {
+      getContext(name, attributes) {
+        requests.push([tag, name, attributes]);
+        return tag === 'canvas' && name === 'webgl' ? driver : null;
+      },
+    };
+  };
+  try {
+    assert.deepStrictEqual(webglDiagnostics(), { vendor: 'Acme', renderer: 'AcmeGPU', version: 'WebGL 1.0' });
+    assert.deepStrictEqual(created, ['canvas']);
+    assert.deepStrictEqual(requests, [['canvas', 'webgl', { failIfMajorPerformanceCaveat: false }]]);
+  } finally {
+    document.createElement = realCreateElement;
+  }
 }
 
 /* ========================================================== itemModel ========================================================== */
