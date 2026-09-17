@@ -442,6 +442,39 @@ const snapshotOf = (nodes, edges = []) => ({ vertices: verticesOf(nodes), edges 
   const explicit = { klOpts: { mode: 'adaptive', packing: 'circular' } };
   factory.organic(explicit, true);
   assert.strictEqual(explicit.libgOpts.packing, 'circular');
+
+  // The operator is `??`, NOT `||`, so a FALSY-BUT-PRESENT packing choice is respected rather than
+  // being replaced by the default. `'circular'` above cannot tell the two apart -- it is truthy, so
+  // both operators keep it. These two can: under `||` they would both come out as `'adaptive'`.
+  for (const falsy of [false, '', 0]) {
+    const explicitFalsy = { klOpts: { mode: 'adaptive', packing: falsy } };
+    factory.organic(explicitFalsy, true);
+    assert.strictEqual(explicitFalsy.libgOpts.packing, falsy, `packing: ${JSON.stringify(falsy)} kept`);
+  }
+  // `null`, on the other hand, IS overridden -- that is the one value `??` treats as absent, and it is
+  // the difference between "the caller said no packing" and "the caller said nothing".
+  const explicitNull = { klOpts: { mode: 'adaptive', packing: null } };
+  factory.organic(explicitNull, true);
+  assert.strictEqual(explicitNull.libgOpts.packing, 'adaptive');
+}
+{
+  // THE ASPECT RATIO reaches organic's packing options too, not only pack's -- organic packs its
+  // disconnected components, so it needs the same shape hint. Asserted here because the pack case below
+  // is the only other place it appears, and one of the two dropping it would look like a difference
+  // between the layouts rather than a defect.
+  const nodes = [{ id: 'a', x: 0, y: 0 }];
+  const factory = createLayoutFactory(snapshotOf(nodes), sizerOf(), null);
+  const request = { klOpts: { ratio: 1.5 } };
+  factory.organic(request, true);
+  assert.strictEqual(request.libgOpts.packingOptions.aspectRatio, 1.5);
+  assert.deepStrictEqual(Object.keys(request.libgOpts.packingOptions).sort(),
+    ['aspectRatio', 'padding']);
+  // An absent ratio leaves the key present holding undefined, as with `seed` -- same object-literal
+  // reason, pinned for the same reason.
+  const noRatio = { klOpts: {} };
+  factory.organic(noRatio, true);
+  assert.strictEqual('aspectRatio' in noRatio.libgOpts.packingOptions, true);
+  assert.strictEqual(noRatio.libgOpts.packingOptions.aspectRatio, undefined);
 }
 {
   // THE SEED. `consistent` swaps a fixed seed in; without it the seed is left ABSENT so the engine
@@ -520,6 +553,40 @@ const snapshotOf = (nodes, edges = []) => ({ vertices: verticesOf(nodes), edges 
   const adaptive = { klOpts: { mode: 'adaptive' } };
   factory.pack(adaptive, groups, true);
   assert.strictEqual(adaptive.libgOpts.packing, 'adaptive');
+
+  // PACK MERGES THE CALLER'S ENGINE OPTIONS THE SAME WAY ORGANIC DOES -- caller second, so the caller
+  // wins. Asserted separately from organic's because they are two independent `Object.assign` calls and
+  // only one of them being reversed is exactly the sort of thing a copy-paste produces.
+  const overridden = {
+    klOpts: { ratio: 2 },
+    libgOpts: { packing: 'from-the-caller', packingOptions: { padding: 'mine' }, extra: 'kept' },
+  };
+  factory.pack(overridden, groups, true);
+  assert.strictEqual(overridden.libgOpts.packing, 'from-the-caller');
+  assert.deepStrictEqual(overridden.libgOpts.packingOptions, { padding: 'mine' },
+    'the whole nested object is replaced, not merged into');
+  assert.strictEqual(overridden.libgOpts.extra, 'kept');
+}
+{
+  // THE GROUP ASSIGNMENT PACK IS GIVEN IS THE ONE THAT REACHES THE ENGINE. The runner exposes `state`
+  // and `fixConfig` but not the property bag, so the only way to see the bag from outside is through an
+  // `AdaptiveProxy`: `addAdaptiveProps` stores the bag it is handed on `props`, and the proxy is what
+  // gets driven. That makes an adaptive slot a legitimate observation seam for everything the factory
+  // puts in the bag -- and it is the only one there is.
+  const nodes = [{ id: 'a', x: 0, y: 0 }, { id: 'b', x: 100, y: 100 }];
+  const slots = { [LayoutName.pack]: null };
+  const factory = createLayoutFactory(snapshotOf(nodes), sizerOf(), slots);
+  const groups = ComponentGroups.build(new Int32Array(nodes.length));
+  factory.pack({ klOpts: {} }, groups, true);
+
+  const proxy = slots[LayoutName.pack];
+  assert.ok(proxy instanceof AdaptiveProxy);
+  // THE PROXY IS WHAT WAS DRIVEN, not the bare layout. `props` is set only from inside the proxy's own
+  // `run`/`initialize`, so its presence is the proof that the layout variable was swapped for the proxy
+  // before the driver was built.
+  assert.ok(proxy.props, 'the proxy, not the raw layout, received the property bag');
+  assert.strictEqual(proxy.props[LayoutProperty.group], groups,
+    'and the caller\'s groups are in it, by reference');
 }
 
 // --- reduceOverlaps -------------------------------------------------------------------------------
@@ -568,10 +635,17 @@ const snapshotOf = (nodes, edges = []) => ({ vertices: verticesOf(nodes), edges 
   // because the asymmetry is easy to read as an oversight and "fix".
   const nodes = [{ id: 'a', x: 0, y: 0 }];
   const factory = createLayoutFactory(snapshotOf(nodes), sizerOf(), null);
-  const request = { klOpts: { tightness: 5 }, libgOpts: { iterations: { min: 99, max: 99 } } };
+  const request = {
+    klOpts: { tightness: 5 },
+    // A FOREIGN KEY as well as a colliding one. The colliding one alone cannot see a merge that puts the
+    // caller FIRST -- the hardcoded value would overwrite it either way and the result would look
+    // identical. A key the module never writes is the only thing that shows whether a merge happened.
+    libgOpts: { iterations: { min: 99, max: 99 }, somethingElse: 'must not survive' },
+  };
   factory.reduceOverlaps(request, undefined, true);
   assert.deepStrictEqual(request.libgOpts.iterations, { min: 3, max: 3 },
     'the caller\'s iterations are thrown away');
+  assert.strictEqual('somethingElse' in request.libgOpts, false, 'and so is everything else');
   assert.deepStrictEqual(Object.keys(request.libgOpts).sort(), ['iterations', 'padding']);
 }
 
@@ -611,6 +685,36 @@ const snapshotOf = (nodes, edges = []) => ({ vertices: verticesOf(nodes), edges 
   assert.strictEqual(random.libgOpts.initializationOpts.seed, undefined);
   assert.deepStrictEqual(Object.keys(random.libgOpts.initializationOpts), ['seed'],
     'present with an undefined value, as on the organic path');
+}
+{
+  // LENS FORCES EVERY VERTEX INTO ONE GROUP, read out of the property bag the engine actually received.
+  // The comment above infers this from the runner's behaviour; this reads the bag, through the same
+  // `AdaptiveProxy.props` seam the pack case uses. Two DISCONNECTED nodes, so the analysis pass would
+  // otherwise have put them in two groups -- which is what makes the forcing visible at all.
+  const nodes = [{ id: 'a', x: 0, y: 0 }, { id: 'b', x: 100, y: 100 }];
+  const slots = { [LayoutName.lens]: null };
+  const factory = createLayoutFactory(snapshotOf(nodes), sizerOf(), slots);
+  factory.lens({ klOpts: {} }, true);
+
+  const bag = slots[LayoutName.lens].props;
+  assert.ok(bag, 'the proxy was driven');
+  const groupProperty = bag[LayoutProperty.group];
+  assert.strictEqual(groupProperty.get(0), groupProperty.get(1), 'one group for the whole graph');
+  assert.strictEqual(groupProperty.get(0), 0, 'and specifically group 0');
+  // The contrast: left to the analysis pass, the same graph is two groups. Without this row the
+  // assertion above would also hold for a build that passed no groups at all on a CONNECTED graph.
+  const derived = buildLayoutProperties(
+    buildAnalysisGraph(nodes, []), sizerOf(), null,
+  );
+  assert.notStrictEqual(derived[LayoutProperty.group].get(0), derived[LayoutProperty.group].get(1));
+}
+{
+  // `adaptiveState` IS NORMALISED to null, so a caller can test it directly. Only reachable by OMITTING
+  // the argument: `null || null` is `null` either way, so a fixture that passes null explicitly -- which
+  // every other case here does -- cannot see the `|| null`.
+  const factory = createLayoutFactory(snapshotOf([{ id: 'a', x: 0, y: 0 }]), sizerOf());
+  assert.strictEqual(factory.adaptiveState, null, 'not undefined');
+  assert.strictEqual('adaptiveState' in factory, true);
 }
 
 // --- adaptive state -------------------------------------------------------------------------------
@@ -713,6 +817,63 @@ const snapshotOf = (nodes, edges = []) => ({ vertices: verticesOf(nodes), edges 
   // And on one that never started.
   const unstarted = factory.organic({ klOpts: {} }, true);
   assert.doesNotThrow(() => unstarted.cancel());
+}
+
+// --- the two drivers, and the error channel --------------------------------------------------------
+{
+  // WHICH DRIVER `synchronous` SELECTS, observed through the progress callback rather than through
+  // timing. The two report at different granularities and that is the cheap, deterministic difference:
+  //
+  //   `runLayoutSync`   reports after EVERY iteration -- `if (onProgress) onProgress(layout.progress())`
+  //                     sits inside the `while` loop
+  //   `runLayoutAsync`  reports once per BATCH, at the foot of `SetTimeoutRunner.work`, and a graph this
+  //                     small fits in one batch
+  //
+  // Every other case in this file passes `synchronous: true`, so without this the choice of driver is
+  // never exercised and swapping the two arms of the ternary changes nothing any assertion can see.
+  const nodes = [{ id: 'a', x: 0, y: 0 }, { id: 'b', x: 10, y: 0 }, { id: 'c', x: 0, y: 10 }];
+  const progressCounts = {};
+  for (const synchronous of [true, false]) {
+    const factory = createLayoutFactory(snapshotOf(nodes.map(node => ({ ...node }))), sizerOf(), null);
+    const runner = factory.organic({ klOpts: { consistent: true } }, synchronous);
+    const progress = [];
+    let completed = false;
+    runner(() => { completed = true; }, value => progress.push(value));
+    // Both finish INLINE: the timed driver runs its first batch synchronously inside `start` and only
+    // yields once a batch has spent its budget, so "async" does not mean "later" for a small graph.
+    assert.strictEqual(completed, true, `completed inline, synchronous=${synchronous}`);
+    progressCounts[synchronous] = progress.length;
+    assert.ok(progress.length > 0, 'progress was reported at all');
+    assert.strictEqual(progress[progress.length - 1], 1, 'and the last report is completion');
+  }
+  assert.strictEqual(progressCounts[false], 1, 'the timed driver reports once per batch');
+  assert.ok(progressCounts[true] > 1,
+    `the blocking driver reports once per iteration (${progressCounts[true]})`);
+}
+{
+  // THE PROGRESS CALLBACK IS OPTIONAL and is threaded through to the driver; omitting it is not an
+  // error, which is what lets a caller that does not want a progress bar pass one argument.
+  const nodes = [{ id: 'a', x: 0, y: 0 }, { id: 'b', x: 10, y: 0 }];
+  const factory = createLayoutFactory(snapshotOf(nodes), sizerOf(), null);
+  assert.doesNotThrow(() => runToCompletion(factory.organic({ klOpts: {} }, true)));
+}
+{
+  // ERRORS ARE DELIVERED TO THE COMPLETION CALLBACK, not thrown. `scale: null` is a caller-supplied
+  // engine option that survives the merge and makes the layout dereference null on its first iteration,
+  // so this exercises the real error channel rather than a stub.
+  //
+  // The point of the assertion is that the error ARRIVES: a runner that called `onComplete()` with no
+  // argument would report a clean finish for a run that did nothing, and the chart would clear its
+  // progress indicator and show the unlaid-out graph as though that were the answer.
+  const nodes = [{ id: 'a', x: 0, y: 0 }, { id: 'b', x: 10, y: 0 }];
+  const factory = createLayoutFactory(snapshotOf(nodes), sizerOf(), null);
+  const runner = factory.organic({ klOpts: {}, libgOpts: { scale: null } }, true);
+  let reported = 'not called';
+  assert.doesNotThrow(() => runner(error => { reported = error; }), 'the error does not escape');
+  assert.ok(reported instanceof Error, `an Error reached the callback, not ${reported}`);
+  assert.match(String(reported), /attenuation/, 'and it is the underlying failure, not a substitute');
+  // A successful run reports `undefined`, so the two are distinguishable by the caller.
+  assert.strictEqual(runToCompletion(factory.organic({ klOpts: {} }, true)), undefined);
 }
 
 console.log('MODULE: all assertions passed');

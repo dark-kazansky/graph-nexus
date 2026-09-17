@@ -170,6 +170,20 @@ const draw = ({
   assert.strictEqual(typeof rendered[0].frameTime, 'number');
 }
 {
+  // ...and it is a REAL clock reading, bracketed by the call. `times.size === 1` above is true of any
+  // constant, including 0, so on its own it cannot tell a shared timestamp from no timestamp at all.
+  // The bracket is what makes the value the frame's own time rather than a placeholder.
+  const before = performance.now();
+  const { rendered } = draw({
+    source: sourceOf([{ layer: {}, primitives: ['p'] }]),
+    viewport: viewportOf(),
+    canvasApi: canvasOf(),
+  });
+  const after = performance.now();
+  assert.ok(rendered[0].frameTime >= before && rendered[0].frameTime <= after,
+    `the frame time is read during the call (${before} <= ${rendered[0].frameTime} <= ${after})`);
+}
+{
   // With NO viewport -- an offscreen draw -- the zoom falls back to 1 rather than throwing on
   // `undefined.settings()`.
   const { rendered } = draw({
@@ -240,12 +254,32 @@ const draw = ({
     Object.keys(expected).sort(),
     'the same shape as an unbounded viewport at that scale',
   );
+  // The KEYS alone are the same for every scale, so they cannot see `exportScale` being ignored. The
+  // scale is only observable through what the transform functions return, so each is checked against
+  // the independently built one -- and against a scale-1 viewport, to show the two differ at all.
+  const atOne = createUnboundedViewport(1);
+  for (const key of Object.keys(expected)) {
+    assert.strictEqual(rendered[0].viewport[key](7), expected[key](7), `${key} is at scale 3`);
+  }
+  assert.strictEqual(rendered[0].viewport.worldToViewDistance(7), 21);
+  assert.notStrictEqual(expected.worldToViewDistance(7), atOne.worldToViewDistance(7));
   // One world viewport is built per CALL, not per layer -- two layers share the object.
   const twoLayers = draw({
     source: sourceOf([{ layer: {}, primitives: ['a'] }, { layer: {}, primitives: ['b'] }]),
     canvasApi: canvasOf(),
   });
   assert.strictEqual(twoLayers.rendered[0].viewport, twoLayers.rendered[1].viewport);
+}
+{
+  // `exportScale` DEFAULTS TO 1 when omitted, which is the shape every screen-draw caller uses --
+  // `canvasRenderer.js` stops at `canvasApi` and passes neither trailing argument. Every other case
+  // here supplies it explicitly, so the default is only reachable through a short argument list.
+  const { rendered } = run([
+    sourceOf([{ layer: {}, primitives: ['p'] }]), undefined, {}, false, false, 1, 1,
+    false, undefined, canvasOf(),
+  ]);
+  assert.strictEqual(rendered[0].viewport.worldToViewDistance(7), 7, 'scale 1');
+  assert.strictEqual(rendered[0].skipAdaptive, undefined, 'and skipAdaptive is not defaulted');
 }
 
 // --- coordinate-space filtering, and why the shadow pass is exempt --------------------------------
@@ -269,13 +303,22 @@ const draw = ({
       .rendered.map(call => call.primitive),
     ['world'],
   );
-  // UNDEFINED draws both -- the filter is opt-in, keyed on the argument being a boolean rather than on
-  // it being truthy. `viewSpacePass: false` must filter, not disable filtering, and a `!== undefined`
-  // or a truthiness test would get exactly one of those two rows wrong.
+  // UNDEFINED draws both -- the filter is opt-in, and `viewSpacePass: false` must filter rather than
+  // disable filtering, which is the row a truthiness test gets wrong.
   assert.deepStrictEqual(
     draw({ source: sourceOf(groups), viewport, canvasApi: canvasOf(), viewSpacePass: undefined })
       .rendered.map(call => call.primitive),
     ['pinned', 'world'],
+  );
+  // The opt-in is keyed on the argument being a BOOLEAN, not on it merely being present. `null` is
+  // therefore "draw both", the same as `undefined` -- whereas a `!== undefined` test would read it as
+  // a falsy filter and draw only the world-space layer. The three rows above cannot tell those two
+  // conditions apart, because `true`, `false` and `undefined` are exactly where they agree.
+  assert.deepStrictEqual(
+    draw({ source: sourceOf(groups), viewport, canvasApi: canvasOf(), viewSpacePass: null })
+      .rendered.map(call => call.primitive),
+    ['pinned', 'world'],
+    'a non-boolean is not a filter',
   );
 }
 {
@@ -540,6 +583,22 @@ const draw = ({
   assert.strictEqual(typeof seen[0][1], 'function', 'the per-layer callback');
   assert.strictEqual(seen[0][2], false);
   assert.strictEqual(seen[0][3], false);
+}
+{
+  // A PRIMITIVE BEFORE ANY LAYER CHANGE THROWS. Recorded as observed behaviour, not endorsed: it is
+  // reachable, because `createPrimitiveLayers.forEach` (primitiveLayers.js:366) calls `onLayer` only
+  // when `anyChanged && node.data.isContentLayer`, so a content layer whose flags all match the
+  // defaults hands over its primitives with no announcement. `drawOne` then reads `layer.bg` on
+  // `undefined`.
+  //
+  // Pinned because it is what makes `skipLayer` start at `false` load-bearing: starting it at `true`
+  // would turn this crash into a silent drop of the first layer, which is strictly worse and would
+  // never be noticed.
+  assert.throws(
+    () => draw({ source: { forEach(onPrimitive) { onPrimitive('orphan'); } }, canvasApi: canvasOf() }),
+    TypeError,
+    'the un-announced primitive is not silently skipped',
+  );
 }
 
 console.log('MODULE: all assertions passed');

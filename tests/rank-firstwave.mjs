@@ -20,6 +20,18 @@
  * the file that will be edited; the others are reported as `also` so a wave knows what else it can
  * break.
  *
+ * **The owner column is a starting point for a judgement, not an assignment.** Alphabetical order has
+ * no relationship to where a module's characterisation belongs, and across the first three waves every
+ * module whose owner was picked that way needed a different home — the nominated file turned out to
+ * import one symbol as a collaborator rather than to characterise the module. `coreUtils.js` at fan-in
+ * 124 was assigned to `chart-wiring.mjs`, which uses a single function from it; `styleProperties.js` to
+ * `core-label-alignment.mjs`, on one incidental constant import; `itemStyleRendering.js` and
+ * `styleAnimation.js` to `cross-check.mjs`, which is the two-independent-ports comparison harness and
+ * must not become a characterisation suite. All of those got dedicated files instead. The modules that
+ * legitimately kept their owner were the ones whose owner was already characterising them. So: read the
+ * nominated file before adding to it, and prefer a new `core-*.mjs` over scattering one module's
+ * characterisation across several files.
+ *
  * ### Two populations, and the distinction matters
  * Some first-wave modules were mutation-tested under the EARLIER protocol, which deleted the mutant
  * set afterwards and left its evidence as prose in `GAPS.md`. Nothing in the tree distinguishes those
