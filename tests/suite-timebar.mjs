@@ -76,6 +76,7 @@ import { drawSmoothArea } from '../src/canvasSmoothArea.js';
 import { PathCommand } from '../src/constants.js';
 import { scaleAlpha } from '../src/color.js';
 import { CATEGORY_PALETTE, TIME_UNIT, darkenPalette } from '../src/dateFormat.js';
+import { CURSOR_ASSETS } from '../src/cursorAssets.js';
 
 /* ------------------------------------------------------------------ harness */
 
@@ -2592,6 +2593,1631 @@ function createControllerHarness(harnessOptions) {
   // `stopDrag` with no drag in flight is a no-op rather than an error.
   assert.doesNotThrow(() => controller.stopDrag());
   assert.ok(model.hasItems());
+}
+
+/* ------------------------------------ the controller's canvas-bearing harness
+
+ * THE GROUND RULE, RESTATED TO ALLOW A *PINNED* CLOCK.
+ *
+ * The suite's "no wall clock" rule exists so that nothing here depends on *when* it runs. Taken as
+ * "never let `new Date()` execute" it made `privateInit` unreachable, because artifact 24606 seeds
+ * the initial inner range with `toUtcTimestamp(new Date())` — and `privateInit` is the only builder
+ * of the canvas target, the layer stack and the shadow hit tester, so `draw`, `privateSetSize`,
+ * `destroy`, `setContainer`, `hittest` and `options({_showShadowCanvas})` were all unreachable with
+ * it, which is also why three `timebarComponent` mutants were left unresolved.
+ *
+ * Resolved by PINNING the clock rather than by avoiding it. `withPinnedClock` swaps
+ * `globalThis.Date` for a subclass whose zero-argument constructor answers one fixed instant;
+ * every other constructor form, and every static, is inherited unchanged. The rule's intent is
+ * preserved exactly — the suite gives the same answer at any moment, on any host, in any zone —
+ * while the module's own `new Date()` becomes an assertable value rather than a wall.
+ *
+ * This is a FIXTURE technique. No seam was added to the module and `src/` is untouched.
+ */
+const REAL_DATE = Date;
+const PINNED_NOW = Date.UTC(2020, 1, 20, 3, 4, 5, 6);
+
+/**
+ * Reads a `Date`'s LOCAL fields as though they were UTC. The suite's own copy, so the expectation
+ * for `privateInit`'s seed range is not computed by the very function under test.
+ */
+const localFieldsAsUtc = date => Date.UTC(
+  date.getFullYear(), date.getMonth(), date.getDate(),
+  date.getHours(), date.getMinutes(), date.getSeconds(), date.getMilliseconds(),
+);
+
+function withPinnedClock(body) {
+  class PinnedDate extends REAL_DATE {
+    constructor(...args) {
+      if (args.length === 0) super(PINNED_NOW);
+      else super(...args);
+    }
+  }
+  PinnedDate.now = () => PINNED_NOW;
+  globalThis.Date = PinnedDate;
+  try {
+    return body(PINNED_NOW);
+  } finally {
+    globalThis.Date = REAL_DATE;
+  }
+}
+
+// The pin covers `new Date()` and leaves everything else alone, including `instanceof`.
+withPinnedClock(now => {
+  assert.strictEqual(new Date().getTime(), now);
+  assert.strictEqual(new Date(7).getTime(), 7, 'an explicit argument still wins');
+  assert.strictEqual(Date.UTC(2020, 0, 1), JAN_01, 'the statics are inherited');
+  assert.ok(new Date() instanceof Date);
+});
+assert.strictEqual(new Date(JAN_01).getTime(), JAN_01, 'and the real clock is back afterwards');
+
+/**
+ * A DOM-element double sufficient for `reparentElement`. Deliberately not the component harness's
+ * one, which lives further down the file and only after the DOM globals are installed.
+ */
+function makeControllerElement(tag) {
+  const element = {
+    tag,
+    children: [],
+    parentNode: null,
+    appendChild(child) { element.children.push(child); child.parentNode = element; return child; },
+    removeChild(child) {
+      element.children = element.children.filter(entry => entry !== child);
+      child.parentNode = null;
+      return child;
+    },
+  };
+  return element;
+}
+
+/**
+ * Histogram, smooth-area and layout fixtures for the hit-point lookups `getPointerEventInfo` runs.
+ * Every number is distinct: the two bars have different values, the aggregate and selection maxima
+ * differ, the two group bands differ, and the smooth area's values differ from the histogram's — so
+ * an aggregate/selection or histogram/smooth-area mix-up changes the answer rather than agreeing
+ * with it. `count` is 2 with three bars, which is the model's own one-past-the-end shape.
+ */
+const HIT_HISTOGRAM = {
+  count: 2,
+  bars: [
+    { x: 0, value: 4, groupValues: [1, 3] },
+    { x: 20, value: 8, groupValues: [5, 3] },
+    { x: 40, value: 0, groupValues: [0, 0] },
+  ],
+  maxvalue: 8,
+  maxselvalue: 6,
+  selvalues: [[1, 2], [3, 6]],
+};
+const HIT_SMOOTH = {
+  count: 2,
+  bars: [{ x: 0, value: 2 }, { x: 20, value: 9 }, { x: 40, value: 0 }],
+  maxvalue: 9,
+};
+const HIT_BOUNDS = { histogram: { ybase: 100, maxbarh: 50, maxselh: 30 } };
+
+/**
+ * A controller over doubles for EVERY collaborator, all recording into ONE ordered `calls` array,
+ * so a call's position is observable and not merely its presence. Every fixture value is distinct
+ * and non-zero, and the clamp is deliberately not the identity.
+ */
+function createStubController(overrides = {}) {
+  const calls = [];
+  const record = (name, result) => (...args) => {
+    calls.push([name, ...args]);
+    return typeof result === 'function' ? result(...args) : result;
+  };
+  const state = {
+    inner: { t1: 1000, t2: 5000 },
+    outer: { t1: 400, t2: 6400 },
+    moved: true,
+    pending: false,
+    sliders: 'fixed',
+    type: 'histogram',
+    inBar: true,
+    legacyReturns: false,
+    dataRange: { t1: 1100, t2: 4900 },
+    rangeForIds: { t1: 2200, t2: 2600 },
+    hitBar: 'histogram',
+    ...overrides,
+  };
+  const events = {
+    fire: (name, payload) => calls.push(['fire', name, payload]),
+    privateFire: name => calls.push(['privateFire', name]),
+  };
+  const legacyEvents = {
+    trigger: (...args) => {
+      calls.push(['legacy', ...args]);
+      return state.legacyReturns;
+    },
+  };
+  const model = {
+    setSize: record('setSize'),
+    setInner: record('setInner', (t1, t2) => { state.inner = { t1, t2 }; }),
+    setOuter: record('setOuter', (t1, t2) => { state.outer = { t1, t2 }; }),
+    // `outer` is deliberately a different range from `inner`, so a getter swap is visible.
+    getInnerRange: record('getInnerRange', () => ({ ...state.inner })),
+    getOuterRange: record('getOuterRange', () => ({ ...state.outer })),
+    // NOT the identity, and asymmetric: dropping the clamp, or swapping its ends, has to show.
+    limitInnerRange: record('limitInnerRange', (t1, t2) => ({ t1: t1 + 11, t2: t2 - 17 })),
+    nextPage: record('nextPage', dir => (dir === 'back' ? { t1: 200, t2: 300 } : { t1: 700, t2: 900 })),
+    // LOAD-BEARING DOUBLE: this one really MOVES the range. `createScrollDragger` adds a
+    // `+ (startT1 - current.t1)` accumulator term that cancels whatever the last frame applied, and
+    // against a double that ignores its argument that term is invisible — which is the exact shape
+    // of the omitted-pan-accumulator port error found elsewhere in this project.
+    offsetRanges: record('offsetRanges', offset => {
+      state.inner = { t1: state.inner.t1 + offset, t2: state.inner.t2 + offset };
+      return state.moved;
+    }),
+    getTimeRate: record('getTimeRate', () => 2),
+    triggerTimeBarChanged: record('triggerTimeBarChanged'),
+    load: record('load'),
+    merge: record('merge'),
+    removeItem: record('removeItem'),
+    updateOptions: record('updateOptions'),
+    inMainBarOrHistogram: record('inMainBarOrHistogram', () => state.inBar),
+    // The explicit `bar` argument shifts the answer by 7, so the SECOND, re-resolving call a
+    // selection-line hit makes is distinguishable from the first.
+    findRange: record('findRange', (x, y, bar) => ({
+      t1: x * 100 + (bar ? 7 : 0),
+      t2: x * 100 + 60 + (bar ? 7 : 0),
+      bar: bar || state.hitBar,
+    })),
+    // Inverses of each other, but not the identity and not each other: one multiplies, one divides.
+    xtot: record('xtot', x => x * 10),
+    ttox: record('ttox', t => t / 10),
+    getSideLimits: record('getSideLimits',
+      side => (side === 't1' ? { min: 100, max: 2000 } : { min: 3000, max: 9000 })),
+    setInnerRangeSide: record('setInnerRangeSide'),
+    getRangeForIds: record('getRangeForIds', () => state.rangeForIds),
+    dataRange: record('dataRange', () => state.dataRange),
+    fitHistogramBarsExactly: record('fitHistogramBarsExactly', r => ({ t1: r.t1 - 3, t2: r.t2 + 5 })),
+    getSmoothArea: record('getSmoothArea', () => HIT_SMOOTH),
+    getBounds: record('getBounds', () => HIT_BOUNDS),
+    getHistogram: record('getHistogram', () => HIT_HISTOGRAM),
+  };
+  const settings = {
+    // Distinct, non-equal and non-default, so no two of them can stand in for each other.
+    hoverTime: 0,
+    defaultPlaySpeed: 41,
+    defaultAnimationTime: 700,
+    fixedSideFactor: 0.25,
+    sliderReleaseTime: 333,
+    playingExtend: false,
+    options: {
+      heightChange: { animate: false, time: 250 },
+      playSpeed: 0,
+      get sliders() { return state.sliders; },
+      get type() { return state.type; },
+    },
+    setOptions: record('setOptions'),
+    getOptions: record('getOptions', () => 'the-options'),
+  };
+  const imageStore = {
+    get: record('imageStore.get'),
+    hasPendingImages: record('hasPendingImages', () => state.pending),
+    destroy: record('imageStore.destroy'),
+    createImageLookup: () => ({}),
+  };
+  const drawing = { generate: record('generate') };
+  const hooks = {
+    applyZoomStep: record('applyZoomStep'),
+    getWidgets: record('getWidgets', 'widgets'),
+    ...(overrides.hooks || {}),
+  };
+  const controller = createTimebarController(
+    events, legacyEvents, model, drawing, settings, imageStore, hooks,
+  );
+  return { calls, state, controller, model, settings, imageStore, drawing, record };
+}
+
+/** A 2D-context double that records every method call, in order, into the shared script. */
+function createCanvasTargetDouble(calls, label, pixel = [0, 0, 0, 255]) {
+  const canvas = makeControllerElement(`${label}-canvas`);
+  canvas.width = 640;
+  canvas.height = 128;
+  return {
+    webgl: false,
+    canvas,
+    save: (...a) => calls.push([`${label}.save`, ...a]),
+    restore: (...a) => calls.push([`${label}.restore`, ...a]),
+    setTransform: (...a) => calls.push([`${label}.setTransform`, ...a]),
+    clearRect: (...a) => calls.push([`${label}.clearRect`, ...a]),
+    getImageData: (...a) => {
+      calls.push([`${label}.getImageData`, ...a]);
+      return { data: pixel };
+    },
+  };
+}
+
+/**
+ * Runs `privateInit` under the pinned clock and hands back everything it built. `createCanvas` is
+ * recorded because `buildLayersAndShadow` asks it for a `willReadFrequently` SHADOW canvas at the
+ * current pixel size, and each of those three facts is a decision the module makes.
+ */
+function initController(harness, { width = 640, height = 128, pixel } = {}) {
+  const { calls } = harness;
+  const target = createCanvasTargetDouble(calls, 'target');
+  const shadowContexts = [];
+  const createCanvas = (w, h, isShadow, attributes) => {
+    calls.push(['createCanvas', w, h, isShadow, attributes]);
+    const context = {
+      getImageData: (...a) => {
+        calls.push(['shadow.getImageData', ...a]);
+        return { data: pixel || [0, 0, 0, 255] };
+      },
+    };
+    shadowContexts.push(context);
+    return { context2d: context };
+  };
+  const setCursor = cursor => calls.push(['setCursor', cursor]);
+  const onContainerMoved = () => calls.push(['onContainerMoved']);
+  withPinnedClock(() => {
+    harness.controller.privateInit(target, width, height, createCanvas, setCursor, onContainerMoved);
+  });
+  return { target, createCanvas, setCursor, onContainerMoved, shadowContexts };
+}
+
+/**
+ * A stub controller that has already been through `privateInit`, with the init script discarded.
+ * Needed wherever `setCursor` matters: before `privateInit` the closure's setter is a no-op default,
+ * so a MISSING `setCursor` call is indistinguishable from a made one — exactly the "a double that
+ * omits a method cannot witness a call to it" trap.
+ */
+function createInitedStub(overrides) {
+  const harness = createStubController(overrides);
+  const built = initController(harness);
+  // `privateInit` seeds the inner range, so put the fixture ranges back before anything reads them.
+  harness.model.setInner(1000, 5000);
+  harness.model.setOuter(400, 6400);
+  harness.calls.length = 0;
+  return { ...harness, ...built };
+}
+
+{
+  // `privateInit`, AS ONE ORDERED SCRIPT. The order is load-bearing: the layer stack and the
+  // shadow tester exist before anything can draw, the seed range is set only once the model knows
+  // its pixel size, and the image preload comes last because it ends in a redraw request that
+  // would otherwise paint an unsized bar.
+  const harness = createStubController();
+  const { target } = initController(harness);
+  const seedStart = localFieldsAsUtc(new Date(2011, 4, 6));
+  const seedEnd = localFieldsAsUtc(new Date(PINNED_NOW));
+  const script = harness.calls;
+  assert.deepStrictEqual(script[0], ['setSize', 640, 128], 'the model is sized first');
+  assert.deepStrictEqual(script[1],
+    ['createCanvas', 640, 128, true, { willReadFrequently: true }],
+    'then ONE shadow canvas, at the canvas size, read-optimised');
+  assert.deepStrictEqual(script[2], ['setInner', seedStart, seedEnd],
+    'the seed range is a fixed 2011-05-06 through NOW, in that order');
+  // Sixteen preloads: eight buttons in each of the two themes, light first.
+  const preloads = script.slice(3, 19);
+  assert.deepStrictEqual(preloads.map(call => call[0]), new Array(16).fill('imageStore.get'));
+  assert.deepStrictEqual(preloads.map(call => call.slice(2)), new Array(16).fill([false, true]),
+    'every preload is (asset, false, true)');
+  const light = harness.controller.imageNames();
+  const dark = harness.controller.imageNamesDM();
+  assert.deepStrictEqual(preloads.map(call => call[1]), [
+    ...Object.values(light).map(name => CURSOR_ASSETS[name]),
+    ...Object.values(dark).map(name => CURSOR_ASSETS[name]),
+  ], 'and it is the ASSET DATA fetched, keyed through CURSOR_ASSETS, light theme first');
+  assert.deepStrictEqual(script[19], ['privateFire', 'redraw'], 'the preload ends in a redraw');
+  assert.strictEqual(script.length, 20, 'and nothing else happens at all');
+  assert.strictEqual(harness.controller.getCanvas(), target,
+    'the canvas target given to privateInit is the one the facade hands out');
+  // A real span, in the right order, with the two ends genuinely different magnitudes.
+  assert.ok(seedStart < seedEnd);
+  assert.deepStrictEqual(harness.state.inner, { t1: seedStart, t2: seedEnd });
+}
+{
+  // THE CURSOR TABLE. Built by `privateInit`, so it is empty until then — which is why
+  // `setCursorByType` answers `auto` for everything beforehand.
+  const before = createStubController();
+  before.controller.setCursorByType('left');
+  before.controller.setCursorByType('fit');
+  assert.deepStrictEqual(before.calls, [],
+    'with no setCursor supplied yet, the default no-op setter is called');
+  const harness = createStubController();
+  initController(harness);
+  harness.calls.length = 0;
+  const grab = `url("${CURSOR_ASSETS['openhand.png']}"), pointer`;
+  ['left', 'right', 'fit', 'zoomout', 'zoomin', 'prev', 'pause', 'play', 'playextend', 'next',
+    'scale', 'bar', null, undefined, ''].forEach(type => harness.controller.setCursorByType(type));
+  assert.deepStrictEqual(harness.calls, [
+    ['setCursor', grab], ['setCursor', grab],
+    ['setCursor', 'pointer'], ['setCursor', 'pointer'], ['setCursor', 'pointer'],
+    ['setCursor', 'pointer'], ['setCursor', 'pointer'], ['setCursor', 'pointer'],
+    ['setCursor', 'pointer'], ['setCursor', 'pointer'],
+    ['setCursor', 'auto'], ['setCursor', 'auto'],
+    ['setCursor', 'auto'], ['setCursor', 'auto'], ['setCursor', 'auto'],
+  ], 'the two grips get the open hand, the eight buttons `pointer`, everything else `auto`');
+  // The table keys are the ids with `_tb` REMOVED, so the raw ids miss it.
+  harness.calls.length = 0;
+  harness.controller.setCursorByType('_tbfit');
+  harness.controller.setCursorByType('_tbleft');
+  assert.deepStrictEqual(harness.calls, [['setCursor', 'auto'], ['setCursor', 'auto']]);
+}
+{
+  // `draw`, AS ONE ORDERED SCRIPT. Generate the primitives, THEN clear, THEN paint — clearing
+  // after the paint would blank the frame, and `clearCanvas` is called on the canvas TARGET, whose
+  // own save / setTransform / clearRect / restore sequence is recorded here in place.
+  const harness = createStubController();
+  const { target } = initController(harness);
+  harness.calls.length = 0;
+  harness.controller.draw(true);
+  assert.deepStrictEqual(harness.calls.map(call => call[0]), [
+    'hasPendingImages', 'generate',
+    'target.save', 'target.setTransform', 'target.clearRect', 'target.restore',
+  ], 'pending check, generate, then the clear — in that order and nothing else');
+  const generate = harness.calls.find(call => call[0] === 'generate');
+  assert.strictEqual(generate.length, 8, 'seven arguments');
+  assert.strictEqual(generate[1], harness.controller, 'the FACADE first, so drawing can call back');
+  assert.strictEqual(generate[2], harness.model);
+  assert.strictEqual(generate[3], target, 'the canvas target');
+  assert.strictEqual(typeof generate[4].setShadowColourMap, 'function', 'then the layer stack');
+  assert.strictEqual(generate[5], harness.settings);
+  assert.deepStrictEqual(generate[6], { x: -1, y: -1 }, 'then the LIVE pointer, off-canvas');
+  assert.strictEqual(generate[7], undefined, 'then the hovered id, unset');
+  assert.deepStrictEqual(harness.calls[3].slice(1), [1, 0, 0, 1, 0, 0], 'the transform is reset');
+  assert.deepStrictEqual(harness.calls[4].slice(1), [0, 0, 640, 128],
+    'and the clear covers the whole canvas ELEMENT, read off it rather than from the pixel size');
+  // `shouldDraw` false is a hard return, before even the pending check.
+  harness.calls.length = 0;
+  harness.controller.draw(false);
+  harness.controller.draw(undefined);
+  harness.controller.draw(0);
+  assert.deepStrictEqual(harness.calls, [], 'a falsy flag draws nothing and asks for nothing');
+}
+{
+  // A PENDING IMAGE POSTPONES THE FRAME RATHER THAN DRAWING A HOLEY ONE: ask for a redraw and
+  // return, so nothing is generated and the canvas keeps the previous frame.
+  const harness = createStubController({ pending: true });
+  initController(harness);
+  harness.calls.length = 0;
+  harness.controller.draw(true);
+  assert.deepStrictEqual(harness.calls, [['hasPendingImages'], ['privateFire', 'redraw']]);
+}
+{
+  // THE HIT TEST IS A PASS-THROUGH TO THE SHADOW TESTER, AND ITS SEARCH SPIRAL IS OBSERVABLE.
+  // The tester is built with `(shadowContext, canvasTarget, null, null)`: the null fourth argument
+  // is what leaves the 2D search path in play, and the null third is the draw state handed back to
+  // the caller's own `drawShadowCanvas`.
+  const harness = createStubController();
+  const { target } = initController(harness);
+  harness.calls.length = 0;
+  const shadowDraws = [];
+  const renderSource = { drawShadowCanvas: (...args) => shadowDraws.push(args) };
+  assert.strictEqual(harness.controller.hittest(30, 40, renderSource), null,
+    'an unallocated colour is a miss');
+  assert.deepStrictEqual(shadowDraws.length, 1, 'and the shadow canvas is redrawn exactly once');
+  assert.strictEqual(shadowDraws[0].length, 2);
+  assert.strictEqual(shadowDraws[0][1], null, 'the draw state is null');
+  assert.deepStrictEqual(harness.calls.filter(call => call[0] === 'shadow.getImageData'), [
+    ['shadow.getImageData', 30, 40, 1, 1],
+    ['shadow.getImageData', 29, 39, 1, 1],
+    ['shadow.getImageData', 28, 38, 1, 1],
+    ['shadow.getImageData', 27, 37, 1, 1],
+    ['shadow.getImageData', 26, 36, 1, 1],
+    ['shadow.getImageData', 25, 35, 1, 1],
+  ], 'x then y, six one-pixel reads, stepping one pixel at a time');
+  // A second test reuses the frame; a `draw` marks it dirty and the next test redraws.
+  shadowDraws.length = 0;
+  harness.controller.hittest(30, 40, renderSource);
+  assert.strictEqual(shadowDraws.length, 0, 'not stale, so no redraw');
+  harness.controller.draw(true);
+  harness.controller.hittest(30, 40, renderSource);
+  assert.strictEqual(shadowDraws.length, 1, 'draw() ends by marking the shadow canvas dirty');
+  // `_showShadowCanvas` mirrors it onto the VISIBLE target, which is a second draw per frame with
+  // the canvas target standing in for a context.
+  shadowDraws.length = 0;
+  assert.strictEqual(harness.controller.options({ _showShadowCanvas: true }), 'the-options');
+  harness.controller.draw(true);
+  harness.controller.hittest(30, 40, renderSource);
+  assert.deepStrictEqual(shadowDraws.map(args => args[0] === target), [true, false],
+    'the debug copy is drawn FIRST, into the canvas target, then the real shadow read');
+  shadowDraws.length = 0;
+  harness.controller.options({ _showShadowCanvas: false });
+  harness.controller.draw(true);
+  harness.controller.hittest(30, 40, renderSource);
+  assert.deepStrictEqual(shadowDraws.map(args => args[0] === target), [false],
+    'and switching it off again stops the mirror');
+}
+{
+  // `options`, AS ONE ORDERED SCRIPT. Set, tell the model to re-derive, then ask for a redraw, then
+  // the callback — and answer with the store's own options, not the argument.
+  const harness = createStubController();
+  initController(harness);
+  harness.calls.length = 0;
+  const callbackArgs = [];
+  assert.strictEqual(
+    harness.controller.options({ playSpeed: 30 }, (...args) => callbackArgs.push(args)),
+    'the-options',
+  );
+  assert.deepStrictEqual(harness.calls, [
+    ['setOptions', { playSpeed: 30 }],
+    ['updateOptions'],
+    ['privateFire', 'redraw'],
+    ['getOptions'],
+  ], 'no debugCanvas call, because `_showShadowCanvas` was not among the keys');
+  assert.deepStrictEqual(callbackArgs, [[undefined]],
+    'the callback runs synchronously, with `callSync`\'s single undefined argument');
+  // The GETTER form touches neither the store nor the model and does not redraw.
+  harness.calls.length = 0;
+  assert.strictEqual(harness.controller.options(), 'the-options');
+  harness.controller.options(null);
+  harness.controller.options(0);
+  assert.deepStrictEqual(harness.calls, [['getOptions'], ['getOptions'], ['getOptions']]);
+  // The `_showShadowCanvas` test is `'in'`, so a FALSE value still takes the branch.
+  harness.calls.length = 0;
+  harness.controller.options({ _showShadowCanvas: false });
+  assert.deepStrictEqual(harness.calls.map(call => call[0]),
+    ['setOptions', 'updateOptions', 'privateFire', 'getOptions']);
+}
+{
+  // `privateSetSize`, AS ONE ORDERED SCRIPT. Read the range BEFORE the rebuild, rebuild, then put
+  // the same range back through the full setter so the new pixel width re-derives the scale — and
+  // QUIETLY, because a resize is not a range change.
+  const harness = createStubController();
+  initController(harness);
+  const seed = { ...harness.state.inner };
+  harness.calls.length = 0;
+  const resized = createCanvasTargetDouble(harness.calls, 'resized');
+  withPinnedClock(() => harness.controller.privateSetSize(resized, 320, 64));
+  assert.deepStrictEqual(harness.calls, [
+    ['getInnerRange'],
+    ['setSize', 320, 64],
+    ['createCanvas', 320, 64, true, { willReadFrequently: true }],
+    ['limitInnerRange', seed.t1, seed.t2, true],
+    ['setInner', seed.t1 + 11, seed.t2 - 17],
+  ], 'no triggerTimeBarChanged: the resize is quiet, and the clamp result is what is applied');
+  assert.strictEqual(harness.controller.getCanvas(), resized, 'and the new target is adopted');
+  // The round trip through local `Date`s is lossless, so the range that comes back out is the
+  // clamped one and not the seed. Zone-independent: both sides go through the same conversion.
+  const readBack = harness.controller.range();
+  assert.strictEqual(localFieldsAsUtc(readBack.dt1), seed.t1 + 11);
+  assert.strictEqual(localFieldsAsUtc(readBack.dt2), seed.t2 - 17);
+}
+{
+  // `setContainer` AND `destroy`. Attaching reparents the canvas ELEMENT — not the target — and
+  // always reports the move; detaching passes null and reports it just the same.
+  const harness = createStubController();
+  const { target } = initController(harness);
+  const parent = makeControllerElement('div');
+  harness.calls.length = 0;
+  harness.controller.setContainer(parent);
+  assert.deepStrictEqual(harness.calls, [['onContainerMoved']]);
+  assert.deepStrictEqual(parent.children, [target.canvas], 'the canvas element moved in');
+  assert.strictEqual(target.canvas.parentNode, parent);
+  harness.controller.setContainer(null);
+  assert.deepStrictEqual(parent.children, [], 'and back out again');
+  assert.deepStrictEqual(harness.calls, [['onContainerMoved'], ['onContainerMoved']]);
+  // DESTRUCTION, AS ONE ORDERED SCRIPT: detach the element, then the layers, then the image store.
+  harness.controller.setContainer(parent);
+  harness.calls.length = 0;
+  harness.controller.destroy();
+  assert.deepStrictEqual(harness.calls, [['onContainerMoved'], ['imageStore.destroy']]);
+  assert.deepStrictEqual(parent.children, [], 'detached on the way out');
+  assert.strictEqual(harness.controller.getCanvas(), null, 'and the target reference is dropped');
+  // Destroying twice throws on the dropped target rather than silently re-destroying. Pinned,
+  // not repaired: the component only ever calls it once, behind its own poison sentinel.
+  assert.throws(() => harness.controller.destroy(), TypeError);
+}
+{
+  // `setInnerRange` UNANIMATED, AS ONE ORDERED SCRIPT: set, announce, call back. `quiet` drops the
+  // announcement only — never the set and never the callback.
+  const harness = createStubController();
+  const seen = [];
+  harness.controller.range(2000, 8000, { animate: false }, () => seen.push('done'));
+  assert.deepStrictEqual(harness.calls, [
+    ['limitInnerRange', 2000, 8000, true],
+    ['setInner', 2011, 7983],
+    ['triggerTimeBarChanged', 'range'],
+  ], 'the public setter clamps with the THIRD argument true, then applies the clamped ends');
+  assert.deepStrictEqual(seen, ['done']);
+  harness.calls.length = 0;
+  harness.controller.range(2000, 8000, { animate: false, quiet: true }, () => seen.push('quiet'));
+  assert.deepStrictEqual(harness.calls, [
+    ['limitInnerRange', 2000, 8000, true],
+    ['setInner', 2011, 7983],
+  ], 'quiet suppresses the change event and nothing else');
+  assert.deepStrictEqual(seen, ['done', 'quiet']);
+}
+{
+  // THE RANGE TWEEN, FRAME BY FRAME, WITH EXACT VALUES. Progress is time-based and the FIRST frame
+  // already carries elapsed time — there is no free frame at the start value. Both ends move by
+  // their own delta, and the deltas differ, so an operand or end swap changes every number here.
+  const harness = createStubController();
+  const seen = [];
+  harness.controller.animateInnerTo(2000, 8000, undefined, value => seen.push(value));
+  assert.deepStrictEqual(harness.calls, [
+    ['limitInnerRange', 2000, 8000],
+    ['getInnerRange'],
+  ], 'the clamp for an internal animation passes only two arguments, and reads the FROM range after');
+  harness.calls.length = 0;
+  // 350 of the 700ms default: exactly half way from (1000, 5000) to (2011, 7983).
+  assert.strictEqual(harness.controller.animate(350), true, 'still animating');
+  assert.deepStrictEqual(harness.calls, [
+    ['setInner', 1505.5, 6491.5],
+    ['privateFire', 'redraw'],
+  ], 'the frame writes through the setter and then asks for a repaint');
+  assert.deepStrictEqual(seen, [], 'and the callback has NOT run yet');
+  harness.calls.length = 0;
+  // `animate` answers 'something ran this frame', not 'still running', so the closing frame
+  // still reports true and the queue is only observably empty on the frame after it.
+  assert.strictEqual(harness.controller.animate(350), true, 'the closing frame still ran');
+  assert.deepStrictEqual(harness.calls, [
+    ['setInner', 2011, 7983],
+    ['triggerTimeBarChanged', 'range'],
+    ['privateFire', 'redraw'],
+  ], 'the final frame lands exactly on the target, announces, and only then repaints');
+  assert.deepStrictEqual(seen, [undefined], 'the callback ran once, on the last frame');
+  // Overshooting the duration clamps at the target rather than running past it.
+  const over = createStubController();
+  over.controller.animateInnerTo(2000, 8000, { time: 100 });
+  over.calls.length = 0;
+  assert.strictEqual(over.controller.animate(1e6), true);
+  assert.deepStrictEqual(over.calls, [
+    ['setInner', 2011, 7983],
+    ['triggerTimeBarChanged', 'range'],
+    ['privateFire', 'redraw'],
+  ], 'an explicit `time` wins over the default and the tween cannot overshoot');
+  // `quiet` suppresses the announcement on the closing frame but not the callback.
+  const quiet = createStubController();
+  const quietSeen = [];
+  quiet.controller.animateInnerTo(2000, 8000, { time: 100, quiet: true }, () => quietSeen.push(1));
+  quiet.calls.length = 0;
+  quiet.controller.animate(100);
+  assert.deepStrictEqual(quiet.calls, [['setInner', 2011, 7983], ['privateFire', 'redraw']]);
+  assert.deepStrictEqual(quietSeen, [1]);
+}
+{
+  // AN ANIMATED PUBLIC `range` CLAMPS TWICE, and the second clamp is the internal one — so the
+  // ends that finally land are the clamp OF the clamp. Preserved, not repaired.
+  const harness = createStubController();
+  harness.controller.range(2000, 8000);
+  assert.deepStrictEqual(harness.calls, [
+    ['limitInnerRange', 2000, 8000, true],
+    ['limitInnerRange', 2011, 7983],
+    ['getInnerRange'],
+  ], 'animate defaults to true, so the animated path is the default one');
+  harness.calls.length = 0;
+  harness.controller.animate(700);
+  assert.deepStrictEqual(harness.calls, [
+    ['setInner', 2022, 7966],
+    ['triggerTimeBarChanged', 'range'],
+    ['privateFire', 'redraw'],
+  ]);
+}
+{
+  // `load`, `merge` AND `removeItem` ALL FUNNEL THROUGH ONE QUIET, UNANIMATED RE-APPLICATION of
+  // the current range, which is how a data change gets the bars rebuilt without announcing a range
+  // change that did not happen. The item argument is passed straight through, unwrapped.
+  const harness = createStubController();
+  const seen = [];
+  assert.strictEqual(harness.controller.load({ items: [1] }, () => seen.push('load')), undefined);
+  harness.controller.merge([2, 3], () => seen.push('merge'));
+  assert.strictEqual(harness.controller.removeItem('gone'), undefined);
+  assert.deepStrictEqual(harness.calls, [
+    ['load', { items: [1] }],
+    ['getInnerRange'],
+    ['setInner', 1000, 5000],
+    ['merge', [2, 3]],
+    ['getInnerRange'],
+    ['setInner', 1000, 5000],
+    ['removeItem', 'gone'],
+    ['getInnerRange'],
+    ['setInner', 1000, 5000],
+  ], 'the model is told first, and no triggerTimeBarChanged anywhere: the re-apply is quiet');
+  assert.deepStrictEqual(seen, ['load', 'merge'], 'and each caller\'s callback runs exactly once');
+}
+{
+  // `pan` DEFAULTS TO `forward`, VALIDATES, AND PAGES THROUGH THE MODEL. The direction reaches
+  // `nextPage` verbatim, and the page's own ends — not the current range — are what get applied.
+  const harness = createStubController();
+  const seen = [];
+  harness.controller.pan('back', { animate: false }, () => seen.push('back'));
+  harness.controller.pan(undefined, { animate: false }, () => seen.push('default'));
+  harness.controller.pan('forward', { animate: false });
+  assert.deepStrictEqual(harness.calls, [
+    ['nextPage', 'back'], ['setInner', 200, 300], ['triggerTimeBarChanged', 'range'],
+    ['nextPage', 'forward'], ['setInner', 700, 900], ['triggerTimeBarChanged', 'range'],
+    ['nextPage', 'forward'], ['setInner', 700, 900], ['triggerTimeBarChanged', 'range'],
+  ], 'a missing direction becomes `forward`, not `back`');
+  assert.deepStrictEqual(seen, ['back', 'default']);
+  // Anything else is a hard error, and it names the value it was given.
+  assert.throws(() => harness.controller.pan('sideways'), /Timebar\.pan: Invalid direction option \(sideways\) passed\./);
+  assert.throws(() => harness.controller.pan('Forward'), /Invalid direction option \(Forward\)/,
+    'the check is case-sensitive');
+  // A FALSY direction defaults BEFORE the check, so zero is accepted and pages forward.
+  const zero = createStubController();
+  zero.controller.pan(0, { animate: false });
+  zero.controller.pan('', { animate: false });
+  assert.deepStrictEqual(zero.calls.filter(call => call[0] === 'nextPage'),
+    [['nextPage', 'forward'], ['nextPage', 'forward']]);
+  // Panning animates by default, so it clamps on the way in.
+  harness.calls.length = 0;
+  harness.controller.pan('back');
+  assert.deepStrictEqual(harness.calls, [
+    ['nextPage', 'back'], ['limitInnerRange', 200, 300], ['getInnerRange'],
+  ]);
+}
+{
+  // `zoom` DISPATCHES ON THE STRING, and each branch reaches a DIFFERENT callee — so a swapped
+  // pair is visible in the direction sign the seam receives.
+  const harness = createStubController();
+  const cb = () => {};
+  harness.controller.zoom('in', { time: 5 }, cb);
+  harness.controller.zoom('out', { time: 6 }, cb);
+  assert.deepStrictEqual(harness.calls, [
+    ['applyZoomStep', 1, { time: 5 }, cb],
+    ['applyZoomStep', -1, { time: 6 }, cb],
+  ], 'in is +1 and out is -1, and both forward their options and callback untouched');
+  harness.calls.length = 0;
+  harness.controller.zoom('fit', { animate: false });
+  assert.deepStrictEqual(harness.calls[0], ['dataRange'], '`fit` goes to the fitter, not the seam');
+  assert.throws(() => harness.controller.zoom('IN'), /Timebar\.zoom: Invalid how option \(IN\) passed\./,
+    'the dispatch is case-sensitive');
+  assert.throws(() => harness.controller.zoom(), /Invalid how option \(undefined\)/,
+    'and there is no default direction');
+}
+{
+  // `fit`, AS ONE ORDERED SCRIPT. Take the range, SNAP it to whole histogram bars, and only then
+  // hand it to the public setter — which clamps it a second time. With an `id` the range comes from
+  // the ids instead, and the caller's own options ride along into the setter.
+  const harness = createStubController();
+  harness.controller.zoom('fit', { animate: false });
+  assert.deepStrictEqual(harness.calls, [
+    ['dataRange'],
+    ['fitHistogramBarsExactly', { t1: 1100, t2: 4900 }],
+    ['limitInnerRange', 1097, 4905, true],
+    ['setInner', 1108, 4888],
+    ['triggerTimeBarChanged', 'range'],
+  ], 'snap first, clamp second — the other way round would un-snap the range');
+  harness.calls.length = 0;
+  harness.controller.zoom('fit', { id: ['x', 'y'], animate: false });
+  assert.deepStrictEqual(harness.calls, [
+    ['getRangeForIds', ['x', 'y']],
+    ['fitHistogramBarsExactly', { t1: 2200, t2: 2600 }],
+    ['limitInnerRange', 2197, 2605, true],
+    ['setInner', 2208, 2588],
+    ['triggerTimeBarChanged', 'range'],
+  ], 'the ids go to getRangeForIds whole, not one at a time');
+  // NOTHING TO FIT TO: the callback still runs, and nothing is set. Both an absent data range and
+  // an absent id range take this path.
+  const seen = [];
+  const empty = createStubController({ dataRange: null, rangeForIds: undefined });
+  empty.controller.zoom('fit', undefined, () => seen.push('empty'));
+  empty.controller.zoom('fit', { id: 'nope' }, () => seen.push('no-ids'));
+  assert.deepStrictEqual(empty.calls, [['dataRange'], ['getRangeForIds', 'nope']]);
+  assert.deepStrictEqual(seen, ['empty', 'no-ids']);
+  // A FALSY-BUT-PRESENT `id` falls back to the data range: the test is on truthiness.
+  const falsy = createStubController();
+  falsy.controller.zoom('fit', { id: '', animate: false });
+  assert.strictEqual(falsy.calls[0][0], 'dataRange');
+}
+{
+  // `midSlidersTime` IS THE PLAIN MIDPOINT of the INNER range, and it reads the model each time
+  // rather than caching. The fixture's ends are far apart and unequal, so a mean/sum confusion or
+  // an outer-range substitution changes the answer.
+  const harness = createStubController();
+  assert.strictEqual(harness.controller.midSlidersTime(), 3000);
+  harness.model.setInner(-4000, 1000);
+  assert.strictEqual(harness.controller.midSlidersTime(), -1500, 'and it copes with a negative end');
+  assert.deepStrictEqual(harness.calls.filter(call => call[0] === 'getOuterRange'), [],
+    'the OUTER range is never consulted');
+}
+{
+  // `zoomOnTimeSlot` HOLDS THE ANCHOR TIME STILL. Anchoring on t1 pins the left edge; on t2 the
+  // right; in the middle, both edges move by the same amount. A positive sign zooms IN, which
+  // SHRINKS the span by the ratio, and a negative sign uses the RECIPROCAL, not the negation.
+  const harness = createStubController();
+  // (1000, 5000), span 4000, ratio 0.25 -> scaledSpan 1000, so (scaled - span) is -3000.
+  harness.controller.zoomOnTimeSlot(1, 1000, 0.25, { animate: false });
+  assert.deepStrictEqual(harness.calls, [
+    ['getInnerRange'], ['setInner', 1000, 2000], ['triggerTimeBarChanged', 'range'],
+  ], 'anchored on t1: the left edge does not move and the span becomes a quarter');
+  harness.calls.length = 0;
+  harness.model.setInner(1000, 5000);
+  harness.calls.length = 0;
+  harness.controller.zoomOnTimeSlot(1, 5000, 0.25, { animate: false });
+  assert.deepStrictEqual(harness.calls, [
+    ['getInnerRange'], ['setInner', 4000, 5000], ['triggerTimeBarChanged', 'range'],
+  ], 'anchored on t2: the right edge does not move');
+  harness.model.setInner(1000, 5000);
+  harness.calls.length = 0;
+  harness.controller.zoomOnTimeSlot(1, 3000, 0.25, { animate: false });
+  assert.deepStrictEqual(harness.calls, [
+    ['getInnerRange'], ['setInner', 2500, 3500], ['triggerTimeBarChanged', 'range'],
+  ], 'anchored on the midpoint: both edges move inward by 1500');
+  // Zooming OUT by the same ratio is the reciprocal: span 4000 -> 16000, so 6000 either side of
+  // the midpoint anchor.
+  harness.model.setInner(1000, 5000);
+  harness.calls.length = 0;
+  harness.controller.zoomOnTimeSlot(-1, 3000, 0.25, { animate: false });
+  assert.deepStrictEqual(harness.calls, [
+    ['getInnerRange'], ['setInner', -5000, 11000], ['triggerTimeBarChanged', 'range'],
+  ]);
+  // A ZERO OR MISSING SIGN COUNTS AS OUT: the test is `> 0`, not truthiness.
+  harness.model.setInner(1000, 5000);
+  harness.calls.length = 0;
+  harness.controller.zoomOnTimeSlot(0, 3000, 0.25, { animate: false });
+  assert.deepStrictEqual(harness.calls[1], ['setInner', -5000, 11000]);
+  // THE RATIO DEFAULTS TO 0.5, and the DEFAULTS ARE ANIMATED OVER 200ms — not the store's 700.
+  harness.model.setInner(1000, 5000);
+  harness.calls.length = 0;
+  harness.controller.zoomOnTimeSlot(1, 3000, undefined, { animate: false });
+  assert.deepStrictEqual(harness.calls[1], ['setInner', 2000, 4000], 'half the span, centred');
+  harness.model.setInner(1000, 5000);
+  harness.calls.length = 0;
+  harness.controller.zoomOnTimeSlot(1, 3000);
+  assert.deepStrictEqual(harness.calls, [
+    ['getInnerRange'], ['limitInnerRange', 2000, 4000], ['getInnerRange'],
+  ]);
+  harness.calls.length = 0;
+  assert.strictEqual(harness.controller.animate(199), true, 'still going at 199ms');
+  harness.calls.length = 0;
+  assert.strictEqual(harness.controller.animate(1), true, 'and finished at exactly 200');
+  assert.deepStrictEqual(harness.calls[0], ['setInner', 2011, 3983]);
+  // A ZERO RATIO also falls back to 0.5, because the default is `||`. Pinned: a zero ratio would
+  // otherwise collapse the range to a point.
+  harness.model.setInner(1000, 5000);
+  harness.calls.length = 0;
+  harness.controller.zoomOnTimeSlot(1, 3000, 0, { animate: false });
+  assert.deepStrictEqual(harness.calls[1], ['setInner', 2000, 4000]);
+  // Both ends are FLOORED, and flooring a negative moves it AWAY from zero — pinned because
+  // rounding instead would nudge the anchored edge off.
+  harness.model.setInner(0, 3);
+  harness.calls.length = 0;
+  harness.controller.zoomOnTimeSlot(-1, 1, 0.5, { animate: false });
+  assert.deepStrictEqual(harness.calls[1], ['setInner', -1, 5]);
+}
+{
+  // THE OUTER-RANGE TWEEN IS A SEPARATE PATH: no clamp, and it writes through `setOuter`. Reached
+  // by releasing a slider under `sliders: 'fixed'`, which is the default.
+  const harness = createStubController();
+  harness.model.setOuter(400, 6400);
+  harness.calls.length = 0;
+  harness.controller.createDragger({ id: '_tbLeft', x: 50, y: 5 });
+  harness.controller.getActiveDragger().endDrag(false);
+  const outerTween = harness.calls.filter(call => call[0] === 'getOuterRange');
+  assert.strictEqual(outerTween.length, 1, 'the outer range is the FROM range');
+  harness.calls.length = 0;
+  // (1000, 5000) with fixedSideFactor 0.25 gives a 1000ms margin either side.
+  assert.strictEqual(harness.controller.animate(333), true, 'over settings.sliderReleaseTime');
+  assert.deepStrictEqual(harness.calls, [
+    ['setOuter', 0, 6000],
+    ['triggerTimeBarChanged', 'range'],
+    ['privateFire', 'redraw'],
+  ], 'the margin is added OUTSIDE the inner range: t1 - margin, t2 + margin');
+}
+{
+  // `play`, AS ONE ORDERED SCRIPT. Both buses are told BEFORE the animation is installed, and the
+  // legacy bus gets a bare mode string where the modern one gets `{type}` — they are not
+  // interchangeable. `extend` is the only thing that picks the mode.
+  const harness = createStubController();
+  harness.controller.play();
+  assert.deepStrictEqual(harness.calls, [
+    ['legacy', 'play', 'normal'],
+    ['fire', 'play', { type: 'normal' }],
+  ], 'no model traffic at all until a frame runs');
+  assert.strictEqual(harness.controller.isPlaying(), true);
+  assert.strictEqual(harness.settings.playingExtend, false);
+  harness.calls.length = 0;
+  // A SECOND `play` WHILE PLAYING re-announces but does NOT stack a second animation — and it
+  // still rewrites `playingExtend`, because that assignment sits ABOVE the re-entry guard.
+  harness.controller.play({ extend: true });
+  assert.deepStrictEqual(harness.calls, [
+    ['legacy', 'play', 'extend'],
+    ['fire', 'play', { type: 'extend' }],
+  ]);
+  assert.strictEqual(harness.settings.playingExtend, true, 'the flag is set above the guard');
+  assert.strictEqual(harness.controller.isPlayingExtend(), true);
+  assert.strictEqual(harness.controller.isPlayingFixed(), false);
+  harness.calls.length = 0;
+  // ONE frame, so exactly one animation is queued: getTimeRate 2 * defaultPlaySpeed 41 * 0.5s = 41.
+  assert.strictEqual(harness.controller.animate(500), true);
+  assert.deepStrictEqual(harness.calls, [
+    ['getTimeRate'],
+    ['offsetRanges', 41, true],
+    ['triggerTimeBarChanged', 'range'],
+    ['privateFire', 'redraw'],
+  ], 'one animation only, and the extend flag is forwarded as a real boolean');
+  // `options.playSpeed` WINS OVER the store default when it is truthy. 2 * 100 * 0.25s = 50.
+  harness.settings.options.playSpeed = 100;
+  harness.calls.length = 0;
+  harness.controller.animate(250);
+  assert.deepStrictEqual(harness.calls[1], ['offsetRanges', 50, true]);
+  // The offset is FLOORED, so a sub-millisecond step moves nothing rather than a fraction.
+  harness.calls.length = 0;
+  harness.controller.animate(1);
+  assert.deepStrictEqual(harness.calls[1], ['offsetRanges', 0, true]);
+}
+{
+  // `pause` STOPS THE ANIMATION AND CLEARS EXTEND, and the animation does NOT double-report it:
+  // the next frame sees `playing` false, tidies up and returns false WITHOUT firing a second pause.
+  const harness = createStubController();
+  harness.controller.play({ extend: true });
+  harness.calls.length = 0;
+  harness.controller.pause();
+  assert.deepStrictEqual(harness.calls, [
+    ['legacy', 'pause'],
+    ['fire', 'pause', undefined],
+  ], 'the legacy bus gets a bare name and the modern one no payload');
+  assert.strictEqual(harness.controller.isPlaying(), false);
+  assert.strictEqual(harness.settings.playingExtend, false, 'pause clears extend too');
+  harness.calls.length = 0;
+  assert.strictEqual(harness.controller.animate(500), true, 'the frame still ran');
+  assert.deepStrictEqual(harness.calls, [
+    ['getTimeRate'],
+    ['offsetRanges', 41, false],
+    ['privateFire', 'redraw'],
+  ], 'the range still moves on that last frame, but nothing is announced and no pause is re-fired');
+  harness.calls.length = 0;
+  assert.strictEqual(harness.controller.animate(500), false, 'and the queue is empty now');
+  assert.deepStrictEqual(harness.calls, []);
+  // Playback can be restarted after a pause, which is what proves `playing` was really cleared.
+  harness.controller.play();
+  harness.calls.length = 0;
+  harness.controller.animate(500);
+  assert.deepStrictEqual(harness.calls[1], ['offsetRanges', 41, false]);
+}
+{
+  // A MODEL THAT REFUSES TO MOVE ENDS PLAYBACK AND REPORTS THE PAUSE ITSELF — that is the one case
+  // where the animation fires `pause`, because no user action already did.
+  const harness = createStubController({ moved: false });
+  harness.controller.play({ extend: true });
+  harness.calls.length = 0;
+  assert.strictEqual(harness.controller.animate(500), true);
+  assert.deepStrictEqual(harness.calls, [
+    ['getTimeRate'],
+    ['offsetRanges', 41, true],
+    ['legacy', 'pause'],
+    ['fire', 'pause', undefined],
+    ['privateFire', 'redraw'],
+  ], 'no triggerTimeBarChanged: the range did not move');
+  assert.strictEqual(harness.controller.isPlaying(), false);
+  assert.strictEqual(harness.settings.playingExtend, false);
+  assert.strictEqual(harness.controller.animate(500), false, 'and it dropped out of the queue');
+}
+{
+  // THE CONTROL-BAR CLICK TABLE, EVERY BRANCH, AS ORDERED SCRIPTS. `_tbplay` clears extend and
+  // `_tbplayextend` sets it, and each does so BEFORE the play call — so the mode string agrees with
+  // the flag.
+  const harness = createStubController();
+  harness.controller.doClickAction('_tbplay');
+  assert.deepStrictEqual(harness.calls, [
+    ['legacy', 'play', 'normal'], ['fire', 'play', { type: 'normal' }],
+  ]);
+  assert.strictEqual(harness.settings.playingExtend, false);
+  harness.calls.length = 0;
+  harness.controller.doClickAction('_tbplayextend');
+  assert.deepStrictEqual(harness.calls, [
+    ['legacy', 'play', 'extend'], ['fire', 'play', { type: 'extend' }],
+  ], 'the extend button passes `{extend: true}`, which is what picks the mode');
+  assert.strictEqual(harness.settings.playingExtend, true);
+  harness.calls.length = 0;
+  harness.controller.doClickAction('_tbpause');
+  assert.deepStrictEqual(harness.calls, [['legacy', 'pause'], ['fire', 'pause', undefined]]);
+  // An unknown id, and an id that is only a PREFIX of a real one, do nothing at all.
+  harness.calls.length = 0;
+  ['_tbnothing', '_tb', '', null, undefined, 'play', '_tbplay ', '_TBPLAY']
+    .forEach(id => harness.controller.doClickAction(id));
+  assert.deepStrictEqual(harness.calls, [], 'the dispatch is exact and case-sensitive');
+}
+{
+  // `_tbnext` AND `_tbprev` LATCH A BUSY FLAG FOR THE DURATION OF THE ANIMATION, and each pages in
+  // its own direction. A second press while busy is dropped entirely.
+  const harness = createStubController();
+  harness.controller.doClickAction('_tbnext');
+  assert.deepStrictEqual(harness.calls, [
+    ['nextPage', 'forward'], ['limitInnerRange', 700, 900], ['getInnerRange'],
+  ], 'next pages FORWARD, animated by default');
+  harness.calls.length = 0;
+  harness.controller.doClickAction('_tbnext');
+  harness.controller.doClickAction('_tbprev');
+  assert.deepStrictEqual(harness.calls, [], 'busy: both presses are dropped');
+  harness.controller.animate(1e6);
+  harness.calls.length = 0;
+  harness.controller.doClickAction('_tbprev');
+  assert.deepStrictEqual(harness.calls, [
+    ['nextPage', 'back'], ['limitInnerRange', 200, 300], ['getInnerRange'],
+  ], 'the animation callback released the latch, and prev pages BACK');
+  // The pan latch and the zoom latch are SEPARATE flags: being busy panning does not block a zoom.
+  harness.calls.length = 0;
+  harness.controller.doClickAction('_tbzoomin');
+  assert.strictEqual(harness.calls.length, 1);
+  assert.deepStrictEqual(harness.calls[0].slice(0, 3), ['applyZoomStep', 1, undefined],
+    'and the zoom step gets no options, only a release callback');
+  assert.strictEqual(typeof harness.calls[0][3], 'function');
+}
+{
+  // THE ZOOM BUTTONS INVERT UNDER `sliders: 'free'`, because there the sliders move rather than the
+  // background — so zooming the VIEW in is zooming the RANGE out. Pinned in both modes, since a
+  // fixture in one mode alone makes the swap invisible.
+  const fixed = createStubController();
+  fixed.controller.doClickAction('_tbzoomin');
+  fixed.calls[0][3]();
+  fixed.controller.doClickAction('_tbzoomout');
+  fixed.calls[1][3]();
+  assert.deepStrictEqual(fixed.calls.map(call => [call[0], call[1]]),
+    [['applyZoomStep', 1], ['applyZoomStep', -1]], 'fixed: zoomin is +1, zoomout is -1');
+  const free = createStubController({ sliders: 'free' });
+  free.controller.doClickAction('_tbzoomin');
+  free.calls[0][3]();
+  free.controller.doClickAction('_tbzoomout');
+  free.calls[1][3]();
+  assert.deepStrictEqual(free.calls.map(call => [call[0], call[1]]),
+    [['applyZoomStep', -1], ['applyZoomStep', 1]], 'free: the two are swapped');
+  // AND THE ZOOM LATCH HOLDS UNTIL THE CALLBACK RUNS.
+  const latched = createStubController();
+  latched.controller.doClickAction('_tbzoomin');
+  latched.controller.doClickAction('_tbzoomin');
+  latched.controller.doClickAction('_tbzoomout');
+  assert.strictEqual(latched.calls.length, 1, 'one step only while busy');
+  latched.calls[0][3]();
+  latched.controller.doClickAction('_tbzoomout');
+  assert.strictEqual(latched.calls.length, 2, 'released');
+  // `_tbfit` has NO latch: it is idempotent, so a repeat press is harmless.
+  const fit = createStubController();
+  fit.controller.doClickAction('_tbfit');
+  fit.controller.doClickAction('_tbfit');
+  assert.deepStrictEqual(fit.calls.filter(call => call[0] === 'dataRange').length, 2);
+}
+{
+  // THE SLIDER DRAGGER, AS ONE ORDERED SCRIPT. The grab offset is captured at drag start from the
+  // side's OWN time, so the grip does not jump to the cursor; every move clamps against that
+  // side's limits; and the cursor is re-asserted on each move.
+  const harness = createInitedStub({ inBar: false });
+  harness.controller.createDragger({ id: '_tbLeft', x: 50, y: 5 });
+  assert.deepStrictEqual(harness.calls, [
+    ['legacy', 'dragstart', 'left', 50, 5],
+    // `getPointerEventInfo` calls `overBarArea()` TWICE rather than caching it, so the model's
+    // hit-region hook is asked twice per event. The artifact's own shape; pinned, not repaired.
+    ['inMainBarOrHistogram', 50, 5],
+    ['inMainBarOrHistogram', 50, 5],
+    ['fire', 'drag-start', harness.calls[3][2]],
+    ['getInnerRange'],
+    ['ttox', 1000],
+    ['setCursor', 'ew-resize'],
+  ], 'both buses are consulted BEFORE the dragger is built, and the cursor set after');
+  const dragger = harness.controller.getActiveDragger();
+  assert.strictEqual(dragger.type, 'left',
+    'the drag TYPE overwrites the dragger\'s own `slider`, so both buses report `left`');
+  assert.strictEqual(dragger.getCursor(), 'ew-resize');
+  assert.deepStrictEqual(dragger.getLastProps(), { id: '_tbLeft', x: 50, y: 5 });
+  // startTime 1000 -> ttox 100, so the grab offset is 50 - 100 = -50: the cursor is 50px LEFT of
+  // the grip and stays that way.
+  harness.calls.length = 0;
+  dragger.dragMove({ x: 120, y: 6 });
+  assert.deepStrictEqual(harness.calls, [
+    ['getSideLimits', 't1'],
+    ['xtot', 170],
+    ['setInnerRangeSide', 't1', 1700],
+    ['triggerTimeBarChanged', 'range'],
+    ['setCursor', 'ew-resize'],
+  ], 'the offset is SUBTRACTED from the pointer x before converting');
+  assert.deepStrictEqual(dragger.getLastProps(), { x: 120, y: 6 }, 'and the move is recorded');
+  // BOTH clamps bind, at both ends, and against THIS side's limits (t1: 100..2000).
+  harness.calls.length = 0;
+  dragger.dragMove({ x: 5000 });
+  dragger.dragMove({ x: -5000 });
+  assert.deepStrictEqual(harness.calls.filter(call => call[0] === 'setInnerRangeSide'),
+    [['setInnerRangeSide', 't1', 2000], ['setInnerRangeSide', 't1', 100]]);
+  // A CANCELLED DROP RESTORES THE SIDE TO ITS DRAG-START TIME.
+  harness.calls.length = 0;
+  dragger.endDrag(true);
+  assert.deepStrictEqual(harness.calls.slice(0, 1), [['setInnerRangeSide', 't1', 1000]]);
+  // AND THE RIGHT GRIP IS THE t2 SIDE, with its own limits (3000..9000). Same script, other side.
+  const right = createInitedStub({ inBar: false });
+  right.controller.createDragger({ id: '_tbRight', x: 50, y: 5 });
+  assert.strictEqual(right.controller.getActiveDragger().type, 'right');
+  right.calls.length = 0;
+  right.controller.getActiveDragger().dragMove({ x: 120 });
+  assert.deepStrictEqual(right.calls, [
+    ['getSideLimits', 't2'],
+    ['xtot', 570],
+    ['setInnerRangeSide', 't2', 5700],
+    ['triggerTimeBarChanged', 'range'],
+    ['setCursor', 'ew-resize'],
+  ], 'startTime 5000 -> ttox 500, so the offset is -450');
+}
+{
+  // RELEASING A SLIDER UNDER `sliders: 'fixed'` EASES THE OUTER RANGE BACK OUT around the new inner
+  // range; under `free` it does not, because there the outer range never moved.
+  const fixed = createInitedStub({ inBar: false });
+  fixed.controller.createDragger({ id: '_tbLeft', x: 50, y: 5 });
+  fixed.calls.length = 0;
+  fixed.controller.getActiveDragger().endDrag(false);
+  assert.deepStrictEqual(fixed.calls, [
+    ['getInnerRange'],
+    ['getOuterRange'],
+  ], 'the inner range gives the margin and the outer range is the tween\'s FROM');
+  const free = createInitedStub({ inBar: false, sliders: 'free' });
+  free.controller.createDragger({ id: '_tbLeft', x: 50, y: 5 });
+  free.calls.length = 0;
+  free.controller.getActiveDragger().endDrag(false);
+  assert.deepStrictEqual(free.calls, [], 'free sliders release with no outer tween at all');
+  assert.strictEqual(free.controller.animate(1000), false, 'and nothing was queued');
+}
+{
+  // THE SCROLL DRAGGER RECOMPUTES FROM THE DRAG ORIGIN EVERY FRAME. The `+ (startT1 - current.t1)`
+  // term cancels whatever the previous frame applied, so the range ends up offset from the ORIGIN
+  // and rounding cannot accumulate. Driven against a model that really moves, which is the only way
+  // that term is observable at all.
+  const harness = createInitedStub({ inBar: false });
+  harness.controller.createDragger({ id: '_tbMain', x: 50, y: 5 });
+  const dragger = harness.controller.getActiveDragger();
+  assert.strictEqual(dragger.type, 'hand', 'everything but the two grips is the hand');
+  assert.strictEqual(dragger.getCursor(), 'move');
+  harness.calls.length = 0;
+  dragger.dragMove({ x: 20 });
+  assert.deepStrictEqual(harness.calls, [
+    ['getTimeRate'],
+    ['getInnerRange'],
+    ['offsetRanges', 60],
+    ['triggerTimeBarChanged', 'range'],
+  ], 'dragging 30px LEFT moves the range FORWARD by 30 * timeRate');
+  assert.strictEqual(harness.state.inner.t1, 1060);
+  harness.calls.length = 0;
+  dragger.dragMove({ x: 10 });
+  assert.deepStrictEqual(harness.calls, [
+    ['getTimeRate'],
+    ['getInnerRange'],
+    ['offsetRanges', 20],
+    ['triggerTimeBarChanged', 'range'],
+  ], 'the second frame applies only the DIFFERENCE from the origin, not 40 * 2 again');
+  assert.strictEqual(harness.state.inner.t1, 1080, 'total = 40px * timeRate 2, from the origin');
+  // A CANCELLED DROP UNWINDS THE WHOLE DRAG in one step, back to the origin.
+  harness.calls.length = 0;
+  dragger.endDrag(true);
+  assert.deepStrictEqual(harness.calls, [['getInnerRange'], ['offsetRanges', -80]]);
+  assert.strictEqual(harness.state.inner.t1, 1000);
+  // AN UNCANCELLED DROP LEAVES IT WHERE IT IS.
+  dragger.dragMove({ x: 10 });
+  harness.calls.length = 0;
+  dragger.endDrag(false);
+  assert.deepStrictEqual(harness.calls, []);
+  // `sliders: 'free'` INVERTS THE SCROLL, because there the sliders move and the background stays.
+  const free = createInitedStub({ inBar: false, sliders: 'free' });
+  free.controller.createDragger({ id: '_tbHisto', x: 50, y: 5 });
+  free.calls.length = 0;
+  free.controller.getActiveDragger().dragMove({ x: 20 });
+  assert.deepStrictEqual(free.calls.filter(call => call[0] === 'offsetRanges'),
+    [['offsetRanges', -60]]);
+}
+{
+  // WHICH IDS ARE DRAGGABLE, AND WHAT EACH INSTALLS. A selection line id carries its index, so it
+  // is normalised back to the shared key before the lookup; everything unlisted installs nothing,
+  // which is what makes the pointer handlers' `getActiveDragger()` guard mean something.
+  const harness = createInitedStub({ inBar: false });
+  const installed = id => {
+    harness.controller.createDragger({ id, x: 30, y: 5 });
+    const dragger = harness.controller.getActiveDragger();
+    const answer = dragger && [dragger.type, dragger.getCursor()];
+    harness.controller.stopDrag();
+    return answer;
+  };
+  assert.deepStrictEqual([
+    installed('_tbBar'), installed('_tbSlider'), installed('_tbHisto'), installed('_tbLine'),
+    installed('_tbLine1'), installed('_tbMain'), installed('_tbMajor'), installed('_tbMinor'),
+    installed('_tbLeft'), installed('_tbRight'),
+  ], [
+    ['hand', 'move'], ['hand', 'move'], ['hand', 'move'], ['hand', 'move'],
+    ['hand', 'move'], ['hand', 'move'], ['hand', 'move'], ['hand', 'move'],
+    ['left', 'ew-resize'], ['right', 'ew-resize'],
+  ], 'nine table keys plus the normalised line id; only the two grips resize');
+  assert.deepStrictEqual([
+    installed(null), installed(undefined), installed(''), installed('_tbunknown'),
+    installed('_tbbar'), installed('_tbLeftish'), installed('_tbline1'), installed('_tbplay'),
+  ], [null, null, null, null, null, null, null, null], 'and the table is matched exactly');
+}
+{
+  // A VETO FROM EITHER BUS INSTALLS THE INERT DRAGGER RATHER THAN NOTHING. That is what makes a
+  // prevented drag still swallow the following move, drop and click — `handleClick` suppresses a
+  // click whenever `getActiveDragger()` is truthy, so `null` here would leak the click through.
+  const legacyVeto = createInitedStub({ inBar: false, legacyReturns: true });
+  legacyVeto.controller.createDragger({ id: '_tbLeft', x: 50, y: 5 });
+  const inert = legacyVeto.controller.getActiveDragger();
+  assert.ok(inert, 'a dragger IS installed');
+  assert.strictEqual(inert.type, null, 'but it has no type, so neither bus reports a drag kind');
+  assert.strictEqual(inert.getCursor(), 'auto');
+  assert.deepStrictEqual(legacyVeto.calls.filter(call => call[0] === 'setCursor'), [],
+    'and no cursor is set, because the veto branch never asks for one');
+  // It records the pointer and does nothing else, so `stopDrag` still has coordinates to report.
+  legacyVeto.calls.length = 0;
+  inert.dragMove({ x: 999, y: 888 });
+  assert.deepStrictEqual(legacyVeto.calls, [], 'no model traffic from an inert move');
+  assert.deepStrictEqual(inert.getLastProps(), { x: 999, y: 888 });
+  assert.doesNotThrow(() => inert.endDrag(true));
+}
+{
+  // A MODERN-BUS `preventDefault()` ON `drag-start` ALSO YIELDS THE INERT DRAGGER.
+  const calls = [];
+  const events = {
+    fire: (name, payload) => {
+      calls.push(['fire', name]);
+      if (name === 'drag-start') payload.preventDefault();
+    },
+    privateFire: name => calls.push(['privateFire', name]),
+  };
+  const harness = createStubController({ inBar: false });
+  const preventing = createTimebarController(
+    events,
+    { trigger: (...args) => { calls.push(['legacy', ...args]); return false; } },
+    harness.model, harness.drawing, harness.settings, harness.imageStore,
+    { applyZoomStep: () => {}, getWidgets: () => {} },
+  );
+  preventing.createDragger({ id: '_tbBar', x: 1, y: 2 });
+  assert.strictEqual(preventing.getActiveDragger().type, null,
+    'the modern veto is read off the payload AFTER it is fired');
+}
+{
+  // `stopDrag`, AS ONE ORDERED SCRIPT. `dragend` goes to the legacy bus first, then the modern one,
+  // and the dragger settles BEFORE `dragcomplete` — which fires whether or not the drop was
+  // vetoed. Both legacy calls carry the dragger's type and the LAST recorded pointer position.
+  const harness = createInitedStub({ inBar: false });
+  harness.controller.createDragger({ id: '_tbMain', x: 50, y: 5 });
+  harness.controller.getActiveDragger().dragMove({ x: 20, y: 9 });
+  harness.calls.length = 0;
+  harness.controller.stopDrag();
+  assert.deepStrictEqual(harness.calls, [
+    ['legacy', 'dragend', 'hand', 20, 9],
+    ['inMainBarOrHistogram', 20, 9],
+    ['inMainBarOrHistogram', 20, 9],
+    ['fire', 'drag-end', harness.calls[3][2]],
+    ['legacy', 'dragcomplete', 'hand', 20, 9],
+    ['setCursor', 'auto'],
+  ], 'unvetoed: nothing is rolled back, and the cursor is released last of all');
+  assert.strictEqual(harness.controller.getActiveDragger(), null);
+  // The drag-end payload is built POINTER-first, hit-info second.
+  const payload = harness.calls[3][2];
+  assert.strictEqual(payload.x, 20);
+  assert.strictEqual(payload.y, 9);
+  // PINNED ODDITY: the hit info is resolved from the dragger's LAST RECORDED PROPS, and a
+  // `dragmove` payload carries no `id` — so `type` on a drag-end event is null even though the
+  // legacy `dragend` alongside it reports `hand`. The artifact's own behaviour.
+  assert.strictEqual(payload.type, null);
+  assert.strictEqual(payload.tooltipX, 20, 'and the tooltip anchor falls back to the pointer');
+  assert.strictEqual(payload.tooltipY, 9);
+  // A LEGACY VETO OF THE DROP ROLLS THE DRAG BACK. Isolated with a bus that vetoes `dragend` only,
+  // because a bus that vetoes everything would have made the drag inert at `dragstart`.
+  const vetoCalls = [];
+  const vetoHarness = createStubController({ inBar: false });
+  const vetoing = createTimebarController(
+    {
+      fire: (name, load) => vetoCalls.push(['fire', name, load]),
+      privateFire: name => vetoCalls.push(['privateFire', name]),
+    },
+    {
+      trigger: (...args) => {
+        vetoCalls.push(['legacy', ...args]);
+        return args[0] === 'dragend';
+      },
+    },
+    vetoHarness.model, vetoHarness.drawing, vetoHarness.settings, vetoHarness.imageStore,
+    { applyZoomStep: () => {}, getWidgets: () => {} },
+  );
+  vetoing.createDragger({ id: '_tbMain', x: 50, y: 5 });
+  vetoing.getActiveDragger().dragMove({ x: 20, y: 9 });
+  vetoCalls.length = 0;
+  vetoHarness.calls.length = 0;
+  vetoing.stopDrag();
+  assert.deepStrictEqual(vetoCalls.map(call => `${call[0]}:${call[1]}`), [
+    'legacy:dragend', 'fire:drag-end', 'legacy:dragcomplete',
+  ]);
+  assert.deepStrictEqual(
+    vetoHarness.calls.filter(call => call[0] === 'offsetRanges'),
+    [['offsetRanges', -60]],
+    'the rollback happens between drag-end and dragcomplete, and unwinds the whole drag',
+  );
+  // A MODERN-BUS `preventDefault()` ON `drag-end` ROLLS IT BACK TOO — the two vetoes are ORed.
+  const preventCalls = [];
+  const preventHarness = createStubController({ inBar: false });
+  const preventing = createTimebarController(
+    {
+      fire: (name, load) => {
+        preventCalls.push(['fire', name]);
+        if (name === 'drag-end') load.preventDefault();
+      },
+      privateFire: name => preventCalls.push(['privateFire', name]),
+    },
+    { trigger: (...args) => { preventCalls.push(['legacy', ...args]); return false; } },
+    preventHarness.model, preventHarness.drawing, preventHarness.settings, preventHarness.imageStore,
+    { applyZoomStep: () => {}, getWidgets: () => {} },
+  );
+  preventing.createDragger({ id: '_tbMain', x: 50, y: 5 });
+  preventing.getActiveDragger().dragMove({ x: 20, y: 9 });
+  preventHarness.calls.length = 0;
+  preventing.stopDrag();
+  assert.deepStrictEqual(
+    preventHarness.calls.filter(call => call[0] === 'offsetRanges'),
+    [['offsetRanges', -60]],
+  );
+  // `stopDrag` WITH NO DRAG IN FLIGHT IS A HARD RETURN: no events, no cursor change.
+  const idle = createInitedStub({ inBar: false });
+  idle.controller.stopDrag();
+  assert.deepStrictEqual(idle.calls, []);
+}
+{
+  // `getPointerEventInfo` OVER AN AGGREGATE HISTOGRAM BAR, AS ONE EXACT PAYLOAD. Nine fields, all
+  // of them load-bearing and none of them equal to another, plus the ordered script that produced
+  // them — the hit point comes from the HISTOGRAM and the BOUNDS, in that order.
+  const harness = createInitedStub();
+  const info = harness.controller.getPointerEventInfo({ id: '_tbBar', x: 30, y: 80 });
+  assert.deepStrictEqual(harness.calls, [
+    ['inMainBarOrHistogram', 30, 80],
+    ['findRange', 30, 80],
+    ['inMainBarOrHistogram', 30, 80],
+    ['getHistogram'],
+    ['getBounds'],
+  ], 'the range is resolved before the hit point, and the bar row is not re-resolved');
+  assert.deepStrictEqual(
+    { ...info, rangeStart: localFieldsAsUtc(info.rangeStart), rangeEnd: localFieldsAsUtc(info.rangeEnd) },
+    {
+      type: 'bar',
+      index: undefined,
+      value: 8,
+      tooltipX: 30,
+      tooltipY: 50,
+      rangeStart: 3000,
+      rangeEnd: 3060,
+      groupIndex: 0,
+      groupValues: [5, 3],
+    },
+    'the aggregate bar reports no index, and DOES report its group bands',
+  );
+  assert.ok(info.rangeStart instanceof Date && info.rangeEnd instanceof Date,
+    'the two range ends are handed out as local-time Dates, not timestamps');
+}
+{
+  // A SELECTION LINE reports `selection`, ITS OWN INDEX, and the SELECTION values — a different
+  // maximum and a different bar height from the aggregate ones, and no group bands at all.
+  const harness = createInitedStub();
+  const info = harness.controller.getPointerEventInfo({ id: '_tbLine1', x: 30, y: 80 });
+  assert.deepStrictEqual({ ...info, rangeStart: localFieldsAsUtc(info.rangeStart) }, {
+    type: 'selection',
+    index: 1,
+    value: 6,
+    tooltipX: 30,
+    tooltipY: 65,
+    rangeStart: 3000,
+    rangeEnd: info.rangeEnd,
+    groupIndex: undefined,
+    groupValues: undefined,
+  });
+  assert.strictEqual(localFieldsAsUtc(info.rangeEnd), 3060);
+  // The index is the FIRST capture group of the line-id pattern, read as a number.
+  assert.strictEqual(harness.controller.getPointerEventInfo({ id: '_tbLine0', x: 30, y: 80 }).index, 0,
+    'index 0 is a real index, not a miss');
+  // `_tbLine` with no index does NOT match the pattern, so it stays a plain named hit.
+  assert.strictEqual(harness.controller.getPointerEventInfo({ id: '_tbLine', x: 30, y: 80 }).type, 'line',
+    '`_tbLine` alone does not match the pattern, so it falls through to the bare-name branch');
+}
+{
+  // A SELECTION LINE HIT ABOVE THE BARS IS RE-RESOLVED AGAINST THE HISTOGRAM ROW. The first lookup
+  // is the row the pointer is really in, and the second forces `'histogram'` — visible because the
+  // double answers differently when the row is named.
+  const harness = createInitedStub({ hitBar: 'main' });
+  const info = harness.controller.getPointerEventInfo({ id: '_tbLine1', x: 30, y: 80 });
+  assert.deepStrictEqual(harness.calls, [
+    ['inMainBarOrHistogram', 30, 80],
+    ['findRange', 30, 80],
+    ['inMainBarOrHistogram', 30, 80],
+    ['findRange', 30, 80, 'histogram'],
+    ['getHistogram'],
+    ['getBounds'],
+  ]);
+  assert.strictEqual(localFieldsAsUtc(info.rangeStart), 3007,
+    'the payload carries the RE-RESOLVED range, not the first one');
+  assert.strictEqual(localFieldsAsUtc(info.rangeEnd), 3067);
+  // Over a NON-histogram row with no line id, the hit is the scale rather than a bar.
+  const scale = createInitedStub({ hitBar: 'main' });
+  const scaleInfo = scale.controller.getPointerEventInfo({ id: null, x: 30, y: 80 });
+  assert.strictEqual(scaleInfo.type, 'scale');
+  assert.strictEqual(localFieldsAsUtc(scaleInfo.rangeStart), 3000, 'and NOT re-resolved');
+  assert.strictEqual(scaleInfo.value, undefined, 'with no value and no tooltip anchor');
+  assert.strictEqual(scaleInfo.tooltipX, 30, 'so the anchor falls back to the pointer');
+  assert.strictEqual(scaleInfo.tooltipY, 80);
+}
+{
+  // WITH `type: 'area'` THE RANGE IS THE ONE PIXEL UNDER THE POINTER, because a smooth area has no
+  // discrete bar — and the hit point comes from the SMOOTH AREA, not the histogram, with the group
+  // fields deliberately blanked.
+  const harness = createInitedStub({ type: 'area' });
+  const info = harness.controller.getPointerEventInfo({ id: '_tbBar', x: 30, y: 80 });
+  assert.deepStrictEqual(harness.calls, [
+    ['inMainBarOrHistogram', 30, 80],
+    ['findRange', 30, 80],
+    ['xtot', 30],
+    ['xtot', 31],
+    ['inMainBarOrHistogram', 30, 80],
+    ['getSmoothArea'],
+    ['getBounds'],
+  ], 'x and x+1, in that order — a one-pixel range');
+  assert.deepStrictEqual({
+    ...info,
+    rangeStart: localFieldsAsUtc(info.rangeStart),
+    rangeEnd: localFieldsAsUtc(info.rangeEnd),
+  }, {
+    type: 'area',
+    index: undefined,
+    value: 9,
+    tooltipX: 30,
+    tooltipY: 50,
+    rangeStart: 300,
+    rangeEnd: 310,
+    groupIndex: undefined,
+    groupValues: undefined,
+  });
+  // A selection line in area mode is still a `selection`, and still uses the smooth-area hit point.
+  const line = createInitedStub({ type: 'area' });
+  const lineInfo = line.controller.getPointerEventInfo({ id: '_tbLine1', x: 30, y: 80 });
+  assert.strictEqual(lineInfo.type, 'selection');
+  assert.strictEqual(lineInfo.value, 9, 'the smooth area\'s value, not the selection\'s');
+  assert.strictEqual(lineInfo.groupIndex, undefined);
+  // The one-pixel override applies ONLY over the histogram row.
+  const main = createInitedStub({ type: 'area', hitBar: 'main' });
+  const mainInfo = main.controller.getPointerEventInfo({ id: null, x: 30, y: 80 });
+  assert.strictEqual(localFieldsAsUtc(mainInfo.rangeStart), 3000, 'the row range is left alone');
+  assert.deepStrictEqual(main.calls.filter(call => call[0] === 'xtot'), []);
+}
+{
+  // ANYTHING ELSE WITH AN ID REPORTS ITS BARE NAME, `_tb`-STRIPPED AND LOWERCASED — and the strip
+  // is anchored at position 0, so an id that merely CONTAINS `_tb` keeps it.
+  const harness = createInitedStub({ inBar: false });
+  const typeOf = id => harness.controller.getPointerEventInfo({ id, x: 5, y: 5 }).type;
+  assert.deepStrictEqual([
+    typeOf('_tbplay'), typeOf('_tbZoomIn'), typeOf('_tbLeft'), typeOf('x_tbplay'), typeOf('MiXeD'),
+  ], ['play', 'zoomin', 'left', 'x_tbplay', 'mixed']);
+  // OUTSIDE the bar with NO id, every field is undefined and nothing is looked up.
+  harness.calls.length = 0;
+  assert.deepStrictEqual(harness.controller.getPointerEventInfo({ id: null, x: 5, y: 5 }), {
+    type: null,
+    index: undefined,
+    value: undefined,
+    tooltipX: 5,
+    tooltipY: 5,
+    rangeStart: undefined,
+    rangeEnd: undefined,
+    groupIndex: undefined,
+    groupValues: undefined,
+  });
+  assert.deepStrictEqual(harness.calls,
+    [['inMainBarOrHistogram', 5, 5], ['inMainBarOrHistogram', 5, 5]],
+    'no range lookup and no hit point at all');
+  // A LINE ID FORCES THE BAR-AREA BRANCH even when the model says the pointer is outside it, which
+  // is how a selection line drawn above the bars stays hoverable.
+  harness.calls.length = 0;
+  const forced = harness.controller.getPointerEventInfo({ id: '_tbLine1', x: 30, y: 80 });
+  assert.strictEqual(forced.type, 'selection');
+  assert.deepStrictEqual(harness.calls.filter(call => call[0] === 'findRange').length, 1,
+    'and the model IS asked for a range despite `inMainBarOrHistogram` saying no');
+}
+{
+  // THE HOVER NOTIFICATION IS FILTERED, AND THE FILTER IS THREE-WAY: a different id, a different
+  // hovered RANGE, or — for a repeat of the same id — a different group index. The legacy bus takes
+  // NINE positional arguments; the modern one takes the payload object whole.
+  const harness = createInitedStub();
+  const info = harness.controller.getPointerEventInfo({ id: '_tbBar', x: 30, y: 80 });
+  harness.calls.length = 0;
+  harness.controller.triggerHover('_tbBar', info);
+  assert.deepStrictEqual(harness.calls, [
+    ['legacy', 'hover', 'bar', undefined, 8, 30, 50, info.rangeStart, info.rangeEnd, 0, [5, 3]],
+    ['fire', 'hover', info],
+  ], 'type, index, value, tooltipX, tooltipY, rangeStart, rangeEnd, groupIndex, groupValues');
+  // THE SAME ID, THE SAME RANGE AND THE SAME GROUP IS SILENT.
+  harness.calls.length = 0;
+  harness.controller.triggerHover('_tbBar', info);
+  assert.deepStrictEqual(harness.calls, []);
+  // A DIFFERENT GROUP INDEX ON THE SAME ID SPEAKS UP.
+  harness.controller.triggerHover('_tbBar', { ...info, groupIndex: 1 });
+  assert.deepStrictEqual(harness.calls.map(call => call[0]), ['legacy', 'fire']);
+  // A DIFFERENT ID SPEAKS UP, even with the group index back where it was.
+  harness.calls.length = 0;
+  harness.controller.triggerHover('_tbOther', { ...info, groupIndex: 1 });
+  assert.deepStrictEqual(harness.calls.map(call => call[0]), ['legacy', 'fire']);
+  // A DIFFERENT HOVERED RANGE SPEAKS UP even when id and group are unchanged. The range is closure
+  // state, moved by re-running the resolver at another x.
+  harness.controller.getPointerEventInfo({ id: '_tbBar', x: 10, y: 80 });
+  harness.calls.length = 0;
+  harness.controller.triggerHover('_tbOther', { ...info, groupIndex: 1 });
+  assert.deepStrictEqual(harness.calls.map(call => call[0]), ['legacy', 'fire']);
+  // `null` AND `undefined` GROUP INDICES ARE THE SAME THING, so an area hover followed by another
+  // area hover of the same id stays quiet rather than alternating.
+  const grouped = createInitedStub();
+  const areaInfo = grouped.controller.getPointerEventInfo({ id: '_tbBar', x: 30, y: 80 });
+  grouped.controller.triggerHover('_tbBar', { ...areaInfo, groupIndex: null });
+  grouped.calls.length = 0;
+  grouped.controller.triggerHover('_tbBar', { ...areaInfo, groupIndex: undefined });
+  assert.deepStrictEqual(grouped.calls, [], 'null and undefined normalise to the same value');
+  // A GROUP INDEX OF 0 IS NOT THE SAME AS NONE.
+  grouped.controller.triggerHover('_tbBar', { ...areaInfo, groupIndex: 0 });
+  assert.deepStrictEqual(grouped.calls.map(call => call[0]), ['legacy', 'fire']);
+}
+{
+  // THE FIRST HOVER ALWAYS FIRES, because there is no last range to compare against yet — and it
+  // fires even when nothing was hovered at all.
+  const harness = createInitedStub({ inBar: false });
+  const info = harness.controller.getPointerEventInfo({ id: null, x: 5, y: 5 });
+  harness.calls.length = 0;
+  harness.controller.triggerHover(null, info);
+  assert.deepStrictEqual(harness.calls, [
+    ['legacy', 'hover', null, undefined, undefined, 5, 5, undefined, undefined, undefined, undefined],
+    ['fire', 'hover', info],
+  ]);
+  // And a repeat with no hovered range STILL fires, because `!hoveredRange` forces `rangeChanged`.
+  harness.calls.length = 0;
+  harness.controller.triggerHover(null, info);
+  assert.deepStrictEqual(harness.calls.map(call => call[0]), ['legacy', 'fire'],
+    'pinned: with nothing hovered the filter cannot suppress anything');
+}
+{
+  // `highlightAt` REDRAWS ONLY ON A REAL MOVE, and it tracks BOTH axes independently — a fixture
+  // where x and y agree would hide an axis mix-up.
+  const harness = createInitedStub();
+  harness.controller.highlightAt(11, 22);
+  assert.deepStrictEqual(harness.calls, [['privateFire', 'redraw']]);
+  harness.calls.length = 0;
+  harness.controller.highlightAt(11, 22);
+  assert.deepStrictEqual(harness.calls, [], 'the same point is not a move');
+  harness.controller.highlightAt(11, 23);
+  assert.deepStrictEqual(harness.calls, [['privateFire', 'redraw']], 'y alone is enough');
+  harness.calls.length = 0;
+  harness.controller.highlightAt(12, 23);
+  assert.deepStrictEqual(harness.calls, [['privateFire', 'redraw']], 'and so is x alone');
+  // A SWAPPED PAIR IS A MOVE, which is what proves the two are compared to their own axis.
+  harness.calls.length = 0;
+  harness.controller.highlightAt(23, 12);
+  assert.deepStrictEqual(harness.calls, [['privateFire', 'redraw']]);
+  // THE LIVE POINTER IS WHAT `draw` HANDS TO THE DRAWING MODULE.
+  harness.calls.length = 0;
+  harness.controller.draw(true);
+  assert.deepStrictEqual(harness.calls.find(call => call[0] === 'generate')[6], { x: 23, y: 12 });
+  // `clearHighlight` RESTORES THE OFF-CANVAS SENTINEL, which is `-1, -1` and not `0, 0`.
+  harness.calls.length = 0;
+  harness.controller.clearHighlight();
+  assert.deepStrictEqual(harness.calls, [['privateFire', 'redraw']]);
+  harness.calls.length = 0;
+  harness.controller.draw(true);
+  assert.deepStrictEqual(harness.calls.find(call => call[0] === 'generate')[6], { x: -1, y: -1 });
+  // And clearing twice is silent, because the sentinel is already in place.
+  harness.calls.length = 0;
+  harness.controller.clearHighlight();
+  assert.deepStrictEqual(harness.calls, []);
+}
+{
+  // `drawButtonHighlight` REDRAWS FOR A CONTROL-BAR BUTTON ONLY, and for the one just LEFT as well
+  // as the one just entered — otherwise the outgoing button would keep its highlight.
+  const harness = createInitedStub({ inBar: false });
+  const hoverThen = id => {
+    harness.controller.getPointerEventInfo({ id, x: 5, y: 5 });
+    harness.calls.length = 0;
+    harness.controller.drawButtonHighlight();
+    return harness.calls.length;
+  };
+  assert.strictEqual(hoverThen(null), 0, 'nothing hovered, nothing to repaint');
+  assert.strictEqual(hoverThen('_tbBar'), 0, 'the bar is not a control-bar button');
+  assert.strictEqual(hoverThen('_tbplay'), 1);
+  assert.strictEqual(hoverThen('_tbfit'), 1);
+  assert.strictEqual(hoverThen('_tbnothing'), 0,
+    'and an unknown id is not in the set, even with the prefix');
+  // THE `lastId` LIMB. Report a hover so `lastHover.lastId` is a button, then move off it: the
+  // repaint still happens, and that is the only thing the second limb of the test buys.
+  const leaving = createInitedStub({ inBar: false });
+  const buttonInfo = leaving.controller.getPointerEventInfo({ id: '_tbzoomin', x: 5, y: 5 });
+  leaving.controller.triggerHover('_tbzoomin', buttonInfo);
+  leaving.controller.getPointerEventInfo({ id: null, x: 5, y: 5 });
+  leaving.calls.length = 0;
+  leaving.controller.drawButtonHighlight();
+  assert.deepStrictEqual(leaving.calls, [['privateFire', 'redraw']],
+    'the button just left is repainted too');
+}
+{
+  // THE TWO ANIMATED HEIGHTS ARE INDEPENDENT ACCESSORS. With `heightChange.animate` off they snap
+  // and answer immediately; with it on, and only once a height has been seen, they tween — and the
+  // FIRST height is always a snap, because there is nothing to tween from.
+  const harness = createStubController();
+  assert.strictEqual(harness.controller.animateBarHeight(10), 10);
+  assert.strictEqual(harness.controller.animateSelHeight(-4), -4, 'and they do not share a value');
+  assert.strictEqual(harness.controller.animateBarHeight(20), 20, 'snapped, animation off');
+  assert.strictEqual(harness.controller.animateSelHeight(-4), -4);
+  assert.strictEqual(harness.controller.animate(100), false, 'nothing was queued');
+  harness.settings.options.heightChange.animate = true;
+  // Now it tweens: the accessor answers the CURRENT height, not the target.
+  assert.strictEqual(harness.controller.animateBarHeight(40), 20, 'the target is not reached yet');
+  harness.calls.length = 0;
+  assert.strictEqual(harness.controller.animate(125), true, 'half of heightChange.time (250)');
+  assert.deepStrictEqual(harness.calls, [['privateFire', 'redraw']]);
+  assert.strictEqual(harness.controller.animateBarHeight(40), 30, 'linear, so half way');
+  assert.strictEqual(harness.controller.animateSelHeight(-4), -4,
+    'and the OTHER height has not moved: the two tweens are separate');
+  harness.controller.animate(125);
+  assert.strictEqual(harness.controller.animateBarHeight(40), 40, 'and it lands on the target');
+  // A FRESH ACCESSOR STILL SNAPS ITS FIRST HEIGHT even with animation on, because `currentHeight`
+  // is null until something sets it.
+  const fresh = createStubController();
+  fresh.settings.options.heightChange.animate = true;
+  assert.strictEqual(fresh.controller.animateSelHeight(77), 77);
+  assert.strictEqual(fresh.controller.animate(1), false, 'no tween was queued for the first height');
+  // A HEIGHT OF ZERO IS A REAL HEIGHT, not "unset": the guard is `!== null`.
+  const zero = createStubController();
+  zero.settings.options.heightChange.animate = true;
+  assert.strictEqual(zero.controller.animateBarHeight(0), 0);
+  assert.strictEqual(zero.controller.animateBarHeight(8), 0, 'so the next call tweens rather than snapping');
+  zero.controller.animate(250);
+  assert.strictEqual(zero.controller.animateBarHeight(8), 8);
+}
+{
+  // THE FACADE'S KEY SET IS EXACT AND IN THE ARTIFACT'S ORDER (24956). Asserted as a whole list,
+  // because a renamed or dropped member is precisely what a by-member probe cannot see.
+  const { controller } = createStubController();
+  assert.deepStrictEqual(Object.keys(controller), [
+    'animate', 'animateInnerTo', 'animateBarHeight', 'animateSelHeight', 'createDragger',
+    'destroy', 'doClickAction', 'draw', 'getActiveDragger', 'getCanvas', 'getConfig',
+    'getPointerEventInfo', 'hittest', 'imageNames', 'imageNamesDM', 'isPlaying',
+    'isPlayingExtend', 'isPlayingFixed', 'load', 'merge', 'midSlidersTime', 'options', 'pan',
+    'pause', 'play', 'privateInit', 'privateSetSize', 'range', 'removeItem', 'selectionRegExp',
+    'setContainer', 'setCursorByType', 'stopDrag', 'triggerHover', 'zoom', 'zoomOnTimeSlot',
+    'drawButtonHighlight', 'highlightAt', 'clearHighlight', 'getWidgets',
+  ]);
+  assert.strictEqual(Object.keys(controller).length, 40);
+  // `getWidgets` FORWARDS ITS ARGUMENTS to the hook rather than calling it bare.
+  const forwarding = createStubController({ hooks: { getWidgets: (...args) => args } });
+  assert.deepStrictEqual(forwarding.controller.getWidgets('a', 2), ['a', 2]);
+}
+{
+  // THE UTC/LOCAL CONVERSION IS ASSERTED ACROSS A YEAR BOUNDARY, in both directions. A mid-month
+  // instant makes `getUTCFullYear` and `getFullYear` agree in every host zone, so it cannot see a
+  // UTC/local mix-up on the year, the month or the day at all. This instant is 2019-12-31T20:00Z,
+  // which is a DIFFERENT year, month and day from its own local reading east of Greenwich and west
+  // of the date line — and the assertion is relational, so it holds in any zone.
+  const harness = createStubController();
+  const boundary = Date.UTC(2019, 11, 31, 20, 30, 40, 500);
+  harness.model.setInner(boundary, boundary + 1000);
+  const { dt1, dt2 } = harness.controller.range();
+  const source = new Date(boundary);
+  assert.deepStrictEqual([
+    dt1.getFullYear(), dt1.getMonth(), dt1.getDate(),
+    dt1.getHours(), dt1.getMinutes(), dt1.getSeconds(), dt1.getMilliseconds(),
+  ], [
+    source.getUTCFullYear(), source.getUTCMonth(), source.getUTCDate(),
+    source.getUTCHours(), source.getUTCMinutes(), source.getUTCSeconds(), source.getUTCMilliseconds(),
+  ], 'the getter reads the instant\'s UTC fields into a local-time Date, field for field');
+  assert.strictEqual(dt2.getTime() - dt1.getTime(), 1000, 'and the second end is its own instant');
+  // THE SETTER IS THE EXACT INVERSE: a `Date`'s LOCAL fields are read as though they were UTC. Fed
+  // a Date built from local components that cross a year boundary, the timestamp that lands is
+  // `Date.UTC` of those same components.
+  harness.calls.length = 0;
+  const localBoundary = new Date(2019, 11, 31, 23, 59, 58, 250);
+  harness.controller.range(localBoundary, new Date(2020, 0, 1, 0, 0, 0, 0), { animate: false });
+  assert.deepStrictEqual(harness.calls[0], [
+    'limitInnerRange',
+    Date.UTC(2019, 11, 31, 23, 59, 58, 250),
+    Date.UTC(2020, 0, 1, 0, 0, 0, 0),
+    true,
+  ], 'and its year, month, day, hour, minute, second and millisecond all come from the local fields');
+  // A ROUND TRIP THROUGH BOTH is the identity, at the same boundary instant.
+  harness.model.setInner(boundary, boundary + 1000);
+  harness.calls.length = 0;
+  const roundTrip = harness.controller.range();
+  harness.controller.range(roundTrip.dt1, roundTrip.dt2, { animate: false });
+  assert.deepStrictEqual(harness.calls[1], ['limitInnerRange', boundary, boundary + 1000, true]);
+}
+{
+  // THE LAYER STACK IS REBUILT ON EVERY RESIZE, not reused: the new canvas has its own context and
+  // a recycled primitive would carry the old one's state. Observed through the stack `draw` hands
+  // to the drawing module, which is the only reference the facade lets go of.
+  const harness = createInitedStub();
+  const layersFrom = () => {
+    harness.calls.length = 0;
+    harness.controller.draw(true);
+    return harness.calls.find(call => call[0] === 'generate')[4];
+  };
+  const first = layersFrom();
+  assert.strictEqual(layersFrom(), first, 'two draws share one stack');
+  withPinnedClock(() => harness.controller.privateSetSize(
+    createCanvasTargetDouble(harness.calls, 'resized2'), 320, 64,
+  ));
+  assert.notStrictEqual(layersFrom(), first, 'but a resize builds a fresh one');
 }
 
 /* =========================================================== timebarPointer */
