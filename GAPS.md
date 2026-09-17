@@ -24647,3 +24647,439 @@ the site of the disagreement. This one was found by reading the artifact somewhe
 callee, 5,200 lines away from the registration. A gate's absence is not evidence about the gate; it is evidence
 about what the handler does. **When the artifact omits a guard that its neighbours all have, go and read what
 is being guarded before concluding the omission is an accident or is unrepairable.**
+
+## Item B closed — all 32 `unresolved` survivors resolved: 30 killed, 2 equivalent
+
+The project carried 32 mutants that were neither killed nor argued away, accumulated over sixteen batches
+across ten modules. All 32 are now resolved. **Thirty were killed, two are equivalent on containment
+arguments, and none needed a change to `src/`.** The total cost to `npm test` is about 220 ms.
+
+The headline is not the count, it is that **the recorded reason for leaving a survivor open was wrong in most
+of the 32 cases**, and wrong in a small number of repeating ways. `unresolved` was the right label — it kept
+these out of the equivalence count and off the kill rate, which is what it is for — but the notes attached to
+them were consistently more pessimistic than the code justified. Four patterns account for nearly all of it.
+
+**1. A cost that was estimated rather than measured.** Six survivors were declined on expense. Every estimate
+was wrong by an order of magnitude or more, because each had assumed the expensive route was the only route:
+
+- `sl52` needed a 10,000-edge graph to cross `REFINEMENT_EDGE_LIMIT`. The edges do not have to be in the
+  component under test — a disconnected 200-node component alongside the real fixture costs **40 ms**.
+- `tidy-async` needed a pack exceeding `ASYNC_BATCH_BUDGET`'s 100 ms. That is 5,000 singleton groups,
+  **420 ms**.
+- The three webgl give-up-arm survivors were costed at "220, then over 1,500, then over 5,000 glyph
+  placements, paid on every run". Two free levers collapse it: `layoutAndDrawAtlases` takes the initial
+  texture size as a **parameter**, so starting at `MAX_ATLAS_TEXTURE_SIZE` makes the first overflow halve the
+  font size with no doubling ladder to climb; and 1,650-code-point glyph strings measure wider than any
+  texture the loop reaches, so an overflow costs one placement per *row* rather than per glyph box. One
+  fixture walks 128 → 64 → 32 → 16. **190 ms for three kills.**
+- `cr32` needed a graph still improving on round 101, recorded as ">100 crossings and exactly one improving
+  round per crossing" and never attempted. It is constructible because `refineAllLevelsBySwaps` sweeps levels
+  **top down** while improvements propagate **upwards**, so information travels exactly one level per round: a
+  chain of 103 two-node levels, all reversed but the bottom one pinned by `col`, takes 102 rounds. **20 ms.**
+
+**Measure before declining.** A survivor left open on an unmeasured cost is an assumption dressed as a
+finding.
+
+**2. A blind spot in the harness read as a property of the code.** Three survivors, and this is the same class
+as the fourth and fifth port errors.
+
+- `fi:measure_family_swap` was recorded as unobservable because "both the fake 2d context and the DOM
+  line-height probe are family-independent". They were family-independent *because the double was written that
+  way*: `measureText(text) { return { width: 10 * [...String(text)].length }; }` never reads `this.font`, so no
+  measurement anywhere in the suite could witness which family it was taken in. Making the double return a
+  different width for one probe family — legitimate, since real font metrics do differ by family — killed it in
+  under a millisecond.
+- The four `itemGenerator` link-geometry survivors were diagnosed as "needs normaliser-produced endpoint
+  coordinates", pointing at the wrong collaborator entirely. The recording emitter's `setNodeAnchorPosition`
+  was a bare recorder, but the real `layerStack.js` writes `node._sx`/`_sy` there, and every link emitter reads
+  those rather than `x`/`y`. **Every link in the suite was being drawn between `NaN` endpoints.**
+
+**3. A missing global stub mistaken for a missing seam.** The three `organicOrchestrator` survivors were
+recorded as needing "an injectable clock or timer, i.e. a change to `src/`". `Date.now` and `setTimeout` are
+bare globals resolved at call time, and the suite already replaces globals elsewhere. A fake clock advancing
+10 ms per read puts consecutive completions on either side of the 16 ms line. **10 ms**, and nothing had to be
+threaded anywhere. Same shape as the time bar's `new Date()` wall in batch 16.
+
+**4. Nondeterminism in the module read as nondeterminism in the test.** The three `eigenCentrality` survivors
+were recorded as needing "an assertion tighter than the module's own reproducibility, i.e. a flaky test". The
+irreproducibility comes from one `Math.random` call; the test installs an LCG over it and restores it
+afterwards. The remaining need was a graph that has **not converged** when the loop stops — and every earlier
+fixture converged, which is why the previous pass's sweep over 392 candidate graphs found nothing: it was
+searching among graphs where the iteration count cannot matter. A path graph at n=441 is the opposite, and 441
+also puts `5*sqrt(n) = 105` above the floor of 100, which is the only condition under which
+`ITERATIONS_PER_SQRT_NODE` is live at all. Asserted as exact doubles, which is what kills the
+renormalisation-phase mutant's 1e-12 difference.
+
+**Two boundaries declared unconstructible were constructible via a caller OPTION in the same expression.**
+`ring-while-ge` was called a measure-zero coincidence because the ring budget derives from the radii — but
+`radialPadding` is a free caller option sitting in the same expression, so the equality can be solved for: ten
+members at packing radius 16 commit 320 units, and 320 is a power-of-two multiple of the 32 removed per step,
+so the budget walks 288, 256, … 32, 0 with no rounding. `rh52` was called a fractional jump needing a *later*
+ring — but the widening branch has a side effect on **level 0** itself, so no later ring is needed.
+
+**The two that really are equivalent** are both `itemGenerator` containment arguments, re-verified: `ig16`
+(`mapNonZero` needs an array and short-circuits zero) and `ig75` (`options.selectedLink`'s only reader is gated
+by `isLinkSelStyle`, which rejects `null` and `undefined` alike).
+
+**One accounting caveat, stated rather than buried.** The per-module run totals in PROGRESS.md are unchanged —
+`sequentialLayout` still reads `71`, not 71 plus the mutants authored to check the new fixtures bite. Those
+verification mutants (11 in one wave, 9 of them killed) are not part of any module's recorded set and are not
+counted anywhere. The recorded figure is the size of each module's standing mutant set, not the total number of
+mutants ever run against it.
+
+Also worth keeping from this pass, because they are assertion shapes rather than one-off fixes:
+`assert.ok(/FallbackIcons/.test(context.font) || /Icons/.test(context.font))` is true of either family, and
+`/Icons/` matches `FallbackIcons` anyway, so it tested nothing about the fallback it was commented as testing.
+`completesSynchronously(2) === true` and `completesSynchronously(1100) === false` are both true with
+`YIELD_AFTER_MS` at 0, at 16 and at 1e9 — a pair of booleans about a whole run cannot see a threshold that
+only reorders individual yields. And `assert.ok(after <= before, 'never worse')` on a crossing count is true of
+a driver that does nothing at all; the replacement pins the exact vertex order of all 103 levels.
+# Unresolved-survivor sweep — seven mutants, five modules, four suites
+
+All seven `unresolved` survivors are now **killed**. None needed an equivalence argument and none is left
+unresolved. No `src/` file was touched: `git status --porcelain src/` is clean, and no port error was found —
+in every case the reconstruction was right and the *test* was missing an input.
+
+## Outcomes
+
+| module | label | outcome | note |
+|---|---|---|---|
+| `src/sequentialLayout.js` | `sl52` | killed | 10,011-edge graph, so `edgeCount < REFINEMENT_EDGE_LIMIT` is false and the swap refinement is skipped |
+| `src/radialHierarchy.js` | `rh52` | killed | a level-0 jump landing on `widestJump` exactly, engineered in binary from `radialPadding` and tightness |
+| `src/layoutOrchestrator.js` | `lo65` | killed | stood up the `'lens'` engine layout, which is the only consumer of `metrics.bodyRadius` the orchestrator can reach |
+| `src/arrange.js` | `tidy-async` | killed | a 5,000-group pack, which needs more than one 100 ms asynchronous batch |
+| `src/comboConcentricLayout.js` | `ring-while-ge` | killed | a ring whose ten committed diameters sum to its circumference exactly, so the budget walks to 0 with no rounding |
+| `src/eigenCentrality.js` | `iterations-per-sqrt-0` | killed | 441-node path graph (`5*sqrt(441) = 105 > 100`), pinned seed |
+| `src/eigenCentrality.js` | `iter-loop-lte` | killed | same fixture family: a path graph that has not converged when the loop stops |
+| `src/eigenCentrality.js` | `iter-renorm-mod-1` | killed | same, asserted as exact doubles so a 1e-12 phase difference is visible |
+
+**Counts: 7 killed, 0 equivalent, 0 unresolved.**
+
+## What each PROGRESS.md mutant cell should now read
+
+| module | was | should now read |
+|---|---|---|
+| `sequentialLayout` | `71, 4 equivalent + 1 unresolved` | `71, 4 equivalent` |
+| `radialHierarchy` | `62, 1 equivalent + 1 unresolved` | `62, 1 equivalent` |
+| `layoutOrchestrator` | `69, 5 equivalent + 1 unresolved` | `69, 5 equivalent` |
+| `arrange` | `60, 7 equivalent + 1 unresolved` | `60, 7 equivalent` |
+| `comboConcentricLayout` | `118, 8 equivalent + 1 unresolved` | `118, 8 equivalent` |
+| `eigenCentrality` | `65, 5 equivalent + 3 unresolved` | `65, 5 equivalent` |
+
+## The fixture that was missing, one sentence each
+
+1. **`sl52`** — `reduceCrossingsBySweeping(levels, itemsById, edges.length, …)` → `0`: the suite had no graph with
+   ten thousand edges, so `edgeCount` never reached the only expression that reads it. Added a second,
+   disconnected 200-node component carrying 10,000 real edges alongside the *incremental* rich fixture, which is
+   the one fixture in the file whose placement the swap refinement actually changes (it is what swaps `a` and
+   `b`); past the limit the refinement is skipped and the swap does not happen. Cost: ~40 ms.
+
+2. **`rh52`** — `radius - previousRadius > widestJump` → `>=`: no fixture put a ring's jump exactly on the
+   running `widestJump`. It is constructible in exact binary on **level 0**, where the widening branch also
+   halves a sparse inner ring and so is directly visible: `widestJump` starts at `4 * nodeRadius`, a two-node
+   level 0 starts from `2 * nodeRadius`, and giving the pair a wide enough angular gap makes the overlap solve
+   ask for nothing, so the radius becomes `2 * nodeRadius + spacing / 2`. With `nodeRadius = 10` and tightness 1
+   (spacing 40) that is 20 + 20 = 40 = `4 * nodeRadius` to the last bit. Bracketed with tightness 1.2 and 0.8.
+
+3. **`lo65`** — `createNodeMetrics(cache, nodes, settings.tightness)` → `undefined`: nothing had ever driven
+   `orchestrator.layout` with an **engine** layout, and the engine layouts are the only consumers of
+   `metrics.bodyRadius` it can reach. `orchestrator.layout('lens', { consistent: true, tightness: 10 })` on the
+   existing `fullOrchestrator` model closes it: the third argument lands in `includeLabels`, which `bodyRadius`
+   forwards as `nodeBodyRadius`'s `tightness`, becomes `LayoutProperty.radius`, and `src/lens.js`'s
+   `initializeVertexState` reads it. Tightness **10** and not 5, for two independent reasons documented at the
+   site: 5 is `nodeBodyRadius`'s own default, and 5 also maps to a lens attenuation of 0 at which the engine's
+   size blend takes the circumcircle radius instead of `bodyRadius` at all. `consistent: true` pins the seed, so
+   the placement is a reproducible snapshot.
+
+4. **`tidy-async`** — `factory.pack(…, groupAssignment, true)` → `false`: `SetTimeoutRunner.start` runs its
+   first batch inline and completes immediately if `progress() === 1`, so the two drivers are the same for any
+   pack that fits in one batch. What bounds that batch is `ASYNC_BATCH_BUDGET`, 100 ms — so the missing fixture
+   was simply a pack with more work in it than that. Five thousand singleton groups plus the arranged one takes
+   several times the budget, and only the synchronous driver has completed by the time `tidyArrange` returns.
+   This is the one machine-speed-dependent assertion added; it is safe in the direction that matters (a slower
+   machine widens the margin) and on an implausibly fast machine it would stop discriminating rather than fail.
+   Cost: ~420 ms.
+
+5. **`ring-while-ge`** — `while (current && budget > 0)` → `>= 0`: the previous note called the equality a
+   measure-zero coincidence because `R` is derived from the radii, but `radialPadding` is a **caller option** and
+   the first ring's radius is `hub.r + first.r + 2 * radialPadding`, so the equality can be solved for. Ten ring
+   members at a packing radius of 16 commit 320 units of diameter; solving that expression for the radius whose
+   circumference is 320 makes every subtraction exact (320 is a power-of-two multiple of the 32 removed each
+   time, so the budget walks 288, 256, … 32, 0 with no rounding). `tightness: 10` makes the size attenuator the
+   identity and `padding: 0` removes the gap, so the packing radius is the body radius. At the boundary the
+   strict test stops one member short — `m9` opens a second ring — and the loose one admits it.
+
+6–8. **the three `eigenCentrality` ones** — all three change only how far the power iteration runs, and the
+   previous verdict was that the module's own unseeded `Math.random` made it less reproducible than any
+   discriminating assertion would need. The seed is now **pinned** in the fixture (a small linear congruential
+   generator installed over `Math.random` and restored afterwards), which is the same move the time bar used for
+   `new Date()`: the ground rule forbids the *wall* clock, not a fixed instant, and here the module's own
+   docblock — not a ground rule — is what warns against reproducibility. With the seed fixed the whole
+   computation is deterministic, so the remaining need is a graph that has **not converged** when the loop stops.
+   A path graph is that graph: its adjacency eigenvalues are `2cos(k.pi/(n+1))`, the top two close up as the path
+   lengthens, and the error decays like `(lambda2/lambda1)^steps`. At n=20 a hundred steps leave about 10% error;
+   at n=441 the vector is nowhere near the eigenvector. n=441 also puts `5*sqrt(n) = 105` above the floor of 100,
+   which is the only way `ITERATIONS_PER_SQRT_NODE` is live at all. Scores are asserted as exact doubles, which
+   is what lets the renormalisation-phase mutant — a pure 1e-12 rounding difference — die too. Both fixtures run
+   in under 40 ms.
+
+## What the tests were doing wrong
+
+1. **A budget or limit constant was never crossed, so the argument feeding it was free.** `sl52`'s whole
+   surface is `edgeCount < REFINEMENT_EDGE_LIMIT` with the limit at `1e4`, and the largest fixture in the file
+   had eight edges. The previous note reached for a containment argument — "`0` and `edges.length` agree for
+   every graph with fewer than ten thousand aggregated edges" — and then declined to build the graph. It is
+   affordable: the ten thousand edges do not have to be in the component under test, and a disconnected
+   200-node clique costs about 40 ms.
+
+2. **A boundary was declared unconstructible after being looked for only in the geometry, not in the
+   options.** For `ring-while-ge` the recorded reason was that `R` is itself derived from the radii, "so the
+   equality is a measure-zero coincidence rather than something a child-count or radius pattern reaches" — true
+   of child counts and radii, but `radialPadding` is a free caller option sitting in the same expression. For
+   `rh52` the recorded reason was that propagating the one-unit difference needs "a fractional jump engineered
+   to sit in a one-unit window" in a *later* ring — but the widening branch has a side effect on **level 0**
+   itself (`radius /= 2` for a sparse inner ring), so no later ring is needed at all.
+
+3. **`assert.ok(x > 0)` and `Number.isFinite` on a ring radius, again.** The radial fixtures that bracket the
+   new boundary sat next to blocks reading
+
+   ```js
+   assert.ok(Number.isFinite(radius), `level ${level} radius is a real number`);
+   assert.ok(ringRadii[1][0] > ringRadii[0][0], 'ring 1 outside ring 0');
+   ```
+
+   which is true of the halved radius and the unhalved one alike. The kill is a whole-`radii` snapshot;
+   `[[40, 40], [100, 100], [160, 160]]` distinguishes them and `> 0` cannot.
+
+4. **A synchronous-completion assertion mistaken for a synchronous-driver assertion.** Five places in
+   `suite-packing.mjs` assert
+
+   ```js
+   assert.strictEqual(completions.length, 1, 'synchronous: an arrange is a discrete user action');
+   ```
+
+   and every one of them passes under the asynchronous driver, because that driver also completes inline when
+   the work fits in its first batch. The comment named the right property; the fixture could not see it. The
+   fix was not a better assertion but a bigger pack.
+
+5. **A collaborator declared out of reach when the module's own entry point reaches it.** `lo65` was recorded
+   as "reachable through `orchestrator.layout('organic' | 'lens')`, and I did not stand an engine layout up".
+   The engine layouts are real code in this repository — `createLens` and a full property bag — and standing one
+   up took one call and a `consistent: true`. That is the seventh docblock-untestability claim on this project
+   overturned by using a seam the module already exposed.
+
+6. **Nondeterminism in the module read as nondeterminism in the test.** All three `eigenCentrality` survivors
+   were recorded as needing "an assertion tighter than the module's own reproducibility, i.e. a flaky test". The
+   module's irreproducibility comes entirely from one call to `Math.random`, which a test can install over. The
+   file's own header still says the assertions are on "an *ordering* or a tolerance, never an exact value" for
+   this measure; that is now true only of the fixtures that do not pin the seed.
+
+7. **Fixtures chosen where the answer is stationary.** Every earlier `eigenCentrality` graph converges, and on
+   a converged graph the iteration count cannot matter — the previous pass's own sweep of 392 candidate graphs
+   found zero where a stable baseline and a visible mutant difference coexisted, because it was searching among
+   graphs that converge. The discriminating fixture is the opposite: a graph deliberately chosen *not* to
+   converge, made assertable by pinning the seed rather than by widening the tolerance.
+# `src/itemGenerator.js` — the sixteen `unresolved` survivors, closed out
+
+Suite: `tests/suite-items-chart.mjs` (the only file edited). `git status --porcelain src/` is clean.
+
+## Outcomes
+
+| label | outcome | note |
+| --- | --- | --- |
+| ig01-anim-dirty-frames | killed | `generate`'s returned `stillDirty` now asserted as `[['g0', 2]]`; needed a widget glyph plus `item.g[0].a` to enter the easing path at all. |
+| ig03-label-backing-inset | killed | Only reader is `emitNodeBubble`; a node bubble with one `textContent` part pins the backing box as `[-76.5, -165, 75, -120]` — 1.5 off the LEFT edge and nowhere else. |
+| ig12-opts-avoidlabels-negated | killed | A node label group makes `node._cl` gain the label box with the option on and stay `[]` with it off, while `_edit` is identical either way. |
+| ig13-opts-glyphsalong-or | killed | `{ glyphs: 'none' }` on a diagonal link with two glyphs and no text: original leaves the row horizontal, `||` tilts it. |
+| ig14-opts-glyphsalong-inline-kept | killed | Same fixture with `{ glyphs: 'along' }`: original tilts the row to the tangent, `inline &&` leaves it horizontal. |
+| ig15-opts-labelalong-negated | killed | `setAnchorPosition`'s fourth argument is the label angle: `0.58800260354757` inline, `0` not — visible only on a non-axis-aligned link. |
+| ig16-opts-selectedlink-no-null | equivalent | Containment: the single reader (`styleFor`) is gated on `isLinkSelStyle`, which rejects both `null` and `undefined`, and the options bag is module-private (`interactionController`'s `options.selectedLink` is a different object). Re-confirmed by grep: reads at lines 261–264 and 305 only. |
+| ig20-opts-legacyglyph-default-false | killed | A widget carrying both a glyph and a label gives the pair an order; the ordered script is glyphs-then-labels for absent and `true`, labels-then-glyphs only for an explicit `false`. |
+| ig26-merge-b1-truthy | killed | A selected bound of `0` must win: the emitted line starts at 54 (bare node clip), not 60 (the link's own 0.2). |
+| ig27-merge-b1-gt | killed | Same assertion: `> 0` refuses the zero bound and reads 60. |
+| ig28-merge-b2-truthy | killed | A selected bound of `-1` must be refused: the far end stays at 210 (the link's 0.3), not 246. |
+| ig29-merge-b-swapped | killed | `{ b1: 0.5, b2: 0.1 }` gives `[150, …, 246]`; transposed it gives `[30, …, 150]`. |
+| ig37-normalise-curved-test | killed | `emitLinkHalos` picks its emitter on the truthiness of `direction`, so a combo saying `linkShape: 'straight'` must yield `undefined`: the halo is asserted as a `line` on the link's own geometry, not a `bezier`. |
+| ig38-normalise-orientation-vertical | killed | The direction reaches `buildBezierControlPoints`: `left` gives xs `[53.611, 163.881, 136.119, 246.389]`, `up` gives `[18.21, 71.648, 228.352, 281.79]`. |
+| ig39-normalise-right-dropped | killed | `right` is asserted to give the same horizontal control polygon as `left`; dropping the arm gives the vertical one. |
+| ig75-rect-radii-not-inflated | equivalent | Containment: `mapNonZero` requires an array (it calls `.map`), returns `undefined` for nullish, and short-circuits `0`; every non-zero element is already `NaN` from the preserved artifact defect (`ge(p, t => p * o)`, artifact 19044/19098/19222). `0 + inflate` is never evaluated and `NaN + inflate` is `NaN`, so no reachable radius distinguishes the two. |
+
+**14 killed, 2 equivalent, 0 unresolved.**
+
+## New module total
+
+Mutants run 141 — killed 139, equivalent 2, unresolved 0.
+
+PROGRESS.md's row for `src/itemGenerator.js` currently reads `141, 16 unresolved`; it should now read
+**141 run, 139 killed, 2 equivalent, 0 unresolved**. (Not edited here, as instructed.)
+
+## What the tests were doing wrong
+
+1. **The recording emitter did not do what the real layer stack does, and that cost four mutants.**
+   The rig had
+
+   > `setNodeAnchorPosition: record('setNodeAnchorPosition'),`
+
+   whereas `layerStack.js`'s own `setNodeAnchorPosition` writes `node._sx = x; node._sy = y`, and
+   *every* link emitter reads `_sx`/`_sy` rather than `x`/`y`. So every link in the suite was drawn
+   between undefined endpoints: `trimLinkEnds` produced `NaN` throughout and the emitted coordinates
+   carried no information. The fractional-bound mutants were unkillable for that reason alone, and
+   the earlier diagnosis ("needs normaliser-produced geometry") was aiming at the wrong collaborator
+   — the missing write-back is 4 lines in the rig. Now opt-in via `screenPositions`, because it also
+   adds two keys to the node objects the whole-node snapshots compare.
+
+2. **The only things ever asserted about a link's line were its colour and its width.**
+
+   > `assert.strictEqual(line[5], 'orange', 'the selection style\'s colour won');`
+   > `assert.strictEqual(line[7], 15, 'and its width, scaled by the unzoom');`
+
+   Colour and width are exactly the two halves of `mergeSelectedLinkStyle` that were already dead;
+   the four geometric members had no assertion of any kind. The replacement asserts the whole
+   coordinate tuple.
+
+3. **Every link fixture was axis-aligned.** `nodes: { a: { id: 'a', x: 0, y: 0 }, b: { id: 'b', x: 100, y: 0 } }`
+   appears in a dozen blocks. Both rotation options (`labelAlongLink`, `glyphsAlongLink`) apply a
+   rotation derived from `atan2(dy, dx)`, which is the identity at 0 degrees — a fixture whose values
+   all agree, in the shape the brief warns about. The new blocks run 300 x 200.
+
+4. **Shape decisions were reduced to primitive names.**
+
+   > `return script.filter(call => ['line', 'bezier', 'arc'].includes(call[0])).map(call => call[0]);`
+
+   That sees `normaliseLinkShape`'s *decision* and discards its *payload*: `direction` never appears
+   in a primitive's name, only in the bezier control points and in the halo pass's emitter choice.
+
+5. **The halo pass was asserted by layer name only.**
+
+   > `assert.deepStrictEqual(script.filter(call => call[0] === 'setLayer').map(call => call[1]), ['NODES', 'NODES', 'LINKS', 'HALOS', 'LINKS']);`
+
+   The switch to `HALOS` happens whether or not a halo is drawn (no link fixture had one), so the
+   pass was entered and its output never looked at.
+
+6. **`generate`'s return value was thrown away** — `return { script, generator, emitter };` — which is
+   where the animation dirty count lives. The rig now returns `result` too.
+
+7. **Every widget was a bare body.** `circleWidget`/`rectWidget` supplied `body`, `_sl`,
+   `selectionWidth` and `scaleFactorToApply` and nothing else, so `emitLabels`, `emitGlyphs` and
+   `emitNodeBubble` were never entered — three constants and the ordering switch had no path to
+   reach. The ordering switch's only previous exercise was
+
+   > `assert.doesNotThrow(() => generator.setSpecialOptions('legacyGlyphAndLabelOrdering', false));`
+
+   which asserts that a setter does not throw.
+# Mutation fragment: the last eight `unresolved` survivors
+
+All eight are now **killed**. None was a mystery and none needed a `src/` change; every one was a fixture
+gap, and in three of the four groups the recorded reason for leaving it open was itself wrong — a cost that
+had been estimated rather than measured, a "family-independent harness" that was a choice of double rather
+than a constraint, and an "injectable clock is needed" that overlooked that the module reads `Date.now` and
+`setTimeout` as *globals*.
+
+`git status --porcelain src/` is clean. `npm test --silent` passes the whole chain.
+
+## Outcomes
+
+| module | label | outcome | note |
+| --- | --- | --- | --- |
+| `src/webglPrimitiveWriters.js` | `c:MIN_FONT` | killed | one fixture reaches the give-up arm in 240ms, not the "prohibitive" cost recorded |
+| `src/webglPrimitiveWriters.js` | `la:giveup_lte` | killed | same fixture: `<=` gives up one attempt early, at font size 32 |
+| `src/webglPrimitiveWriters.js` | `la:no_giveup` | killed | same fixture: the console message and the partial atlas are both pinned |
+| `src/webglAtlasLayers.js` | `fi:measure_family_swap` | killed | the 2d double was made family-*dependent* for one family |
+| `src/organicOrchestrator.js` | `const/YIELD_AFTER_MS 16 -> 0` | killed | fake `Date.now` + recording `setTimeout`, ordered script |
+| `src/organicOrchestrator.js` | `const/YIELD_AFTER_MS 16 -> 1e9` | killed | same |
+| `src/organicOrchestrator.js` | `runOrganicComponents/yield resets dropped` | killed | same; the script distinguishes it from `16 -> 0` |
+| `src/crossingReduction.js` | `cr32` | killed | a 103-level chain that needs 102 improving rounds |
+
+Counts: **8 killed, 0 equivalent, 0 unresolved.**
+
+## What the PROGRESS.md mutant cells should now read
+
+| module | was | should now read |
+| --- | --- | --- |
+| `webglAtlasLayers` | `240, 4 equivalent + 4 unresolved` | `240, 4 equivalent` |
+| `organicOrchestrator` | `60, 3 unresolved` | `60, all killed` |
+| `crossingReduction` | `44, 9 equivalent + 1 unresolved` | `44, 9 equivalent` |
+
+(The four webgl labels are booked against `webglAtlasLayers`' cell as they were before; three of them —
+`c:MIN_FONT`, `la:giveup_lte`, `la:no_giveup` — actually live in `src/webglPrimitiveWriters.js`, whose own
+cell should lose them too if it is carrying them separately.)
+
+## The kills, and what fixture was missing
+
+1. **`c:MIN_FONT`, `la:giveup_lte`, `la:no_giveup`** — missing was a whole-atlas overflow that survives
+   *three* halvings of the rasterised font size (128 → 64 → 32 → 16), which the earlier run costed at
+   "220, then over 1,500, then over 5,000 glyph placements" and declined. Two things make it cheap. First,
+   `layoutAndDrawAtlases` takes the initial texture size as a **parameter**, so the fixture starts at
+   `MAX_ATLAS_TEXTURE_SIZE` itself and the very first overflow doubles past the maximum — after that every
+   retry halves the font size, with no ladder of doublings to climb. Second, each "glyph" is a 1650-code-point
+   string, which the shared 2d double measures at 16,500px: wider than any texture the loop reaches, so every
+   glyph consumes a whole row and an overflow costs one placement per *row* instead of one per glyph box.
+   1320 glyphs in two weights overflow 4096 (198 rows), 8192 (756) and 16384 (2627), and the fourth halving
+   hits 16.
+   **Measured cost: 190ms** on `suite-webgl` (0.08s → 0.27s), for three kills.
+2. **`fi:measure_family_swap`** — missing was a font-sensitive measurement. `request.ff || iconFontFamily`
+   occurs twice in `buildFontIconAtlas`, and only the painted font string was observable, because the
+   recording 2d double returned `10 * codePoints` for every family. It now returns 120 per code point when
+   `this.font` names `AtlasWideProbe` and 10 otherwise — a legitimate double, since real font metrics differ
+   by family, and no other fixture names that family so every existing width assertion is untouched. With
+   `{ t: 'ab', ff: 'AtlasWideProbe' }` and a chart family of `Icons`, the measured width (2289 at the cell
+   scale) is what overflows the 248px cell; measured in `Icons` instead the DOM line height of 1908 would
+   decide it, and the painted font size differs. Both directions are pinned — the override and the fallback.
+   **Measured cost: under 1ms.**
+3. **The three `organicOrchestrator` clock survivors** — missing was not a bigger fixture but a **clock**.
+   The recorded reason asked for "an injectable clock or timer (the module calls `Date.now()` and
+   `setTimeout` directly)" and treated that as a `src/` change; both are bare global references resolved at
+   call time, so a test can supply them and restore them. The fixture is six two-node components (which
+   `runOrganicAsync` completes inline, so every timer in the recording belongs to the orchestrator) with a
+   fake clock advancing 10ms per read: one completion since the last yield is 10ms and runs inline, two is
+   20ms and yields. The recording is an **ordered script** of clock reads and timer calls, not a count,
+   because `16 -> 0` (yields on every completion) and the dropped resets (yields on 2, 3, 4, 5) have
+   different schedules but similar counts. One incidental discovery: the existing `completesSynchronously(1100)`
+   run is still in flight when the block starts — that is what `false` meant — and had to be drained first or
+   its continuations landed in the script.
+   **Measured cost: 10ms** on `suite-force-layout` (0.09s → 0.10s).
+4. **`cr32`** — missing was a graph still improving on round 101, recorded as needing ">100 crossings and
+   exactly one improving round per crossing" and not attempted. It is constructible, because
+   `refineAllLevelsBySwaps` sweeps levels **top down** while improvements propagate **upwards**: fixing level
+   *k* opens an improvement on level *k-1*, which this round has already passed, so information travels
+   exactly one level per round. A chain of 103 two-node levels, every level reversed except the bottom one
+   which is pinned by `col`, takes 102 improving rounds — one level per round, from the anchor upwards
+   (verified directly: rounds improve levels 101, 100, 99, … 1, 0). The weights are the load-bearing part:
+   with equal `numLinks` the crossings a swap creates *above* level *k* exactly cancel the ones it removes
+   *below*, and `before <= after` rejects it, so `numLinks` increases by one per level downwards to make the
+   lower gap dominate by exactly 1. Under `> 0` the 100 rounds leave levels 1 and 0 reversed; under `>= 0`
+   round 101 runs and level 1 reads `['u1', 'v1']`.
+   **Measured cost: 20ms** on `suite-layered-layout` (0.05s → 0.07s).
+
+**Total added runtime: about 220ms** across the three suites.
+
+## What the tests were doing wrong
+
+1. **A docblock recorded an estimate as a verdict.** `suite-webgl` said of the give-up arm: *"the give-up
+   branch (font size below 32, a console message and a partial atlas) is not reachable from a feasible
+   fixture … the glyph count required grows past anything a test can hold."* It is reachable for 190ms. The
+   glyph count only "grows past anything a test can hold" if the glyphs are one character wide and the
+   texture ladder is climbed from 256; neither is forced, and both are caller-controlled parameters of an
+   exported function.
+2. **A double that ignored its own state made an argument invisible.** `measureText(text) { return { width:
+   10 * [...String(text)].length }; }` never reads `this.font`, so no measurement in the entire suite could
+   witness *which* family it was taken in — and the operand order of `request.ff || iconFontFamily` in the
+   measuring call was therefore unobservable by construction. This is the same class as batch 15's
+   `createView` stub with no `panBy`: the blind spot was in the harness, not in the fixture.
+3. **A missing global stub was mistaken for a missing seam.** The organicOrchestrator note concluded that
+   closing those three needed "an injectable clock or timer … or a turn counter threaded through the
+   continuation", i.e. a change to `src/`. `Date.now` and `setTimeout` are globals; the suite already
+   replaces globals elsewhere. Nothing had to be threaded anywhere.
+4. **A truthiness check standing in for the value.** `assert.ok(/FallbackIcons/.test(context.font) ||
+   /Icons/.test(context.font))` — with the comment *"the family falls back per request, which is observable
+   in the font string of the last paint"*. It is true of both families (and `/Icons/` matches
+   `FallbackIcons` anyway), so it tests nothing about the fallback; it is left in place, but the new block
+   asserts the whole font string instead.
+5. **Two assertions that were true under every mutant they were written for.** `completesSynchronously(2) ===
+   true` and `completesSynchronously(1100) === false` are both true with `YIELD_AFTER_MS` at 0, at 16 and at
+   `1e9`, because the *count* condition is what fires in that fixture and the clock condition never does. A
+   pair of booleans about the whole run cannot see a threshold that only reorders individual yields.
+6. **A relational assertion where a snapshot belonged.** `assert.ok(after <= before, 'never worse')` on the
+   three-level crossing fixture — true of the right answer and of any mutant that stops early, including one
+   that does nothing at all. The `cr32` block pins the exact vertex order of every one of 103 levels, which
+   is what makes "the cap cut it off at level 2" a statement rather than a hope.

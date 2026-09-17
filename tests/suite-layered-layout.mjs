@@ -2238,6 +2238,66 @@ function swappableFixture() {
   assert.ok(after <= before, 'never worse');
   assert.strictEqual(after, 0);
 }
+{
+  // THE ROUND CAP, which is 100 rounds and not 101. `--roundsLeft > 0` is checked after each round, so
+  // rounds 1..100 run and round 101 does not; `>= 0` would run it. Separating them needs a graph that is
+  // still improving on round 101, and the earlier note here recorded that as unbuilt.
+  //
+  // It is buildable, because the driver sweeps levels TOP DOWN and improvements propagate UPWARDS. Fixing
+  // level k can open an improvement on level k - 1, which this round has already passed, so that one waits
+  // for the next round: information travels exactly one level per round. A chain of 103 two-node levels
+  // whose bottom level is pinned by `col` therefore takes 102 improving rounds, one per level, from the
+  // bottom up.
+  //
+  // The weights are what make it work. Level k's pair is judged on the crossings above it AND below it, so
+  // with equal weights untwisting level k costs as much above as it saves below and the swap is rejected.
+  // `numLinks` increasing by one per level downwards makes the level below always dominate by exactly 1.
+  const CHAIN = 103;
+  const chainItems = {};
+  const chainLevels = [];
+  for (let at = 0; at < CHAIN; at++) {
+    chainItems[`u${at}`] = { id: `u${at}`, parentEdges: [], childEdges: [] };
+    chainItems[`v${at}`] = { id: `v${at}`, parentEdges: [], childEdges: [] };
+    // Every level starts reversed except the bottom one, which is pinned into fixed columns and so is the
+    // only level whose order the pass cannot touch — the anchor the untwisting propagates up from.
+    const order = at < CHAIN - 1 ? [`v${at}`, `u${at}`] : [`u${at}`, `v${at}`];
+    order.forEach((id, position) => { chainItems[id].orderPos = position; });
+    chainLevels.push({ vertices: order.slice(), edges: [] });
+  }
+  chainItems[`u${CHAIN - 1}`].col = 0;
+  chainItems[`v${CHAIN - 1}`].col = 1;
+  for (let at = 0; at < CHAIN - 1; at++) {
+    for (const side of ['u', 'v']) {
+      const edge = {
+        id: `${side}e${at}`, id1: `${side}${at}`, id2: `${side}${at + 1}`, numLinks: at + 1,
+      };
+      chainItems[`${side}${at}`].childEdges.push(edge);
+      chainItems[`${side}${at + 1}`].parentEdges.push(edge);
+      chainLevels[at].edges.push(edge);
+    }
+  }
+
+  refineAllLevelsBySwaps(chainLevels, chainItems);
+
+  // 100 rounds untwist levels 102 down to 2 — one per round — and stop. Levels 1 and 0 are the two the cap
+  // cut off, and they are still reversed. Under `>= 0` round 101 runs and level 1 reads ['u1', 'v1'].
+  assert.deepStrictEqual(chainLevels[0].vertices, ['v0', 'u0'],
+    'level 0 needed round 102 and never got it');
+  assert.deepStrictEqual(chainLevels[1].vertices, ['v1', 'u1'],
+    'level 1 needed round 101, which the cap of 100 does not run — this is the whole difference between '
+    + '`--roundsLeft > 0` and `>= 0`');
+  assert.deepStrictEqual(chainLevels[2].vertices, ['u2', 'v2'],
+    'level 2 is the last one the 100 rounds reached');
+  // And everything below it is untwisted, which is what makes the two above a cap and not a failure.
+  for (let at = 2; at < CHAIN; at++) {
+    assert.deepStrictEqual(chainLevels[at].vertices, [`u${at}`, `v${at}`], `level ${at} is aligned`);
+    assert.strictEqual(chainItems[`u${at}`].orderPos, 0, `and level ${at}'s orderPos agrees`);
+    assert.strictEqual(chainItems[`v${at}`].orderPos, 1);
+  }
+  // `orderPos` and `vertices` stay in step on the unfinished levels too.
+  assert.strictEqual(chainItems.v1.orderPos, 0);
+  assert.strictEqual(chainItems.u1.orderPos, 1);
+}
 
 // --- crossingSweep: the driver --------------------------------------------------------------------
 /** Three parents, three children, wired by (parent index, child index) pairs. */

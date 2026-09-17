@@ -6337,7 +6337,7 @@ function generatorRig(injected = {}) {
  * one object. Every call is appended to one ordered list with all its arguments — no bucketing by
  * name, since a primitive emitted in the wrong ORDER is drawn behind the wrong thing.
  */
-function emitterRig() {
+function emitterRig({ screenPositions = false } = {}) {
   const script = [];
   let layer = 'NODES';
   let layerPath = null;
@@ -6356,7 +6356,18 @@ function emitterRig() {
     getLayerPath: () => layerPath,
     startGeneratingForExtras: record('startGeneratingForExtras'),
     // Primitives.
-    setNodeAnchorPosition: record('setNodeAnchorPosition'),
+    // The REAL layer stack caches the screen position on the node here (`layerStack.js`
+    // `setNodeAnchorPosition`: `node._sx = x; node._sy = y`), and every link emitter reads
+    // `_sx`/`_sy` rather than `x`/`y`. Without that write-back a link's trimmed endpoints are all
+    // `NaN`, which is what left the fractional-bound mutants unkillable. Opt-in, because it also
+    // adds two keys to the node objects the snapshots above compare whole.
+    setNodeAnchorPosition: (node, x, y) => {
+      script.push(['setNodeAnchorPosition', node, x, y]);
+      if (screenPositions) {
+        node._sx = x;
+        node._sy = y;
+      }
+    },
     getAnchorPosition: (...args) => { script.push(['getAnchorPosition', ...args]); return { x: 7, y: -3 }; },
     // Returns something `primitiveBounds` can actually measure, so `generateHandles` runs for real
     // rather than throwing on a bare marker object.
@@ -6432,23 +6443,25 @@ function runGenerate({
   selected = new Set(), transferring = new Set(), revealed = new Set(),
   unzoom = 3, allowFastPath = false, allowNonDefaultLinkShapes = true,
   explicitLinkStyle, isSelfLink = () => false, extraLabel, cachedWidgets = {},
+  screenPositions = false, specialOptions = [],
 } = {}) {
   const generator = createItemGenerator(
     unicode, { getImage: () => undefined }, ancestorIds, firstVisibleNode, injected,
   );
   generator.setOptions(generatorOptions(options), allowNonDefaultLinkShapes);
-  const { emitter, script } = emitterRig();
+  specialOptions.forEach(([key, value]) => generator.setSpecialOptions(key, value));
+  const { emitter, script } = emitterRig({ screenPositions });
   const resolvedDirty = dirty ?? {
     allDirty: true,
     dirtyMap: new Map([...Object.keys(nodes), ...Object.keys(links)].map(id => [id, 2])),
   };
-  generator.generate(
+  const result = generator.generate(
     nodes, cachedWidgets, widgets, links, resolvedDirty, emitter, generatorMeasureContext,
     { getUnzoom: () => unzoom },
     explicitLinkStyle, id => selected.has(id), revealed, id => transferring.has(id), undefined,
     isSelfLink, extraLabel, allowFastPath,
   );
-  return { script, generator, emitter };
+  return { script, generator, emitter, result };
 }
 
 /** A circular node body widget. `r` is 15, border 2, so the half-border inset is visible. */
@@ -7443,6 +7456,337 @@ function rectWidget(overrides = {}) {
     },
   }).script;
   assert.deepStrictEqual(zeroScript.find(call => call[0] === 'rect')[11], [0, 0, 0, 0]);
+}
+
+/* ============================================ itemGenerator: mutation round two ============================================ */
+/**
+ * The sixteen `unresolved` survivors of the first pass, and what each of them was actually waiting
+ * for. Every one was a FIXTURE gap, and they fall into four kinds:
+ *
+ *   - the link emitters read `sourceNode._sx`/`_sy`, not `x`/`y`, and only the *real* layer stack
+ *     writes those back. The rig now does too (opt-in), which turns every link coordinate from
+ *     `NaN` into a number and makes the fractional bounds readable;
+ *   - the glyph and inline-label options are only observable on a link that is NOT axis-aligned:
+ *     at 0 degrees the rotation they apply is the identity;
+ *   - a node's glyph row, label group and bubble were never built at all, so three constants and
+ *     the ordering switch had no path to reach;
+ *   - `normaliseLinkShape`'s `direction` reaches the emitted primitive through the bezier control
+ *     points and through the HALO pass's choice of emitter — not through the link's own emitter,
+ *     which tests `shape.shape` and ignores `direction` entirely.
+ */
+/** A node label group as the widget builder produces one: one text part in a bordered pink box. */
+function labelWidgetLabels() {
+  return [{
+    id: 'n1-l0', x1: -12, y1: 20, x2: 12, y2: 32,
+    content: [{
+      text: 'Lab', size: 10, width: 21, colour: 'navy', fontFamily: 'Georgia',
+      bold: false, dx: 0, dy: 0,
+    }],
+    fill: 'pink', border: { width: 1, colour: 'teal' }, cornerRadii: undefined,
+  }];
+}
+/** One circular node glyph, off-centre so its own position is distinguishable from the body's. */
+function glyphWidgetGlyphs() {
+  return [{
+    type: PrimitiveType.circle, x: 12, y: -12, r: 6,
+    fill: 'gold', border: { width: 1, colour: 'black' }, id: 'g0',
+  }];
+}
+{
+  // THE SELECTION STYLE'S FRACTIONAL BOUNDS, AS EMITTED COORDINATES. `b1`/`b2` are the fractions of
+  // the link's length trimmed off each end, and they are the only members of the merge that are
+  // taken on NON-NEGATIVITY rather than truthiness. The colour and width halves of this merge were
+  // already pinned; the bounds were not, because the rig never gave the link real endpoints.
+  //
+  // A 300-unit horizontal link: the node clip trims 54 units off each end on its own, and a bound
+  // of f moves that end to f * 300 when f is the larger of the two.
+  const bounds = (selectedLink) => {
+    const { script } = runGenerate({
+      nodes: { a: { id: 'a', x: 0, y: 0 }, b: { id: 'b', x: 300, y: 0 } },
+      links: { l1: { id: 'l1', id1: 'a', id2: 'b', c: 'grey', w: 1, b1: 0.2, b2: 0.3, fs: 10 } },
+      widgets: { a: circleWidget(), b: circleWidget() },
+      dirty: { allDirty: true, dirtyMap: new Map([['a', 2], ['b', 2], ['l1', 2]]) },
+      options: selectedLink ? { selectedLink } : {},
+      selected: new Set(selectedLink ? ['l1'] : []),
+      screenPositions: true,
+    });
+    return script.filter(call => call[0] === 'line').map(call => call.slice(1, 6));
+  };
+  assert.deepStrictEqual(
+    bounds(null), [[60, 0, 210, 0, 'grey']],
+    'unselected: the link\'s own 0.2 and 0.3, both larger than the 54-unit node clip',
+  );
+  // ZERO IS TAKEN, so the start goes back to the bare node clip at 54 rather than staying at the
+  // link's own 60. A truthiness test — or `> 0` instead of `>= 0` — reads 60 here.
+  // NEGATIVE IS REFUSED, so the far end keeps the link's own 0.3 and stays at 210. Assigning it
+  // unconditionally would put a bound of -1 through `Math.max(-1, clip)` and land on 246.
+  assert.deepStrictEqual(
+    bounds({ c: 'orange', w: 1, b1: 0, b2: -1 }), [[54, 0, 210, 0, 'orange']],
+    'a selected bound of 0 wins; a selected bound of -1 does not',
+  );
+  // And with both overridden the two are not interchangeable: 0.5 belongs to the START and 0.1 to
+  // the END, so a transposed pair reads [30, 150] instead.
+  assert.deepStrictEqual(
+    bounds({ c: 'orange', w: 1, b1: 0.5, b2: 0.1 }), [[150, 0, 246, 0, 'orange']],
+    'b1 trims the source end and b2 the target end, not the other way round',
+  );
+}
+{
+  // AN INLINE LABEL IS ROTATED TO THE LINK, and the angle travels in the FOURTH argument of
+  // `setAnchorPosition`. It is only visible on a link that is not axis-aligned: every other link
+  // fixture here runs left-to-right, where the angle is 0 with the option on or off.
+  const angleFor = (linkStyle) => {
+    const { script } = runGenerate({
+      nodes: { a: { id: 'a', x: 0, y: 0 }, b: { id: 'b', x: 300, y: 200 } },
+      links: { l1: { id: 'l1', id1: 'a', id2: 'b', c: 'grey', w: 1, b1: 0.1, b2: 0.1, fs: 10, t: 'Hi', fc: 'navy' } },
+      widgets: { a: circleWidget(), b: circleWidget() },
+      dirty: { allDirty: true, dirtyMap: new Map([['a', 2], ['b', 2], ['l1', 2]]) },
+      options: { linkStyle },
+      screenPositions: true,
+    });
+    return script.filter(call => call[0] === 'setAnchorPosition');
+  };
+  assert.deepStrictEqual(
+    angleFor({}), [['setAnchorPosition', 'l1', 150, 99.99999999999999, 0, 0]],
+    'not inline: the label sits upright at the midpoint',
+  );
+  assert.deepStrictEqual(
+    angleFor({ inline: true }),
+    [['setAnchorPosition', 'l1', 150, 99.99999999999999, 0.58800260354757, 0]],
+    'inline: atan2(200, 300), rounded to 14 places by the emitter',
+  );
+}
+{
+  // GLYPHS ALONG THE LINK, AND THE CONJUNCTION THAT GATES THEM. `glyphsAlongLink` is
+  // `!inline && 'along' === glyphs`, and the row is only centred on the anchor — which is the only
+  // layout that consults the tangent — when NO label line was drawn. So the fixture is a link with
+  // glyphs and no text, on a diagonal, with at least two glyphs so the row has a length to rotate.
+  const rowFor = (linkStyle) => {
+    const { script } = runGenerate({
+      nodes: { a: { id: 'a', x: 0, y: 0 }, b: { id: 'b', x: 300, y: 200 } },
+      links: {
+        l1: {
+          id: 'l1', id1: 'a', id2: 'b', c: 'grey', w: 1, b1: 0.1, b2: 0.1, fs: 10,
+          g: [{ c: 'blue', t: 'A' }, { c: 'lime', t: 'B' }],
+        },
+      },
+      widgets: { a: circleWidget(), b: circleWidget() },
+      dirty: { allDirty: true, dirtyMap: new Map([['a', 2], ['b', 2], ['l1', 2]]) },
+      options: { linkStyle },
+      screenPositions: true,
+    });
+    return script.filter(call => call[0] === 'circle' && String(call[8]).startsWith('l1'))
+      .map(call => [call[8], call[1], call[2]]);
+  };
+  // `-0` is what the horizontal row really produces (the anchor's `ly` is `startY + f * 0`
+  // against a negative-zero `startY`), and `deepStrictEqual` distinguishes it from `0`.
+  const horizontal = [
+    [`l1${ID_SUFFIX_SEPARATOR}0`, 10.5, -0],
+    [`l1${ID_SUFFIX_SEPARATOR}1`, -10.5, -0],
+  ];
+  assert.deepStrictEqual(
+    rowFor({ glyphs: 'along' }), [
+      [`l1${ID_SUFFIX_SEPARATOR}0`, 8.73652809054736, 5.824352060364906],
+      [`l1${ID_SUFFIX_SEPARATOR}1`, -8.73652809054736, -5.824352060364906],
+    ],
+    'the row is laid along the unit tangent (0.832, 0.555) of the 3:2 link',
+  );
+  assert.deepStrictEqual(
+    rowFor({ glyphs: 'none' }), horizontal,
+    'a glyph mode that is not `along` leaves the row horizontal',
+  );
+  assert.deepStrictEqual(rowFor({}), horizontal, 'and so does no glyph mode at all');
+  // AND `inline` VETOES IT even when `along` was asked for: an inline label already rotates the
+  // anchor, and rotating the glyphs too would stack two rotations on it.
+  assert.deepStrictEqual(
+    rowFor({ inline: true, glyphs: 'along' }), horizontal,
+    'inline wins: `!inline && along`, not `inline &&` and not `||`',
+  );
+}
+{
+  // `avoidLabels` PUSHES A DRAWN LABEL'S BOX INTO THE NODE'S CLIP LIST, so links route around the
+  // label as well as around the node. The edit region is recorded EITHER WAY — that is the
+  // asymmetry — so only `_cl` can see the option.
+  const clipFor = (avoidLabels) => {
+    const node = { id: 'n1', x: 0, y: 0 };
+    runGenerate({
+      nodes: { n1: node },
+      widgets: { n1: circleWidget({ labels: labelWidgetLabels(), hasLabel: true }) },
+      options: { linkEnds: { spacing: 'loose', avoidLabels } },
+    });
+    return node;
+  };
+  const on = clipFor(true);
+  assert.deepStrictEqual(
+    on._cl, [{ x1: -36, y1: 60, x2: 36, y2: 96 }],
+    'the label box at scale 3, added to the clip list',
+  );
+  const off = clipFor(false);
+  assert.deepStrictEqual(off._cl, [], 'and nothing at all with the option off');
+  assert.deepStrictEqual(
+    off._edit, [{ fs: 10, x1: -36, y1: 60, x2: 36, y2: 96, hib: false }],
+    'the edit region is recorded regardless — it is what a click-to-edit lands on',
+  );
+  assert.deepStrictEqual(on._edit, off._edit);
+}
+{
+  // AN EASING GLYPH HOLDS THE CHART DIRTY FOR TWO MORE FRAMES, and that count is what `generate`
+  // returns in `stillDirty`. The easing flag comes off the MODEL's glyph array (`item.g[i].a`)
+  // while every dimension comes off the widget, so both have to be present.
+  const easing = runGenerate({
+    nodes: { n1: { id: 'n1', x: 0, y: 0, g: [{ a: true }] } },
+    widgets: { n1: circleWidget({ glyphs: glyphWidgetGlyphs() }) },
+  });
+  assert.deepStrictEqual(
+    [...easing.result.stillDirty.entries()], [['g0', 2]],
+    'exactly two frames, keyed by the glyph id with any sub-id suffix stripped',
+  );
+  assert.strictEqual(easing.result.rebuildAll, true);
+  const settled = runGenerate({
+    nodes: { n1: { id: 'n1', x: 0, y: 0, g: [{ a: false }] } },
+    widgets: { n1: circleWidget({ glyphs: glyphWidgetGlyphs() }) },
+  });
+  assert.deepStrictEqual(
+    [...settled.result.stillDirty.entries()], [],
+    'a settled glyph holds nothing dirty',
+  );
+  // The glyph itself is emitted either way, at its own scaled centre and radius less half its
+  // border — so the dirty entry is the only difference between the two runs.
+  assert.deepStrictEqual(
+    settled.script.filter(call => call[0] === 'circle').at(-1),
+    ['circle', 36, -36, 16.5, 'black', 3, 'gold', true, 'g0', 0, undefined, false],
+  );
+}
+{
+  // `legacyGlyphAndLabelOrdering` DECIDES WHICH OF GLYPHS AND LABELS PAINTS ON TOP, and it defaults
+  // to ON when absent — the one legacy flag here that does. Both a glyph and a label have to exist
+  // for there to be an order at all, which is why no earlier fixture could see it.
+  const orderFor = (legacyGlyphAndLabelOrdering) => {
+    const { script } = runGenerate({
+      nodes: { n1: { id: 'n1', x: 0, y: 0, g: [{ a: false }] } },
+      widgets: {
+        n1: circleWidget({
+          glyphs: glyphWidgetGlyphs(), labels: labelWidgetLabels(), hasLabel: true,
+        }),
+      },
+      options: { legacyGlyphAndLabelOrdering },
+    });
+    return script.filter(call => ['circle', 'rect', 'text'].includes(call[0]))
+      .map(call => [call[0], call[0] === 'circle' ? call[8] : call[9]]);
+  };
+  const glyphFirst = [
+    ['circle', null], ['circle', null], ['circle', 'g0'],
+    ['rect', 'n1-l0'], ['rect', 'n1-l0'], ['text', 'Georgia'],
+  ];
+  const labelFirst = [
+    ['circle', null], ['circle', null],
+    ['rect', 'n1-l0'], ['rect', 'n1-l0'], ['text', 'Georgia'], ['circle', 'g0'],
+  ];
+  assert.deepStrictEqual(orderFor(undefined), glyphFirst, 'absent means ON: glyphs, then labels');
+  assert.deepStrictEqual(orderFor(true), glyphFirst);
+  assert.deepStrictEqual(orderFor(false), labelFirst, 'only an explicit false swaps them');
+}
+{
+  // A NODE BUBBLE'S TEXT BACKING IS INSET 1.5px ON ITS LEFT EDGE ONLY, matching the padding the
+  // bubble layout reserved there. The box is the label's own scaled box everywhere else, so the
+  // asymmetry between `x1` and `x2` is the whole assertion — and it is the only reader of that
+  // constant, which the link label path (pinned above) does not touch.
+  const bubble = {
+    id: 'n1-bu', type: PrimitiveType.rectangle, x1: -30, y1: -60, x2: 30, y2: -30,
+    border: { width: 2, colour: 'black' }, fill: 'white', cornerRadii: undefined,
+    textContent: [{
+      x1: -25, y1: -55, x2: 25, y2: -40,
+      content: { text: 'Bub', size: 10, width: 21, colour: 'navy', fontFamily: 'Georgia' },
+    }],
+    triangle: { x1: -5, y1: -30, x2: 5, y2: -30, x3: 0, y3: -20 },
+    outline: { dx: 1, dy: -1 },
+  };
+  const { script } = runGenerate({
+    nodes: { n1: { id: 'n1', x: 0, y: 0 } },
+    widgets: { n1: circleWidget({ bubble }) },
+  });
+  const text = script.find(call => call[0] === 'text');
+  assert.deepStrictEqual(
+    text.slice(14, 18), [-76.5, -165, 75, -120],
+    'the scaled box (-75,-165)-(75,-120) with 1.5 taken off the LEFT edge and nowhere else',
+  );
+  // The whole call, so the baseline (`y1 + size / 2`) and the un-centred layout are pinned too.
+  assert.deepStrictEqual(text, [
+    'text', -75, -150, 'Bub', 'navy', 30, false, 'n1-bu', 0, 'Georgia',
+    false, 63, false, false, -76.5, -165, 75, -120, undefined, undefined, undefined,
+  ]);
+  // And the bubble goes onto its own layer and puts the previous one back.
+  assert.deepStrictEqual(
+    script.filter(call => call[0] === 'setLayer').map(call => call[1]),
+    ['NODES', 'BUBBLES', 'NODES'],
+  );
+}
+{
+  // `normaliseLinkShape`'s `direction` REACHES THE BEZIER CONTROL POINTS, which is where it is
+  // observable — the link's own emitter is chosen from `shape.shape` and never reads `direction`.
+  // A combo's `orientation` of `left` or `right` means a HORIZONTAL bend, anything else vertical,
+  // and the two produce entirely different control polygons.
+  const curveFor = (orientation) => {
+    const { script } = runGenerate({
+      nodes: {
+        a: { id: 'a', x: 0, y: 0 }, b: { id: 'b', x: 300, y: 200 },
+        c1: { id: 'c1', x: 0, y: 0, oc: { la: { linkShape: 'curved', orientation } } },
+      },
+      links: { l1: { id: 'l1', id1: 'a', id2: 'b', c: 'grey', w: 1, b1: 0.1, b2: 0.1, fs: 10 } },
+      widgets: { a: circleWidget(), b: circleWidget() },
+      dirty: { allDirty: true, dirtyMap: new Map([['a', 2], ['b', 2], ['l1', 2]]) },
+      ancestorIds: id => (id === 'l1' ? ['c1'] : []),
+      screenPositions: true,
+    });
+    const curve = script.find(call => call[0] === 'bezier')[1];
+    return [
+      curve.xs.map(value => +value.toFixed(3)),
+      curve.ys.map(value => +value.toFixed(3)),
+    ];
+  };
+  const horizontal = [[53.611, 163.881, 136.119, 246.389], [6.469, 36.535, 163.465, 193.531]];
+  const vertical = [[18.21, 71.648, 228.352, 281.79], [50.837, 110.576, 89.424, 149.163]];
+  assert.deepStrictEqual(curveFor('left'), horizontal, 'left bends horizontally');
+  assert.deepStrictEqual(
+    curveFor('right'), horizontal,
+    'and so does right — dropping either arm of that disjunction flips the curve',
+  );
+  assert.deepStrictEqual(curveFor('up'), vertical, 'anything else is vertical');
+  assert.deepStrictEqual(curveFor(undefined), vertical, 'including no orientation at all');
+}
+{
+  // A SHAPE IS RETURNED ONLY FOR AN EXPLICITLY CURVED STYLE, and the difference between
+  // `{ shape: 'straight', direction: 'horizontal' }` and `undefined` shows up in the HALO pass:
+  // `emitLinkHalos` picks its emitter on the truthiness of the direction it was handed, so a
+  // straight link whose combo carries a non-curved `linkShape` must hand it nothing at all or its
+  // halo is drawn as a Bezier while the link itself is a line.
+  const { script } = runGenerate({
+    nodes: {
+      a: { id: 'a', x: 0, y: 0 }, b: { id: 'b', x: 300, y: 200 },
+      c1: { id: 'c1', x: 0, y: 0, oc: { la: { linkShape: 'straight', orientation: 'left' } } },
+    },
+    links: {
+      l1: {
+        id: 'l1', id1: 'a', id2: 'b', c: 'grey', w: 1, b1: 0.1, b2: 0.1, fs: 10,
+        _ha0: { c: 'pink', w: 6 },
+      },
+    },
+    widgets: { a: circleWidget(), b: circleWidget() },
+    dirty: { allDirty: true, dirtyMap: new Map([['a', 2], ['b', 2], ['l1', 2]]) },
+    ancestorIds: id => (id === 'l1' ? ['c1'] : []),
+    screenPositions: true,
+  });
+  const start = script.findIndex(call => call[0] === 'setLayer' && call[1] === 'LINKS');
+  assert.deepStrictEqual(script.slice(start).map(call => (call[0] === 'line'
+    ? ['line', ...call.slice(1, 6)] : call)), [
+    ['setLayer', 'LINKS'],
+    ['line', 44.93071589424356, 29.953810596162374, 255.06928410575642, 170.04618940383762, 'grey'],
+    // The `t` anchor is always placed, whether or not there is a label to hang on it.
+    ['setAnchorPosition', 'l1', 150, 99.99999999999999, 0, 0],
+    ['setLayer', 'HALOS'],
+    ['line', 44.93071589424356, 29.953810596162374, 255.06928410575642, 170.04618940383762, 'pink'],
+    ['setLayer', 'LINKS'],
+  ], 'the halo is a LINE on the same geometry, not a bezier');
 }
 
 /* ============================================ itemNormalizer: mutation round two ============================================ */

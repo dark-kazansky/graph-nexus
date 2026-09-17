@@ -2218,6 +2218,30 @@ const UNEVEN_RINGS = [
     'the inner ring pads to exactly 0 and so keeps 25',
   );
 }
+{
+  // A JUMP THAT LANDS EXACTLY ON THE RUNNING `widestJump`. The widening guard is `>`, so equality does NOT
+  // widen — and on the innermost ring that is directly visible, because the widening branch also halves a
+  // sparse inner ring. Every fixture above misses the boundary, so `>` and `>=` are interchangeable there.
+  //
+  // Hitting it exactly, in binary and not by luck: `widestJump` starts at `4 * nodeRadius`, and level 0 with
+  // two nodes starts from `ringSeparation / 2 = 2 * nodeRadius`. Give the pair an angular gap wide enough
+  // that the overlap solve asks for nothing (so `growth` is 0 and the half-spacing branch is taken) and the
+  // radius becomes `2 * nodeRadius + spacing / 2`. With `nodeRadius = 10` and tightness 1 — a spacing of 40 —
+  // that is 20 + 20 = 40, which is `4 * nodeRadius` to the last bit.
+  const onTheBoundary = [[[0, 10], [100, 10]], [[0, 10], [100, 10]], [[0, 10], [100, 10]]];
+  assert.deepStrictEqual(ringGeometry(onTheBoundary, 1, 10).radii,
+    [[40, 40], [100, 100], [160, 160]],
+    'the jump equals `widestJump`, so it is NOT widened and the sparse ring is NOT halved');
+
+  // The neighbouring cases, so the boundary is bracketed rather than merely hit. One less unit of spacing and
+  // the jump is under the threshold; one more and it is over, which halves the inner ring and adds a unit to
+  // every gap after it.
+  assert.deepStrictEqual(ringGeometry(onTheBoundary, 1.2, 10).radii,
+    [[39, 39], [98, 98], [157, 157]], 'spacing 38: a jump of 39, under the threshold, no halving');
+  assert.deepStrictEqual(ringGeometry(onTheBoundary, 0.8, 10).radii,
+    [[20.5, 20.5], [81.5, 81.5], [142.5, 142.5]],
+    'spacing 42: a jump of 41 crosses it, so the sparse inner ring is halved to 20.5');
+}
 
 /* ------------------------------------------------------------------ sequentialSpacing ----------- */
 
@@ -4069,6 +4093,73 @@ const ALIGNED_DOWN = {
   assert.deepStrictEqual(plain, ALIGNED_DOWN);
 }
 {
+  // THE SWEEP'S EDGE BUDGET. `reduceCrossingsBySweeping` is handed `edges.length`, and the only thing it does
+  // with it is `edgeCount < REFINEMENT_EDGE_LIMIT` (1e4) — above ten thousand edges the swap refinement, the
+  // expensive final pass, is skipped. So every fixture in this file with a handful of edges cannot tell
+  // `edges.length` from any other number below the limit: the argument is free.
+  //
+  // The incremental fixture above is the one that is SENSITIVE to the refinement — it is the refinement that
+  // swaps `a` and `b` there. Repeat it with the edge count pushed past the limit and the swap must not happen.
+  // The extra edges are a separate 200-node component, so they are ten thousand real edges rather than a
+  // padded count, and they are cheap: nothing about them reaches the rich component's levels.
+  const bulkComponent = (graph, wanted) => {
+    const width = 200;
+    for (let at = 0; at < width; at++) {
+      graph.vertices[`f${at}`] = { id: `f${at}`, x: 500 + at, y: 300, r: 5, lc: 1, d: {} };
+    }
+    let made = 0;
+    for (let from = 0; from < width && made < wanted; from++) {
+      for (let to = from + 1; to < width && made < wanted; to++) {
+        graph.edges.push({
+          id: `ff${from}_${to}`, id1: `f${from}`, id2: `f${to}`,
+          links: [{ id: `fe${from}_${to}`, sign: 1 }], numLinks: 1, arrowSize: 0,
+        });
+        made++;
+      }
+    }
+    return graph;
+  };
+  /** The rich component's placement only; the bulk component is scenery. */
+  const richPlacement = (vertices) => Object.fromEntries(
+    Object.keys(ALIGNED_DOWN).map(id => [id, [vertices[id].x, vertices[id].y]]),
+  );
+
+  const twoPassesWith = (extraEdges) => {
+    const options = { ...richBase, mode: 'adaptive' };
+    const adaptiveState = emptyAdaptiveState();
+    const seen = [];
+    let edgeCount = 0;
+    for (let pass = 0; pass < 2; pass++) {
+      const graph = bulkComponent(richSequentialGraph(), extraEdges);
+      const factory = createLayoutFactory(graph, uniformSizes(), adaptiveState);
+      const request = { klOpts: options, pinTo: {} };
+      factory.pack(request);
+      layoutSequential(
+        graph, uniformSizes(), () => bfsModel(graph), options,
+        (vertices) => seen.push(richPlacement(vertices)), factory, request, (done) => done(),
+      );
+      edgeCount = graph.edges.length;
+    }
+    return { second: seen[1], edgeCount };
+  };
+
+  // Ten edges of scenery: below the limit, refinement runs, `a` ends up right of `b` exactly as above.
+  const under = twoPassesWith(10);
+  assert.strictEqual(under.edgeCount, 21, 'eight rich edges, ten filler, three dummies');
+  assert.deepStrictEqual(under.second.a, [120, 115]);
+  assert.deepStrictEqual(under.second.b, [60, 115]);
+
+  // Ten thousand: over the limit, refinement is skipped, and the pair comes out in barycenter order instead.
+  const over = twoPassesWith(10000);
+  assert.strictEqual(over.edgeCount, 10011, 'past `REFINEMENT_EDGE_LIMIT` by eleven');
+  assert.deepStrictEqual(over.second, {
+    r: [120, 0],
+    a: [60, 115], b: [120, 115], c: [180, 115],
+    deep: [120, 230], t1: [180, 230], t2: [240, 230],
+    p: [0, 0], q: [0, 115],
+  }, '`a` and `b` are NOT swapped, because the swap refinement never ran');
+}
+{
   // A node genuinely ADDED since the previous run is recorded as new, and the incremental ordering treats it
   // differently from a node it can find in the old drawing. Reachable only through a negative mapping, which
   // is what a node absent from the previous label set produces.
@@ -5290,6 +5381,72 @@ globalThis.document = {
   assert.strictEqual(seen[0], 'Could not create HTML5 canvas.');
   assert.strictEqual(typeof seen[0], 'string');
   globalThis.document.createElement = realCreateElement;
+}
+
+/* --------------------------------------------------- layoutOrchestrator: an ENGINE layout ------- */
+
+/** The positions an engine layout applied, rounded so the assertion is on geometry not on bit noise. */
+const lensPlacement = (script) => {
+  const entry = script.find(step => step[0] === 'applyNodePositions');
+  return Object.fromEntries(Object.entries(entry[1]).map(
+    ([id, [x, y]]) => [id, [Number(x.toFixed(6)), Number(y.toFixed(6))]],
+  ));
+};
+
+/**
+ * Runs `orchestrator.layout` — not `arrange` — through to the applied positions.
+ *
+ * `'lens'` is one of the two ENGINE layouts, and it is the reason this exists. `layout` builds its metrics as
+ * `createNodeMetrics(cache, nodes, settings.tightness)`, and that third argument lands in `includeLabels`,
+ * which is forwarded only by `metrics.bodyRadius` — as `nodeBodyRadius`'s `tightness`. Of the layouts the
+ * orchestrator can drive, only the engine ones read `bodyRadius` at all: it becomes
+ * `LayoutProperty.radius` in the property bag, and `src/lens.js` is what evaluates it. So the argument is dead
+ * on `'tweak'` and on the `arrange` path, and this is the seam that makes it live.
+ *
+ * `consistent: true` pins the engine's seed, so the result is reproducible to the bit.
+ */
+const runLensLayout = async (tightness) => {
+  const harness = fullOrchestrator();
+  const completions = [];
+  harness.orchestrator.layout(
+    'lens', { consistent: true, tightness, animate: false },
+    (duration, onDone) => 'delay', () => completions.push('complete'),
+  );
+  await settled();
+  return { ...harness, completions };
+};
+{
+  // TIGHTNESS 10, where the body-radius blend is at its maximum: `nodeBodyRadius` interpolates from the larger
+  // half-extent towards the mean of the two, over tightness 3..8, and every widget body here is a NON-SQUARE
+  // rectangle, so the blend actually moves the radius. Drop the argument and the radii revert to the
+  // tightness-5 blend of 0.2, which moves every node the engine places.
+  const tight = await runLensLayout(10);
+  assert.deepStrictEqual(tight.completions, ['complete'], 'the engine layout completed');
+  assert.deepStrictEqual(lensPlacement(tight.script), {
+    a: [17.192517, 3.227173],
+    b: [-2.25026, 15.125013],
+    combo: [-9.491087, -12.041326],
+    ghost: [-22.212141, 9.709477],
+    notANode: [16.760971, -16.020338],
+  }, 'the lens placement at tightness 10, which reads `bodyRadius` and so reads the third argument');
+
+  // Reproducible, which is what makes the snapshot above legitimate rather than lucky.
+  const again = await runLensLayout(10);
+  assert.deepStrictEqual(lensPlacement(again.script), lensPlacement(tight.script));
+
+  // Tightness 5 is where the argument goes dead TWICE OVER, which is why the fixture above uses 10. It is
+  // `nodeBodyRadius`'s own default, so passing it and passing nothing are the same call; and it maps to a
+  // lens attenuation of 0, at which the engine's own size blend is 1 and `initializeVertexState` takes the
+  // circumcircle radius instead of `bodyRadius` altogether. Pinned so that is documented rather than assumed.
+  const middling = await runLensLayout(5);
+  assert.deepStrictEqual(lensPlacement(middling.script), {
+    a: [47.051309, 3.16207],
+    b: [-1.566587, 40.991872],
+    combo: [-28.597819, -29.648001],
+    ghost: [-58.042062, 31.372855],
+    notANode: [41.155159, -45.878797],
+  }, 'tightness 5 is the default the mutant would fall back to');
+  assert.notDeepStrictEqual(lensPlacement(middling.script), lensPlacement(tight.script));
 }
 
 console.log('suite-layout-infra: all assertions passed');

@@ -61,7 +61,18 @@ function make2dContext(canvas) {
     fillRect(...args) { calls.push(['fillRect', ...args]); },
     fillText(...args) { calls.push(['fillText', ...args, this.fillStyle, this.font]); },
     drawImage(...args) { calls.push(['drawImage', ...args]); },
-    measureText(text) { return { width: 10 * [...String(text)].length }; },
+    /**
+     * 10px per code point for every family but one.
+     *
+     * `AtlasWideProbe` measures twelve times wider. Real font metrics do differ by family, and a
+     * double that ignores its own `font` cannot witness *which* family a measurement was taken in —
+     * which is exactly what the font-icon atlas's `request.ff || iconFontFamily` fallback needs. No
+     * other fixture names that family, so every existing width stays at the predictable 10px.
+     */
+    measureText(text) {
+      const perCodePoint = this.font.includes('AtlasWideProbe') ? 120 : 10;
+      return { width: perCodePoint * [...String(text)].length };
+    },
     getImageData() { return { data: new Uint8ClampedArray(4) }; },
     putImageData() {},
     clearRect() {},
@@ -3117,11 +3128,9 @@ const glyphResolverFor = glyphs => ({
   // through `layoutAndDrawAtlases` with a deliberately too-small initial size, since `buildTextAtlas`
   // would have picked a size that fits and the retry would never fire.
   //
-  // PARTIAL COVERAGE, and the reason is worth recording: the give-up branch (font size below 32, a
-  // console message and a partial atlas) is not reachable from a feasible fixture. It needs an overflow
-  // to survive two halvings of the font size while the texture doubles unbounded on every retry, so the
-  // glyph count required grows past anything a test can hold. The branch is exercised as far as the
-  // doubling; the halving and the give-up are left uncovered.
+  // This block covers the doubling only — no halving. The halving and the give-up arm are covered by
+  // the next block, which reaches them for ~240ms; an earlier note here claimed they were unreachable
+  // from a feasible fixture, and that was wrong.
   const glyphs = Array.from({ length: 300 }, (unused, index) => String.fromCharCode(0x100 + index));
   buildTextAtlas({ Arial: true }, glyphResolverFor(glyphs), false);
   const glyphInfo = { Arial: {} };
@@ -3135,6 +3144,70 @@ const glyphResolverFor = glyphs => ({
     assert.ok(placement.u1 >= 0 && placement.u2 <= 1);
     assert.ok(placement.textureBank <= 2, 'and inside the three banks the shader samples');
   }
+  buildTextAtlas({ Arial: true }, glyphResolverFor(['a']), false);
+}
+
+{
+  // THE HALVING AND THE GIVE-UP ARM, reached in full: 128 -> 64 -> 32 -> 16, then the console message
+  // and a PARTIAL atlas handed back to the caller.
+  //
+  // How it is reached cheaply. `layoutAndDrawAtlases` takes the initial texture size as a parameter, so
+  // the fixture starts at MAX_ATLAS_TEXTURE_SIZE itself: then the very first overflow doubles past the
+  // maximum and every retry after it halves the font size. And each glyph is a 1650-code-point "glyph"
+  // string, which the shared 2d double measures at 16500px — wider than any texture the retry loop
+  // reaches, so every glyph consumes a whole row and a whole-atlas overflow costs one placement per
+  // row rather than one per glyph box. 1320 glyphs in two weights overflow 4096 (198 rows), 8192 (756)
+  // and 16384 (2627), and the fourth halving would take the font size to 16, below the floor of 32.
+  //
+  // Counts are pinned exactly, not as inequalities: the three mutants this block exists for
+  // (MIN_ATLAS_FONT_SIZE lowered to 16, the floor test made `<=`, the give-up removed) all still give
+  // up or still place glyphs, and only the arithmetic tells them apart.
+  const glyphs = Array.from({ length: 1320 }, (unused, index) => `${'a'.repeat(1650)}${index}`);
+  // An EMPTY font map installs the resolver and resets the font size to 128 without running a build,
+  // which is what keeps the setup off the bill.
+  buildTextAtlas({}, glyphResolverFor(glyphs), false);
+  const glyphInfo = { Arial: {} };
+  const logged = [];
+  const realLog = console.log;
+  console.log = (...args) => { logged.push(args.join(' ')); };
+  let built;
+  try {
+    built = layoutAndDrawAtlases(glyphInfo, ['Arial'], 4096, false);
+  } finally {
+    console.log = realLog;
+  }
+  // The give-up is a LOG AND RETURN, not a throw: the caller is left with whatever the last failed
+  // attempt laid out.
+  assert.deepStrictEqual(logged, [
+    'Number of unique text characters exceeded, try reducing the number of fonts or use canvas mode',
+  ], 'the give-up arm logs exactly once, and only on the fourth attempt');
+  // 16, not 32: the halving happens BEFORE the floor test, so the size that is reported is the one that
+  // failed it. `< 32` gives up here; `<= 32` would have given up one attempt earlier, at 32.
+  assert.strictEqual(built.fontSize, 16, 'the reported size is the one below the floor');
+  assert.strictEqual(Object.keys(glyphInfo.Arial).length, 2627,
+    'and the atlas is partial: 2627 of 2640 placements survive from the 16384 attempt');
+  // Which 2627. Every regular glyph is placed and the last thirteen BOLD ones are not, because the
+  // throw happened part-way through the bold pass.
+  assert.ok(glyphInfo.Arial[`${'a'.repeat(1650)}1319`], 'the last regular glyph is placed');
+  assert.ok(glyphInfo.Arial[`${'a'.repeat(1650)}1306B`], 'as is bold 1306');
+  assert.strictEqual(glyphInfo.Arial[`${'a'.repeat(1650)}1307B`], undefined,
+    'and the bold pass stops there — the throw truncated it');
+  // The banks are the failed attempt's, at 16384. Under a lowered floor the loop would have gone on to
+  // 32768 and succeeded, so the texture size is what separates "gave up" from "kept trying".
+  assert.strictEqual(built.atlases.length, 3);
+  assert.deepStrictEqual(built.atlases.map(atlas => atlas.img.width), [16384, 16384, 16384],
+    'all three banks are real and all three are the 16384 attempt — no 1x1 placeholder padding ran');
+  // The row height tracks the halved size: at font size 32 the baseline offset is 16 + 32/4 = 24, so
+  // consecutive rows are 56 apart. A placement pair pins it.
+  const first = glyphInfo.Arial[`${'a'.repeat(1650)}0`];
+  const second = glyphInfo.Arial[`${'a'.repeat(1650)}1`];
+  // Every glyph is wider than the texture, so even the first one wraps before it is placed: the cursor
+  // starts at y = 24 and the first row used is 24 + 56.
+  assert.strictEqual(first.y, 80, 'the first placement is already one row down');
+  assert.strictEqual(second.y - first.y, 56, 'and rows are font size plus baseline offset apart');
+  assert.strictEqual(first.v1, (80 + 32) / 16384, 'v1 is the box bottom, a halved font size below');
+  assert.strictEqual(first.v2, (80 - 32 * 0.25) / 16384, 'and v2 the top, a halved descender above');
+  // Restore the module's font size for every block after this one.
   buildTextAtlas({ Arial: true }, glyphResolverFor(['a']), false);
 }
 
@@ -5635,6 +5708,36 @@ const {
   assert.ok(fontSize < 248, 'the font size was reduced to fit the cell');
   assert.ok(paint[3] > 0, 'and the glyph was pushed down to re-centre it');
   assert.strictEqual(paint[3], (248 - fontSize) / 2, 'by exactly half the shortfall');
+}
+
+{
+  // WHICH FAMILY THE MEASUREMENT IS TAKEN IN. `request.ff || iconFontFamily` appears twice: once in the
+  // `measureText` call that decides the font size, and once in the painted font string. Only the second
+  // was observable, because the 2d double measured every family identically — so swapping the operands
+  // of the *first* survived. `AtlasWideProbe` is 12x wider per code point in the double, which is what
+  // makes the per-request family reach the size.
+  const requests = { icon: { t: 'ab', ff: 'AtlasWideProbe' } };
+  buildFontIconAtlas(requests, 'Icons', false);
+  const atlas = createdCanvases[createdCanvases.length - 1];
+  const paint = atlas._2d.calls.filter(call => call[0] === 'fillText').pop();
+  // Measured in AtlasWideProbe: 2 code points at 120 = 240px at the 26px reference, scaled to the
+  // 248px cell is 2289, against a DOM line height of 1908 — so the WIDTH is what overflows the cell,
+  // and the overflow ratio is 248/2289.
+  assert.strictEqual(paint[5], `${248 * (248 / 2289)}px AtlasWideProbe, sans-serif`,
+    'the size comes from the request family, and so does the painted family');
+  assert.strictEqual(paint[3], (248 - 248 * (248 / 2289)) / 2, 'and the inset from the same ratio');
+  // Stated as the falsifiable difference: measured in `Icons` instead, the width would be 191 and the
+  // DOM height 1908 would decide the size, giving a visibly larger glyph.
+  assert.notStrictEqual(248 * (248 / 2289), 248 * (248 / 1908));
+
+  // The other way round, to pin the fallback rather than just the override: no `ff` on the request, and
+  // the chart-level family is the wide one.
+  const fallback = { icon: { t: 'ab' } };
+  buildFontIconAtlas(fallback, 'AtlasWideProbe', false);
+  const fallbackPaint = createdCanvases[createdCanvases.length - 1]._2d.calls
+    .filter(call => call[0] === 'fillText').pop();
+  assert.strictEqual(fallbackPaint[5], `${248 * (248 / 2289)}px AtlasWideProbe, sans-serif`,
+    'an absent request family falls back to the chart family in the measurement too');
 }
 
 /* ------------------------------------------------- layer state */

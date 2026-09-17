@@ -3415,4 +3415,49 @@ const runArrange = (shape, ids, spec, options = {}, radius = 10, edges = []) => 
   assert.strictEqual(vertices.other.arranged, undefined, 'while the unselected node is untouched');
 }
 
+{
+  // THE `true` IN `factory.pack(..., groupAssignment, true)` — the choice of the SYNCHRONOUS driver.
+  //
+  // Every fixture above asserts `completions.length === 1` straight after the call, and every one of them
+  // passes with the asynchronous driver too. The reason is in `SetTimeoutRunner.start`: it calls `nextStep`
+  // inline, `nextStep` runs a batch and fires `onComplete` immediately if `progress() === 1`, so the two
+  // drivers are INDISTINGUISHABLE for any pack that finishes inside its first batch. All the small fixtures
+  // do.
+  //
+  // What bounds that first batch is `ASYNC_BATCH_BUDGET`, 100ms: `work` keeps iterating while
+  // `clock < deadline`, then yields to `setTimeout`. So the fixture that separates the two drivers is simply
+  // a pack with more than 100ms of work in it — five thousand singleton groups plus the arranged one, which
+  // takes several times the budget on this machine. Under the synchronous driver the completion has already
+  // happened when the call returns; under the asynchronous one it has not.
+  //
+  // This is the one assertion in the file that depends on how fast the machine is. It is safe in the
+  // direction that matters — a slower machine only widens the margin — and on a machine fast enough to pack
+  // five thousand groups in under 100ms it would stop discriminating rather than start failing.
+  const GROUPS = 5000;
+  const nodes = {};
+  const components = [];
+  for (let at = 0; at < GROUPS; at++) {
+    nodes[`n${at}`] = { id: `n${at}`, x: (at % 20) * 60, y: Math.floor(at / 20) * 60, r: 10 };
+    components.push({ vertices: { [`n${at}`]: nodes[`n${at}`] } });
+  }
+  nodes.sel = { id: 'sel', x: -500, y: -500, r: 10 };
+  const started = { x: nodes.sel.x, y: nodes.sel.y };
+
+  const completions = [];
+  tidyArrange(nodes, components, { sel: nodes.sel }, sizesOf(), 1.33,
+    (result, updatedEdges) => completions.push([result, updatedEdges]));
+
+  assert.strictEqual(completions.length, 1,
+    'the completion has ALREADY run when `tidyArrange` returns, even though this pack needs more than one '
+    + 'asynchronous batch — which is what the `true` buys');
+  assert.strictEqual(completions[0][0], nodes);
+  assert.deepStrictEqual(completions[0][1], {});
+  // And the pack is not vacuous at this size: the arranged node was moved in from where it started.
+  assert.ok(Math.hypot(nodes.sel.x - started.x, nodes.sel.y - started.y) > 1,
+    'the pack actually placed the arranged group');
+  Object.values(nodes).forEach((node) => {
+    assert.ok(Number.isFinite(node.x) && Number.isFinite(node.y));
+  });
+}
+
 console.log('suite-packing: all assertions passed');

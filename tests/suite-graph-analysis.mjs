@@ -2725,6 +2725,65 @@ const assertScoresClose = (actual, expected, tolerance = 1e-6) => {
   assertScoresClose(scores,
     { a: 0.9679048807, b: 0.7026298935, c: 1.2331798678, d: 1.0962853580 });
 }
+{
+  // THE ITERATION BUDGET, PINNED. Everything above is a graph that converges, and on a converged
+  // graph the budget is invisible: one more multiplication, five more, or a renormalisation a step
+  // out of phase all land on the same fixed point to the last bit. The three things the budget
+  // expression can be — `MIN_ITERATIONS`, `ITERATIONS_PER_SQRT_NODE * sqrt(n)`, and the loop's own
+  // bound — therefore need a graph that has NOT converged when the loop stops.
+  //
+  // A path graph is that graph. Its adjacency eigenvalues are `2cos(k.pi/(n+1))`, so the gap
+  // between the top two shrinks as the path lengthens and the error after `s` steps decays like
+  // `(lambda2/lambda1)^s`: at n=20 a hundred steps still leave about 10% error, and at n=441 the
+  // ratio is so close to 1 that the vector is nowhere near the eigenvector. On such a graph the
+  // scores are a function of exactly how many multiplications ran.
+  //
+  // The module seeds from `Math.random` and says at its own docblock not to rely on exact
+  // reproducibility — so the seed is PINNED here, not the wall-clock kind of nondeterminism that a
+  // ground rule forbids but the module's own stated one. With a fixed generator the whole
+  // computation is deterministic and the scores below are exact doubles, transcribed from this
+  // port. That is what makes a non-converged graph assertable at all.
+  const pathOf = count => modelOf(
+    Array.from({ length: count }, (unused, at) => `n${at}`),
+    Array.from({ length: count - 1 }, (unused, at) => ({
+      id: `l${at}`, id1: `n${at}`, id2: `n${at + 1}`,
+    })),
+  );
+  /** A pinned linear congruential generator standing in for `Math.random`, restored afterwards. */
+  const withSeed = (seed, body) => {
+    const real = Math.random;
+    let state = seed >>> 0;
+    Math.random = () => {
+      state = (state * 1664525 + 1013904223) >>> 0;
+      return state / 4294967296;
+    };
+    try { return body(); } finally { Math.random = real; }
+  };
+
+  // 441 nodes: `5 * sqrt(441) = 105`, so the sqrt term BEATS the floor of 100 and the budget is 105.
+  // This is the only fixture in the file where `ITERATIONS_PER_SQRT_NODE` is live at all — below 400
+  // nodes the floor wins and the constant could be anything.
+  const long = withSeed(12345, () => eigenCentrality(pathOf(441), {}));
+  assert.strictEqual(long.n0, 0.10273299212687387, '441-node path, 105 iterations, pinned seed');
+  assert.strictEqual(long.n1, 0.20422731551231868);
+  assert.strictEqual(long.n220, 1.1715518302339658);
+  assert.strictEqual(long.n440, 0.09182204366951016);
+
+  // 20 nodes: `5 * sqrt(20) = 22.4`, the floor of 100 wins, and 100 steps still leave the vector
+  // visibly short of the eigenvector — so the loop bound and the renormalisation phase are both
+  // live here even though the sqrt term is not.
+  const short = withSeed(12345, () => eigenCentrality(pathOf(20), {}));
+  assert.strictEqual(short.n0, 0.21992404129178286, '20-node path, 100 iterations, pinned seed');
+  assert.strictEqual(short.n1, 0.43511351549966637);
+  assert.strictEqual(short.n10, 1.4952085636422092);
+  assert.strictEqual(short.n19, 0.22763634890930368);
+
+  // And the pinning itself is honest: the same seed twice gives byte-identical scores, and
+  // `Math.random` is back to the real one afterwards.
+  const again = withSeed(12345, () => eigenCentrality(pathOf(20), {}));
+  assert.deepStrictEqual(again, short, 'the seeded run is reproducible, which is the whole point');
+  assert.notStrictEqual(Math.random(), Math.random(), '`Math.random` was restored');
+}
 
 // --- nodeGrouping, second pass --------------------------------------------------------------------
 // Still partial in the sense described above — `sizes.box` is a stub — but no longer *degenerate*.

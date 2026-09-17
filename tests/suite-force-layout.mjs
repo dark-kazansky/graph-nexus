@@ -1963,6 +1963,57 @@ const driveToCompletion = (options) => {
   assert.strictEqual(completesSynchronously(1100), false,
     'past YIELD_AFTER_COMPONENTS the loop hands control back, so a huge graph of trivial components cannot '
     + 'block the event loop for its whole run');
+
+  // THE TIME HALF OF THE SAME DECISION, and the 16ms threshold itself.
+  //
+  // The two assertions above can only see the component *count* half: 1100 two-node components take about
+  // 5ms here, so the clock condition never fires and the threshold is unobservable -- 16 could be 0 or a
+  // billion and "1100 components complete asynchronously" stays true. What was missing is not a bigger
+  // fixture but a CLOCK. The module reads bare `Date.now` and bare `setTimeout`, both of which resolve to
+  // globals at call time, so a test can supply both without touching `src/`.
+  //
+  // The fake clock advances 10ms on every read, which puts consecutive completions on either side of the
+  // 16ms line: one completion since the last yield is 10ms (inline), two is 20ms (yield). That alternation
+  // is what separates the threshold's value from the yield bookkeeping -- a driver that never resets
+  // `lastYield` also yields, just on a different schedule.
+  //
+  // Recorded as an ordered script rather than a count, because the counts of some of these coincide.
+  //
+  // The 1100-component run above is still IN FLIGHT at this point -- that is what `false` meant -- and its
+  // continuations would otherwise land inside the recorded script. Drained first.
+  for (let tick = 0; tick < 5; tick++) await new Promise((resolve) => { setTimeout(resolve, 0); });
+  const script = [];
+  const realNow = Date.now;
+  const realSetTimeout = globalThis.setTimeout;
+  let clock = 0;
+  try {
+    Date.now = () => { clock += 10; script.push(`now:${clock}`); return clock; };
+    globalThis.setTimeout = (fn, delay) => {
+      script.push(`timer:${delay}`);
+      return realSetTimeout(fn, delay);
+    };
+    await new Promise((resolve) => {
+      runOrganicComponents(
+        recordingEvents(), recordingLegacyEvents(), manyComponents(6), boxFor,
+        { tightness: 5 }, constantRandom(0.5), () => resolve(),
+      );
+    });
+  } finally {
+    Date.now = realNow;
+    globalThis.setTimeout = realSetTimeout;
+  }
+  // Six two-node components: `runOrganicAsync` completes each one inline (no timer of its own), so every
+  // entry here belongs to the orchestrator. `now:10` is the initial `lastYield`; then completions 1..5 read
+  // the clock in turn and the second and fourth of them cross the line.
+  assert.deepStrictEqual(script, [
+    'now:10',
+    'now:20',
+    'now:30', 'timer:0',
+    'now:40',
+    'now:50', 'timer:0',
+    'now:60',
+  ], 'the loop yields on completions 2 and 4 and runs 1, 3 and 5 inline -- 20ms is past the threshold and '
+     + '10ms is not, and each yield rebases the clock so the count starts again from that completion');
 }
 
 // ============================================================ linkRelaxation

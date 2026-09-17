@@ -55,13 +55,13 @@ list in fan-in order.
 
 | | |
 |---|---|
-| Mutation testing | **15,378** mutants across the 187 modules whose runs are tabulated below, **96.6%** killed; 488 were proved equivalent or dead code, and **32 survived unexplained** — neither killed nor argued away, listed as `unresolved` in the rows below. The other 65 covered modules have **not** been mutation-tested under the current protocol: some were tested under the earlier one, which deleted the suite afterwards and left its evidence as prose in `GAPS.md`, and the rest carry a suite but no mutation evidence. Nothing here can tell those two groups apart — treat the distinction as unknown per module |
+| Mutation testing | **15,378** mutants across the 187 modules whose runs are tabulated below, **96.8%** killed; 490 were proved equivalent or dead code. The other 65 covered modules have **not** been mutation-tested under the current protocol: some were tested under the earlier one, which deleted the suite afterwards and left its evidence as prose in `GAPS.md`, and the rest carry a suite but no mutation evidence. Nothing here can tell those two groups apart — treat the distinction as unknown per module |
 | Suites in the `npm test` chain | **97** |
 | Modules in `src/` | 252 (plus the `index.js` barrel) |
 | Exports from `src/index.js` | 1,300 |
 | Reconstructed source lines | 76,216 |
 | Artifact lines | 28,823 |
-| `GAPS.md` | 24,649 lines |
+| `GAPS.md` | 25,085 lines |
 | Audit scripts | 18, plus the `mutate.mjs` driver, the `build-mapping.mjs` generator, the `rank-unmeasured.mjs` queue and this script |
 
 <!-- END GENERATED STATUS -->
@@ -77,7 +77,7 @@ five items after it are the previous list, kept because closing them is most of 
 | # | outstanding | scale | blocked on |
 |---|---|---|---|
 | A | Mutation-test the **first-wave** modules — the 65 that carry a suite but no evidence under the current protocol | 65 modules | nothing; needs a queue script that ranks them the way `rank-unmeasured.mjs` ranked the second wave. Some were measured under the earlier protocol, which deleted the suite afterwards and left only prose in `GAPS.md`, so their evidence cannot be re-checked. Treat the distinction as unknown per module until each is re-run |
-| B | The **32 `unresolved` survivors** — mutants neither killed nor argued away | 32 mutants across 9 modules | mostly cost, not mystery. 16 are named `itemGenerator` fixture gaps (glyph and inline-label options, link-bound merge geometry needing normaliser-produced endpoints, `normaliseLinkShape`'s unreported return payload, two constants); 4 are webgl atlas give-up-arm paths costing thousands of glyph placements per run; the rest are single boundaries needing a fixture that hits an exact value. `cr32` still needs a graph requiring exactly 101 improving rounds |
+| ~~B~~ | ~~The 32 `unresolved` survivors~~ | **closed** | all 32 resolved: **30 killed, 2 equivalent, 0 unresolved**. Every one was a fixture gap; not one needed a `src/` change, and the recorded reason for leaving it open was wrong in most cases. Total cost to the suite: about 220 ms |
 | ~~C~~ | ~~Decide whether the `leafletInput` map-mode divergence stands~~ | **closed** | split into three and adjudicated separately: the zoom gate was a **sixth port error** and is repaired, the lock gate and the three gesture registrations are accepted permanently with the evidence recorded in the module docstring |
 
 The previous list, all five items closed:
@@ -422,7 +422,7 @@ so that two runs never edited the same file. `npm run rank-unmeasured` derives t
 | `timebarModel.js` | 1 | `suite-timebar.mjs` | 193, 3 equivalent |
 | `distanceLevels.js` | 2 | `suite-force-layout.mjs` | 34, 0 survived |
 | `organic.js` | 1 | `suite-force-layout.mjs` | 44, 0 survived |
-| `organicOrchestrator.js` | 2 | `suite-force-layout.mjs` | 60, 3 unresolved |
+| `organicOrchestrator.js` | 2 | `suite-force-layout.mjs` | 60, 0 survived |
 | `linkRelaxation.js` | 2 | `suite-force-layout.mjs` | 137, 2 equivalent |
 | `itemModel.js` | 1 | `suite-items-chart.mjs` | 160, 0 survived |
 | `itemSelection.js` | 1 | `suite-items-chart.mjs` | 106, 8 equivalent |
@@ -433,7 +433,7 @@ so that two runs never edited the same file. `npm run rank-unmeasured` derives t
 | `nodeRanking.js` | 1 | `suite-layered-layout.mjs` | 106, 11 equivalent |
 | `brandesKopf.js` | 1 | `suite-layered-layout.mjs` | 178, 3 equivalent |
 | `twinMerging.js` | 2 | `suite-layered-layout.mjs` | 48, 0 survived |
-| `crossingReduction.js` | 2 | `suite-layered-layout.mjs` | 44, 9 equivalent + 1 unresolved |
+| `crossingReduction.js` | 2 | `suite-layered-layout.mjs` | 44, 9 equivalent |
 | `layerAssignment.js` | 2 | `suite-layered-layout.mjs` | 30, 5 equivalent |
 | `edgeDirection.js` | 2 | `suite-layered-layout.mjs` | 32, 4 equivalent |
 | `dummyChainEnds.js` | 3 | `suite-layered-layout.mjs` | 33, 0 survived |
@@ -443,7 +443,7 @@ so that two runs never edited the same file. `npm run rank-unmeasured` derives t
 | `backgroundPaint.js` | 2 | `suite-rendering.mjs` | 45, 0 survived |
 | `neighbours.js` | 1 | `suite-graph-analysis.mjs` | 69, 6 equivalent |
 | `nodeGrouping.js` | 1 | `suite-graph-analysis.mjs` | 59, 5 equivalent |
-| `eigenCentrality.js` | 1 | `suite-graph-analysis.mjs` | 65, 5 equivalent + 3 unresolved |
+| `eigenCentrality.js` | 1 | `suite-graph-analysis.mjs` | 65, 5 equivalent |
 | `groupTree.js` | 1 | `suite-graph-analysis.mjs` | 36, 1 equivalent |
 | `linkedList.js` | 1 | `suite-graph-analysis.mjs` | 37, 1 equivalent |
 | `shortestPaths.js` | 1 | `suite-graph-analysis.mjs` | 35, 1 equivalent |
@@ -467,7 +467,7 @@ so that two runs never edited the same file. `npm run rank-unmeasured` derives t
 | `leafletInput.js` | 1 | `suite-input.mjs` | 52, 0 survived |
 | `radialPlacement.js` | 2 | `suite-packing.mjs` | 48, 0 survived |
 | `pack.js` | 2 | `suite-packing.mjs` | 24, 0 survived |
-| `arrange.js` | 1 | `suite-packing.mjs` | 60, 7 equivalent + 1 unresolved |
+| `arrange.js` | 1 | `suite-packing.mjs` | 60, 7 equivalent |
 | `gridPlacement.js` | 1 | `suite-packing.mjs` | 48, 1 equivalent |
 | `linkAggregation.js` | 1 | `suite-links.mjs` | 60, 4 equivalent |
 | `timebarComponent.js` | 0 (entry point) | `suite-timebar.mjs` | 67, 2 equivalent |
@@ -475,9 +475,9 @@ so that two runs never edited the same file. `npm run rank-unmeasured` derives t
 | `componentInstantiation.js` | 0 (entry point) | `suite-layout-infra.mjs` | 33, 0 survived |
 | `componentFactory.js` | 1 | `suite-layout-infra.mjs` | 64, 1 equivalent |
 | `sequentialVertical.js` | 1 | `suite-layout-infra.mjs` | 33, 0 survived |
-| `sequentialLayout.js` | 1 | `suite-layout-infra.mjs` | 71, 4 equivalent + 1 unresolved |
-| `radialHierarchy.js` | 1 | `suite-layout-infra.mjs` | 62, 1 equivalent + 1 unresolved |
-| `layoutOrchestrator.js` | 0 (entry point) | `suite-layout-infra.mjs` | 69, 5 equivalent + 1 unresolved |
+| `sequentialLayout.js` | 1 | `suite-layout-infra.mjs` | 71, 4 equivalent |
+| `radialHierarchy.js` | 1 | `suite-layout-infra.mjs` | 62, 1 equivalent |
+| `layoutOrchestrator.js` | 0 (entry point) | `suite-layout-infra.mjs` | 69, 5 equivalent |
 | `structuralLayout.js` | 1 | `suite-layout-infra.mjs` | 64, 5 equivalent |
 | `comboPacking.js` | 2 | `suite-combos.mjs` | 21, 0 survived |
 | `comboLayoutAdapter.js` | 0 (entry point) | `suite-combos.mjs` | 25, 4 equivalent |
@@ -485,16 +485,16 @@ so that two runs never edited the same file. `npm run rank-unmeasured` derives t
 | `comboLayouts.js` | 0 (entry point) | `suite-combos.mjs` | 59, 2 equivalent |
 | `comboTransfer.js` | 0 (entry point) | `suite-combos.mjs` | 68, 3 equivalent |
 | `comboItemBuilders.js` | 1 | `suite-combos.mjs` | 101, 2 equivalent |
-| `comboConcentricLayout.js` | 1 | `suite-combos.mjs` | 118, 8 equivalent + 1 unresolved |
+| `comboConcentricLayout.js` | 1 | `suite-combos.mjs` | 118, 8 equivalent |
 | `chartControl.js` | 0 (entry point) | `suite-items-chart.mjs` | 36, 2 equivalent |
 | `waitSpinner.js` | 0 (entry point) | `suite-items-chart.mjs` | 65, 0 survived |
 | `overlayManager.js` | 1 | `suite-items-chart.mjs` | 141, 1 equivalent |
 | `browserSupport.js` | 1 | `suite-items-chart.mjs` | 67, 1 equivalent |
 | `chartFadeAnimations.js` | 0 (entry point) | `suite-items-chart.mjs` | 99, 2 equivalent |
 | `lens.js` | 2 | `suite-items-chart.mjs` | 125, 3 equivalent |
-| `itemGenerator.js` | 0 (entry point) | `suite-items-chart.mjs` | 141, 16 unresolved |
+| `itemGenerator.js` | 0 (entry point) | `suite-items-chart.mjs` | 141, 2 equivalent |
 | `webglRendererCore.js` | 1 | `suite-webgl.mjs` | 197, 3 equivalent |
-| `webglAtlasLayers.js` | 0 (entry point) | `suite-webgl.mjs` | 240, 4 equivalent + 4 unresolved |
+| `webglAtlasLayers.js` | 0 (entry point) | `suite-webgl.mjs` | 240, 4 equivalent |
 | `webglPrimitiveWriters.js` | 1 | `suite-webgl.mjs` | 252, 10 equivalent |
 | `timebarController.js` | 1 | `suite-timebar.mjs` | 496, 6 equivalent |
 

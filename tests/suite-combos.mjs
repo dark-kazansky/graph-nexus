@@ -3354,6 +3354,84 @@ const arrange = (ids, radii, options) => snap(createComboConcentricLayout()
     'nothing reaches beyond the outermost ring radius plus a node radius, so the arrangement fits '
     + 'inside the combo bounds the caller sizes from it');
 }
+{
+  // A RING WHOSE BUDGET LANDS EXACTLY ON ZERO. `startRing` admits nodes `while (current && budget > 0)`,
+  // where the budget is the ring's circumference less the diameters already committed. Every fixture above
+  // overshoots or undershoots, so the `> 0` could equally be `>= 0`: the two differ only when a ring's
+  // committed diameters sum to its circumference EXACTLY, and at that point the strict test stops one node
+  // short while the loose one admits the node that fills the ring perfectly.
+  //
+  // It is constructible rather than a coincidence, because `radialPadding` is a caller option and the first
+  // ring's radius is `hub.r + first.r + 2 * radialPadding`. Fix ten ring members at a packing radius of 16 —
+  // 320 units of diameter between them — and solve that expression for the radius whose circumference is 320.
+  // The subtractions are then exact in binary: 320 is a whole power-of-two multiple of the 32 taken off each
+  // time, so the budget walks 288, 256, ... 32, 0 with no rounding at all.
+  //
+  // The sizes here are a local stub rather than `sizesFor`, because `sizesFor` scales the body radius by 0.6
+  // and the boundary needs the packing radius itself to be exact. `tightness: 10` makes the attenuator the
+  // identity (its blend term goes to zero) and `padding: 0` removes the gap, so the packing radius IS the
+  // body radius.
+  const exactRadii = { hub: 32 };
+  const exactIds = ['hub'];
+  for (let at = 0; at < 10; at++) {
+    exactIds.push(`m${at}`);
+    exactRadii[`m${at}`] = 16;
+  }
+  // Six more, at DESCENDING and distinct radii, so the second ring is not a uniform fixture and the sort
+  // order within it is visible. Six is also enough to keep `placed.length - next` at or above the
+  // five-node threshold in both builds, so the divergence is the ring fill and not the tail case.
+  [15, 14, 13, 12, 11, 10].forEach((radius, at) => {
+    exactIds.push(`t${at}`);
+    exactRadii[`t${at}`] = radius;
+  });
+  const exactSizes = {
+    bodyRadius: id => exactRadii[id],
+    circle: id => ({ x: 0, y: 0, r: exactRadii[id] }),
+    box: id => ({
+      x1: -exactRadii[id], y1: -1.5 * exactRadii[id], x2: exactRadii[id], y2: 0.5 * exactRadii[id],
+    }),
+  };
+  /** Solves `hub.r + first.r + 2 * radialPadding` for a circumference of exactly 320. */
+  const radialPadding = (320 / TWO_PI - 48) / 2;
+  const placed = createComboConcentricLayout().concentricLayout(
+    childrenOf(exactIds), exactSizes, { padding: 0, radialPadding, tightness: 10 },
+  );
+  const xy = Object.fromEntries(Object.entries(placed).map(
+    ([id, item]) => [id, [round(item.x), round(item.y)]],
+  ));
+
+  // The tenth ring member `m9` is NOT in the first ring — it is the node the budget stopped at, and it opens
+  // the second ring instead. That is visible as `m9` sitting further out than `m0..m8`, which are all at one
+  // radius. Admit it and the whole arrangement changes: ten evenly spread members on ring one, and the six
+  // tail nodes redistributed on ring two.
+  assert.deepStrictEqual(xy, {
+    hub: [0, 0],
+    m0: [0, -50.9296],
+    m1: [32.7369, -39.0143],
+    m2: [50.1558, -8.8438],
+    m3: [44.1063, 25.4648],
+    m4: [17.4189, 47.8582],
+    m5: [-17.4189, 47.8582],
+    m6: [-44.1063, 25.4648],
+    m7: [-50.1558, -8.8438],
+    m8: [-32.7369, -39.0143],
+    m9: [0, -84.3944],
+    t0: [74.0394, -40.504],
+    t1: [74.0394, 40.504],
+    t2: [11.6172, 83.591],
+    t3: [-55.9638, 63.1701],
+    t4: [-84.2812, 4.3684],
+    t5: [-65.9822, -52.619],
+  }, 'the exactly-full ring holds NINE members, not ten: the tenth broke the budget at zero');
+
+  // Stated as the ring structure too, so the reason for the snapshot is not lost in the numbers: nine
+  // members share ring one's radius, and `m9` is on the outer ring with the tail.
+  const distance = id => round(Math.hypot(placed[id].x, placed[id].y));
+  const firstRing = ['m0', 'm1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7', 'm8'];
+  firstRing.forEach(id => assert.strictEqual(distance(id), 50.9296, `${id} is on the first ring`));
+  assert.strictEqual(distance('m9'), 84.3944, '`m9` was pushed out to the second ring');
+  assert.strictEqual(distance('t0'), 84.3944, 'where it shares a radius with the tail');
+}
 
 /* ================================================================= comboLayouts */
 
