@@ -3661,21 +3661,33 @@ const makeChartApi = () => {
 
   map.handlers.zoomstart();
   source.send('pointerup', chartPointer({ id: null }));
-  // DIVERGENCE FROM THE ARTIFACT, pinned as the reconstruction actually behaves rather than as the
-  // bundle does. `test.js` 19654-19656 registers map-mode `pointermove` as
-  // `function y(t) { Tx(t, e); }` — no zoom gate and no lock gate — and 19673 attaches it as
-  // `t.on("pointermove", y)`. Here `pointermove` goes through the same adapter as everything else, so
-  // a move during a zoom is dropped. This is collateral of the documented decision to reuse
-  // `wireInputHandlers`: the same decision also puts `pointermove` behind the lock, and registers
-  // `gesturestart`/`gesturechange`/`gestureend`, none of which the artifact's map-mode wiring does
-  // (19672-19688 lists thirteen registrations and no gesture among them). Recorded here, not
-  // "fixed", because only one of the three divergences is reachable from inside this module.
-  source.send('pointermove', chartPointer({ id: null }));
-  assert.deepStrictEqual(chart.fired, [], 'gated');
+  assert.deepStrictEqual(chart.fired, [], 'pointerup is gated');
   assert.deepStrictEqual(chart.calls, []);
 
+  // PORT REPAIR, adjudicated from artifact 14462 rather than from the registration site alone.
+  // 19654-19656 registers map-mode `pointermove` as a bare `function y(t) { Tx(t, e); }` where every
+  // sibling in `gM` opens with `l && !s()`, and an earlier reading recorded that as an unrepairable
+  // deviation. It is not: `Tx` is `t.down || stopDrag(false); setPointerMoved(t);` — a DRAG-TEARDOWN
+  // handler, the same job as `pointercancel`, which this module already exempts by name. So the
+  // artifact is exempting both handlers that can end a stuck drag, and gating one of them produced
+  // exactly the failure the other's exemption exists to prevent. `pointermove` is exempt from the
+  // zoom gate now, and this is the assertion that would fail if it were re-gated.
+  const released = chartPointer({ id: null, down: false });
+  source.send('pointermove', released);
+  assert.deepStrictEqual(chart.calls, [['stopDrag', false], ['setPointerMoved', released]],
+    'a move with no button down tears the drag down even mid-zoom, then reports the move');
+
+  // A move WITH a button down does not stop the drag — the `t.down ||` half of `Tx`. Without this,
+  // the assertion above passes for a mutant that calls `stopDrag` unconditionally.
+  chart.calls.length = 0;
+  const held = chartPointer({ id: null, down: true });
+  source.send('pointermove', held);
+  assert.deepStrictEqual(chart.calls, [['setPointerMoved', held]],
+    'a held pointer is still dragging, so only the move is reported');
+
+  chart.calls.length = 0;
   source.send('pointercancel', chartPointer({ id: null }));
-  assert.deepStrictEqual(chart.calls, [['stopDrag', false]], 'the one exemption');
+  assert.deepStrictEqual(chart.calls, [['stopDrag', false]], 'the other exemption');
 
   map.handlers.zoomend();
   source.send('pointerup', chartPointer({ id: null }));

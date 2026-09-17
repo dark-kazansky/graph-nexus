@@ -24592,3 +24592,58 @@ the idle path and calls `draw(false)`. Three `unresolved` entries can be retired
   missing direction sign counts as zooming *out* because the test is `> 0`, not truthiness.
 - An animated public `range` clamps **twice**, so the ends that land are the clamp of the clamp.
 - The `_showShadowCanvas` test is `'in'`, so a `false` value still takes the branch.
+
+## Item C adjudicated — the `leafletInput` map-mode divergence, split three ways
+
+The previous wave found that artifact `gM` registers map-mode `pointermove` ungated (19654-19656,
+`function y(t) { Tx(t, e); }`; attached at 19673) where every one of its twelve siblings opens with
+`l && !s()` — the zoom gate and the lock gate. It recorded the divergence, pinned the reconstruction's
+behaviour, and declined to repair, on the ground that the reuse of `wireInputHandlers` also causes two other
+divergences that no local edit can reach, so fixing one of three would leave the module matching neither the
+artifact nor its own design.
+
+**That reasoning was wrong, and the mistake is worth naming: it treated three divergences as one indivisible
+decision because they share a cause.** They share a cause but not a verdict. Adjudicated separately:
+
+**1. The zoom gate — a port error, repaired.** The registration site does not say why the artifact omits the
+gate; the *handler* does. `Tx` at 14462 is
+
+```
+function Tx(t, e) {
+  const {interactionsController: {stopDrag: n, setPointerMoved: o}} = e;
+  t.down || n(false);
+  o(t);
+}
+```
+
+— a move with no button down **ends the drag**. That makes `pointermove` a drag-teardown handler, doing the
+same job as `pointercancel`, which this module already exempts by name, with a comment stating the reason: a
+cancelled pointer "has to tear its drag down or the chart is left stuck mid-drag". The artifact is exempting
+both handlers that can end a stuck drag. The port exempted one and gated the other, so a drag begun before
+`zoomstart` could not be ended by releasing the pointer during the zoom — exactly the failure the surviving
+exemption exists to prevent. Repaired by adding one condition to the adapter's existing type test.
+
+Five mutants now die on that line: re-gating `pointermove`, exempting everything, exempting `pointermove` but
+not `pointercancel`, inverting the gate, and making `pointermove` the *only* gated type. The suite also
+separates the two halves of `Tx` — a move with a button held must **not** call `stopDrag`, without which the
+repair's own assertion passes for a mutant that tears down unconditionally.
+
+**2. The lock gate — accepted permanently.** 19654 drops `!s()` as well, and that half genuinely cannot be
+expressed: the lock lives inside `wireInputHandlers`' `unlessLocked` wrapper and the adapter sits outside it.
+What settles it is evidence rather than resignation. The artifact's **non-map** wiring at 14531 *does*
+lock-gate `pointermove` — `t.on("pointermove", o(t => { Tx(t, e); }))` — so omitting `!s()` is unique to the
+one map-mode site, whereas omitting `l` is systematic across both teardown handlers. The zoom omission is the
+rule; the lock omission is the outlier. And a locked chart cannot start a drag, so there is nothing for the
+teardown to undo. Recorded in the module docstring with both artifact lines.
+
+**3. The three gesture registrations — accepted permanently.** The reconstruction registers
+`gesturestart`/`gesturechange`/`gestureend` in map mode; 19672-19688 lists thirteen registrations and no
+gesture among them, because Leaflet owns pinch zoom there. The exposure is bounded: a pinch Leaflet recognises
+fires `zoomstart`, so the zoom gate suppresses `gesturechange` before it can zoom the chart as well, and a
+pinch Leaflet ignores is not reachable through this module's seam.
+
+**The transferable lesson.** Two of the six port errors in this project were found by reading the *artifact* at
+the site of the disagreement. This one was found by reading the artifact somewhere else entirely — at the
+callee, 5,200 lines away from the registration. A gate's absence is not evidence about the gate; it is evidence
+about what the handler does. **When the artifact omits a guard that its neighbours all have, go and read what
+is being guarded before concluding the omission is an accident or is unrepairable.**

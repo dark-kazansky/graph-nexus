@@ -16,8 +16,10 @@
  * source:
  *
  * 1. **a zoom gate** — nothing reaches the chart between `zoomstart` and `zoomend`, because item
- *    positions are meaningless while Leaflet is mid-transform. `pointercancel` is exempt: a
- *    cancelled pointer has to tear its drag down or the chart is left stuck mid-drag;
+ *    positions are meaningless while Leaflet is mid-transform. `pointercancel` and `pointermove` are
+ *    exempt, because both are how a stuck drag gets torn down: a cancelled pointer has to end its
+ *    drag, and `handlePointerMoveRaw` ends one whenever it sees a move with no button down (artifact
+ *    14462). Gate either and the chart can be left stuck mid-drag for the length of a zoom;
  * 2. **global pointer-up re-dispatch** — a pointer released outside the canvas is replayed onto the
  *    map's container, so Leaflet also learns the gesture ended;
  * 3. **double-click zoom arbitration** on every `pointerdown`, below;
@@ -29,6 +31,22 @@
  * handler, after calling the chart's, and the adapter applies it around whatever handler
  * `wireInputHandlers` registered for `pointerdown`. Since that is exactly one handler, the ordering
  * is the same.
+ *
+ * ### Two divergences from the artifact's map-mode wiring, accepted deliberately
+ * Both are consequences of the reuse and neither can be expressed without abandoning it.
+ *
+ * 1. **`pointermove` is behind the lock here and is not in the artifact.** 19654 has neither gate;
+ *    the exemption above restores the zoom half, but the lock half lives inside
+ *    `wireInputHandlers`' own `unlessLocked` wrapper and the adapter sits outside it. The evidence
+ *    says this half is the artifact's outlier rather than its rule: the *non-map* wiring at 14531
+ *    does lock-gate `pointermove` (`t.on("pointermove", o(t => { Tx(t, e); }))`), so dropping `!s()`
+ *    in map mode is unique to that one site, whereas dropping `l` is systematic across both teardown
+ *    handlers. A locked chart also cannot start a drag, so there is nothing for the teardown to undo.
+ * 2. **`gesturestart`/`gesturechange`/`gestureend` are registered here and are not in the artifact**
+ *    — 19672-19688 lists thirteen registrations and not one gesture among them, because in map mode
+ *    Leaflet owns pinch zoom. A pinch that Leaflet recognises fires `zoomstart`, so the zoom gate
+ *    suppresses `gesturechange` before it can zoom the chart as well; the exposure is a pinch Leaflet
+ *    ignores, which is not reachable through this module's own seam.
  *
  * ### Double-click zoom arbitration
  * A double click on a *chart overlay* should not also zoom the map. Overlay ids begin with `_`, with
@@ -92,8 +110,14 @@ export function wireLeafletInput(
       const adaptingSource = {
         on(type, handler) {
           source.on(type, (...args) => {
-            // Pointer cancellation must always clean up, even while Leaflet owns input.
-            if (type !== 'pointercancel' && !handlingEnabled) return;
+            // Both handlers that can END a stuck drag are exempt from the zoom gate. A cancelled
+            // pointer must always clean up, and so must a move with no button down: artifact 14462's
+            // `Tx` is `t.down || stopDrag(false); setPointerMoved(t);`, which is a teardown handler,
+            // not a hover handler. That is why 19654-19656 registers map-mode `pointermove` as a bare
+            // `function y(t) { Tx(t, e); }` while every sibling in `gM` opens with `l && !s()`.
+            // Gating it would let a drag begun before `zoomstart` survive the whole zoom sequence with
+            // no path to end — the exact failure the `pointercancel` exemption exists to prevent.
+            if (type !== 'pointercancel' && type !== 'pointermove' && !handlingEnabled) return;
 
             const pointer = args[0];
             // Leaflet pans with the arrow keys, so the chart never sees them in map mode.
