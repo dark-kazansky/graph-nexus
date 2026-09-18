@@ -20,7 +20,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import {
   CHART_PRIVATE_MEMBERS, CHART_PUBLIC_MEMBERS, CHART_SEAMS, createChartController,
-} from '../src/chartApi.js';
+} from '../src/chart/chartApi.js';
 
 // --- harness --------------------------------------------------------------------------------------
 

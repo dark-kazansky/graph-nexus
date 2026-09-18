@@ -25,7 +25,7 @@
  * Run: node core-animation-queue.mjs   (also run by `npm test`)
  */
 import assert from 'node:assert';
-import { createAnimation, createAnimationRunner, createTween } from '../src/animationQueue.js';
+import { createAnimation, createAnimationRunner, createTween } from '../src/core/animationQueue.js';
 
 /**
  * An animation that records each step and stops after `frames` of them.

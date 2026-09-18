@@ -222,39 +222,39 @@ globalThis.Image = class {
 
 import {
   SVG_NAMESPACE, WEB_SAFE_FONT_FAMILIES, SVG_FONT_FORMATS, arrayBufferToBase64, createSvgElement,
-} from '../src/svgElements.js';
-import { arcPath, roundedRectanglePath, pathFromPoints } from '../src/svgPaths.js';
+} from '../src/core/svgElements.js';
+import { arcPath, roundedRectanglePath, pathFromPoints } from '../src/core/svgPaths.js';
 import {
   rotationTransform, strokeAttributes, fillAttributes, outlineAttributes,
   appendArc, appendLine, appendBezier, appendPath, appendCircle, appendRectangle,
-} from '../src/svgShapes.js';
+} from '../src/core/svgShapes.js';
 import {
   CUT_OUT_CLIP_PATH_ID, cutOutClipPath, addLinearGradient, positionAttributes, imageBoxAttributes,
   appendTriangle, appendImage, fontIconAsImage, appendText,
-} from '../src/svgTextAndImages.js';
+} from '../src/export/svgTextAndImages.js';
 import {
   appendFontFace, embedFonts, createSvgExportPlugin, createTestExportPlugin,
-} from '../src/svgExportPlugin.js';
+} from '../src/export/svgExportPlugin.js';
 import {
   beginTransparencyGroup, endTransparencyGroup, pdfLinearGradient,
   applyStroke, applyFill, applyOutline, paint, drawArc, drawBezier, drawCircle, drawRectangle,
-} from '../src/pdfShapes.js';
+} from '../src/export/pdfShapes.js';
 import {
   drawLine, drawTriangle, drawPath, drawGlyphAsImage, drawFontIcon, drawEmoji, drawText,
-} from '../src/pdfText.js';
+} from '../src/export/pdfText.js';
 import {
   loadPdfFonts, preparePdfDocument, drawImage, createPdfExportPlugin,
-} from '../src/pdfExportPlugin.js';
-import { createImageExportPlugin } from '../src/imageExportPlugin.js';
-import { drawExportBackground, applyFormatOptions } from '../src/exportSetup.js';
-import { createExportView } from '../src/exportView.js';
+} from '../src/export/pdfExportPlugin.js';
+import { createImageExportPlugin } from '../src/export/imageExportPlugin.js';
+import { drawExportBackground, applyFormatOptions } from '../src/export/exportSetup.js';
+import { createExportView } from '../src/export/exportView.js';
 import {
   createAttributionImage, createMapAttributionExportOverlays, createBackgroundExportOverlays,
   createRequiredExportOverlays, renderExportOverlays,
-} from '../src/exportOverlays.js';
-import { loadExportPlugin, renderAndFinishExport, createImageExporter } from '../src/imageExporter.js';
-import { EXPORT_ERRORS, FONT_WARNINGS, PDF_STANDARD_FONTS } from '../src/exportFonts.js';
-import { MISSING_IMAGE_PNG, createImageStore, defaultImageFactory } from '../src/imageStore.js';
+} from '../src/export/exportOverlays.js';
+import { loadExportPlugin, renderAndFinishExport, createImageExporter } from '../src/export/imageExporter.js';
+import { EXPORT_ERRORS, FONT_WARNINGS, PDF_STANDARD_FONTS } from '../src/core/exportFonts.js';
+import { MISSING_IMAGE_PNG, createImageStore, defaultImageFactory } from '../src/export/imageStore.js';
 
 /* ============================================================ shared fixtures */
 

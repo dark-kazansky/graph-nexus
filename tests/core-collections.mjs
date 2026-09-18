@@ -21,11 +21,11 @@
 import assert from 'node:assert';
 import {
   ascending, fill, swap, fillSequential, lowerBound, applyPermutation, removeInPlace, findSortedRun,
-} from '../src/arrayOps.js';
+} from '../src/core/arrayOps.js';
 import {
   DONE, empty, single, fromRange, linspace, fromArray, from, map, filter, take, flatMap, pairs,
   withSize, forEach, reduce, drainToArray, last, first, iterators,
-} from '../src/lazyIterators.js';
+} from '../src/core/lazyIterators.js';
 
 const drain = iterator => drainToArray(iterator);
 

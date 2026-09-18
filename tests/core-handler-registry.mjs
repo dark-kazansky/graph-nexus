@@ -22,7 +22,7 @@
 import assert from 'node:assert';
 import {
   log, forEachEventName, createHandlerRegistry, nullHandlerRegistry,
-} from '../src/handlerRegistry.js';
+} from '../src/core/handlerRegistry.js';
 
 /** Runs `work` with `console.log` captured, returning the lines it wrote. */
 const capturingLog = (work) => {

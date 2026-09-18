@@ -51,8 +51,8 @@
  * Run: node core-bezier-easing.mjs   (also run by `npm test`)
  */
 import assert from 'node:assert';
-import { cubicBezierEase, linearEase, defaultEase } from '../src/bezierEasing.js';
-import { onceEvent } from '../src/onceEvent.js';
+import { cubicBezierEase, linearEase, defaultEase } from '../src/core/bezierEasing.js';
+import { onceEvent } from '../src/core/onceEvent.js';
 
 /**
  * The parametric curve, written out independently of the module.

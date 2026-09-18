@@ -31,31 +31,31 @@ import assert from 'node:assert';
 
 import {
   comboPadding, glyphAllowance, padByInsets, applyChildPositions, countVisibleLeaves,
-} from '../src/comboGeometry.js';
-import { createComboLayoutAdapter } from '../src/comboLayoutAdapter.js';
-import { createComboLayouts } from '../src/comboLayouts.js';
-import { createComboLinkRouting } from '../src/comboLinkRouting.js';
-import { createComboPendingChanges } from '../src/comboPendingChanges.js';
+} from '../src/combos/comboGeometry.js';
+import { createComboLayoutAdapter } from '../src/combos/comboLayoutAdapter.js';
+import { createComboLayouts } from '../src/combos/comboLayouts.js';
+import { createComboLinkRouting } from '../src/combos/comboLinkRouting.js';
+import { createComboPendingChanges } from '../src/combos/comboPendingChanges.js';
 import {
   resizeChangedCombos, validateTransferTargets, rerouteNeighbourLinks, applyTransfer,
-} from '../src/comboTransfer.js';
-import { ADAPT_MODES, normaliseAdaptMode, addMissing } from '../src/comboHelpers.js';
+} from '../src/combos/comboTransfer.js';
+import { ADAPT_MODES, normaliseAdaptMode, addMissing } from '../src/core/comboHelpers.js';
 import {
   collectDescendants, comboContents, anyIsCombo, findEnclosingCombo, ancestryDepth, leafNodeIdsOf,
-} from '../src/comboQueries.js';
+} from '../src/combos/comboQueries.js';
 import {
   newComboRecord, newLinkComboRecord, defaultComboGlyph, defaultArrangeName, uniqueId,
   stringifyIds, toIdSet, labelTextOf, geoPositionOf, initialiseComboNode, styleTemplateFrom,
   buildComboNode,
-} from '../src/comboItemBuilders.js';
-import { createComboConcentricLayout } from '../src/comboConcentricLayout.js';
+} from '../src/combos/comboItemBuilders.js';
+import { createComboConcentricLayout } from '../src/combos/comboConcentricLayout.js';
 
 // Support imports: used to build harnesses and to derive expected values rather than transcribe them.
 import {
   COMBO_ID_PREFIX, COMBO_LINK_ID_PREFIX, TWO_PI, HALF_PI, paddingMultiplier,
-} from '../src/comboPacking.js';
-import { PrimitiveType, STYLE } from '../src/constants.js';
-import { effectiveScale } from '../src/glyphSizing.js';
+} from '../src/combos/comboPacking.js';
+import { PrimitiveType, STYLE } from '../src/core/constants.js';
+import { effectiveScale } from '../src/core/glyphSizing.js';
 
 /* ================================================================= harnesses */
 

@@ -50,10 +50,10 @@
  * Run: node core-label-object.mjs   (also run by `npm test`)
  */
 import assert from 'node:assert';
-import { createLabel } from '../src/labelObject.js';
-import { COMPASS_DIRECTIONS, STYLE } from '../src/constants.js';
-import { DEFAULT_FONT_SIZE, FALLBACK_FONT_FAMILY } from '../src/textMeasurement.js';
-import { LABEL_BOX_DEFAULTS } from '../src/styleProperties.js';
+import { createLabel } from '../src/core/labelObject.js';
+import { COMPASS_DIRECTIONS, STYLE } from '../src/core/constants.js';
+import { DEFAULT_FONT_SIZE, FALLBACK_FONT_FAMILY } from '../src/chart/textMeasurement.js';
+import { LABEL_BOX_DEFAULTS } from '../src/core/styleProperties.js';
 
 const { defaultBorderWidth, textPaddingFactor } = STYLE;
 

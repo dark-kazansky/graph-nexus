@@ -36,7 +36,7 @@
  * Run: node core-api-handle.mjs   (also run by `npm test`)
  */
 import assert from 'node:assert';
-import { INTERNAL_API_TOKEN, installInternalApiHandle, readInternalApi } from '../src/apiHandle.js';
+import { INTERNAL_API_TOKEN, installInternalApiHandle, readInternalApi } from '../src/chart/apiHandle.js';
 
 // --- the token ------------------------------------------------------------------------------------
 {

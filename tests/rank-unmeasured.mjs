@@ -20,17 +20,23 @@
  *                                                must never edit the same suite file at once.
  */
 import { readdirSync, readFileSync } from 'node:fs';
+import { listSrcModules, referencedModules } from './srcModules.mjs';
 
 const bySuite = process.argv.includes('--by-suite');
 const limit = Number(process.argv.find(argument => /^\d+$/.test(argument)) || 0);
 
-const moduleFiles = readdirSync('src').filter(name => name.endsWith('.js') && name !== 'index.js');
+const modules = listSrcModules();
+const moduleFiles = modules.map(m => m.file);
 
-/** module -> set of importing modules */
+/**
+ * module -> set of importing modules. Since the flat-to-folder move, an intra-`src` import is
+ * `./X.js` (same folder) or `../folder/X.js` (another). Both end in `/X.js` or `./X.js`, so the
+ * basename is the last path segment before `.js` — captured folder-agnostically here.
+ */
 const importers = new Map();
-for (const file of moduleFiles) {
-  const text = readFileSync(`src/${file}`, 'utf8');
-  for (const match of text.matchAll(/from '\.\/([A-Za-z0-9_]+)\.js'/g)) {
+for (const { file, path } of modules) {
+  const text = readFileSync(path, 'utf8');
+  for (const match of text.matchAll(/from ['"](?:\.\.?\/[A-Za-z0-9_/]*\/)?([A-Za-z0-9_]+)\.js['"]/g)) {
     const target = `${match[1]}.js`;
     if (target === file) continue;
     if (!importers.has(target)) importers.set(target, new Set());
@@ -57,10 +63,7 @@ for (const file of moduleFiles) {
 const firstWave = new Set();
 for (const test of readdirSync('tests')) {
   if (!test.endsWith('.mjs') || test.startsWith('suite-') || test.startsWith('audit-')) continue;
-  const text = readFileSync(`tests/${test}`, 'utf8');
-  for (const match of text.matchAll(/['"`]\.\.\/src\/([A-Za-z0-9_]+)\.js/g)) {
-    firstWave.add(`${match[1]}.js`);
-  }
+  for (const ref of referencedModules(readFileSync(`tests/${test}`, 'utf8'))) firstWave.add(ref);
 }
 
 /** Modules with a mutation row in PROGRESS.md — parsed exactly as `status.mjs` parses them. */
@@ -76,19 +79,23 @@ for (const line of readFileSync('PROGRESS.md', 'utf8').split('\n')) {
 const owner = new Map();
 for (const suite of readdirSync('tests').filter(name => name.startsWith('suite-'))) {
   const text = readFileSync(`tests/${suite}`, 'utf8');
-  for (const match of text.matchAll(/['"`]\.\.\/src\/([A-Za-z0-9_]+)\.js/g)) {
+  for (const match of text.matchAll(/['"`]\.\.\/src\/(?:[A-Za-z0-9_/]+\/)?([A-Za-z0-9_]+)\.js/g)) {
     const module = `${match[1]}.js`;
     if (firstWave.has(module) || owner.has(module)) continue;
     owner.set(module, suite);
   }
 }
 
+const pathOf = new Map(modules.map(m => [m.file, m.path]));
 const rows = [...owner.keys()]
+  // A suite may reference a `src/data/` table (e.g. `shaderSources.js`) or the barrel; those are not
+  // rankable modules and have no path in `listSrcModules`. Drop them rather than crash.
+  .filter(module => pathOf.has(module))
   .filter(module => !measured.has(module))
   .map(module => ({
     module,
     fanIn: importers.has(module) ? importers.get(module).size : 0,
-    lines: readFileSync(`src/${module}`, 'utf8').split('\n').length,
+    lines: readFileSync(pathOf.get(module), 'utf8').split('\n').length,
     suite: owner.get(module),
   }))
   .sort((a, b) => b.fanIn - a.fanIn || b.lines - a.lines);

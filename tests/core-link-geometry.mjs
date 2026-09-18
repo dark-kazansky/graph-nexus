@@ -32,14 +32,14 @@ import {
   toLinkSpace, bandExitFraction, rayExitFraction, boxBandExitFraction, circleExitFraction,
   shapesExitFraction, shapesExitFractionShrunkAndShifted, endpointClipFraction,
   endpointClipFractionShrunk,
-} from '../src/linkClipping.js';
+} from '../src/core/linkClipping.js';
 import {
   nodeDrawsBorderOrFill, tightModeInset, trimLinkEnds, backOffForArrowhead, joinPointUnusable,
   uprightTextAngle, accumulateEditRegion,
-} from '../src/linkEndpoints.js';
-import { emitHiddenLink, emitLinkLabel } from '../src/linkPrimitives.js';
-import { ARROW_AXIS_RATIO, arrowLength } from '../src/arrowheads.js';
-import { LinkShape, ID_SUFFIX_SEPARATOR, DEFAULT_OPEN_COMBO_STYLE, STYLE } from '../src/constants.js';
+} from '../src/core/linkEndpoints.js';
+import { emitHiddenLink, emitLinkLabel } from '../src/core/linkPrimitives.js';
+import { ARROW_AXIS_RATIO, arrowLength } from '../src/core/arrowheads.js';
+import { LinkShape, ID_SUFFIX_SEPARATOR, DEFAULT_OPEN_COMBO_STYLE, STYLE } from '../src/core/constants.js';
 
 globalThis.document = {
   body: { appendChild() {}, removeChild() {} },

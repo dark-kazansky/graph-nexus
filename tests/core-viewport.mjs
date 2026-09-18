@@ -25,7 +25,7 @@
  * Run: node tests/core-viewport.mjs   (also run by `npm test`)
  */
 import assert from 'node:assert';
-import { createViewport } from '../src/viewport.js';
+import { createViewport } from '../src/core/viewport.js';
 
 /** An event-bus double recording `(name, event)` pairs. */
 const makeEvents = () => {

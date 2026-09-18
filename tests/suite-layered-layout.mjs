@@ -22,35 +22,35 @@
  */
 import assert from 'node:assert';
 
-import { orderLevelByBarycenter } from '../src/barycenterOrdering.js';
+import { orderLevelByBarycenter } from '../src/layout/layered/barycenterOrdering.js';
 import {
   sizeSplitFor, alignToMedianNeighbour, placeBlock, alignOnePass, assignOneCorner,
   assignHorizontalCoordinates,
-} from '../src/brandesKopf.js';
+} from '../src/layout/layered/brandesKopf.js';
 import {
   sortEdgesByEndpointOrder, compareNeighbourSets, countCrossingsWeighted,
   countCrossingsBetweenLevels,
-} from '../src/crossingCount.js';
-import { refineLevelBySwaps, refineAllLevelsBySwaps } from '../src/crossingReduction.js';
-import { reduceCrossingsBySweeping } from '../src/crossingSweep.js';
-import { dummyChainEndpoints, findRealChainEnd } from '../src/dummyChainEnds.js';
-import { createDummyInserter } from '../src/dummyChains.js';
-import { insertDummiesForEdges, reconnectOrphans } from '../src/dummyInsertion.js';
+} from '../src/layout/layered/crossingCount.js';
+import { refineLevelBySwaps, refineAllLevelsBySwaps } from '../src/layout/layered/crossingReduction.js';
+import { reduceCrossingsBySweeping } from '../src/layout/layered/crossingSweep.js';
+import { dummyChainEndpoints, findRealChainEnd } from '../src/layout/layered/dummyChainEnds.js';
+import { createDummyInserter } from '../src/layout/layered/dummyChains.js';
+import { insertDummiesForEdges, reconnectOrphans } from '../src/layout/layered/dummyInsertion.js';
 import {
   buildIncidence, buildDirectedAdjacency, findCyclicSubgraph, enumerateCycles,
-} from '../src/cycleDetection.js';
+} from '../src/layout/layered/cycleDetection.js';
 import {
   weakestDirectedEdge, chooseEdgesToReverse, reverseEdges, makeAcyclic,
-} from '../src/cycleRemoval.js';
-import { assignLevelsByPeeling } from '../src/layerAssignment.js';
+} from '../src/layout/layered/cycleRemoval.js';
+import { assignLevelsByPeeling } from '../src/layout/layered/layerAssignment.js';
 import {
   setInTree, addBothEnds, growTightTree, seedTightTree, buildTightTree,
   cutValueAndTailSegment, findNegativeCutEdge, normaliseLevels, optimiseLayering,
   layerComponent, assignLevelsToComponents,
-} from '../src/networkSimplex.js';
-import { kCores, pageRank } from '../src/nodeRanking.js';
-import { mergeTwins } from '../src/twinMerging.js';
-import { inferEdgeDirections } from '../src/edgeDirection.js';
+} from '../src/layout/layered/networkSimplex.js';
+import { kCores, pageRank } from '../src/layout/layered/nodeRanking.js';
+import { mergeTwins } from '../src/layout/layered/twinMerging.js';
+import { inferEdgeDirections } from '../src/layout/layered/edgeDirection.js';
 
 /** A link with an arrowhead at end 2, i.e. one that states "id1 -> id2". */
 const forwardLink = () => ({ sign: 1, a2: true });

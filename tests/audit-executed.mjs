@@ -27,13 +27,15 @@
  * absolute, and treat anything under the threshold as "look at this module", not as a verdict.
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { listSrcModules } from './srcModules.mjs';
 
 const covDir = process.argv[2] || '/tmp/cov';
 /** Below this executed-byte fraction a module is worth looking at. */
 const THRESHOLD = Number(process.argv[3] || 25);
 
-const moduleFiles = readdirSync('src').filter(name => name.endsWith('.js') && name !== 'index.js');
-const sizes = new Map(moduleFiles.map(name => [name, statSync(`src/${name}`).size]));
+const srcModules = listSrcModules();
+const moduleFiles = srcModules.map(m => m.file);
+const sizes = new Map(srcModules.map(m => [m.file, statSync(m.path).size]));
 
 /** module -> Uint8Array of per-byte executed flags, accumulated across every process in the run. */
 const painted = new Map(moduleFiles.map(name => [name, new Uint8Array(sizes.get(name))]));
@@ -49,7 +51,7 @@ for (const entry of readdirSync(covDir)) {
   }
   profiles += 1;
   for (const script of profile.result || []) {
-    const match = /\/src\/([A-Za-z0-9_]+\.js)$/.exec(script.url || '');
+    const match = /\/src\/(?:[A-Za-z0-9_/]+\/)?([A-Za-z0-9_]+\.js)$/.exec(script.url || '');
     if (!match) continue;
     const total = painted.get(match[1]);
     if (!total) continue;
@@ -85,7 +87,7 @@ const rows = moduleFiles.map(name => {
   return {
     name,
     percent: map.length === 0 ? 100 : (executed / map.length) * 100,
-    lines: readFileSync(`src/${name}`, 'utf8').split('\n').length,
+    lines: readFileSync(srcModules.find(m => m.file === name).path, 'utf8').split('\n').length,
   };
 }).sort((a, b) => a.percent - b.percent);
 

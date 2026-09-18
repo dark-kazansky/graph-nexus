@@ -23,10 +23,10 @@ import assert from 'node:assert';
 import {
   ORIGIN, normalise, lerpTowards, circumcircle, boundsOfPoints, boundsOfCircles, boundsOfBoxes,
   edgesOf, urquhartEdgesOf, triangulate, triangulateSubset, delaunay,
-} from '../src/delaunay.js';
-import { fromArray, drainToArray } from '../src/lazyIterators.js';
-import { tensorFrom } from '../src/tensor.js';
-import { createSeededGenerator, uniform } from '../src/random.js';
+} from '../src/core/delaunay.js';
+import { fromArray, drainToArray } from '../src/core/lazyIterators.js';
+import { tensorFrom } from '../src/core/tensor.js';
+import { createSeededGenerator, uniform } from '../src/core/random.js';
 
 /**
  * The coordinate arrays the sweep consumes are real rank-1 TENSOR VIEWS, not plain property maps:

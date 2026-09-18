@@ -19,9 +19,9 @@
  * Run: node core-event-payloads.mjs   (also run by `npm test`)
  */
 import assert from 'node:assert';
-import { createItemEvent, createPointerEvent, createKeyEvent } from '../src/eventPayloads.js';
-import { ArrayPropertyMap, ConstantPropertyMap, StringLabelMap } from '../src/vertexArrays.js';
-import { fromArray, drainToArray } from '../src/lazyIterators.js';
+import { createItemEvent, createPointerEvent, createKeyEvent } from '../src/core/eventPayloads.js';
+import { ArrayPropertyMap, ConstantPropertyMap, StringLabelMap } from '../src/core/vertexArrays.js';
+import { fromArray, drainToArray } from '../src/core/lazyIterators.js';
 
 const SEPARATOR = '\u2704';
 

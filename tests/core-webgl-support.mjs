@@ -109,7 +109,7 @@ globalThis.document = {
 
 const {
   getWebglContext, webglDriverInfo, disableWebgl, webglSupported, resetWebglProbe,
-} = await import('../src/webglSupport.js');
+} = await import('../src/core/webglSupport.js');
 
 /** Runs a fresh probe with the given context configuration. */
 const probe = (contextOptions = {}, protocol = 'https:') => {

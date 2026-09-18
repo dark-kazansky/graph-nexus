@@ -23,7 +23,7 @@ import assert from 'node:assert';
 import {
   INT32_MAX, SMALL_EPSILON, MACHINE_EPSILON, clamp, logisticBlend,
   createSeededGenerator, unseededGenerator, uniform, uniformInt32, gaussian, distributions,
-} from '../src/random.js';
+} from '../src/core/random.js';
 
 /** A generator stub returning fixed values, so a distribution can be tested without randomness. */
 const fixedGenerator = (...values) => {

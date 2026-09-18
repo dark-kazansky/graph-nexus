@@ -34,8 +34,8 @@ import assert from 'node:assert';
 import {
   applyAttraction, integrateNode, separatePair, separateEdgeEnds, layoutParameters, runIterations,
   runOrganicSync, vertexBoxes, runOrganicAsync, orientToFurthest,
-} from '../src/organicLayout.js';
-import { boundsOfNodes } from '../src/nodeMetrics.js';
+} from '../src/core/organicLayout.js';
+import { boundsOfNodes } from '../src/core/nodeMetrics.js';
 
 /** The module's own constants, restated so a change to them fails here rather than silently. */
 const CONNECTIVITY_DIVISOR = 6;

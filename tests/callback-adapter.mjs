@@ -23,7 +23,7 @@ import assert from 'node:assert';
 import {
   withCallbacks, adaptChartResult, lastArgIsCallback,
   CHART_METHODS, NESTED_ASYNC_METHODS, NESTED_FACTORIES,
-} from '../src/callbackAdapter.js';
+} from '../src/chart/callbackAdapter.js';
 
 const tick = (ms = 5) => new Promise(resolve => setTimeout(resolve, ms));
 

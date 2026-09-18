@@ -38,7 +38,7 @@ import {
   NAMED_COLORS, rgb, rgba, parseColorChannels, getAlpha, toRgbaChannels, toRgbaChannelsCached,
   toHex, rgbToHsl, hslToRgb, toHsla, hslaToRgbaString, fade, applyOpacity, scaleLightness, scaleAlpha,
   toColorAndOpacity, combinedOpacity, randomColor, clearColorCaches,
-} from '../src/color.js';
+} from '../src/core/color.js';
 
 clearColorCaches();
 

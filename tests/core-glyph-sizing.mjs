@@ -23,13 +23,13 @@ import assert from 'node:assert';
 import {
   GLYPH_BORDER_RADIUS_STEPS, GLYPH_MIN_SCALE,
   glyphBorderColour, effectiveScale, glyphRadius, glyphStyle, glyphContent,
-} from '../src/glyphSizing.js';
+} from '../src/core/glyphSizing.js';
 import {
   growDirectionFor, circleEdgeOffset, rectEdgeOffset, compassGlyphOffset, glyphOffset,
   GLYPH_ID_SEPARATOR,
-} from '../src/glyphPlacement.js';
-import { NAMED_COLORS } from '../src/color.js';
-import { STYLE, COMPASS_DIRECTIONS, ID_SUFFIX_SEPARATOR } from '../src/constants.js';
+} from '../src/core/glyphPlacement.js';
+import { NAMED_COLORS } from '../src/core/color.js';
+import { STYLE, COMPASS_DIRECTIONS, ID_SUFFIX_SEPARATOR } from '../src/core/constants.js';
 
 globalThis.document = {
   body: { appendChild() {}, removeChild() {} },

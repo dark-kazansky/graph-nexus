@@ -23,8 +23,8 @@
  * Run: node core-deferred-callbacks.mjs   (also run by `npm test`)
  */
 import assert from 'node:assert';
-import { createDeferredCallbacks } from '../src/deferredCallbacks.js';
-import { addMissing, normaliseAdaptMode, ADAPT_MODES } from '../src/comboHelpers.js';
+import { createDeferredCallbacks } from '../src/core/deferredCallbacks.js';
+import { addMissing, normaliseAdaptMode, ADAPT_MODES } from '../src/core/comboHelpers.js';
 
 /* ================================================================= deferredCallbacks */
 

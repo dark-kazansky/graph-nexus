@@ -44,9 +44,9 @@ globalThis.window = {};
 const {
   truncateAndSplitLines, wrapLines, wrapLinesCached, findFittingFontSize, fittingFontSizeCached,
   clearFontSizeCaches,
-} = await import('../src/autoFitFontSize.js');
-const { clearTextMeasurementCaches, measureText, REFERENCE_FONT_SIZE } = await import('../src/textMeasurement.js');
-const { STYLE } = await import('../src/constants.js');
+} = await import('../src/core/autoFitFontSize.js');
+const { clearTextMeasurementCaches, measureText, REFERENCE_FONT_SIZE } = await import('../src/chart/textMeasurement.js');
+const { STYLE } = await import('../src/core/constants.js');
 
 /**
  * One unit of width per character at the reference size, and the font string is HONOURED: bold counts half

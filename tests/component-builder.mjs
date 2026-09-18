@@ -174,11 +174,11 @@ globalThis.cancelAnimationFrame = (handle) => {
 
 /* The module and its collaborators are imported AFTER the globals exist, because `coreUtils` decides
    once at load time whether animation frames are available. */
-const { buildComponent, resetTabIndex } = await import('../src/componentBuilder.js');
-const { readInternalApi } = await import('../src/apiHandle.js');
+const { buildComponent, resetTabIndex } = await import('../src/chart/componentBuilder.js');
+const { readInternalApi } = await import('../src/chart/apiHandle.js');
 const {
   getBrowserFontState, setMinimumFontChecked, setBrowserMinimumFontSize,
-} = await import('../src/textMeasurement.js');
+} = await import('../src/chart/textMeasurement.js');
 
 /* ================================================================ fixtures */
 

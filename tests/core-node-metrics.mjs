@@ -22,9 +22,9 @@ import assert from 'node:assert';
 import {
   DETAIL, nodeLayoutHeight, nodeBox, nodeCircle, nodeBodyRadius, createNodeMetrics,
   nodeBoxAt, boundsOfNodes, centreOfNodes, boundsOfCachedBoxes,
-} from '../src/nodeMetrics.js';
-import { PrimitiveType } from '../src/constants.js';
-import { BASE_RADIUS, DEFAULT_NODE_RADIUS } from '../src/layoutGeometry.js';
+} from '../src/core/nodeMetrics.js';
+import { PrimitiveType } from '../src/core/constants.js';
+import { BASE_RADIUS, DEFAULT_NODE_RADIUS } from '../src/core/layoutGeometry.js';
 
 const rect = (x1, y1, x2, y2) => ({ type: PrimitiveType.rectangle, x1, y1, x2, y2 });
 const circle = (x, y, r) => ({ type: PrimitiveType.circle, x, y, r });

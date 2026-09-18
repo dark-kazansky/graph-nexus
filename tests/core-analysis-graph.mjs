@@ -27,11 +27,11 @@ import {
   normaliseAllFlag, resolveNormalisation, assertNormalisation, assertDirection,
   components, linkWeight, inverseLinkWeight, weightSelector, validateWeights,
   resolveTraversalOptions, cheapestLinksBetween,
-} from '../src/analysisGraph.js';
+} from '../src/core/analysisGraph.js';
 import {
   ComponentGroups, all, connectedComponents, connectedComponentsFrom, find, union,
-} from '../src/connectedComponents.js';
-import { drainToArray, fromArray, map as mapIterator } from '../src/lazyIterators.js';
+} from '../src/core/connectedComponents.js';
+import { drainToArray, fromArray, map as mapIterator } from '../src/core/lazyIterators.js';
 
 /** Component membership as arrays of labels, which is the readable form of a grouping. */
 const labelledGroups = (groups, vertexMap) => drainToArray(

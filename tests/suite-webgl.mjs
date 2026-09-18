@@ -318,21 +318,21 @@ function glScript(gl, only) {
 
 /* =================================================================== imports */
 
-const quadPacking = await import('../src/webglQuadPacking.js');
-const lineWriters = await import('../src/webglLineWriters.js');
-const primitiveWriters = await import('../src/webglPrimitiveWriters.js');
-const shaders = await import('../src/webglShaders.js');
-const shaderProgramModule = await import('../src/shaderProgram.js');
-const rendererCoreModule = await import('../src/webglRendererCore.js');
-const rendererModule = await import('../src/webglRenderer.js');
-const atlasLayers = await import('../src/webglAtlasLayers.js');
-const textureAtlasModule = await import('../src/textureAtlas.js');
-const atlasGlyphsModule = await import('../src/atlasGlyphs.js');
+const quadPacking = await import('../src/core/webglQuadPacking.js');
+const lineWriters = await import('../src/webgl/webglLineWriters.js');
+const primitiveWriters = await import('../src/webgl/webglPrimitiveWriters.js');
+const shaders = await import('../src/webgl/webglShaders.js');
+const shaderProgramModule = await import('../src/webgl/shaderProgram.js');
+const rendererCoreModule = await import('../src/webgl/webglRendererCore.js');
+const rendererModule = await import('../src/webgl/webglRenderer.js');
+const atlasLayers = await import('../src/webgl/webglAtlasLayers.js');
+const textureAtlasModule = await import('../src/webgl/textureAtlas.js');
+const atlasGlyphsModule = await import('../src/webgl/atlasGlyphs.js');
 const { SHADER_SOURCES } = await import('../src/data/shaderSources.js');
 // For the overview backdrop: the renderer copies the cached channel array before forcing its alpha, and
 // the only way to see that it did is to ask the cache afterwards.
-const { toRgbaChannelsCached } = await import('../src/color.js');
-const { LinkShape } = await import('../src/constants.js');
+const { toRgbaChannelsCached } = await import('../src/core/color.js');
+const { LinkShape } = await import('../src/core/constants.js');
 
 const {
   shouldRebuildItem, shadowColourFor, writeQuadColours, writeQuadShadow, writeQuadPositions,

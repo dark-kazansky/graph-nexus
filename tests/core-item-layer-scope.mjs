@@ -35,8 +35,8 @@
  * Run: node core-item-layer-scope.mjs   (also run by `npm test`)
  */
 import assert from 'node:assert';
-import { withItemLayer } from '../src/itemLayerScope.js';
-import { LAYER } from '../src/layerStack.js';
+import { withItemLayer } from '../src/core/itemLayerScope.js';
+import { LAYER } from '../src/core/layerStack.js';
 
 /**
  * A layer-builder double.

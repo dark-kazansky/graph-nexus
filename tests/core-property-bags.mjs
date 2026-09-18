@@ -29,8 +29,8 @@ import {
   DefaultIdMapping, buildProperty, buildPropertyBag, buildPropertyBagFrom,
   buildLabelMapping, buildFromLabeledIterators, defineLazyProperty, defineLazyProperties,
   propertyBagApi,
-} from '../src/propertyBags.js';
-import { StringLabelMap } from '../src/vertexArrays.js';
+} from '../src/core/propertyBags.js';
+import { StringLabelMap } from '../src/core/vertexArrays.js';
 
 /** An iterator over an array, matching the `{next, size}` shape the module expects. */
 const iterate = values => {

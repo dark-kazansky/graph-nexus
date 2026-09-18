@@ -42,7 +42,7 @@ import assert from 'node:assert';
 import {
   accumulateTranslate, forEachElement, captureTiles, captureOverlays, captureMapLayers,
   renderMapToDataUri, drawCapturedMapLayers,
-} from '../src/mapTileCapture.js';
+} from '../src/core/mapTileCapture.js';
 
 /** The class names and pane names the module looks for, restated so the suite does not read them from the module. */
 const TILE_CONTAINER_CLASS = 'leaflet-tile-container';

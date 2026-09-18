@@ -28,7 +28,7 @@
  * Run: node core-anchor-buffer.mjs   (also run by `npm test`)
  */
 import assert from 'node:assert';
-import { createAnchorBuffer, textureDimensionFor, FLOATS_PER_ANCHOR } from '../src/anchorBuffer.js';
+import { createAnchorBuffer, textureDimensionFor, FLOATS_PER_ANCHOR } from '../src/core/anchorBuffer.js';
 
 /** The permitted dimensions, restated here so the suite does not read them from the module under test. */
 const DIMENSIONS = [8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096];

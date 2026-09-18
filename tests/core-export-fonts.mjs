@@ -72,8 +72,8 @@ const {
   EXPORT_ERRORS, FONT_WARNINGS, FONT_DATA_URI_ENCODING, EMBEDDABLE_FONT_FORMATS,
   PDF_STANDARD_FONTS, GENERIC_FAMILY_ALIASES,
   pushFontWarning, warnAboutFallbacks, checkFontFormat, loadFonts, wrapExportErrors,
-} = await import('../src/exportFonts.js');
-const { quoteIfNeeded } = await import('../src/coreUtils.js');
+} = await import('../src/core/exportFonts.js');
+const { quoteIfNeeded } = await import('../src/chart/coreUtils.js');
 
 /**
  * Runs `loadFonts` against the stubs and returns everything observable.

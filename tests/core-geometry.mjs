@@ -28,7 +28,7 @@ import {
   scaleBox, scaleCircle, scaleTriangle, scaleDelta, scalePadding, growPadding,
   addPaddingToSize, offsetPointByPadding, mapNonZero,
   normalizeVector, cosineBetween, toQuad, toPadding,
-} from '../src/geometry.js';
+} from '../src/core/geometry.js';
 
 // --- factories ------------------------------------------------------------------------------------
 {

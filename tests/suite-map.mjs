@@ -34,15 +34,15 @@
  */
 import assert from 'node:assert';
 
-import { compareVersions } from '../src/coreUtils.js';
-import { createLeafletMapController } from '../src/leafletMapController.js';
-import { createMapFacade } from '../src/mapFacade.js';
-import { createMapNavigation } from '../src/mapNavigation.js';
-import { createMapState } from '../src/mapState.js';
+import { compareVersions } from '../src/chart/coreUtils.js';
+import { createLeafletMapController } from '../src/core/leafletMapController.js';
+import { createMapFacade } from '../src/core/mapFacade.js';
+import { createMapNavigation } from '../src/core/mapNavigation.js';
+import { createMapState } from '../src/core/mapState.js';
 import {
   accumulateTranslate, captureMapLayers, captureOverlays, captureTiles,
   drawCapturedMapLayers, forEachElement, renderMapToDataUri,
-} from '../src/mapTileCapture.js';
+} from '../src/core/mapTileCapture.js';
 
 /* ============================================================================ Leaflet double */
 

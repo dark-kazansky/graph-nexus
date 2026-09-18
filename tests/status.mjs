@@ -21,12 +21,17 @@
  */
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { listSrcModules, referencedModules } from './srcModules.mjs';
 
 const BEGIN = '<!-- BEGIN GENERATED STATUS -->';
 const END = '<!-- END GENERATED STATUS -->';
 
 // --- the tree -------------------------------------------------------------------------------------
-const moduleFiles = readdirSync('src').filter(name => name.endsWith('.js') && name !== 'index.js');
+// `src/` moved from flat to domain folders; `listSrcModules` walks it recursively and excludes the
+// barrel and the `src/data/` tables, which is the same set this figure has always counted.
+const modules = listSrcModules();
+const moduleFiles = modules.map(m => m.file);
+const pathOf = new Map(modules.map(m => [m.file, m.path]));
 /** Newline count, matching `wc -l`, so figures agree with the ones quoted elsewhere in the docs. */
 const linesOf = (path) => {
   const text = readFileSync(path, 'utf8');
@@ -34,16 +39,14 @@ const linesOf = (path) => {
   for (const character of text) if (character === '\n') count += 1;
   return count;
 };
-const moduleLines = new Map(moduleFiles.map(file => [file, linesOf(`src/${file}`)]));
+const moduleLines = new Map(modules.map(m => [m.file, linesOf(m.path)]));
 const totalModuleLines = [...moduleLines.values()].reduce((sum, n) => sum + n, 0);
 
 // --- suite coverage, by the same rule `audit-suites.mjs` uses -------------------------------------
 const suiteFiles = readdirSync('tests').filter(name => name.endsWith('.mjs'));
 const covered = new Set();
 for (const file of suiteFiles) {
-  const text = readFileSync(`tests/${file}`, 'utf8');
-  for (const match of text.matchAll(/['"`]\.\.\/src\/([A-Za-z0-9_]+)\.js/g)) {
-    const target = `${match[1]}.js`;
+  for (const target of referencedModules(readFileSync(`tests/${file}`, 'utf8'))) {
     if (moduleLines.has(target)) covered.add(target);
   }
 }

@@ -11,7 +11,7 @@
 import assert from 'node:assert';
 import {
   applyCombosShorthand, clampOpacity, createChartItemsApi,
-} from '../src/chartItemsApi.js';
+} from '../src/chart/chartItemsApi.js';
 
 function recorder() {
   const calls = [];

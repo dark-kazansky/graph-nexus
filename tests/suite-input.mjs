@@ -100,29 +100,29 @@ globalThis.PointerEvent = class PointerEventStub {
 
 // Imported after the globals exist. `pointerInput` only touches them at construction time, but the
 // order is kept honest so a future module-level `document` read does not break the suite silently.
-const { EventEmitter } = await import('../src/events.js');
+const { EventEmitter } = await import('../src/core/events.js');
 const {
   PointerInput, platformCtrlKey, preventDefault, createGestureState, buttonIndexFor,
   elementRelativePoint, createPointerState, updatePointerState,
-} = await import('../src/pointerInput.js');
+} = await import('../src/input/pointerInput.js');
 const {
   cursorForItem, handlePointerMoveRaw, handleHoverMove, handlePointerUpEvent,
   createWheelEvent, handleWheel, wireInputHandlers, GRAB_CURSOR,
-} = await import('../src/inputWiring.js');
+} = await import('../src/input/inputWiring.js');
 const {
   defaultDragOptions, inertDragger, updateSelectionFromClick, handlePointerDown, handleClick,
   handleContextMenu, handleDoubleClick, handlePointerUp, draggerForRequestedType, handleDragStart,
   applyGesture, stopDragAndReadZoom, createKeyEvent,
-} = await import('../src/pointerHandlers.js');
+} = await import('../src/input/pointerHandlers.js');
 const {
   handleKeyDown, handleKeyUp, removableSelection, KEY, NUDGE_DISTANCE,
-} = await import('../src/keyboardHandlers.js');
+} = await import('../src/input/keyboardHandlers.js');
 const {
   preventNonMapDragStart, preventChartDoubleClick, wireLeafletInput,
-} = await import('../src/leafletInput.js');
-const { createInteractionsController } = await import('../src/interactionsController.js');
-const { onceEvent } = await import('../src/onceEvent.js');
-const { createDeferredCallbacks } = await import('../src/deferredCallbacks.js');
+} = await import('../src/input/leafletInput.js');
+const { createInteractionsController } = await import('../src/input/interactionsController.js');
+const { onceEvent } = await import('../src/core/onceEvent.js');
+const { createDeferredCallbacks } = await import('../src/core/deferredCallbacks.js');
 
 /* ------------------------------------------------------------------ harness */
 

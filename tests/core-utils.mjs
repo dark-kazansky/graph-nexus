@@ -47,8 +47,8 @@ const {
   idWithoutSuffix, idSuffix, toIdLookup, toIdSet, indexById, toIdentityMap, mergeInto,
   interpolate, sign, createSeededRandom,
   hasExtension, quoteIfNeeded, compareVersions, firstCharacter, topologicalSort,
-} = await import('../src/coreUtils.js');
-const { ID_SUFFIX_SEPARATOR, FRAME_DURATION_MS } = await import('../src/constants.js');
+} = await import('../src/chart/coreUtils.js');
+const { ID_SUFFIX_SEPARATOR, FRAME_DURATION_MS } = await import('../src/core/constants.js');
 
 const SEP = '\u2704';
 
@@ -311,7 +311,7 @@ const SEP = '\u2704';
   globalThis.requestAnimationFrame = (fn) => { log.push(['raf', typeof fn]); return 'RAF_HANDLE'; };
   globalThis.cancelAnimationFrame = (handle) => log.push(['caf', handle]);
   try {
-    const raf = await import('../src/coreUtils.js?withRaf');
+    const raf = await import('../src/chart/coreUtils.js?withRaf');
     assert.strictEqual(raf.requestFrame(() => {}), 'RAF_HANDLE',
       'the handle comes from requestAnimationFrame, not setTimeout');
     raf.cancelFrame('RAF_HANDLE');

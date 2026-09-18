@@ -27,35 +27,35 @@ import assert from 'node:assert';
 import {
   bandExitFraction, rayExitFraction, boxBandExitFraction, circleExitFraction,
   shapesExitFractionShrunkAndShifted, endpointClipFraction, endpointClipFractionShrunk,
-} from '../src/linkClipping.js';
+} from '../src/core/linkClipping.js';
 import {
   trimLinkEnds, backOffForArrowhead, uprightTextAngle, accumulateEditRegion, tightModeInset,
-} from '../src/linkEndpoints.js';
-import { emitHiddenLink, emitLinkLabel } from '../src/linkPrimitives.js';
-import { INTERNAL_API_TOKEN, installInternalApiHandle, readInternalApi } from '../src/apiHandle.js';
-import { createWebglScene, buildDrawList } from '../src/webglSceneState.js';
-import { createWebglCamera } from '../src/webglCamera.js';
+} from '../src/core/linkEndpoints.js';
+import { emitHiddenLink, emitLinkLabel } from '../src/core/linkPrimitives.js';
+import { INTERNAL_API_TOKEN, installInternalApiHandle, readInternalApi } from '../src/chart/apiHandle.js';
+import { createWebglScene, buildDrawList } from '../src/core/webglSceneState.js';
+import { createWebglCamera } from '../src/core/webglCamera.js';
 import {
   COMPASS_ALIGNMENTS, alignOffset, positionLabel, stackLabelOffsets, marginOffset,
   labelId, indexedLabelId, labelSpecs, verticalLabelOffset, horizontalLabelOffset,
   resolveVertical, resolveHorizontal, resolveAlignment, stretchAxis,
-} from '../src/labelAlignment.js';
+} from '../src/core/labelAlignment.js';
 import {
   growDirectionFor, circleEdgeOffset, rectEdgeOffset, compassGlyphOffset, glyphOffset,
-} from '../src/glyphPlacement.js';
-import { describeDonut } from '../src/donutRing.js';
-import { throwChartDestroyed } from '../src/chartRegistry.js';
-import { buildBubbleDescriptor } from '../src/bubbleRendering.js';
-import { createLabel } from '../src/labelObject.js';
-import { effectiveScaleFactor, hasUsableDimensions } from '../src/nodeShape.js';
-import { measureText as measureTextForLabel } from '../src/textMeasurement.js';
-import { NAMED_COLORS } from '../src/color.js';
+} from '../src/core/glyphPlacement.js';
+import { describeDonut } from '../src/core/donutRing.js';
+import { throwChartDestroyed } from '../src/core/chartRegistry.js';
+import { buildBubbleDescriptor } from '../src/core/bubbleRendering.js';
+import { createLabel } from '../src/core/labelObject.js';
+import { effectiveScaleFactor, hasUsableDimensions } from '../src/core/nodeShape.js';
+import { measureText as measureTextForLabel } from '../src/chart/textMeasurement.js';
+import { NAMED_COLORS } from '../src/core/color.js';
 import {
   describeGlyphWidget, glyphOffsetsAndSelfLink, describeNodeGlyphs, describeBubbleGlyphs,
-} from '../src/glyphWidgets.js';
-import { glyphRadius } from '../src/glyphSizing.js';
-import { LinkShape, ID_SUFFIX_SEPARATOR, STYLE, COMPASS_DIRECTIONS, PrimitiveType } from '../src/constants.js';
-import { LABEL_BOX_DEFAULTS } from '../src/styleProperties.js';
+} from '../src/core/glyphWidgets.js';
+import { glyphRadius } from '../src/core/glyphSizing.js';
+import { LinkShape, ID_SUFFIX_SEPARATOR, STYLE, COMPASS_DIRECTIONS, PrimitiveType } from '../src/core/constants.js';
+import { LABEL_BOX_DEFAULTS } from '../src/core/styleProperties.js';
 
 let failures = 0;
 function group(name) { console.log(name); }

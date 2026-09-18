@@ -27,6 +27,7 @@
  */
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { listSrcModules } from './srcModules.mjs';
 
 const ARTIFACT = 'test.js';
 const SRC_DIR = 'src';
@@ -54,9 +55,10 @@ lines.forEach((line, index) => {
   functions.push({ name: match[1], start, size: end - start });
 });
 
-const source = readdirSync(SRC_DIR)
-  .filter((name) => name.endsWith('.js'))
-  .map((name) => readFileSync(join(SRC_DIR, name), 'utf8'))
+// `src/` moved into domain folders; scan every module recursively (the barrel and `src/data/` carry no
+// provenance arrows, and including them here would not change the concatenated scan either way).
+const source = listSrcModules({ all: true })
+  .map((m) => readFileSync(m.path, 'utf8'))
   .join('');
 
 const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

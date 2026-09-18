@@ -29,9 +29,9 @@
 import assert from 'node:assert';
 import {
   LayoutName, AdaptiveProxy, SetTimeoutRunner, createLayout, layouts,
-} from '../src/layoutRunner.js';
-import { LayoutProperty } from '../src/layoutCommon.js';
-import { buildLabelMapping } from '../src/propertyBags.js';
+} from '../src/core/layoutRunner.js';
+import { LayoutProperty } from '../src/core/layoutCommon.js';
+import { buildLabelMapping } from '../src/core/propertyBags.js';
 
 /** A label map: index -> label, plus the inverse lookup `buildLabelMapping` needs. */
 const labelMap = labels => {

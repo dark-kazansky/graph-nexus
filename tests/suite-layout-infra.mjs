@@ -27,47 +27,47 @@
  */
 import assert from 'node:assert';
 
-import { createLayoutDispatcher, reconcilePackingAndTidy } from '../src/layoutDispatcher.js';
-import { createLayoutFactory } from '../src/layoutFactory.js';
+import { createLayoutDispatcher, reconcilePackingAndTidy } from '../src/layout/infra/layoutDispatcher.js';
+import { createLayoutFactory } from '../src/core/layoutFactory.js';
 import {
   LENS_BASE, PACKING_PADDING, buildFixedGroupProperties, buildLayoutProperties,
-} from '../src/layoutProperties.js';
-import { createLayoutOrchestrator } from '../src/layoutOrchestrator.js';
-import { createLayoutGraphBuilder } from '../src/layoutGraphBuilder.js';
-import { ARROW_AXIS_RATIO, arrowLength } from '../src/arrowheads.js';
-import { dot2d, layoutMath } from '../src/layoutMath.js';
-import { layoutHierarchy } from '../src/hierarchyLayout.js';
+} from '../src/core/layoutProperties.js';
+import { createLayoutOrchestrator } from '../src/layout/infra/layoutOrchestrator.js';
+import { createLayoutGraphBuilder } from '../src/layout/infra/layoutGraphBuilder.js';
+import { ARROW_AXIS_RATIO, arrowLength } from '../src/core/arrowheads.js';
+import { dot2d, layoutMath } from '../src/core/layoutMath.js';
+import { layoutHierarchy } from '../src/layout/infra/hierarchyLayout.js';
 import {
   applyOrientation, groupByComponentAndLevel, layoutRadial, meanRealNodeRadius,
-} from '../src/radialHierarchy.js';
+} from '../src/layout/infra/radialHierarchy.js';
 import {
   LAYOUT_NAMES, LAYOUTS_WITH_CONSISTENT, LAYOUTS_WITH_FIXED, LAYOUTS_WITH_PACKING,
   buildStructuralGraph, groupByIdenticalNeighbourhood, layoutStructural, placeUnlessFixed,
-} from '../src/structuralLayout.js';
-import { adaptiveStateFor, layoutSequential } from '../src/sequentialLayout.js';
-import { poolLevelsAcrossComponents, shiftedX } from '../src/sequentialAlignment.js';
+} from '../src/layout/infra/structuralLayout.js';
+import { adaptiveStateFor, layoutSequential } from '../src/layout/infra/sequentialLayout.js';
+import { poolLevelsAcrossComponents, shiftedX } from '../src/core/sequentialAlignment.js';
 import {
   distributeGroupPosition, spaceAndPackComponents, spaceLevelsEqually, spaceLevelsJustified,
-} from '../src/sequentialSpacing.js';
+} from '../src/layout/infra/sequentialSpacing.js';
 import {
   assignVerticalCoordinates, gapBetweenLevels, levelExtents,
-} from '../src/sequentialVertical.js';
+} from '../src/layout/infra/sequentialVertical.js';
 import {
   orderComponentsByPosition, partitionComponentsForPacking,
-} from '../src/componentOrdering.js';
+} from '../src/core/componentOrdering.js';
 import {
   create, createChart, createOne, isDomElement, missingElementError, normaliseDefinition,
   reportMissingElement, throwMissingElement,
-} from '../src/componentFactory.js';
-import { createComponent, instantiateComponent } from '../src/componentInstantiation.js';
-import { resetWebglProbe, webglSupported } from '../src/webglSupport.js';
+} from '../src/layout/infra/componentFactory.js';
+import { createComponent, instantiateComponent } from '../src/layout/infra/componentInstantiation.js';
+import { resetWebglProbe, webglSupported } from '../src/core/webglSupport.js';
 
-import { LayoutProperty } from '../src/layoutCommon.js';
-import { STYLE } from '../src/constants.js';
-import { buildAnalysisGraph } from '../src/analysisGraph.js';
-import { emptyAdaptiveState } from '../src/layoutDrivers.js';
-import { DUMMY_ID_PREFIX } from '../src/layoutGeometry.js';
-import { privateCharts, publicCharts, renderingMode } from '../src/chartRegistry.js';
+import { LayoutProperty } from '../src/core/layoutCommon.js';
+import { STYLE } from '../src/core/constants.js';
+import { buildAnalysisGraph } from '../src/core/analysisGraph.js';
+import { emptyAdaptiveState } from '../src/core/layoutDrivers.js';
+import { DUMMY_ID_PREFIX } from '../src/core/layoutGeometry.js';
+import { privateCharts, publicCharts, renderingMode } from '../src/core/chartRegistry.js';
 
 /* ------------------------------------------------------------------ shared harness ------------- */
 

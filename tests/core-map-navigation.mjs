@@ -44,7 +44,7 @@
  * Run: node core-map-navigation.mjs   (also run by `npm test`)
  */
 import assert from 'node:assert';
-import { createMapNavigation } from '../src/mapNavigation.js';
+import { createMapNavigation } from '../src/core/mapNavigation.js';
 
 /** A latitude/longitude pair, as the Leaflet double produces them. */
 const latLng = (lat, lng) => ({ lat, lng });

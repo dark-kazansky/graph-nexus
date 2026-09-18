@@ -34,7 +34,7 @@ import assert from 'node:assert';
 import {
   OBFUSCATION_KEY, decodeShifted, evaluationOverlayIdentifiers,
   EVALUATION_WATERMARK_OFFSETS, EVALUATION_FILL_OFFSETS, EVALUATION_BORDER_OFFSETS,
-} from '../src/brandingStrings.js';
+} from '../src/core/brandingStrings.js';
 
 /** The three plaintexts, stated here so the assertions read as claims about output rather than about tables. */
 const WATERMARK = 'KeyLines Evaluation  ';

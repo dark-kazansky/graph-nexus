@@ -50,11 +50,11 @@
  * Run: node core-circle-packing.mjs   (also run by `npm test`)
  */
 import assert from 'node:assert';
-import { InterleavingCircles, Solver, circlePacking } from '../src/circlePacking.js';
-import { tensorOfShape, unstack } from '../src/tensor.js';
-import { buildProperty } from '../src/propertyBags.js';
-import { SMALL_EPSILON } from '../src/random.js';
-import { fillSequential } from '../src/arrayOps.js';
+import { InterleavingCircles, Solver, circlePacking } from '../src/core/circlePacking.js';
+import { tensorOfShape, unstack } from '../src/core/tensor.js';
+import { buildProperty } from '../src/core/propertyBags.js';
+import { SMALL_EPSILON } from '../src/core/random.js';
+import { fillSequential } from '../src/core/arrayOps.js';
 
 /** Rank-1 tensor views over `[x, y, r, scale]`, which is the shape `build` documents it needs. */
 const fixtureOf = (points, radii, scales) => {

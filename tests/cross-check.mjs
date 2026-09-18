@@ -11,9 +11,9 @@
  * every assertion, because the two ports differ in field names and argument spellings by design.
  */
 import assert from 'node:assert';
-import * as theirsInterp from '../src/styleAnimation.js';
-import * as theirsShapes from '../src/itemStyleRendering.js';
-import { toHsla, hslaToRgbaString } from '../src/color.js';
+import * as theirsInterp from '../src/core/styleAnimation.js';
+import * as theirsShapes from '../src/core/itemStyleRendering.js';
+import { toHsla, hslaToRgbaString } from '../src/core/color.js';
 
 const findings = [];
 function check(label, run) {
@@ -170,7 +170,7 @@ check('the border scale multiplies only the width', () => {
   assert.strictEqual(b.colour, 'red');
 });
 
-const haloKey = (await import('../src/styleProperties.js')).ALL_HALO_KEYS[0];
+const haloKey = (await import('../src/core/styleProperties.js')).ALL_HALO_KEYS[0];
 
 check('a halo whose width swallows its radius becomes a fill, at >=', () => {
   const exact = theirsShapes.makeHaloDescriptors(

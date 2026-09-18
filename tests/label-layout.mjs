@@ -19,14 +19,14 @@
  * Run: node label-layout.mjs   (also run by `npm test`)
  */
 import assert from 'node:assert';
-import { buildLabelWidgets } from '../src/labelWidgets.js';
-import { createLabel } from '../src/labelObject.js';
-import { STYLE } from '../src/constants.js';
+import { buildLabelWidgets } from '../src/items/labelWidgets.js';
+import { createLabel } from '../src/core/labelObject.js';
+import { STYLE } from '../src/core/constants.js';
 import {
   chainsHorizontally, continuesPreviousLine, groupHeight, groupWidth, measureLabelBounds,
   resolveLabelGroup, toLabelLineGroup, unitHeight,
-} from '../src/labelMetrics.js';
-import { groupConsecutive } from '../src/coreUtils.js';
+} from '../src/items/labelMetrics.js';
+import { groupConsecutive } from '../src/chart/coreUtils.js';
 
 globalThis.document = {
   body: { appendChild() {}, removeChild() {} },

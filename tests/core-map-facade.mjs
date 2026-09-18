@@ -35,7 +35,7 @@
  * Run: node core-map-facade.mjs   (also run by `npm test`)
  */
 import assert from 'node:assert';
-import { createMapFacade } from '../src/mapFacade.js';
+import { createMapFacade } from '../src/core/mapFacade.js';
 
 /** A Leaflet namespace double, enough to construct the controller underneath. */
 const leafletOf = (overrides = {}) => {

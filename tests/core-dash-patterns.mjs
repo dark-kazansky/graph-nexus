@@ -25,7 +25,7 @@
 import assert from 'node:assert';
 import {
   solveDashPattern, flowOffset, solveFlowPattern, resolveStrokePattern,
-} from '../src/dashPatterns.js';
+} from '../src/core/dashPatterns.js';
 
 /** Recovers the repeat count from a solved pattern, the same way the solver derived it. */
 const repeatsOf = (length, pattern, endDashes) =>

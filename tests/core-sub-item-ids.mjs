@@ -35,7 +35,7 @@
  * Run: node core-sub-item-ids.mjs   (also run by `npm test`)
  */
 import assert from 'node:assert';
-import { parseSubId } from '../src/subItemIds.js';
+import { parseSubId } from '../src/core/subItemIds.js';
 
 /** A glyph, as the parser reads it: `p` is its declared position, `r` its radius. */
 const glyph = (p, r) => ({ p, r });

@@ -27,7 +27,7 @@
  * Run: node core-enclosing-circle.mjs   (also run by `npm test`)
  */
 import assert from 'node:assert';
-import { radialExtents, fastStress } from '../src/enclosingCircle.js';
+import { radialExtents, fastStress } from '../src/core/enclosingCircle.js';
 
 const circle = (x, y, r) => ({ x, y, r });
 

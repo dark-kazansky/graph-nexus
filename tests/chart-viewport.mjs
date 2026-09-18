@@ -12,7 +12,7 @@
  * Run: node chart-viewport.mjs   (also run by `npm test`)
  */
 import assert from 'node:assert';
-import { createChartViewportApi } from '../src/chartViewportApi.js';
+import { createChartViewportApi } from '../src/chart/chartViewportApi.js';
 
 /** A controller that records every call and resolves any trailing callback. */
 function recordingController(overrides = {}) {

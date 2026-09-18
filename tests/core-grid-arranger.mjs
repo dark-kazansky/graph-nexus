@@ -25,10 +25,10 @@
 import assert from 'node:assert';
 import {
   visitExpandingGroups, normaliseGridShape, gridDimensions, createGridArranger,
-} from '../src/gridArranger.js';
+} from '../src/core/gridArranger.js';
 import {
   GROUP_SHAPE, assignLegacyRadii, enclosingCircleOf, sizeAndCentre, sizeAround, tightnessToSpacing,
-} from '../src/layoutSizing.js';
+} from '../src/core/layoutSizing.js';
 
 /** An item with a bounding box centred on its own origin. */
 const sized = (width, height) => ({

@@ -18,7 +18,7 @@
 import assert from 'node:assert';
 import {
   ARROW_SIZES, ARROW_HALF_ANGLE, ARROW_AXIS_RATIO, arrowLength, emitArrowhead,
-} from '../src/arrowheads.js';
+} from '../src/core/arrowheads.js';
 
 /**
  * An emitter that records the arguments of each `triangle` call, named per

@@ -26,9 +26,9 @@ import {
   COMPASS_ALIGNMENTS, alignOffset, positionLabel, stackLabelOffsets, marginOffset,
   labelId, indexedLabelId, labelSpecs, verticalLabelOffset, horizontalLabelOffset,
   resolveVertical, resolveHorizontal, resolveAlignment, stretchAxis,
-} from '../src/labelAlignment.js';
-import { COMPASS_DIRECTIONS, ID_SUFFIX_SEPARATOR } from '../src/constants.js';
-import { LABEL_BOX_DEFAULTS } from '../src/styleProperties.js';
+} from '../src/core/labelAlignment.js';
+import { COMPASS_DIRECTIONS, ID_SUFFIX_SEPARATOR } from '../src/core/constants.js';
+import { LABEL_BOX_DEFAULTS } from '../src/core/styleProperties.js';
 
 const near = (actual, expected, what) => assert.ok(
   Math.abs(actual - expected) < 1e-9,

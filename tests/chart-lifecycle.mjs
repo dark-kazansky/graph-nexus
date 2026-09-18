@@ -9,7 +9,7 @@
  * Run: node chart-lifecycle.mjs   (also run by `npm test`)
  */
 import assert from 'node:assert';
-import { createChartLifecycleApi } from '../src/chartLifecycleApi.js';
+import { createChartLifecycleApi } from '../src/chart/chartLifecycleApi.js';
 
 function build(o = {}) {
   const order = [];

@@ -39,8 +39,8 @@ globalThis.document = documentStub;
 
 const {
   firstNumberIn, sizeCanvasToContainer, resolveContainer, rampAt, detailForScale,
-} = await import('../src/canvasSizing.js');
-const { applyFont } = await import('../src/textMeasurement.js');
+} = await import('../src/core/canvasSizing.js');
+const { applyFont } = await import('../src/chart/textMeasurement.js');
 
 /**
  * A canvas double. `width`/`height` are plain properties, as on a real canvas where they are the backing

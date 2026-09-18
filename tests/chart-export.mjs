@@ -9,7 +9,7 @@
  * Run: node chart-export.mjs   (also run by `npm test`)
  */
 import assert from 'node:assert';
-import { createChartExportApi } from '../src/chartExportApi.js';
+import { createChartExportApi } from '../src/export/chartExportApi.js';
 
 function build(o = {}) {
   const order = [];

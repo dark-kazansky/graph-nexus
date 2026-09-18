@@ -68,8 +68,8 @@ import {
   NON_NEGATIVE_PROPERTIES, NUMBER_OR_STRING_PROPERTIES, NUMERIC_PROPERTIES, POSITION_PROPERTIES,
   PUBLIC_HALO_KEYS, RESERVED_HALO_KEYS, STRING_PROPERTIES, STYLABLE_PROPERTIES,
   defaultForProperty, maxLabelLength, propagateFlagThroughCombos,
-} from '../src/styleProperties.js';
-import { DEFAULT_OPEN_COMBO_STYLE, STYLE } from '../src/constants.js';
+} from '../src/core/styleProperties.js';
+import { DEFAULT_OPEN_COMBO_STYLE, STYLE } from '../src/core/constants.js';
 
 /** Every table is a frozen `name -> true` lookup, so membership is the only question asked. */
 const keysOf = table => Object.keys(table);

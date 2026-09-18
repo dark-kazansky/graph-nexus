@@ -73,16 +73,16 @@ import assert from 'node:assert';
 import {
   makeCircleDescriptor, makeRectangleDescriptor, hasVisibleBorder, makeBorderDescriptor,
   makeHaloDescriptors, applyItemStyleToWidget,
-} from '../src/itemStyleRendering.js';
+} from '../src/core/itemStyleRendering.js';
 import {
   ANIMATABLE_PROPERTIES, PAINT_REBUILD_PROPERTIES, ENDPOINT_PROPERTIES, PROPERTY_INTERPOLATORS,
   prepareStyleColours, prepareAnimationColours, interpolateStyleValue, interpolateDonutStyle,
   interpolateNestedStyle, styleChangeSeverity,
-} from '../src/styleAnimation.js';
+} from '../src/core/styleAnimation.js';
 import {
   ALL_HALO_KEYS, COLOUR_PROPERTIES as COLOUR_PROPERTIES_SAMPLE, INTERNAL_HALO_KEYS, PUBLIC_HALO_KEYS,
-} from '../src/styleProperties.js';
-import { ID_SUFFIX_SEPARATOR, PrimitiveType, STYLE } from '../src/constants.js';
+} from '../src/core/styleProperties.js';
+import { ID_SUFFIX_SEPARATOR, PrimitiveType, STYLE } from '../src/core/constants.js';
 
 // --- makeCircleDescriptor: the argument ORDER is the fact ------------------------------------------
 {

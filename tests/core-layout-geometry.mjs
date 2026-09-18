@@ -23,8 +23,8 @@ import {
   DEFAULT_NODE_RADIUS, BASE_RADIUS, DUMMY_ID_PREFIX, DUMMY_ID_PATTERN, LINK_LENGTH_MODES,
   defaultDummyBounds, clampTightness, jitterPositions, splitIntoComponents, buildAdjacencyMap,
   boxCentre, boxCorners, asRect, bodyRadiusAndHeight, nodeLayoutWidth,
-} from '../src/layoutGeometry.js';
-import { PrimitiveType } from '../src/constants.js';
+} from '../src/core/layoutGeometry.js';
+import { PrimitiveType } from '../src/core/constants.js';
 
 const rect = (x1, y1, x2, y2) => ({ type: PrimitiveType.rectangle, x1, y1, x2, y2 });
 const circle = (x, y, r) => ({ type: PrimitiveType.circle, x, y, r });

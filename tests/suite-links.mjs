@@ -24,33 +24,33 @@ import assert from 'node:assert';
 
 import {
   clipShapeBounds, collapseDegenerateHalf, isTooShortForDecoration,
-} from '../src/linkGeometry.js';
+} from '../src/links/linkGeometry.js';
 import {
   arcEndpointsInsideShape, arcEndpointsVisible, circleBoxAngles, circleCircleAngles,
   circleHorizontalSegmentAngles, circleVerticalSegmentAngles, foldTrimAngle, trimArcAngleToNode,
-} from '../src/arcLinkGeometry.js';
+} from '../src/links/arcLinkGeometry.js';
 import {
   clipBezierToNodes, clipFractionWithProjectionLimit, findBezierEndpoint,
   measureBezierMidpoint, trimBezierControlPoints,
-} from '../src/bezierLinkGeometry.js';
+} from '../src/links/bezierLinkGeometry.js';
 import {
   buildBezierControlPoints, emitBezierLink, emitStraightLink, LABEL_FRACTIONS, placeBezierAnchors,
-} from '../src/linkRendering.js';
-import { emitArcArrowhead, emitArcLink, emitLinkHalos } from '../src/arcLinkRendering.js';
-import { ARROW_AXIS_RATIO, arrowLength } from '../src/arrowheads.js';
-import { backOffForArrowhead, uprightTextAngle } from '../src/linkEndpoints.js';
+} from '../src/links/linkRendering.js';
+import { emitArcArrowhead, emitArcLink, emitLinkHalos } from '../src/links/arcLinkRendering.js';
+import { ARROW_AXIS_RATIO, arrowLength } from '../src/core/arrowheads.js';
+import { backOffForArrowhead, uprightTextAngle } from '../src/core/linkEndpoints.js';
 import {
   applyOrientationToLevels, assignInternalLinkOffsets, ORIENTATIONS, toNonNegativeNumber,
-} from '../src/internalLinkDetours.js';
-import { createAggregateLinkManager } from '../src/linkAggregation.js';
-import { cubicBezierEase, defaultEase, linearEase } from '../src/bezierEasing.js';
+} from '../src/links/internalLinkDetours.js';
+import { createAggregateLinkManager } from '../src/links/linkAggregation.js';
+import { cubicBezierEase, defaultEase, linearEase } from '../src/core/bezierEasing.js';
 import {
   COARSE_QUADRATURE, evaluateAcrossSplit, evaluateCubic, FINE_QUADRATURE, FINE_SAMPLE_COUNT,
   remapThroughMidpoint,
-} from '../src/bezierMath.js';
-import { LAYER } from '../src/layerStack.js';
-import { INTERNAL_HALO_KEYS } from '../src/styleProperties.js';
-import { LinkShape, STYLE } from '../src/constants.js';
+} from '../src/core/bezierMath.js';
+import { LAYER } from '../src/core/layerStack.js';
+import { INTERNAL_HALO_KEYS } from '../src/core/styleProperties.js';
+import { LinkShape, STYLE } from '../src/core/constants.js';
 
 // ==================================================================================================
 // Harness

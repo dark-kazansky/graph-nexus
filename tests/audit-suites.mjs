@@ -17,18 +17,21 @@
  * Usage: node audit-suites.mjs [minimumFanIn]
  */
 import { readdirSync, readFileSync } from 'node:fs';
+import { listSrcModules, referencedModules } from './srcModules.mjs';
 
 const minimumFanIn = Number(process.argv[2] || 0);
 const SUITE_DIR = 'tests';                                 // where the `*.mjs` suites live
 
-const moduleFiles = readdirSync('src').filter(name => name.endsWith('.js'));
+// `src/` is in domain folders now; `listSrcModules` walks it recursively and excludes the barrel and
+// `src/data/`. Intra-`src` imports are folder-relative, so importers are keyed on the basename.
+const modules = listSrcModules();
+const moduleFiles = modules.map(m => m.file);
 
 /** module -> set of modules importing it */
 const importers = new Map();
-for (const file of moduleFiles) {
-  if (file === 'index.js') continue;                       // a barrel, not a consumer
-  const text = readFileSync(`src/${file}`, 'utf8');
-  for (const match of text.matchAll(/from '\.\/([A-Za-z0-9_]+)\.js'/g)) {
+for (const { file, path } of modules) {
+  const text = readFileSync(path, 'utf8');
+  for (const match of text.matchAll(/from ['"](?:\.\.?\/[A-Za-z0-9_/]*\/)?([A-Za-z0-9_]+)\.js['"]/g)) {
     const target = `${match[1]}.js`;
     if (target === file) continue;
     if (!importers.has(target)) importers.set(target, new Set());
@@ -40,10 +43,7 @@ for (const file of moduleFiles) {
 const covered = new Set();
 const suiteFiles = readdirSync(SUITE_DIR).filter(name => name.endsWith('.mjs'));
 for (const file of suiteFiles) {
-  const text = readFileSync(`${SUITE_DIR}/${file}`, 'utf8');
-  for (const match of text.matchAll(/['"`]\.\.\/src\/([A-Za-z0-9_]+)\.js/g)) {
-    covered.add(`${match[1]}.js`);
-  }
+  for (const target of referencedModules(readFileSync(`${SUITE_DIR}/${file}`, 'utf8'))) covered.add(target);
 }
 
 // Every module is a row, NOT just the ones some other module imports. Building the rows from

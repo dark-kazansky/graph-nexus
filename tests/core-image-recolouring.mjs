@@ -81,8 +81,8 @@ globalThis.document = {
   }],
 };
 
-const { createImageRecolourer, createDebugCanvas } = await import('../src/imageRecolouring.js');
-const { NAMED_COLORS, parseColorChannels, rgbToHsl, hslToRgb } = await import('../src/color.js');
+const { createImageRecolourer, createDebugCanvas } = await import('../src/core/imageRecolouring.js');
+const { NAMED_COLORS, parseColorChannels, rgbToHsl, hslToRgb } = await import('../src/core/color.js');
 
 const BRAND = parseColorChannels(NAMED_COLORS.ci);
 const BRAND_HSL = rgbToHsl(BRAND[0], BRAND[1], BRAND[2]);

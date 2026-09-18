@@ -36,13 +36,13 @@ import assert from 'node:assert';
 import {
   DefaultSchedule, GROUP_PACKING_DEFAULTS, COMBO_PACKING_DEFAULTS, GroupPacking, createGroupPacking,
   diskPacking, OverlapRemoval, removeOverlaps,
-} from '../src/diskPacking.js';
-import { LayoutProperty } from '../src/layoutCommon.js';
-import { buildProperty } from '../src/propertyBags.js';
-import { ConstantPropertyMap } from '../src/vertexArrays.js';
-import { fromArray } from '../src/lazyIterators.js';
-import { Solver as PackingSolver } from '../src/circlePacking.js';
-import { tensorOfShape, unstack } from '../src/tensor.js';
+} from '../src/core/diskPacking.js';
+import { LayoutProperty } from '../src/core/layoutCommon.js';
+import { buildProperty } from '../src/core/propertyBags.js';
+import { ConstantPropertyMap } from '../src/core/vertexArrays.js';
+import { fromArray } from '../src/core/lazyIterators.js';
+import { Solver as PackingSolver } from '../src/core/circlePacking.js';
+import { tensorOfShape, unstack } from '../src/core/tensor.js';
 
 /** Convergence at or below this is "stalled". Restated so a change to the constant fails here. */
 const CONVERGENCE_STALL = 0.04;

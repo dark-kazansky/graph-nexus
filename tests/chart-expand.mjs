@@ -13,7 +13,7 @@
  * Run: node chart-expand.mjs   (also run by `npm test`)
  */
 import assert from 'node:assert';
-import { createChartExpandApi } from '../src/chartExpandApi.js';
+import { createChartExpandApi } from '../src/chart/chartExpandApi.js';
 
 function build(o = {}) {
   const order = [];

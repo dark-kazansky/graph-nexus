@@ -41,7 +41,7 @@ import assert from 'node:assert';
 import {
   LinkShape, PrimitiveType, AreaType, PathCommand,
   DEFAULT_OPEN_COMBO_STYLE, STYLE, COMPASS_DIRECTIONS, ID_SUFFIX_SEPARATOR, FRAME_DURATION_MS,
-} from '../src/constants.js';
+} from '../src/core/constants.js';
 
 /* ===================================================================== enums */
 {

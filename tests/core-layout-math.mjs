@@ -43,18 +43,18 @@ import assert from 'node:assert';
 import {
   layoutMath, dot2d,
   LinearQuadTree, unit, lerp2d, circleIntersecting, pointExtents, circleExtents, rectExtents,
-} from '../src/layoutMath.js';
-import { Quadtree, quadtrees } from '../src/quadtree.js';
-import { boxes } from '../src/box.js';
-import { binPacking } from '../src/binPacking.js';
-import { circlePacking } from '../src/circlePacking.js';
-import { concavity } from '../src/concavity.js';
-import { dbscan } from '../src/dbscan.js';
-import { fastStress, radialExtents } from '../src/enclosingCircle.js';
+} from '../src/core/layoutMath.js';
+import { Quadtree, quadtrees } from '../src/core/quadtree.js';
+import { boxes } from '../src/core/box.js';
+import { binPacking } from '../src/core/binPacking.js';
+import { circlePacking } from '../src/core/circlePacking.js';
+import { concavity } from '../src/core/concavity.js';
+import { dbscan } from '../src/core/dbscan.js';
+import { fastStress, radialExtents } from '../src/core/enclosingCircle.js';
 import {
   ORIGIN, boundsOfBoxes, boundsOfCircles, boundsOfPoints, circumcircle, delaunay, lerpTowards,
   normalise,
-} from '../src/delaunay.js';
+} from '../src/core/delaunay.js';
 
 // --- the namespace: every member, pinned to its source --------------------------------------------
 {

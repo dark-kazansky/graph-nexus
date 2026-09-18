@@ -35,7 +35,7 @@ import {
   utcFieldsToLocalDate, truncateUtcTime, addUtcInterval, padToTwoDigits, DATE_TOKEN_PATTERN,
   DATE_TOKEN_FORMATTERS, formatUtcDate, toUtcTimestamp, CATEGORY_PALETTE, DEFAULT_SLIDER_COLOUR,
   darkenPalette,
-} from '../src/dateFormat.js';
+} from '../src/core/dateFormat.js';
 
 const iso = timestamp => new Date(timestamp).toISOString();
 /** Wed 17 Mar 2021 14:37:52.483 UTC. Every field is distinct and non-round, so nothing cancels. */

@@ -44,8 +44,8 @@
  * Run: node core-drag-gestures.mjs   (also run by `npm test`)
  */
 import assert from 'node:assert';
-import { createLinkDragger } from '../src/createLinkDragger.js';
-import { viewPanDragger } from '../src/viewPanDragger.js';
+import { createLinkDragger } from '../src/core/createLinkDragger.js';
+import { viewPanDragger } from '../src/core/viewPanDragger.js';
 
 /**
  * An event bus double that records what was fired.

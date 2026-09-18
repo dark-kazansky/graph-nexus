@@ -14,8 +14,8 @@
  * Run: node node-widgets.mjs   (also run by `npm test`)
  */
 import assert from 'node:assert';
-import { createNodeWidgetBuilder } from '../src/nodeWidgetBuilder.js';
-import { NAMED_COLORS } from '../src/color.js';
+import { createNodeWidgetBuilder } from '../src/items/nodeWidgetBuilder.js';
+import { NAMED_COLORS } from '../src/core/color.js';
 
 globalThis.document = {
   body: { appendChild() {}, removeChild() {} },

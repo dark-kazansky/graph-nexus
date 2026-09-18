@@ -96,7 +96,7 @@ const {
   measureText, fitFontSizeToDiagonal,
   wrapTextByEstimate, wrapTextGreedy,
   isContainerRtl, forgetContainerDirection,
-} = await import('../src/textMeasurement.js');
+} = await import('../src/chart/textMeasurement.js');
 
 /**
  * One unit of width per character at the reference size, and the font string is HONOURED — bold counts

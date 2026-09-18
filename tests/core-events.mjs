@@ -17,7 +17,7 @@
  * Run: node core-events.mjs   (also run by `npm test`)
  */
 import assert from 'node:assert';
-import { EventEmitter, createEventBus, nullEventBus } from '../src/events.js';
+import { EventEmitter, createEventBus, nullEventBus } from '../src/core/events.js';
 
 /** A handler that records the events it received, with a stable identity. */
 const recorder = () => {

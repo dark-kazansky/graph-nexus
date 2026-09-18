@@ -39,7 +39,7 @@
  * Run: node core-leaflet-map-controller.mjs   (also run by `npm test`)
  */
 import assert from 'node:assert';
-import { createLeafletMapController } from '../src/leafletMapController.js';
+import { createLeafletMapController } from '../src/core/leafletMapController.js';
 
 /** A Leaflet namespace double, complete enough to construct the controller. */
 const leafletOf = (leafletOverrides = {}) => {

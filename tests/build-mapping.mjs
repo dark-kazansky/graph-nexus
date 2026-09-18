@@ -31,6 +31,7 @@
  * Usage: npm run mapping
  */
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { listSrcModules } from './srcModules.mjs';
 import { join } from 'node:path';
 
 const ARTIFACT = 'test.js';
@@ -154,10 +155,12 @@ const addTo = (map, name, file) => {
   map.get(name).add(file);
 };
 
-const files = readdirSync(SRC_DIR).filter((name) => name.endsWith('.js')).sort();
+const srcModules = listSrcModules({ all: true });
+const srcPathOf = new Map(srcModules.map((m) => [m.file, m.path]));
+const files = srcModules.map((m) => m.file).sort();
 
 for (const file of files) {
-  const text = readFileSync(join(SRC_DIR, file), 'utf8');
+  const text = readFileSync(srcPathOf.get(file), 'utf8');
   const rows = text.split('\n');
 
   rows.forEach((raw, index) => {

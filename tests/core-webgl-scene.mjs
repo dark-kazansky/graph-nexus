@@ -37,8 +37,8 @@
  * Run: node core-webgl-scene.mjs
  */
 import assert from 'node:assert';
-import { createWebglScene, buildDrawList } from '../src/webglSceneState.js';
-import { createWebglCamera } from '../src/webglCamera.js';
+import { createWebglScene, buildDrawList } from '../src/core/webglSceneState.js';
+import { createWebglCamera } from '../src/core/webglCamera.js';
 
 /**
  * A walked layer. Every field carries a value unique to it, so that a descriptor built with two of

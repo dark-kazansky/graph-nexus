@@ -18,26 +18,26 @@
  */
 import assert from 'node:assert';
 
-import { createLinkDragger } from '../src/createLinkDragger.js';
-import { marqueeDragger } from '../src/marqueeDragger.js';
-import { nodeMoveDragger, comboParentsOf, alsoDragFromLegacyRequest } from '../src/nodeMoveDragger.js';
+import { createLinkDragger } from '../src/core/createLinkDragger.js';
+import { marqueeDragger } from '../src/draggers/marqueeDragger.js';
+import { nodeMoveDragger, comboParentsOf, alsoDragFromLegacyRequest } from '../src/draggers/nodeMoveDragger.js';
 import {
   resizeDragger, HANDLE_EDGES, handleEdgesFor, resizeSubIdOf, linkIsPathRouted,
   chooseDraggerKind, createDragger,
-} from '../src/resizeDragger.js';
-import { viewPanDragger } from '../src/viewPanDragger.js';
-import { panDragger } from '../src/panDragger.js';
-import { linkOffsetDragger } from '../src/linkOffsetDragger.js';
+} from '../src/draggers/resizeDragger.js';
+import { viewPanDragger } from '../src/core/viewPanDragger.js';
+import { panDragger } from '../src/draggers/panDragger.js';
+import { linkOffsetDragger } from '../src/draggers/linkOffsetDragger.js';
 import {
   drawResizeHandles, drawSquareHandle, drawCircleHandle, drawHandlesForPrimitive,
-} from '../src/selectionHandles.js';
-import { roundedRectRegions } from '../src/hitRegions.js';
+} from '../src/draggers/selectionHandles.js';
+import { roundedRectRegions } from '../src/draggers/hitRegions.js';
 import {
   createShadowHitTester, createShadowColourMap, NOTHING_HIT, MAX_SEARCH_STEPS,
-} from '../src/shadowHitTest.js';
-import { PrimitiveType } from '../src/constants.js';
-import { LAYER } from '../src/layerStack.js';
-import { NAMED_COLORS, rgb, toRgbaChannelsCached } from '../src/color.js';
+} from '../src/draggers/shadowHitTest.js';
+import { PrimitiveType } from '../src/core/constants.js';
+import { LAYER } from '../src/core/layerStack.js';
+import { NAMED_COLORS, rgb, toRgbaChannelsCached } from '../src/core/color.js';
 
 /**
  * Runs `body` with `Math.random` replaced by a fixed queue of values.

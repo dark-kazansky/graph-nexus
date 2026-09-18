@@ -31,25 +31,25 @@
  */
 import assert from 'node:assert';
 
-import { createGraphAnalysis, createNullGraphAnalysis } from '../src/graphAnalysis.js';
-import { createAnalysisCache, createAnalysisModel } from '../src/analysisCache.js';
-import { betweenness } from '../src/betweenness.js';
-import { eigenCentrality } from '../src/eigenCentrality.js';
-import { closeness, dijkstra, distances } from '../src/shortestPath.js';
-import { shortestPaths } from '../src/shortestPaths.js';
-import { linkIdsBetween, markLinks, neighbourLinks, neighbours } from '../src/neighbours.js';
-import { clusters, weightedDegrees } from '../src/clusters.js';
-import { Dbscan, dbscan } from '../src/dbscan.js';
-import { createStandaloneAnalysis } from '../src/standaloneAnalysis.js';
-import { arrangeGroupMembers, createGroupNode } from '../src/nodeGrouping.js';
-import { createGroup, createGroupTree } from '../src/groupTree.js';
-import { createLinkedList } from '../src/linkedList.js';
+import { createGraphAnalysis, createNullGraphAnalysis } from '../src/graph/graphAnalysis.js';
+import { createAnalysisCache, createAnalysisModel } from '../src/graph/analysisCache.js';
+import { betweenness } from '../src/graph/betweenness.js';
+import { eigenCentrality } from '../src/graph/eigenCentrality.js';
+import { closeness, dijkstra, distances } from '../src/graph/shortestPath.js';
+import { shortestPaths } from '../src/graph/shortestPaths.js';
+import { linkIdsBetween, markLinks, neighbourLinks, neighbours } from '../src/graph/neighbours.js';
+import { clusters, weightedDegrees } from '../src/graph/clusters.js';
+import { Dbscan, dbscan } from '../src/core/dbscan.js';
+import { createStandaloneAnalysis } from '../src/graph/standaloneAnalysis.js';
+import { arrangeGroupMembers, createGroupNode } from '../src/graph/nodeGrouping.js';
+import { createGroup, createGroupTree } from '../src/graph/groupTree.js';
+import { createLinkedList } from '../src/graph/linkedList.js';
 
-import { components } from '../src/analysisGraph.js';
-import { createEventBus } from '../src/events.js';
-import { createGridArranger } from '../src/gridArranger.js';
-import { ConstantPropertyMap } from '../src/vertexArrays.js';
-import { tensorFrom } from '../src/tensor.js';
+import { components } from '../src/core/analysisGraph.js';
+import { createEventBus } from '../src/core/events.js';
+import { createGridArranger } from '../src/core/gridArranger.js';
+import { ConstantPropertyMap } from '../src/core/vertexArrays.js';
+import { tensorFrom } from '../src/core/tensor.js';
 
 /**
  * A real analysis model over plain data. Node positions are irrelevant to every measure here except

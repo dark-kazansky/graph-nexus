@@ -34,7 +34,7 @@
  * Run: node core-draw-scheduler.mjs   (also run by `npm test`)
  */
 import assert from 'node:assert';
-import { createDrawScheduler, DEFAULT_REDRAW_QUALITY } from '../src/drawScheduler.js';
+import { createDrawScheduler, DEFAULT_REDRAW_QUALITY } from '../src/core/drawScheduler.js';
 
 /**
  * Assembles a scheduler over recording doubles.

@@ -25,6 +25,7 @@
  */
 
 import { readFileSync, readdirSync } from 'node:fs';
+import { listSrcModules } from './srcModules.mjs';
 
 const SRC = new URL('../src/', import.meta.url);
 
@@ -48,7 +49,11 @@ const NOT_A_MINIFIED_NAME = new Set([
   'y', 'w', 'h',
 ]);
 
-const files = readdirSync(SRC).filter(name => name.endsWith('.js'));
+// `src/` is in domain folders now. Keep the module LABEL as the bare `name.js` (which every provenance
+// block and every downstream message uses), and carry the real path alongside for reading.
+const srcModules = listSrcModules({ all: true });
+const files = srcModules.map(m => m.file);
+const srcPathOf = new Map(srcModules.map(m => [m.file, m.path]));
 
 /** artifact name -> [{ portedName, module }] */
 const index = new Map();
@@ -56,7 +61,7 @@ const index = new Map();
 const exportsByModule = new Map();
 
 files.forEach(name => {
-  const text = readFileSync(new URL(name, SRC), 'utf8');
+  const text = readFileSync(srcPathOf.get(name), 'utf8');
 
   // Only look inside comments: `a -> b` appears in real code too (arrow functions).
   const comments = text.match(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g) || [];

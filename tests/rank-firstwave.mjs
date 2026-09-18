@@ -50,20 +50,25 @@
  *                                             `src/` with nothing lost and nothing double-counted.
  */
 import { readdirSync, readFileSync } from 'node:fs';
+import { listSrcModules } from './srcModules.mjs';
 
 const byFile = process.argv.includes('--by-file');
 const audit = process.argv.includes('--audit');
 const limit = Number(process.argv.find(argument => /^\d+$/.test(argument)) || 0);
 
-const SRC_REFERENCE = /['"`]\.\.\/src\/([A-Za-z0-9_]+)\.js/g;
+// Folder-agnostic since the flat-to-folder move: matches `../src/X.js` and `../src/core/X.js` alike,
+// capturing the module basename (the last segment before `.js`).
+const SRC_REFERENCE = /['"`]\.\.\/src\/(?:[A-Za-z0-9_/]+\/)?([A-Za-z0-9_]+)\.js/g;
 
-const moduleFiles = readdirSync('src').filter(name => name.endsWith('.js') && name !== 'index.js');
+const modules = listSrcModules();
+const moduleFiles = modules.map(m => m.file);
+const pathOf = new Map(modules.map(m => [m.file, m.path]));
 
 /** module -> set of importing modules, self-imports and the barrel excluded. */
 const importers = new Map();
-for (const file of moduleFiles) {
-  const text = readFileSync(`src/${file}`, 'utf8');
-  for (const match of text.matchAll(/from '\.\/([A-Za-z0-9_]+)\.js'/g)) {
+for (const { file, path } of modules) {
+  const text = readFileSync(path, 'utf8');
+  for (const match of text.matchAll(/from ['"](?:\.\.?\/[A-Za-z0-9_/]*\/)?([A-Za-z0-9_]+)\.js['"]/g)) {
     const target = `${match[1]}.js`;
     if (target === file) continue;
     if (!importers.has(target)) importers.set(target, new Set());
@@ -136,11 +141,14 @@ for (const module of moduleFiles) {
 }
 
 const rows = [...owner.keys()]
+  // A test may reference a `src/data/` table or the barrel; those have no module path and are not
+  // rankable. Restrict to real modules.
+  .filter(module => pathOf.has(module))
   .filter(module => !measured.has(module))
   .map(module => ({
     module,
     fanIn: importers.has(module) ? importers.get(module).size : 0,
-    lines: readFileSync(`src/${module}`, 'utf8').split('\n').length,
+    lines: readFileSync(pathOf.get(module), 'utf8').split('\n').length,
     file: owner.get(module),
     also: also.has(module) ? [...also.get(module)].sort() : [],
     evidence: prose.has(module) ? 'prose' : 'none',
@@ -160,16 +168,22 @@ if (audit) {
       secondWaveOwned.add(module);
     }
   }
-  const orphans = moduleFiles.filter(m => !owner.has(m) && !secondWaveOwned.has(m));
-  const both = moduleFiles.filter(m => owner.has(m) && secondWaveOwned.has(m));
+  // Both ownership scans can pick up `src/data/` tables and the barrel; the partition is over real
+  // modules only, so restrict both sets before counting.
+  const firstOwned = [...owner.keys()].filter(m => pathOf.has(m));
+  const suiteOwned = [...secondWaveOwned].filter(m => pathOf.has(m));
+  const firstSet = new Set(firstOwned);
+  const suiteSet = new Set(suiteOwned);
+  const orphans = moduleFiles.filter(m => !firstSet.has(m) && !suiteSet.has(m));
+  const both = moduleFiles.filter(m => firstSet.has(m) && suiteSet.has(m));
   console.log(`modules in src/            ${moduleFiles.length}`);
-  console.log(`  owned by a first-wave file ${owner.size}`);
-  console.log(`  owned by a suite           ${secondWaveOwned.size}`);
+  console.log(`  owned by a first-wave file ${firstOwned.length}`);
+  console.log(`  owned by a suite           ${suiteOwned.length}`);
   console.log(`  referenced by no test      ${orphans.length}${orphans.length ? `  ${orphans.join(' ')}` : ''}`);
   console.log(`  claimed by both            ${both.length}${both.length ? `  ${both.join(' ')}` : ''}`);
   console.log(`measured (PROGRESS.md rows)  ${measured.size}`);
   console.log(`first-wave still unmeasured  ${rows.length}`);
-  const accounted = owner.size + secondWaveOwned.size + orphans.length - both.length;
+  const accounted = firstOwned.length + suiteOwned.length + orphans.length - both.length;
   console.log(accounted === moduleFiles.length
     ? 'partition OK — every module is accounted for exactly once'
     : `PARTITION BROKEN — ${accounted} accounted for, ${moduleFiles.length} exist`);

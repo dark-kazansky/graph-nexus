@@ -61,8 +61,8 @@ globalThis.document = {
 const {
   UNASSIGNED_ATLAS_COORDINATES, newImageRecord, highResSourceFor, imageTypeOf, invalidImageError,
   circularCutoutOf, toDataUri,
-} = await import('../src/imageRecords.js');
-const { hasExtension } = await import('../src/coreUtils.js');
+} = await import('../src/core/imageRecords.js');
+const { hasExtension } = await import('../src/chart/coreUtils.js');
 
 /** Runs `work` with a fresh call log and a working context, returning the log. */
 const withCanvas = (work) => {

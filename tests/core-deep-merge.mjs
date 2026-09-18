@@ -18,7 +18,7 @@
  * Run: node core-deep-merge.mjs   (also run by `npm test`)
  */
 import assert from 'node:assert';
-import { mergeAll, cloneIfPlainObject, isPlainObject } from '../src/deepMerge.js';
+import { mergeAll, cloneIfPlainObject, isPlainObject } from '../src/core/deepMerge.js';
 
 // --- isPlainObject: the predicate the whole module turns on ----------------------------------------
 {

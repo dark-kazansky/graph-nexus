@@ -22,8 +22,8 @@
 import assert from 'node:assert';
 import {
   anchorOffset, primitiveBounds, circleContainsPoint, circleContainsRect,
-} from '../src/primitiveBounds.js';
-import { PrimitiveType } from '../src/constants.js';
+} from '../src/core/primitiveBounds.js';
+import { PrimitiveType } from '../src/core/constants.js';
 
 const QUARTER_TURN = Math.PI / 2;
 /** An `itemPrimitives` bag with the three fields `anchorOffset` reads. */

@@ -8,7 +8,7 @@
  * Run: node chart-surface.mjs   (also run by `npm test`)
  */
 import assert from 'node:assert';
-import { assembleChartApi, chartApiNoop } from '../src/chartApiSurface.js';
+import { assembleChartApi, chartApiNoop } from '../src/chart/chartApiSurface.js';
 
 const build = (o = {}) => assembleChartApi({
   publicMethods: o.publicMethods ?? { merge: () => 'MERGE', layout: () => 'LAYOUT' },

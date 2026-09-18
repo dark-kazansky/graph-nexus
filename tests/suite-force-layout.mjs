@@ -31,37 +31,37 @@ import {
   FORCE_DIRECTED_DEFAULTS, unbiasedMoment, biasedRepulsionKernel, attractionKernel,
   edgeReweightingKernel, createVertexState, createEdgeState, createClusterState,
   createSharedEdgeState, Schedule, GroupEngine, ForceDirected, createForceDirected, forceDirected,
-} from '../src/forceDirected.js';
+} from '../src/layout/force/forceDirected.js';
 import {
   makeQuadNode, insertPoint, visitQuadtree, accumulateCharge, applyRepulsion,
-} from '../src/nbodyRepulsion.js';
+} from '../src/layout/force/nbodyRepulsion.js';
 import {
   OrganicPhase, INITIALISATION_MODES, ORGANIC_DEFAULTS, OrganicLayout, createOrganic, organic,
-} from '../src/organic.js';
-import { collapseUnpinnedToCentre, runOrganicComponents } from '../src/organicOrchestrator.js';
+} from '../src/layout/force/organic.js';
+import { collapseUnpinnedToCentre, runOrganicComponents } from '../src/layout/force/organicOrchestrator.js';
 import {
   LINK_RELAXATION_DEFAULTS, LinkRelaxation, createLinkRelaxation, linkRelaxation,
-} from '../src/linkRelaxation.js';
-import { assignLevelsByDistance, assignLevels } from '../src/distanceLevels.js';
+} from '../src/layout/force/linkRelaxation.js';
+import { assignLevelsByDistance, assignLevels } from '../src/layout/force/distanceLevels.js';
 import {
   buildLevelIndexMap, assignCustomLevels, assignLevelsFromProperty,
-} from '../src/customLevels.js';
-import { AdjacencyGraph } from '../src/adjacencyGraph.js';
-import { LayoutProperty } from '../src/layoutCommon.js';
-import { fromArray } from '../src/lazyIterators.js';
+} from '../src/layout/force/customLevels.js';
+import { AdjacencyGraph } from '../src/core/adjacencyGraph.js';
+import { LayoutProperty } from '../src/core/layoutCommon.js';
+import { fromArray } from '../src/core/lazyIterators.js';
 // The three collaborators that make `LinkRelaxation.run` drivable: the analysis graph the solver walks,
 // the property bag it reads every input through, and the label mapping that is what `@@vAdaptive` /
 // `@@eAdaptive` actually are at runtime. All real — see the note above the constraint-solver section.
-import { buildAnalysisGraph } from '../src/analysisGraph.js';
-import { buildLayoutProperties } from '../src/layoutProperties.js';
-import { buildLabelMapping } from '../src/propertyBags.js';
+import { buildAnalysisGraph } from '../src/core/analysisGraph.js';
+import { buildLayoutProperties } from '../src/core/layoutProperties.js';
+import { buildLabelMapping } from '../src/core/propertyBags.js';
 // Only to check the KEY the orchestrator's phantom `fixed` entry lands under, which the assertion there turns
 // on. Covered by its own suite; used here so that reasoning is not left as an assumption.
-import { toIdLookup } from '../src/coreUtils.js';
-import { PhasedLayout } from '../src/phasedLayout.js';
+import { toIdLookup } from '../src/chart/coreUtils.js';
+import { PhasedLayout } from '../src/core/phasedLayout.js';
 // Used to pin the ARGUMENTS `Schedule.theta` passes, which is the part a monotonicity law cannot see. The
 // helper itself is covered by its own suite.
-import { logisticBlend } from '../src/random.js';
+import { logisticBlend } from '../src/core/random.js';
 
 const close = (actual, expected, why, tolerance = 1e-9) =>
   assert.ok(Math.abs(actual - expected) < tolerance, `${why}: ${actual} !== ${expected}`);

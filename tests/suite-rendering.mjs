@@ -182,39 +182,39 @@ installDom();
 import {
   addGradientStop, applyDash, createGradient, drawCircle, drawImage, drawRect, drawRoundedRect,
   drawText, drawTriangle, resetDash, resolveStyle, strokeArc, strokeBezier, strokeLine, strokePath,
-} from '../src/canvas2dBackend.js';
+} from '../src/render/canvas2dBackend.js';
 import {
   CANVAS_2D_HANDLERS, clearCanvas, compositeCanvas, createOffscreenContext, drawToCanvas,
-} from '../src/canvasRenderer.js';
-import { drawLayers, setPrimitiveRenderer } from '../src/drawLoop.js';
-import { createDrawScheduler, DEFAULT_REDRAW_QUALITY } from '../src/drawScheduler.js';
+} from '../src/render/canvasRenderer.js';
+import { drawLayers, setPrimitiveRenderer } from '../src/core/drawLoop.js';
+import { createDrawScheduler, DEFAULT_REDRAW_QUALITY } from '../src/core/drawScheduler.js';
 import {
   applyCssGradient, paintBackgroundColour, paintBackgroundGradient,
-} from '../src/backgroundPaint.js';
-import { createPrimitiveLayers, EXTRAS_LIST_ID } from '../src/primitiveLayers.js';
+} from '../src/render/backgroundPaint.js';
+import { createPrimitiveLayers, EXTRAS_LIST_ID } from '../src/render/primitiveLayers.js';
 import {
   makeArcBuilder, makeBezierBuilder, makeCircleBuilder, makeImageBuilder, makeLineBuilder,
   makeRectBuilder, makeTextBuilder, makeTriangleBuilder,
-} from '../src/primitiveFactory.js';
+} from '../src/render/primitiveFactory.js';
 import {
   createUnboundedViewport, PRIMITIVE_RENDERERS, renderPrimitive, renderText, renderTriangle,
-} from '../src/primitiveRenderers.js';
+} from '../src/core/primitiveRenderers.js';
 import {
   buildRoundedRectPath, renderCircle, resolveBorderWidth, resolveFillAndStroke,
-} from '../src/shapeRendering.js';
-import { rectBounds, renderCustomShape, renderImage, renderLine, renderRect } from '../src/rectRendering.js';
+} from '../src/core/shapeRendering.js';
+import { rectBounds, renderCustomShape, renderImage, renderLine, renderRect } from '../src/core/rectRendering.js';
 import {
   arcGradient, buildArcSegments, interpolateColourRamp, pointOnCircle, renderArc,
-} from '../src/arcRendering.js';
+} from '../src/core/arcRendering.js';
 import {
   buildBezierGradients, buildTangentGradient, projectOntoRay, renderBezier,
-} from '../src/bezierRendering.js';
-import { emitFontIcon, emitGlyph, emitGlyphRow, ICON_BOX_FACTOR } from '../src/glyphRendering.js';
-import { withItemLayer } from '../src/itemLayerScope.js';
-import { measureText } from '../src/textMeasurement.js';
-import { PrimitiveType, AreaType, STYLE } from '../src/constants.js';
-import { NAMED_COLORS } from '../src/color.js';
-import { LAYER } from '../src/layerStack.js';
+} from '../src/core/bezierRendering.js';
+import { emitFontIcon, emitGlyph, emitGlyphRow, ICON_BOX_FACTOR } from '../src/render/glyphRendering.js';
+import { withItemLayer } from '../src/core/itemLayerScope.js';
+import { measureText } from '../src/chart/textMeasurement.js';
+import { PrimitiveType, AreaType, STYLE } from '../src/core/constants.js';
+import { NAMED_COLORS } from '../src/core/color.js';
+import { LAYER } from '../src/core/layerStack.js';
 
 /* ------------------------------------------------------------- shared fixtures */
 

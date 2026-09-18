@@ -68,6 +68,38 @@ list in fan-in order.
 
 ---
 
+## Source layout
+
+`src/` is organised into domain folders, not a flat directory. The split is by the same domains the suites
+use, and matches how the modules were mutation-tested:
+
+| folder | count | what |
+|---|---|---|
+| `src/core/` | 108 | shared primitives and utilities (geometry, colour, text, events, graph traversal, the label and glyph builders, the generic layout helpers) — everything imported broadly rather than owned by one feature |
+| `src/layout/` | 38 | `layered/`, `force/`, `infra/`, `packing/` sub-folders — the layout engines and their scaffolding |
+| `src/items/` | 16 | item model, generation, selection, the chart-fade and overlay managers, the lens |
+| `src/chart/` | 13 | the chart API facade and its nine slices, plus `coreUtils`/`textMeasurement` that the facade owns |
+| `src/export/` | 12 | PDF/SVG/image export plugins and their setup |
+| `src/graph/` | 12 | analysis — centrality, clustering, components, shortest paths |
+| `src/combos/` | 10 | combo layout, geometry, transfer, pending changes |
+| `src/webgl/` | 9 | shaders, atlases, the WebGL renderer and its writers |
+| `src/draggers/` | 8 | drag gestures and hit testing |
+| `src/links/` | 7 | link geometry, rendering, aggregation |
+| `src/timebar/` | 7 | the time bar component, controller, model and drawing |
+| `src/input/` | 6 | input wiring, pointer/keyboard handlers, the Leaflet input adapter |
+| `src/render/` | 6 | the 2D render pipeline |
+| `src/data/` | 2 | pure data tables (`bidiTables`, base64 `shaderSources`) — not behavioural modules |
+
+`src/index.js` stays at the root as the barrel. Intra-`src` imports are folder-relative (`./x.js` within a
+folder, `../core/x.js` across); tests import `../src/<folder>/<module>.js`. **The tooling reads the tree
+through `tests/srcModules.mjs`** — `listSrcModules()` walks it recursively and `referencedModules()` matches
+a `../src/...` reference folder-agnostically — so every audit, queue and the status generator is layout-aware
+in one place. The flat-to-folder move rewrote ~1,550 import specifiers mechanically; the full `npm test`
+chain, all 18 audits, both queue scripts and the coverage audit pass unchanged, which is the evidence the
+move preserved behaviour.
+
+---
+
 ## What is left to do
 
 Read this first. Everything below it is either detail or history.

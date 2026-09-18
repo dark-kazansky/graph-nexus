@@ -22,7 +22,7 @@
 import assert from 'node:assert';
 import {
   containsArabic, codePointOf, splitCodePoints, joinGraphemes, createGraphemeCache,
-} from '../src/unicode.js';
+} from '../src/core/unicode.js';
 
 const cp = (...points) => String.fromCodePoint(...points);
 const ZWJ = cp(0x200d);

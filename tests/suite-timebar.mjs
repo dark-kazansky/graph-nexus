@@ -47,7 +47,7 @@ import {
   TIMEBAR_LAYER_DEFINITIONS,
   TIMEBAR_LINE_ID_PATTERN,
   TimebarLayer,
-} from '../src/timebarOptions.js';
+} from '../src/timebar/timebarOptions.js';
 import {
   SELECTION_LINE_ID_SEPARATOR,
   SMOOTH_SAMPLES_PER_BAR,
@@ -67,18 +67,18 @@ import {
   rangeHasMarkedItem,
   recordSelectionValues,
   sampleSmoothTotals,
-} from '../src/timebarDrawing.js';
-import { createTimebarModel } from '../src/timebarModel.js';
-import { createTimebarController } from '../src/timebarController.js';
-import * as pointer from '../src/timebarPointer.js';
-import { throwDestroyed } from '../src/timebarComponent.js';
-import { drawSmoothArea } from '../src/canvasSmoothArea.js';
-import { PathCommand } from '../src/constants.js';
-import { scaleAlpha } from '../src/color.js';
-import { CATEGORY_PALETTE, TIME_UNIT, darkenPalette } from '../src/dateFormat.js';
-import { CURSOR_ASSETS } from '../src/cursorAssets.js';
+} from '../src/timebar/timebarDrawing.js';
+import { createTimebarModel } from '../src/timebar/timebarModel.js';
+import { createTimebarController } from '../src/timebar/timebarController.js';
+import * as pointer from '../src/timebar/timebarPointer.js';
+import { throwDestroyed } from '../src/timebar/timebarComponent.js';
+import { drawSmoothArea } from '../src/timebar/canvasSmoothArea.js';
+import { PathCommand } from '../src/core/constants.js';
+import { scaleAlpha } from '../src/core/color.js';
+import { CATEGORY_PALETTE, TIME_UNIT, darkenPalette } from '../src/core/dateFormat.js';
+import { CURSOR_ASSETS } from '../src/core/cursorAssets.js';
 // `applyFont` is the only observer of the font cache `privateSetSize` clears; see the resize block.
-import { applyFont } from '../src/textMeasurement.js';
+import { applyFont } from '../src/chart/textMeasurement.js';
 
 /* ------------------------------------------------------------------ harness */
 
@@ -5238,7 +5238,7 @@ globalThis.Image = class TimebarImageStub {
   removeEventListener() {}
 };
 
-const { createTimebarComponent } = await import('../src/timebarComponent.js');
+const { createTimebarComponent } = await import('../src/timebar/timebarComponent.js');
 
 /** The methods the component delegates to the controller, all replaced by recorders. */
 const DELEGATED = ['load', 'options', 'pan', 'range', 'merge', 'removeItem', 'zoom',

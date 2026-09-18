@@ -10,9 +10,9 @@
  * Run: node chart-wiring.mjs   (also run by `npm test`)
  */
 import assert from 'node:assert';
-import { wireChartServices, wireDrawScheduling } from '../src/chartWiring.js';
-import { createChartQueryHelpers } from '../src/chartQueryHelpers.js';
-import { applyDefaults } from '../src/coreUtils.js';
+import { wireChartServices, wireDrawScheduling } from '../src/chart/chartWiring.js';
+import { createChartQueryHelpers } from '../src/chart/chartQueryHelpers.js';
+import { applyDefaults } from '../src/chart/coreUtils.js';
 
 // --- harness --------------------------------------------------------------------------------------
 function buildWiring(o = {}) {

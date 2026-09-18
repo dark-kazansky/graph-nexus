@@ -30,8 +30,8 @@ import assert from 'node:assert';
 import {
   SEQUENTIAL_LAYOUT_NAME, ALIGNED_SPACING, runSequentialCoordinates, buildLevelStructure,
   EXTENT_READERS_BY_DIRECTION, measureExtents, initialiseLevelAdjacency, compactOrderPositions,
-} from '../src/sequentialStructure.js';
-import { defaultDummyBounds } from '../src/layoutGeometry.js';
+} from '../src/core/sequentialStructure.js';
+import { defaultDummyBounds } from '../src/core/layoutGeometry.js';
 
 const extent = (before, after) => ({ before, after });
 /** An item shaped as the coordinate passes expect. */
