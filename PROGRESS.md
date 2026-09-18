@@ -61,7 +61,7 @@ list in fan-in order.
 | Exports from `src/index.js` | 1,300 |
 | Reconstructed source lines | 76,294 |
 | Artifact lines | 28,823 |
-| `GAPS.md` | 29,030 lines |
+| `GAPS.md` | 29,066 lines |
 | Audit scripts | 18, plus the `mutate.mjs` driver, the `build-mapping.mjs` generator, the `rank-unmeasured.mjs` and `rank-firstwave.mjs` queues, the `gaps-index.mjs` index and this script |
 
 <!-- END GENERATED STATUS -->
