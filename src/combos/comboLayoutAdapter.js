@@ -4,7 +4,7 @@
  * Artifact provenance (13310–13325): `ix` -> `createComboLayoutAdapter`.
  */
 
-import { createGraphAnalysis } from '../graph/graphAnalysis.js';
+import { createGraphAnalysis } from '../graph-analysis/graphAnalysis.js';
 import { nullEventBus } from '../core/events.js';
 import { nullHandlerRegistry } from '../core/handlerRegistry.js';
 import { createLayoutDispatcher } from '../layout/infra/layoutDispatcher.js';

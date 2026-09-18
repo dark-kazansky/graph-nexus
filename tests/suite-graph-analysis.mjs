@@ -31,19 +31,19 @@
  */
 import assert from 'node:assert';
 
-import { createGraphAnalysis, createNullGraphAnalysis } from '../src/graph/graphAnalysis.js';
-import { createAnalysisCache, createAnalysisModel } from '../src/graph/analysisCache.js';
-import { betweenness } from '../src/graph/betweenness.js';
-import { eigenCentrality } from '../src/graph/eigenCentrality.js';
-import { closeness, dijkstra, distances } from '../src/graph/shortestPath.js';
-import { shortestPaths } from '../src/graph/shortestPaths.js';
-import { linkIdsBetween, markLinks, neighbourLinks, neighbours } from '../src/graph/neighbours.js';
-import { clusters, weightedDegrees } from '../src/graph/clusters.js';
+import { createGraphAnalysis, createNullGraphAnalysis } from '../src/graph-analysis/graphAnalysis.js';
+import { createAnalysisCache, createAnalysisModel } from '../src/graph-analysis/analysisCache.js';
+import { betweenness } from '../src/graph-analysis/betweenness.js';
+import { eigenCentrality } from '../src/graph-analysis/eigenCentrality.js';
+import { closeness, dijkstra, distances } from '../src/graph-analysis/shortestPath.js';
+import { shortestPaths } from '../src/graph-analysis/shortestPaths.js';
+import { linkIdsBetween, markLinks, neighbourLinks, neighbours } from '../src/graph-analysis/neighbours.js';
+import { clusters, weightedDegrees } from '../src/graph-analysis/clusters.js';
 import { Dbscan, dbscan } from '../src/core/dbscan.js';
-import { createStandaloneAnalysis } from '../src/graph/standaloneAnalysis.js';
-import { arrangeGroupMembers, createGroupNode } from '../src/graph/nodeGrouping.js';
-import { createGroup, createGroupTree } from '../src/graph/groupTree.js';
-import { createLinkedList } from '../src/graph/linkedList.js';
+import { createStandaloneAnalysis } from '../src/graph-analysis/standaloneAnalysis.js';
+import { arrangeGroupMembers, createGroupNode } from '../src/graph-analysis/nodeGrouping.js';
+import { createGroup, createGroupTree } from '../src/graph-analysis/groupTree.js';
+import { createLinkedList } from '../src/graph-analysis/linkedList.js';
 
 import { components } from '../src/graph-core/analysisGraph.js';
 import { createEventBus } from '../src/core/events.js';

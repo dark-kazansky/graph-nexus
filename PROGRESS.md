@@ -83,7 +83,7 @@ use, and matches how the modules were mutation-tested:
 | `src/layout/` | 38 | `layered/`, `force/`, `infra/`, `packing/` sub-folders — the layout engines |
 | `src/layout-core/` | 15 | layout scaffolding shared across engines — factory, properties, geometry, math, sizing, runners, node metrics, tree/organic/phased/sequential helpers |
 | `src/webgl/` | 13 | shaders, atlases, the WebGL renderer, its writers, camera, quad packing, scene state, support probes |
-| `src/graph/` | 12 | analysis — centrality, clustering, dbscan, shortest paths, neighbours, group tree |
+| `src/graph-analysis/` | 12 | analysis measures — centrality, clustering, dbscan, shortest paths, neighbours, group tree. Named to match its `createGraphAnalysis` API and `suite-graph-analysis`, and to pair with `graph-core` (the structures these run on) |
 | `src/geometry/` | 11 | pure geometry and math — bezier math, box, concavity, enclosing circle, delaunay, quadtree, tensor, anchors, vertex arrays |
 | `src/input/` | 11 | input wiring, pointer/keyboard handlers, the Leaflet input adapter, interaction/drag controllers, viewport, view-pan and link draggers |
 | `src/combos/` | 10 | combo layout, geometry, transfer, pending changes |
@@ -105,7 +105,7 @@ layout-aware in one place. The move happened in two passes: first flat → coars
 then splitting the 108-module `core/` catch-all into the functional folders above (~1,550 more). The full
 `npm test` chain, all 18 audits, both queue scripts and the coverage audit pass unchanged, which is the
 evidence the move preserved behaviour. The `-core` suffix marks the shared-primitive layer of a domain
-(`graph-core`/`layout-core`/`packing-core`) as distinct from the feature modules (`graph`/`layout`).
+(`graph-core`/`layout-core`/`packing-core`) as distinct from the feature modules (`graph-analysis`/`layout`).
 
 ---
 

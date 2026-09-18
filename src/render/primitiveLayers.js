@@ -28,8 +28,8 @@ import { PrimitiveType } from '../core/constants.js';
 import { unionBoxList } from '../geometry/geometry.js';
 import { createShapeList } from '../geometry/anchorTransforms.js';
 import { createAnchorBuffer } from '../geometry/anchorBuffer.js';
-import { createLinkedList } from '../graph/linkedList.js';
-import { createGroupTree } from '../graph/groupTree.js';
+import { createLinkedList } from '../graph-analysis/linkedList.js';
+import { createGroupTree } from '../graph-analysis/groupTree.js';
 import { primitiveBounds } from './primitiveBounds.js';
 import { clearCanvas, drawToCanvas } from './canvasRenderer.js';
 import {

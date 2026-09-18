@@ -85,7 +85,7 @@ import {
   forEachValue,
   toArray,
 } from '../chart/coreUtils.js';
-import { createGraphAnalysis, createNullGraphAnalysis } from '../graph/graphAnalysis.js';
+import { createGraphAnalysis, createNullGraphAnalysis } from '../graph-analysis/graphAnalysis.js';
 import { createAggregateLinkManager } from '../links/linkAggregation.js';
 import { boundsOfNodes, createNodeMetrics } from '../layout-core/nodeMetrics.js';
 import { effectiveScaleFactor } from '../layout-core/nodeShape.js';

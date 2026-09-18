@@ -14,7 +14,7 @@
 
 import { forEachValue } from '../../chart/coreUtils.js';
 import { buildAdjacencyMap } from '../../layout-core/layoutGeometry.js';
-import { createGroupNode } from '../../graph/nodeGrouping.js';
+import { createGroupNode } from '../../graph-analysis/nodeGrouping.js';
 
 /**
  * Separator for composite keys.

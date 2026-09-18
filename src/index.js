@@ -68,16 +68,16 @@ export { Lens, LensSchedule, createLens, createLensPhase, lens, LENS_DEFAULTS,
 export { AdaptiveProxy, SetTimeoutRunner, LayoutName, createLayout, layouts }
   from './layout-core/layoutRunner.js';
 export * from './graph-core/analysisGraph.js';
-export { betweenness } from './graph/betweenness.js';
-export { dijkstra, distances, closeness } from './graph/shortestPath.js';
-export { clusters, weightedDegrees } from './graph/clusters.js';
-export { eigenCentrality } from './graph/eigenCentrality.js';
-export { createAnalysisCache, createAnalysisModel } from './graph/analysisCache.js';
+export { betweenness } from './graph-analysis/betweenness.js';
+export { dijkstra, distances, closeness } from './graph-analysis/shortestPath.js';
+export { clusters, weightedDegrees } from './graph-analysis/clusters.js';
+export { eigenCentrality } from './graph-analysis/eigenCentrality.js';
+export { createAnalysisCache, createAnalysisModel } from './graph-analysis/analysisCache.js';
 export { kCores, pageRank } from './layout/layered/nodeRanking.js';
-export { linkIdsBetween, markLinks, neighbourLinks, neighbours } from './graph/neighbours.js';
-export { shortestPaths } from './graph/shortestPaths.js';
-export { createGraphAnalysis, createNullGraphAnalysis } from './graph/graphAnalysis.js';
-export { createStandaloneAnalysis } from './graph/standaloneAnalysis.js';
+export { linkIdsBetween, markLinks, neighbourLinks, neighbours } from './graph-analysis/neighbours.js';
+export { shortestPaths } from './graph-analysis/shortestPaths.js';
+export { createGraphAnalysis, createNullGraphAnalysis } from './graph-analysis/graphAnalysis.js';
+export { createStandaloneAnalysis } from './graph-analysis/standaloneAnalysis.js';
 export {
   detailForScale, firstNumberIn, rampAt, resolveContainer, sizeCanvasToContainer,
 } from './chart/canvasSizing.js';
@@ -156,8 +156,8 @@ export { FLOATS_PER_ANCHOR, createAnchorBuffer, textureDimensionFor } from './ge
 export {
   drawCircleHandle, drawHandlesForPrimitive, drawResizeHandles, drawSquareHandle,
 } from './draggers/selectionHandles.js';
-export { createLinkedList } from './graph/linkedList.js';
-export { createGroup, createGroupTree } from './graph/groupTree.js';
+export { createLinkedList } from './graph-analysis/linkedList.js';
+export { createGroup, createGroupTree } from './graph-analysis/groupTree.js';
 export {
   applyCssGradient, paintBackgroundColour, paintBackgroundGradient,
 } from './render/backgroundPaint.js';
@@ -263,7 +263,7 @@ export {
 export { assignLevels, assignLevelsByDistance } from './layout/force/distanceLevels.js';
 export { createDummyInserter } from './layout/layered/dummyChains.js';
 export { insertDummiesForEdges, reconnectOrphans } from './layout/layered/dummyInsertion.js';
-export { arrangeGroupMembers, createGroupNode } from './graph/nodeGrouping.js';
+export { arrangeGroupMembers, createGroupNode } from './graph-analysis/nodeGrouping.js';
 export { mergeTwins } from './layout/layered/twinMerging.js';
 export {
   applyOrientation, groupByComponentAndLevel, layoutRadial, meanRealNodeRadius,
