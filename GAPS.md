@@ -28969,3 +28969,39 @@ sweep with a diverging control — never a value-only claim over a few fixtures.
 it is about which writes the code can make (reassignments, not mutations) and which objects can escape (only
 freshly-built ones), not about what a sample of inputs happened to produce. That is the same footing as the
 other 664 equivalents.
+
+## Residue item ii closed — the preserved defects, read as one set for the first time
+
+Sixteen-plus batches each recorded the artifact defects they found, module by module, and none had ever been
+read against the others. That cross-read is now `tests/DEFECT-REGISTER.md`: 44 distinct preserved defects
+(39 code-level, 5 doc-comment-only), pinned across ~150 sites, with each row citing its `GAPS.md` line and/or
+`tests/` file:line and the highest-impact ones spot-checked against `test.js` directly. Nine inconsistencies
+were flagged. The findings that mattered:
+
+- **Two suites labelled faithful code a "code DEFECT", and that is the most dangerous kind of record.**
+  `suite-input.mjs` and `suite-timebar.mjs` both described the `defaultPrevented`-as-validity gate
+  (`pressWasValid = handleContextMenu(...)` / `clickWanted = handleContextMenu(...)`) as the code being
+  inverted relative to intent. It is not: the artifact's `bx` (14320) and `UE` (24970) both
+  `return defaultPrevented`, and both click gates (`r && yx`, `o && NE`) are transcribed exactly. The defect is
+  in the reconstruction's *doc comment*, which `src/inputWiring.js` had already been corrected to say — but the
+  two suite comments still read as licence to "fix" the assignment, which would change user-visible right-click
+  behaviour in two places. Both suite comments are now corrected to "faithful code, doc-comment defect", with
+  the artifact lines quoted. **A `DEFECT` label that points at the wrong layer is worse than no label**, because
+  it invites exactly the change the pin exists to prevent. This is the inverse of a missed port error.
+- **The project's own defect count was internally inconsistent, and both numbers are right.** `PROGRESS.md`
+  said "~68 preserved defects" in one place and "roughly seventy" in another, against a working figure of ~40.
+  The register reconciles it: 44 are substantive behavioural bugs; the higher counts fold in every pinned
+  quirk, dead-code note and sharp edge (NaN-on-empty arithmetic and the like). Both figures now say what they
+  count.
+- **No missed port error was found**, which is the reassuring negative — the register looked specifically for a
+  "defect" that is actually the reconstruction diverging from the artifact, and the closest candidates are
+  flagged "worth re-checking" rather than asserted. Three artifact citations point at the enclosing function
+  rather than the exact statement (`dateFormat` 24324, `addRectangle` 3818, one line-set cited under two
+  framings); noted for precision, none wrong in substance.
+- **Two defects had been recorded under more than one name** across batches (`measureText`-array,
+  `standaloneAnalysis.load`), and one retracted pin (`subItemIds`/`UNKNOWN`, since repaired as a port error)
+  still had a stale header describing the removed behaviour. All folded or noted in the register.
+
+The register is a tracked file, not a mutation fragment, because it is a durable index that a maintainer should
+read before touching any pinned assertion — the whole point of item ii was that this set needs to exist as a
+set.

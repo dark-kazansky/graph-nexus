@@ -83,7 +83,7 @@ What is genuinely left is small, and none of it blocks anything:
 | # | outstanding | scale | blocked on |
 |---|---|---|---|
 | ~~i~~ | ~~Two `unresolved` survivors~~ | **closed** | `estimate-floor` **killed** with a per-character width ruler (`'a b c'` at maxWidth 4: `ceil` seeds the break at the right-hand space, `floor` one space left), and `NW21-style-no-clone` **reclassified equivalent** — the deepest overlay write is a reassignment of `styled.oc`, not an in-place mutation, now pinned from the caller's side. **Zero `unresolved` in the project** |
-| ii | The pinned artifact defects have never been re-read as a set | ~40 findings | nothing. Each is pinned with an assertion and an artifact line, and several are load-bearing, but they were found module-by-module across sixteen batches and never cross-checked for the same defect appearing twice under different names |
+| ~~ii~~ | ~~The pinned artifact defects have never been re-read as a set~~ | **closed** | consolidated into `tests/DEFECT-REGISTER.md` — 44 distinct preserved defects, ~150 pin sites, 9 inconsistencies. The important one: two suites (`suite-input`, `suite-timebar`) labelled the `defaultPrevented`-as-validity gate a **code** defect when the code is faithful to the artifact (`bx`/`UE` both `return defaultPrevented`) and only the reconstruction's doc comment was wrong. Both suite comments corrected to "faithful code, doc-comment defect". No missed port error found; three imprecise artifact citations noted |
 | iii | `GAPS.md` is 40k+ lines and append-only | organisational | nothing. Every batch appends a section and its fragments. It is complete and auditable but no longer readable front-to-back; an index derived from the batch headings would fix that without rewriting anything (past scripted rewrites destroyed ~80 lines, so it must be derived, not edited) |
 
 Everything above was the list before; the items below are the two lists that preceded it, kept because closing
@@ -292,10 +292,16 @@ Worth stating, because these look like gaps and are not:
   erased tick formatters). No surviving implementation exists anywhere in the artifact. They are seams that
   throw a descriptive error, which is this project's recorded convention, not a backlog. Reopening them means
   inventing behaviour.
-- **The ~68 preserved defects.** Each is the artifact's own, pinned by an assertion with the artifact line
-  quoted. Fixing one is a deliberate divergence from the artifact and should be argued as such — several are
-  load-bearing (`buildTightTree`'s loose edges keep its recursion terminating; `nbodyRepulsion`'s coincident-node
-  no-op is what `collapseUnpinnedToCentre` relies on jitter to escape).
+- **The preserved defects — now consolidated in `tests/DEFECT-REGISTER.md`.** Each is the artifact's own,
+  pinned by an assertion with the artifact line quoted. Fixing one is a deliberate divergence from the artifact
+  and should be argued as such — several are load-bearing (`buildTightTree`'s loose edges keep its recursion
+  terminating; `nbodyRepulsion`'s coincident-node no-op is what `collapseUnpinnedToCentre` relies on jitter to
+  escape). The register counts **44 distinct** substantive defects; the "~68"/"~70" figures elsewhere in this
+  file and in `GAPS.md` count every pinned quirk, dead-code note and sharp edge as well (NaN-on-empty
+  arithmetic, and the like), so both numbers are right about different things — 44 behavioural bugs, ~70 pinned
+  oddities in total. The register also caught two mislabels: the `defaultPrevented`-as-validity gate in
+  `suite-input` and `suite-timebar` was tagged a code defect when the code is faithful and only the doc comment
+  was wrong; both are corrected.
 - **Suite coverage.** 252/252, `npm run audit:suites` reports nothing at any fan-in.
 
 ---

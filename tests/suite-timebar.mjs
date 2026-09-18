@@ -5048,10 +5048,13 @@ const POINTER_EVENT = {
   pointer.bindTimeBarInput({ on: (name, handler) => { freshBound[name] = handler; } }, fresh);
   freshBound.click(POINTER_EVENT);
   assert.ok(fresh.names().includes('fire:click'), 'armed before any pointerdown');
-  // DEFECT (pinned, not fixed): the click gate is INVERTED relative to its own name. The binder
-  // assigns `clickWanted = handleContextMenu(...)`, and that return value is `defaultPrevented`.
-  // So a context menu somebody HANDLED lets the following click through, while an UNHANDLED one
-  // swallows it — the opposite of the documented intent. Both directions are pinned as found.
+  // FAITHFUL to the artifact (not a code defect): the click gate reads oddly next to its own name, but
+  // the polarity is the library's. The binder assigns `clickWanted = handleContextMenu(...)`, whose
+  // return value is `defaultPrevented`, so a context menu somebody HANDLED lets the following click
+  // through and an UNHANDLED one swallows it. The artifact is identical — `lk` at 25089 is
+  // `o = UE(t, e)`, `UE` at 24970 ends `return r.defaultPrevented`, and the click gate at 25102 is
+  // `o && NE(t, e)`. The misleading thing was the reconstruction's own comment naming it a defect; the
+  // code is right. Both directions are pinned so the artifact's behaviour cannot be changed by accident.
   const handled = createPointerContext({ prevented: true });
   const wiredHandled = {};
   pointer.bindTimeBarInput({ on: (name, handler) => { wiredHandled[name] = handler; } }, handled);

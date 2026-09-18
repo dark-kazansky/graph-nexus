@@ -2800,21 +2800,19 @@ const WIRED_TYPES = [
   assert.ok(Number.isNaN(chart.calls[0][1]), 'scale x undefined');
 }
 {
-  // `pressWasValid` IS THREADED from `contextmenu` into `click`, and THE POLARITY IS INVERTED
-  // RELATIVE TO THE DOCUMENTED INTENT. Pinned, not fixed.
+  // `pressWasValid` IS THREADED from `contextmenu` into `click`, and its polarity is the ARTIFACT's.
+  // This pins FAITHFUL CODE, not a code defect — the defect was in the reconstruction's doc comment,
+  // which has since been corrected (see `wireInputHandlers`).
   //
-  // `wireInputHandlers` says: "set true on every press and false when a context menu consumed it. A
-  // click is only acted on when the press before it was valid, which is what stops a right-click's
-  // synthetic click from selecting something." But the assignment is
-  //
-  //     pressWasValid = handleContextMenu(pointer, chart);
-  //
-  // and `handleContextMenu` returns `payload.defaultPrevented`. So a context menu that a listener
-  // CONSUMED sets the flag TRUE (the click goes through), and an unconsumed one sets it FALSE (the
-  // click is swallowed) — the opposite of the comment in both directions. Both branches are asserted
-  // below so the inversion is unambiguous whichever way it is later resolved. Not changed here: the
-  // fix could be either negating the assignment or having the handler return "was valid", and picking
-  // one would be a guess about a user-visible behaviour.
+  // The assignment is `pressWasValid = handleContextMenu(pointer, chart)`, and `handleContextMenu`
+  // returns `payload.defaultPrevented`. So a context menu a listener CONSUMED sets the flag TRUE (the
+  // synthetic click goes through) and an unconsumed one sets it FALSE (the click is swallowed). That
+  // matches the artifact exactly: `Ox` at 14526 is `r = bx(t, e)`, `bx` at 14320 ends
+  // `return l.defaultPrevented`, and the click gate at 14538 is `r && yx(t, e)`. An earlier version of
+  // this very comment called that "inverted relative to the documented intent" and "pinned, not fixed",
+  // as though the code were wrong — the mistake was reading the stale doc comment as the specification.
+  // Nothing here should be "fixed": both branches are asserted below so the artifact's behaviour is
+  // unambiguous, and a change to either would be a change to the library's behaviour.
   const consumed = makeChart({ items: { n1: { id: 'n1', type: 'node' } } });
   consumed.events.fire = (name, event) => {
     consumed.fired.push([name, event]);
