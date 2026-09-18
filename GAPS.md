@@ -29005,3 +29005,26 @@ were flagged. The findings that mattered:
 The register is a tracked file, not a mutation fragment, because it is a durable index that a maintainer should
 read before touching any pinned assertion — the whole point of item ii was that this set needs to exist as a
 set.
+
+## Residue item iii closed — a derived index for GAPS.md
+
+This file is append-only by policy: every batch and audit adds a section and none rewrites an earlier one,
+which is what keeps it auditable, and it is now ~29k lines and unreadable front-to-back. The fix could not be a
+reorganisation — a past scripted rewrite of this file destroyed ~80 lines, so the standing rule is that nothing
+regenerates it. `tests/gaps-index.mjs` (`npm run gaps-index`) instead **derives** `tests/GAPS-INDEX.md` from
+the `#` and `##` headings: 431 sections with line numbers, the 24-entry mutation-batch-and-residue spine marked
+with ● and left in file order so the whole mutation history reads top to bottom. `--batches` prints just the
+spine. It writes exactly one file, never touches `GAPS.md`, and re-running it after any append keeps the index
+current for free.
+
+One thing the index-building found and fixed in itself, worth recording because it is the same failure this
+project keeps meeting: the first version read only `##` headings and reported 16 spine entries, but the
+sub-agent fragments append their titles as level-1 `#`, so **half the mutation history was invisible to an
+index that looked at one level.** Indexing both levels brought it to 24. A tool that inspects only part of the
+surface is the same bug as a test double that records only part of the call — it was fitting to hit it while
+closing out the residue.
+
+**With this, all three residue items are closed.** The project stands at 252 of 252 modules with mutation
+evidence, 21,110 mutants, 96.8% killed, **zero `unresolved` survivors**, ten port errors found and repaired, a
+consolidated `DEFECT-REGISTER.md` over the ~40 preserved artifact defects, and a derived `GAPS-INDEX.md` over
+this file. Nothing in `PROGRESS.md`'s "what is left" section remains open.

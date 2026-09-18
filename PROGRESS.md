@@ -61,8 +61,8 @@ list in fan-in order.
 | Exports from `src/index.js` | 1,300 |
 | Reconstructed source lines | 76,294 |
 | Artifact lines | 28,823 |
-| `GAPS.md` | 28,925 lines |
-| Audit scripts | 18, plus the `mutate.mjs` driver, the `build-mapping.mjs` generator, the `rank-unmeasured.mjs` queue and this script |
+| `GAPS.md` | 29,007 lines |
+| Audit scripts | 18, plus the `mutate.mjs` driver, the `build-mapping.mjs` generator, the `rank-unmeasured.mjs` and `rank-firstwave.mjs` queues, the `gaps-index.mjs` index and this script |
 
 <!-- END GENERATED STATUS -->
 
@@ -78,13 +78,16 @@ now have mutation evidence under the current protocol** — 21,109 mutants, 96.8
 queues partition `src/` with nothing lost or double-counted. Ten port errors were found and repaired along the
 way; four of those came out of the first-wave queue, after the second wave was already finished.
 
-What is genuinely left is small, and none of it blocks anything:
+The three items below were the small residue after the two mutation queues closed. **All three are now closed
+as well** — the project has zero `unresolved` survivors, a consolidated defect register, and a derived index
+over `GAPS.md`. Nothing outstanding blocks anything; what remains genuinely open is only whatever the next
+change introduces.
 
 | # | outstanding | scale | blocked on |
 |---|---|---|---|
 | ~~i~~ | ~~Two `unresolved` survivors~~ | **closed** | `estimate-floor` **killed** with a per-character width ruler (`'a b c'` at maxWidth 4: `ceil` seeds the break at the right-hand space, `floor` one space left), and `NW21-style-no-clone` **reclassified equivalent** — the deepest overlay write is a reassignment of `styled.oc`, not an in-place mutation, now pinned from the caller's side. **Zero `unresolved` in the project** |
 | ~~ii~~ | ~~The pinned artifact defects have never been re-read as a set~~ | **closed** | consolidated into `tests/DEFECT-REGISTER.md` — 44 distinct preserved defects, ~150 pin sites, 9 inconsistencies. The important one: two suites (`suite-input`, `suite-timebar`) labelled the `defaultPrevented`-as-validity gate a **code** defect when the code is faithful to the artifact (`bx`/`UE` both `return defaultPrevented`) and only the reconstruction's doc comment was wrong. Both suite comments corrected to "faithful code, doc-comment defect". No missed port error found; three imprecise artifact citations noted |
-| iii | `GAPS.md` is 40k+ lines and append-only | organisational | nothing. Every batch appends a section and its fragments. It is complete and auditable but no longer readable front-to-back; an index derived from the batch headings would fix that without rewriting anything (past scripted rewrites destroyed ~80 lines, so it must be derived, not edited) |
+| ~~iii~~ | ~~`GAPS.md` is 29k+ lines and append-only~~ | **closed** | `tests/gaps-index.mjs` (`npm run gaps-index`) derives `tests/GAPS-INDEX.md` from the `#`/`##` headings — 431 sections, the 24-entry mutation-batch spine marked and in file order. Derived, never an edit, so it cannot drift and cannot repeat the ~80-line loss a scripted rewrite once caused. `--batches` prints just the spine |
 
 Everything above was the list before; the items below are the two lists that preceded it, kept because closing
 them is most of what this project has learned.

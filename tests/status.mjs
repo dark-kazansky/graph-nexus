@@ -202,8 +202,8 @@ const block = [
   `| Artifact lines | ${commas(linesOf('test.js'))} |`,
   `| \`GAPS.md\` | ${commas(linesOf('GAPS.md'))} lines |`,
   `| Audit scripts | ${readdirSync('tests').filter(f => f.startsWith('audit-')).length}, `
-    + 'plus the `mutate.mjs` driver, the `build-mapping.mjs` generator, the `rank-unmeasured.mjs` '
-    + 'queue and this script |',
+    + 'plus the `mutate.mjs` driver, the `build-mapping.mjs` generator, the `rank-unmeasured.mjs` and '
+    + '`rank-firstwave.mjs` queues, the `gaps-index.mjs` index and this script |',
   '',
   END,
 ].join('\n');
