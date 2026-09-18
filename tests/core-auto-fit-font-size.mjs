@@ -44,7 +44,7 @@ globalThis.window = {};
 const {
   truncateAndSplitLines, wrapLines, wrapLinesCached, findFittingFontSize, fittingFontSizeCached,
   clearFontSizeCaches,
-} = await import('../src/core/autoFitFontSize.js');
+} = await import('../src/text/autoFitFontSize.js');
 const { clearTextMeasurementCaches, measureText, REFERENCE_FONT_SIZE } = await import('../src/chart/textMeasurement.js');
 const { STYLE } = await import('../src/core/constants.js');
 

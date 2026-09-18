@@ -17,14 +17,14 @@
  *   bl -> Dbscan   vl -> dbscan
  */
 
-import { AdjacencyGraph } from './adjacencyGraph.js';
-import { allocateVertexInts, bfs } from './graphTraversal.js';
-import { ArrayPropertyMap } from './vertexArrays.js';
-import { connectedComponentsFrom } from './connectedComponents.js';
-import { degrees } from './graphMetrics.js';
-import { edgesOf, urquhartEdgesOf, triangulateSubset } from './delaunay.js';
+import { AdjacencyGraph } from '../graph-core/adjacencyGraph.js';
+import { allocateVertexInts, bfs } from '../graph-core/graphTraversal.js';
+import { ArrayPropertyMap } from '../geometry/vertexArrays.js';
+import { connectedComponentsFrom } from '../graph-core/connectedComponents.js';
+import { degrees } from '../graph-core/graphMetrics.js';
+import { edgesOf, urquhartEdgesOf, triangulateSubset } from '../geometry/delaunay.js';
 import { filter, fromArray, single } from './lazyIterators.js';
-import { standardDeviationAndMean, tensorFrom } from './tensor.js';
+import { standardDeviationAndMean, tensorFrom } from '../geometry/tensor.js';
 import { fillSequential } from './arrayOps.js';
 import { uniform, unseededGenerator } from './random.js';
 

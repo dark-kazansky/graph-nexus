@@ -54,7 +54,7 @@
  * words from the bundle's API-name arrays. `GAPS.md` lines 790 and 791 name both sites and their
  * decodings. See each function.
  */
-import { FINE_SAMPLE_COUNT } from '../core/bezierMath.js';
+import { FINE_SAMPLE_COUNT } from '../geometry/bezierMath.js';
 import {
   DEFAULT_ARC_COLOUR,
   LINE_TYPE,
@@ -66,7 +66,7 @@ import {
   writeQuadPositions,
   writeQuadShadow,
   writeQuadTexture,
-} from '../core/webglQuadPacking.js';
+} from './webglQuadPacking.js';
 /**
  * The denominator the bezier join fraction is scaled by before being split into two bytes.
  *

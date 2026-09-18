@@ -76,7 +76,7 @@ import { drawSmoothArea } from '../src/timebar/canvasSmoothArea.js';
 import { PathCommand } from '../src/core/constants.js';
 import { scaleAlpha } from '../src/core/color.js';
 import { CATEGORY_PALETTE, TIME_UNIT, darkenPalette } from '../src/core/dateFormat.js';
-import { CURSOR_ASSETS } from '../src/core/cursorAssets.js';
+import { CURSOR_ASSETS } from '../src/export/cursorAssets.js';
 // `applyFont` is the only observer of the font cache `privateSetSize` clears; see the resize block.
 import { applyFont } from '../src/chart/textMeasurement.js';
 

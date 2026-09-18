@@ -24,8 +24,8 @@
  */
 
 import { isFiniteNumber, isInteger, quoteIfNeeded } from './coreUtils.js';
-import { containsArabic, joinGraphemes, splitCodePoints } from '../core/unicode.js';
-import { resolveBidi } from '../core/bidi.js';
+import { containsArabic, joinGraphemes, splitCodePoints } from '../text/unicode.js';
+import { resolveBidi } from '../text/bidi.js';
 
 export const DEFAULT_FONT_SIZE = 14;
 

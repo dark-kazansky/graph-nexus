@@ -32,8 +32,8 @@
  * Run: node core-draw-loop.mjs   (also run by `npm test`)
  */
 import assert from 'node:assert';
-import { drawLayers, setPrimitiveRenderer } from '../src/core/drawLoop.js';
-import { createUnboundedViewport } from '../src/core/primitiveRenderers.js';
+import { drawLayers, setPrimitiveRenderer } from '../src/render/drawLoop.js';
+import { createUnboundedViewport } from '../src/render/primitiveRenderers.js';
 
 /**
  * A primitive source.

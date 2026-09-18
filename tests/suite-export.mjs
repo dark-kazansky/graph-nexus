@@ -222,12 +222,12 @@ globalThis.Image = class {
 
 import {
   SVG_NAMESPACE, WEB_SAFE_FONT_FAMILIES, SVG_FONT_FORMATS, arrayBufferToBase64, createSvgElement,
-} from '../src/core/svgElements.js';
-import { arcPath, roundedRectanglePath, pathFromPoints } from '../src/core/svgPaths.js';
+} from '../src/export/svgElements.js';
+import { arcPath, roundedRectanglePath, pathFromPoints } from '../src/export/svgPaths.js';
 import {
   rotationTransform, strokeAttributes, fillAttributes, outlineAttributes,
   appendArc, appendLine, appendBezier, appendPath, appendCircle, appendRectangle,
-} from '../src/core/svgShapes.js';
+} from '../src/export/svgShapes.js';
 import {
   CUT_OUT_CLIP_PATH_ID, cutOutClipPath, addLinearGradient, positionAttributes, imageBoxAttributes,
   appendTriangle, appendImage, fontIconAsImage, appendText,
@@ -253,7 +253,7 @@ import {
   createRequiredExportOverlays, renderExportOverlays,
 } from '../src/export/exportOverlays.js';
 import { loadExportPlugin, renderAndFinishExport, createImageExporter } from '../src/export/imageExporter.js';
-import { EXPORT_ERRORS, FONT_WARNINGS, PDF_STANDARD_FONTS } from '../src/core/exportFonts.js';
+import { EXPORT_ERRORS, FONT_WARNINGS, PDF_STANDARD_FONTS } from '../src/text/exportFonts.js';
 import { MISSING_IMAGE_PNG, createImageStore, defaultImageFactory } from '../src/export/imageStore.js';
 
 /* ============================================================ shared fixtures */

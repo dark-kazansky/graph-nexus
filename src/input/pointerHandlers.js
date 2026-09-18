@@ -24,10 +24,10 @@
 
 import { applyDefaults, idWithoutSuffix } from '../chart/coreUtils.js';
 import { createItemEvent, createKeyEvent } from '../core/eventPayloads.js';
-import { handleDragMove } from '../core/dragInteraction.js';
+import { handleDragMove } from './dragInteraction.js';
 import { alsoDragFromLegacyRequest, nodeMoveDragger } from '../draggers/nodeMoveDragger.js';
 import { marqueeDragger } from '../draggers/marqueeDragger.js';
-import { viewPanDragger } from '../core/viewPanDragger.js';
+import { viewPanDragger } from './viewPanDragger.js';
 import { chooseDraggerKind, createDragger } from '../draggers/resizeDragger.js';
 
 /** The right mouse button, which never starts or stops a drag. */

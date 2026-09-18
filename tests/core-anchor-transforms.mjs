@@ -28,7 +28,7 @@ import assert from 'node:assert';
 import {
   createShapeList, transformPointByAnchor, transformRectByAnchor,
   transformSegmentByAnchor, isOutsideViewport,
-} from '../src/core/anchorTransforms.js';
+} from '../src/geometry/anchorTransforms.js';
 
 const FLOATS_PER_ANCHOR = 3;
 

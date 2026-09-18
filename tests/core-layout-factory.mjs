@@ -84,14 +84,14 @@
  * Run: node core-layout-factory.mjs   (also run by `npm test`)
  */
 import assert from 'node:assert';
-import { createLayoutFactory } from '../src/core/layoutFactory.js';
+import { createLayoutFactory } from '../src/layout-core/layoutFactory.js';
 import {
   buildLayoutProperties, buildFixedGroupProperties, PACKING_PADDING, LENS_BASE,
-} from '../src/core/layoutProperties.js';
-import { buildAnalysisGraph } from '../src/core/analysisGraph.js';
-import { LayoutProperty } from '../src/core/layoutCommon.js';
-import { LayoutName, AdaptiveProxy } from '../src/core/layoutRunner.js';
-import { ComponentGroups } from '../src/core/connectedComponents.js';
+} from '../src/layout-core/layoutProperties.js';
+import { buildAnalysisGraph } from '../src/graph-core/analysisGraph.js';
+import { LayoutProperty } from '../src/layout-core/layoutCommon.js';
+import { LayoutName, AdaptiveProxy } from '../src/layout-core/layoutRunner.js';
+import { ComponentGroups } from '../src/graph-core/connectedComponents.js';
 
 /**
  * A sizer that answers every question, with level-dependent boxes AND circles so the two detail

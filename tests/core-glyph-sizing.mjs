@@ -23,11 +23,11 @@ import assert from 'node:assert';
 import {
   GLYPH_BORDER_RADIUS_STEPS, GLYPH_MIN_SCALE,
   glyphBorderColour, effectiveScale, glyphRadius, glyphStyle, glyphContent,
-} from '../src/core/glyphSizing.js';
+} from '../src/text/glyphSizing.js';
 import {
   growDirectionFor, circleEdgeOffset, rectEdgeOffset, compassGlyphOffset, glyphOffset,
   GLYPH_ID_SEPARATOR,
-} from '../src/core/glyphPlacement.js';
+} from '../src/text/glyphPlacement.js';
 import { NAMED_COLORS } from '../src/core/color.js';
 import { STYLE, COMPASS_DIRECTIONS, ID_SUFFIX_SEPARATOR } from '../src/core/constants.js';
 

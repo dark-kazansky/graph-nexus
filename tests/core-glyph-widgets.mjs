@@ -33,7 +33,7 @@
 import assert from 'node:assert';
 import {
   describeGlyphWidget, glyphOffsetsAndSelfLink, describeNodeGlyphs, describeBubbleGlyphs,
-} from '../src/core/glyphWidgets.js';
+} from '../src/render/glyphWidgets.js';
 import {
   PrimitiveType, ID_SUFFIX_SEPARATOR, STYLE, DEFAULT_OPEN_COMBO_STYLE,
 } from '../src/core/constants.js';

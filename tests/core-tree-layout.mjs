@@ -28,7 +28,7 @@ import assert from 'node:assert';
 import {
   levelCount, xExtent, neighboursAtLevel, levelMetrics, assignTreeX, assignTreeY, orientationTransform,
   assignTreePositions,
-} from '../src/core/treeLayout.js';
+} from '../src/layout-core/treeLayout.js';
 
 /** The module's own constants, restated so a change to either fails here. */
 const CELL_MARGIN = 24;

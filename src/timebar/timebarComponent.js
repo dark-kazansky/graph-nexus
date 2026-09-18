@@ -76,8 +76,8 @@ import { buildHistogram, buildSmoothArea, createTimeBarDrawing } from './timebar
 import { createTimebarController } from './timebarController.js';
 import { bindTimeBarInput } from './timebarPointer.js';
 import { PointerInput } from '../input/pointerInput.js';
-import { createDrawScheduler } from '../core/drawScheduler.js';
-import { resolveContainer } from '../core/canvasSizing.js';
+import { createDrawScheduler } from '../render/drawScheduler.js';
+import { resolveContainer } from '../chart/canvasSizing.js';
 import { applyDefaults, toArray, unwrapItems } from '../chart/coreUtils.js';
 /**
  * `Tk` (26085). Installed over every public member by `destroy`.

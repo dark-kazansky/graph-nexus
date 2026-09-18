@@ -36,10 +36,10 @@
  */
 
 import { createDeferredCallbacks } from '../core/deferredCallbacks.js';
-import { createImageRecolourer } from '../core/imageRecolouring.js';
+import { createImageRecolourer } from './imageRecolouring.js';
 import {
   newImageRecord, highResSourceFor, invalidImageError, circularCutoutOf, toDataUri,
-} from '../core/imageRecords.js';
+} from '../chart/imageRecords.js';
 import { callSync, delay } from '../chart/coreUtils.js';
 
 /**

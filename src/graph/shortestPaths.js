@@ -5,7 +5,7 @@
  */
 
 import { applyDefaults } from '../chart/coreUtils.js';
-import { normaliseAllFlag, resolveTraversalOptions } from '../core/analysisGraph.js';
+import { normaliseAllFlag, resolveTraversalOptions } from '../graph-core/analysisGraph.js';
 import { dijkstra } from './shortestPath.js';
 
 /**

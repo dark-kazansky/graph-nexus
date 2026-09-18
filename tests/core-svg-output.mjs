@@ -55,15 +55,15 @@ const createElement = (namespaceURI, tagName) => ({
 globalThis.document = { createElementNS: (ns, tag) => createElement(ns, tag) };
 globalThis.window = { btoa: text => Buffer.from(text, 'binary').toString('base64') };
 
-const { arcPath, roundedRectanglePath, pathFromPoints } = await import('../src/core/svgPaths.js');
+const { arcPath, roundedRectanglePath, pathFromPoints } = await import('../src/export/svgPaths.js');
 const {
   SVG_NAMESPACE, WEB_SAFE_FONT_FAMILIES, SVG_FONT_FORMATS, arrayBufferToBase64, createSvgElement,
-} = await import('../src/core/svgElements.js');
+} = await import('../src/export/svgElements.js');
 const {
   rotationTransform, strokeAttributes, fillAttributes, outlineAttributes,
   appendArc, appendLine, appendBezier, appendPath, appendCircle, appendRectangle,
-} = await import('../src/core/svgShapes.js');
-const { CURSOR_ASSETS, CURSOR_ASSET_NAMES } = await import('../src/core/cursorAssets.js');
+} = await import('../src/export/svgShapes.js');
+const { CURSOR_ASSETS, CURSOR_ASSET_NAMES } = await import('../src/export/cursorAssets.js');
 
 /** A fresh parent for each emitter case. */
 const parent = () => createElement(SVG_NAMESPACE, 'g');

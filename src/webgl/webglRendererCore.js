@@ -44,8 +44,8 @@
  * actually available and the mode is not the plain-redraw one.
  */
 import { toRgbaChannelsCached } from '../core/color.js';
-import { getWebglContext } from '../core/webglSupport.js';
-import { createWebglCamera } from '../core/webglCamera.js';
+import { getWebglContext } from './webglSupport.js';
+import { createWebglCamera } from './webglCamera.js';
 import {
   createArcShader, createBezierShader, createLineShader,
   createRenderToTextureShader, createTriangleShader,

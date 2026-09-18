@@ -25,7 +25,7 @@
 import {
   applyDefaults, createSeededRandom, forEachValue, isFiniteNumber,
 } from '../chart/coreUtils.js';
-import { linkWeight, normaliseAllFlag, resolveTraversalOptions } from '../core/analysisGraph.js';
+import { linkWeight, normaliseAllFlag, resolveTraversalOptions } from '../graph-core/analysisGraph.js';
 
 /** Fixed seed used when `consistent` is set. */
 const CONSISTENT_SEED = 900736044081;

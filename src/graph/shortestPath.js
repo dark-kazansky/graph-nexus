@@ -21,7 +21,7 @@ import { applyDefaults, callSync, forEachValue, isFiniteNumber } from '../chart/
 import {
   assertNormalisation, cheapestLinksBetween, components,
   normaliseAllFlag, resolveNormalisation, resolveTraversalOptions,
-} from '../core/analysisGraph.js';
+} from '../graph-core/analysisGraph.js';
 
 const MODE_PATTERN = /^(connected|disconnected|auto)$/;
 

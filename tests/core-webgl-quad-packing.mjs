@@ -47,8 +47,8 @@ import {
   packArc, packArcPrimitive,
   ARC_SEGMENTS, ARC_SEGMENT_VERTICES, DEFAULT_ARC_COLOUR, LINE_TYPE,
   OPAQUE_WHITE, QUAD_VERTICES, TRANSPARENT_BLACK, TRANSPARENT_WHITE,
-} from '../src/core/webglQuadPacking.js';
-import { transformRectByAnchor } from '../src/core/anchorTransforms.js';
+} from '../src/webgl/webglQuadPacking.js';
+import { transformRectByAnchor } from '../src/geometry/anchorTransforms.js';
 
 /**
  * A buffer set: generously sized typed arrays plus the write cursors the module advances.

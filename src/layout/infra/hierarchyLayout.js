@@ -16,16 +16,16 @@
  */
 
 import { applyDefaults, forEachValue } from '../../chart/coreUtils.js';
-import { createUniformBox, unionBoxList } from '../../core/geometry.js';
-import { clampTightness, DUMMY_ID_PREFIX, splitIntoComponents } from '../../core/layoutGeometry.js';
+import { createUniformBox, unionBoxList } from '../../geometry/geometry.js';
+import { clampTightness, DUMMY_ID_PREFIX, splitIntoComponents } from '../../layout-core/layoutGeometry.js';
 import { assignLevels } from '../force/distanceLevels.js';
 import { insertDummiesForEdges } from '../layered/dummyInsertion.js';
 import {
   applyOrientation, groupByComponentAndLevel, layoutRadial, meanRealNodeRadius,
 } from './radialHierarchy.js';
-import { assignTreePositions, levelMetrics, neighboursAtLevel } from '../../core/treeLayout.js';
+import { assignTreePositions, levelMetrics, neighboursAtLevel } from '../../layout-core/treeLayout.js';
 import { knownIds } from '../packing/radialPlacement.js';
-import { vertexBoxes } from '../../core/organicLayout.js';
+import { vertexBoxes } from '../../layout-core/organicLayout.js';
 
 /** Matches the synthetic ids created by the dummy phase. */
 const DUMMY_ID_PATTERN = new RegExp(`^${DUMMY_ID_PREFIX}`);

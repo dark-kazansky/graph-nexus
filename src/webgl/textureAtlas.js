@@ -17,7 +17,7 @@
  *   `vv` -> `downscaleFor`       `Av` -> `prepareImages`    `wv` -> `renderGlyphToCanvas`
  */
 
-import { createDebugCanvas } from '../core/imageRecolouring.js';
+import { createDebugCanvas } from '../export/imageRecolouring.js';
 
 /**
  * Artifact constants from line 15629.

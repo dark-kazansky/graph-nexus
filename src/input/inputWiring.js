@@ -16,8 +16,8 @@
 
 import { idWithoutSuffix } from '../chart/coreUtils.js';
 import { createItemEvent } from '../core/eventPayloads.js';
-import { handleDragMove } from '../core/dragInteraction.js';
-import { CURSOR_ASSETS } from '../core/cursorAssets.js';
+import { handleDragMove } from './dragInteraction.js';
+import { CURSOR_ASSETS } from '../export/cursorAssets.js';
 import { linkIsPathRouted } from '../draggers/resizeDragger.js';
 import { resizeSubIdOf } from '../draggers/resizeDragger.js';
 import {

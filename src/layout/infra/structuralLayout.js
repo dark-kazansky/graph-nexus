@@ -15,10 +15,10 @@
 
 import { forEachValue, indexById } from '../../chart/coreUtils.js';
 import { STYLE } from '../../core/constants.js';
-import { buildAdjacencyMap } from '../../core/layoutGeometry.js';
-import { createUniformBox } from '../../core/geometry.js';
-import { boundsOfCachedBoxes } from '../../core/nodeMetrics.js';
-import { sizeAround } from '../../core/layoutSizing.js';
+import { buildAdjacencyMap } from '../../layout-core/layoutGeometry.js';
+import { createUniformBox } from '../../geometry/geometry.js';
+import { boundsOfCachedBoxes } from '../../layout-core/nodeMetrics.js';
+import { sizeAround } from '../../layout-core/layoutSizing.js';
 import { createComboConcentricLayout } from '../../combos/comboConcentricLayout.js';
 import { runOrganicComponents } from '../force/organicOrchestrator.js';
 

@@ -37,8 +37,8 @@ import {
   buildBezierControlPoints, emitBezierLink, emitStraightLink, LABEL_FRACTIONS, placeBezierAnchors,
 } from '../src/links/linkRendering.js';
 import { emitArcArrowhead, emitArcLink, emitLinkHalos } from '../src/links/arcLinkRendering.js';
-import { ARROW_AXIS_RATIO, arrowLength } from '../src/core/arrowheads.js';
-import { backOffForArrowhead, uprightTextAngle } from '../src/core/linkEndpoints.js';
+import { ARROW_AXIS_RATIO, arrowLength } from '../src/render/arrowheads.js';
+import { backOffForArrowhead, uprightTextAngle } from '../src/links/linkEndpoints.js';
 import {
   applyOrientationToLevels, assignInternalLinkOffsets, ORIENTATIONS, toNonNegativeNumber,
 } from '../src/links/internalLinkDetours.js';
@@ -47,9 +47,9 @@ import { cubicBezierEase, defaultEase, linearEase } from '../src/core/bezierEasi
 import {
   COARSE_QUADRATURE, evaluateAcrossSplit, evaluateCubic, FINE_QUADRATURE, FINE_SAMPLE_COUNT,
   remapThroughMidpoint,
-} from '../src/core/bezierMath.js';
-import { LAYER } from '../src/core/layerStack.js';
-import { INTERNAL_HALO_KEYS } from '../src/core/styleProperties.js';
+} from '../src/geometry/bezierMath.js';
+import { LAYER } from '../src/render/layerStack.js';
+import { INTERNAL_HALO_KEYS } from '../src/items/styleProperties.js';
 import { LinkShape, STYLE } from '../src/core/constants.js';
 
 // ==================================================================================================

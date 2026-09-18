@@ -8,10 +8,10 @@
  */
 
 import { cloneDeep } from '../chart/coreUtils.js';
-import { createLayerStack, LAYER } from '../core/layerStack.js';
+import { createLayerStack, LAYER } from '../render/layerStack.js';
 import { FALLBACK_FONT_FAMILY, measureText, wrapTextByEstimate } from '../chart/textMeasurement.js';
 import { createOverlayManager } from '../items/overlayManager.js';
-import { drawLayers } from '../core/drawLoop.js';
+import { drawLayers } from '../render/drawLoop.js';
 
 export function createAttributionImage(width, height, text, imageManager, style) {
   const canvas = document.createElement('canvas');

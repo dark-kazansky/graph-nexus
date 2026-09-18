@@ -22,21 +22,21 @@
 import {
   applyDefaults, filterKnown, forEachValue, isFiniteNumber, isString, oneOf,
 } from '../../chart/coreUtils.js';
-import { DUMMY_ID_PATTERN, splitIntoComponents, clampTightness } from '../../core/layoutGeometry.js';
-import { componentsFromGroups } from '../../core/analysisGraph.js';
-import { noopLayout } from '../../core/layoutCommon.js';
-import { AdaptiveProxy } from '../../core/layoutRunner.js';
+import { DUMMY_ID_PATTERN, splitIntoComponents, clampTightness } from '../../layout-core/layoutGeometry.js';
+import { componentsFromGroups } from '../../graph-core/analysisGraph.js';
+import { noopLayout } from '../../layout-core/layoutCommon.js';
+import { AdaptiveProxy } from '../../layout-core/layoutRunner.js';
 import { assignLevels } from '../force/distanceLevels.js';
 import { mergeTwins } from '../layered/twinMerging.js';
 import { insertDummiesForEdges } from '../layered/dummyInsertion.js';
 import {
   buildLevelStructure, initialiseLevelAdjacency, measureExtents, runSequentialCoordinates,
   SEQUENTIAL_LAYOUT_NAME,
-} from '../../core/sequentialStructure.js';
+} from '../../layout-core/sequentialStructure.js';
 import { reduceCrossingsBySweeping } from '../layered/crossingSweep.js';
 import {
   orderComponentsByPosition, partitionComponentsForPacking,
-} from '../../core/componentOrdering.js';
+} from '../../graph-core/componentOrdering.js';
 import {
   applyOrientationToLevels, assignInternalLinkOffsets, ORIENTATIONS, toNonNegativeNumber,
 } from '../../links/internalLinkDetours.js';

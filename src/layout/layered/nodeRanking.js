@@ -6,8 +6,8 @@
  */
 
 import { applyDefaults } from '../../chart/coreUtils.js';
-import { analysisGraphFromCache, normaliseAllFlag, validateWeights } from '../../core/analysisGraph.js';
-import { kCore } from '../../core/graphMetrics.js';
+import { analysisGraphFromCache, normaliseAllFlag, validateWeights } from '../../graph-core/analysisGraph.js';
+import { kCore } from '../../graph-core/graphMetrics.js';
 
 /** Probability of following a link rather than teleporting. */
 const DAMPING = 0.85;

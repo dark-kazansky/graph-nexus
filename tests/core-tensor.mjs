@@ -22,7 +22,7 @@ import {
   TensorView, Rank0View, Rank1View, Rank2View, Rank3View, tensorUtils,
   allocateTypedArray, tensorOfShape, tensorFrom, slice, unstack, cloneTensor, fillTensor,
   minMax, sum, addScalar, multiplyScalar, standardDeviationAndMean, addScaled, dot,
-} from '../src/core/tensor.js';
+} from '../src/geometry/tensor.js';
 
 /** Everything a kernel visits, in visit order. */
 const visited = (view) => {

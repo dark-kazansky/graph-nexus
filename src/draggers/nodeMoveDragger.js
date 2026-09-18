@@ -15,7 +15,7 @@
  */
 
 import { idSuffix, idWithoutSuffix, toIdLookup } from '../chart/coreUtils.js';
-import { dragDelta, fireDragOver, setHitTestingDisabled } from '../core/dragInteraction.js';
+import { dragDelta, fireDragOver, setHitTestingDisabled } from '../input/dragInteraction.js';
 
 /** The gesture name reported to the legacy event API. */
 const GESTURE = 'move';

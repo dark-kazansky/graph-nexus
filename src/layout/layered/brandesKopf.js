@@ -20,8 +20,8 @@
  */
 
 import { forEachValue } from '../../chart/coreUtils.js';
-import { DUMMY_ID_PREFIX } from '../../core/layoutGeometry.js';
-import { poolLevelsAcrossComponents, shiftedX } from '../../core/sequentialAlignment.js';
+import { DUMMY_ID_PREFIX } from '../../layout-core/layoutGeometry.js';
+import { poolLevelsAcrossComponents, shiftedX } from '../../layout-core/sequentialAlignment.js';
 
 /** Matches the synthetic ids created by the dummy phase. */
 const DUMMY_ID_PATTERN = new RegExp(`^${DUMMY_ID_PREFIX}`);

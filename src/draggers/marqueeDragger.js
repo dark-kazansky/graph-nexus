@@ -18,7 +18,7 @@
 import { forEachValue } from '../chart/coreUtils.js';
 import { NAMED_COLORS, toRgbaChannelsCached } from '../core/color.js';
 import { PrimitiveType } from '../core/constants.js';
-import { LAYER } from '../core/layerStack.js';
+import { LAYER } from '../render/layerStack.js';
 
 /** The gesture name reported to the legacy event API. */
 const GESTURE = 'area';

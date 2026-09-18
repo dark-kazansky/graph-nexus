@@ -25,12 +25,12 @@
 
 import { applyDefaults, forEachValue } from '../chart/coreUtils.js';
 import { PrimitiveType } from '../core/constants.js';
-import { unionBoxList } from '../core/geometry.js';
-import { createShapeList } from '../core/anchorTransforms.js';
-import { createAnchorBuffer } from '../core/anchorBuffer.js';
+import { unionBoxList } from '../geometry/geometry.js';
+import { createShapeList } from '../geometry/anchorTransforms.js';
+import { createAnchorBuffer } from '../geometry/anchorBuffer.js';
 import { createLinkedList } from '../graph/linkedList.js';
 import { createGroupTree } from '../graph/groupTree.js';
-import { primitiveBounds } from '../core/primitiveBounds.js';
+import { primitiveBounds } from './primitiveBounds.js';
 import { clearCanvas, drawToCanvas } from './canvasRenderer.js';
 import {
   makeArcBuilder,

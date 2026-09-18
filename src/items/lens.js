@@ -25,21 +25,21 @@
  *   su -> LensSchedule       lu -> LENS_PHASE_DEFAULTS
  */
 
-import * as boxes from '../core/box.js';
-import { LayoutProperty } from '../core/layoutCommon.js';
-import { PhasedLayout, nodeSizer, circumcircleFromRadiusProp } from '../core/phasedLayout.js';
-import { createRandomScatter } from '../core/layoutCommon.js';
-import { removeOverlaps } from '../core/diskPacking.js';
-import { BarnesHutTree } from '../core/quadtree.js';
-import { connectedComponentsFrom } from '../core/connectedComponents.js';
-import { avgNeighborDegree, degrees, kCore } from '../core/graphMetrics.js';
+import * as boxes from '../geometry/box.js';
+import { LayoutProperty } from '../layout-core/layoutCommon.js';
+import { PhasedLayout, nodeSizer, circumcircleFromRadiusProp } from '../layout-core/phasedLayout.js';
+import { createRandomScatter } from '../layout-core/layoutCommon.js';
+import { removeOverlaps } from '../packing-core/diskPacking.js';
+import { BarnesHutTree } from '../geometry/quadtree.js';
+import { connectedComponentsFrom } from '../graph-core/connectedComponents.js';
+import { avgNeighborDegree, degrees, kCore } from '../graph-core/graphMetrics.js';
 import { defineLazyProperties } from '../core/propertyBags.js';
 import { clamp, createSeededGenerator, uniform } from '../core/random.js';
 import { forEach as forEachIterator, reduce as reduceIterator } from '../core/lazyIterators.js';
 import {
   addScalar, addScaled, cloneTensor, dot, fillTensor, minMax, multiplyScalar,
   sum, tensorOfShape, unstack,
-} from '../core/tensor.js';
+} from '../geometry/tensor.js';
 import { mergeAll } from '../core/deepMerge.js';
 
 export const LENS_DEFAULTS = {

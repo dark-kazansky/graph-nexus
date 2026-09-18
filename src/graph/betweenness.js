@@ -20,7 +20,7 @@ import { cloneDeep, callSync, forEachValue, isFiniteNumber, applyDefaults } from
 import {
   assertNormalisation, cheapestLinksBetween, components,
   normaliseAllFlag, resolveNormalisation, resolveTraversalOptions,
-} from '../core/analysisGraph.js';
+} from '../graph-core/analysisGraph.js';
 
 const BETWEENNESS_DEFAULTS = {
   all: false,

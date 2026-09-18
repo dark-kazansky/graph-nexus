@@ -55,7 +55,7 @@ import {
   COMBO_ID_PREFIX, COMBO_LINK_ID_PREFIX, TWO_PI, HALF_PI, paddingMultiplier,
 } from '../src/combos/comboPacking.js';
 import { PrimitiveType, STYLE } from '../src/core/constants.js';
-import { effectiveScale } from '../src/core/glyphSizing.js';
+import { effectiveScale } from '../src/text/glyphSizing.js';
 
 /* ================================================================= harnesses */
 

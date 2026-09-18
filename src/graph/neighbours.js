@@ -11,7 +11,7 @@
  */
 
 import { applyDefaults, forEachValue, idWithoutSuffix, toArray, toIdLookup } from '../chart/coreUtils.js';
-import { normaliseAllFlag } from '../core/analysisGraph.js';
+import { normaliseAllFlag } from '../graph-core/analysisGraph.js';
 
 /** Options that expose the complete graph, combos expanded, nothing hidden. */
 const WHOLE_GRAPH = { all: true, combos: 'all' };

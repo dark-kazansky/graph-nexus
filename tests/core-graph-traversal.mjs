@@ -23,7 +23,7 @@
 import assert from 'node:assert';
 import {
   REMOVED, allocateVertexInts, iterateEdges, iterateRemainingEdges, byGroup, bfs, items,
-} from '../src/core/graphTraversal.js';
+} from '../src/graph-core/graphTraversal.js';
 
 /** Drains an iterator, copying each triple, since the module reuses one array. */
 const drainTriples = iterator => {

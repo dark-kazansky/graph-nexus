@@ -33,8 +33,8 @@
  * Run: node core-adjacency-graph.mjs   (also run by `npm test`)
  */
 import assert from 'node:assert';
-import { AdjacencyGraph, SubgraphBuilder } from '../src/core/adjacencyGraph.js';
-import { REMOVED } from '../src/core/graphTraversal.js';
+import { AdjacencyGraph, SubgraphBuilder } from '../src/graph-core/adjacencyGraph.js';
+import { REMOVED } from '../src/graph-core/graphTraversal.js';
 import { fromArray } from '../src/core/lazyIterators.js';
 
 /** Builds a graph from an edge list. `V` is explicit because out-of-range edges are a tested case. */

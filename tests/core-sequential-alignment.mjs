@@ -35,8 +35,8 @@
  * Run: node core-sequential-alignment.mjs   (also run by `npm test`)
  */
 import assert from 'node:assert';
-import { poolLevelsAcrossComponents, shiftedX } from '../src/core/sequentialAlignment.js';
-import { DUMMY_ID_PREFIX } from '../src/core/layoutGeometry.js';
+import { poolLevelsAcrossComponents, shiftedX } from '../src/layout-core/sequentialAlignment.js';
+import { DUMMY_ID_PREFIX } from '../src/layout-core/layoutGeometry.js';
 
 /** A real node. */
 const node = id => ({ id });

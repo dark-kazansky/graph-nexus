@@ -75,28 +75,37 @@ use, and matches how the modules were mutation-tested:
 
 | folder | count | what |
 |---|---|---|
-| `src/core/` | 108 | shared primitives and utilities (geometry, colour, text, events, graph traversal, the label and glyph builders, the generic layout helpers) — everything imported broadly rather than owned by one feature |
-| `src/layout/` | 38 | `layered/`, `force/`, `infra/`, `packing/` sub-folders — the layout engines and their scaffolding |
-| `src/items/` | 16 | item model, generation, selection, the chart-fade and overlay managers, the lens |
-| `src/chart/` | 13 | the chart API facade and its nine slices, plus `coreUtils`/`textMeasurement` that the facade owns |
-| `src/export/` | 12 | PDF/SVG/image export plugins and their setup |
-| `src/graph/` | 12 | analysis — centrality, clustering, components, shortest paths |
+| `src/render/` | 21 | the 2D render pipeline — primitive/arc/bezier/rect/shape/bubble renderers, the draw loop and scheduler, layer stack, arrowheads, dash patterns |
+| `src/items/` | 19 | item model, generation, selection, style rendering/animation, the chart-fade and overlay managers, the lens |
+| `src/chart/` | 17 | the chart API facade and its nine slices, plus `coreUtils`/`textMeasurement`/`componentBuilder`/`apiHandle` that the facade owns |
+| `src/export/` | 17 | PDF/SVG/image export plugins, SVG element/path/shape helpers, cursor assets, image recolouring |
+| `src/core/` | 18 | the true primitives left after the split — events, handler registry, deep-merge, RNG, lazy iterators, property bags, deferred callbacks, animation queue, constants, colour, date format, dbscan |
+| `src/layout/` | 38 | `layered/`, `force/`, `infra/`, `packing/` sub-folders — the layout engines |
+| `src/layout-core/` | 15 | layout scaffolding shared across engines — factory, properties, geometry, math, sizing, runners, node metrics, tree/organic/phased/sequential helpers |
+| `src/webgl/` | 13 | shaders, atlases, the WebGL renderer, its writers, camera, quad packing, scene state, support probes |
+| `src/graph/` | 12 | analysis — centrality, clustering, dbscan, shortest paths, neighbours, group tree |
+| `src/geometry/` | 11 | pure geometry and math — bezier math, box, concavity, enclosing circle, delaunay, quadtree, tensor, anchors, vertex arrays |
+| `src/input/` | 11 | input wiring, pointer/keyboard handlers, the Leaflet input adapter, interaction/drag controllers, viewport, view-pan and link draggers |
 | `src/combos/` | 10 | combo layout, geometry, transfer, pending changes |
-| `src/webgl/` | 9 | shaders, atlases, the WebGL renderer and its writers |
+| `src/links/` | 10 | link geometry, rendering, aggregation, clipping, endpoints, primitives |
+| `src/text/` | 10 | labels, glyph sizing/placement, auto-fit, bidi, unicode, emoji ranges, export fonts |
 | `src/draggers/` | 8 | drag gestures and hit testing |
-| `src/links/` | 7 | link geometry, rendering, aggregation |
 | `src/timebar/` | 7 | the time bar component, controller, model and drawing |
-| `src/input/` | 6 | input wiring, pointer/keyboard handlers, the Leaflet input adapter |
-| `src/render/` | 6 | the 2D render pipeline |
+| `src/graph-core/` | 6 | graph data structures and traversal — adjacency/analysis graphs, traversal, metrics, connected components, ordering |
+| `src/map/` | 5 | map-mode support — the Leaflet controller, facade, navigation, state, tile capture |
+| `src/packing-core/` | 4 | packing/placement geometry — circle, disk, bin packing, grid arranger |
 | `src/data/` | 2 | pure data tables (`bidiTables`, base64 `shaderSources`) — not behavioural modules |
 
 `src/index.js` stays at the root as the barrel. Intra-`src` imports are folder-relative (`./x.js` within a
-folder, `../core/x.js` across); tests import `../src/<folder>/<module>.js`. **The tooling reads the tree
-through `tests/srcModules.mjs`** — `listSrcModules()` walks it recursively and `referencedModules()` matches
-a `../src/...` reference folder-agnostically — so every audit, queue and the status generator is layout-aware
-in one place. The flat-to-folder move rewrote ~1,550 import specifiers mechanically; the full `npm test`
-chain, all 18 audits, both queue scripts and the coverage audit pass unchanged, which is the evidence the
-move preserved behaviour.
+folder, `../core/x.js` across, `../layout/force/x.js` for the nested layout engines); tests import
+`../src/<folder>/<module>.js`. **The tooling reads the tree through `tests/srcModules.mjs`** —
+`listSrcModules()` walks it recursively and `referencedModules()` matches a `../src/...` reference
+folder-agnostically (hyphenated folders included) — so every audit, queue and the status generator is
+layout-aware in one place. The move happened in two passes: first flat → coarse domains (~1,550 specifiers),
+then splitting the 108-module `core/` catch-all into the functional folders above (~1,550 more). The full
+`npm test` chain, all 18 audits, both queue scripts and the coverage audit pass unchanged, which is the
+evidence the move preserved behaviour. The `-core` suffix marks the shared-primitive layer of a domain
+(`graph-core`/`layout-core`/`packing-core`) as distinct from the feature modules (`graph`/`layout`).
 
 ---
 

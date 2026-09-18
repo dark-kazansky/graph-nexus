@@ -23,9 +23,9 @@ import assert from 'node:assert';
 import {
   ORIGIN, normalise, lerpTowards, circumcircle, boundsOfPoints, boundsOfCircles, boundsOfBoxes,
   edgesOf, urquhartEdgesOf, triangulate, triangulateSubset, delaunay,
-} from '../src/core/delaunay.js';
+} from '../src/geometry/delaunay.js';
 import { fromArray, drainToArray } from '../src/core/lazyIterators.js';
-import { tensorFrom } from '../src/core/tensor.js';
+import { tensorFrom } from '../src/geometry/tensor.js';
 import { createSeededGenerator, uniform } from '../src/core/random.js';
 
 /**

@@ -20,7 +20,7 @@
  */
 import assert from 'node:assert';
 import { buildLabelWidgets } from '../src/items/labelWidgets.js';
-import { createLabel } from '../src/core/labelObject.js';
+import { createLabel } from '../src/text/labelObject.js';
 import { STYLE } from '../src/core/constants.js';
 import {
   chainsHorizontally, continuesPreviousLine, groupHeight, groupWidth, measureLabelBounds,

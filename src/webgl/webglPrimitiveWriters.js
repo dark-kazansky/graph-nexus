@@ -102,9 +102,9 @@
  * barycentric triple in slots 0-2 is what lets the fragment shader antialias the three edges.
  */
 import { forEachValue, toCallback } from '../chart/coreUtils.js';
-import { containsArabic } from '../core/unicode.js';
+import { containsArabic } from '../text/unicode.js';
 import { LinkShape } from '../core/constants.js';
-import { createDebugCanvas } from '../core/imageRecolouring.js';
+import { createDebugCanvas } from '../export/imageRecolouring.js';
 import {
   DEFAULT_FONT_SIZE,
   REFERENCE_FONT_SIZE,
@@ -118,7 +118,7 @@ import {
   writeQuadPositions,
   writeQuadShadow,
   writeQuadTexture,
-} from '../core/webglQuadPacking.js';
+} from './webglQuadPacking.js';
 // `mC` (26696) is owned by `webglLineWriters.js` as `packRectangleQuad`. Its parameter order was
 // verified against both that declaration and the artifact call at 26907:
 //   (primitive, x1, y1, x2, y2, colour, layer, itemPrimitives, alpha, borderWidth, shapeKind,

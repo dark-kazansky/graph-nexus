@@ -20,7 +20,7 @@ import assert from 'node:assert';
 import {
   publicCharts, privateCharts, forgetChart, renderingMode, nextComponentId,
   imageBasePath, setCorsAdapter, getCorsAdapter, throwChartDestroyed,
-} from '../src/core/chartRegistry.js';
+} from '../src/chart/chartRegistry.js';
 
 /** Ids the page already contains, i.e. not created by this library. */
 const existingElements = new Set();

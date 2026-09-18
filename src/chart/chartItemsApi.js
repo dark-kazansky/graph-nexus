@@ -64,8 +64,8 @@
  * animates the wrong properties.
  */
 import { applyDefaults, cloneDeep, toArray } from './coreUtils.js';
-import { nodeBox } from '../core/nodeMetrics.js';
-import { throwChartDestroyed } from '../core/chartRegistry.js';
+import { nodeBox } from '../layout-core/nodeMetrics.js';
+import { throwChartDestroyed } from './chartRegistry.js';
 
 /** Which model lookup answers a given `type` option. */
 const LOOKUP_BY_TYPE = Object.freeze({

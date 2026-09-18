@@ -63,7 +63,7 @@ import { NAMED_COLORS, scaleAlpha } from '../core/color.js';
 import { measureText } from '../chart/textMeasurement.js';
 import { TimebarLayer } from './timebarOptions.js';
 import { TIME_UNIT, truncateUtcTime, addUtcInterval, toUtcTimestamp } from '../core/dateFormat.js';
-import { CURSOR_ASSETS } from '../core/cursorAssets.js';
+import { CURSOR_ASSETS } from '../export/cursorAssets.js';
 
 /**
  * Separates a selection line id from the bar index inside a hit-test id, e.g.

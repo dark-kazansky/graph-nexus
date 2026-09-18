@@ -22,7 +22,7 @@ import assert from 'node:assert';
 import {
   panAtBoundaryEnabled, maybeScrollDuringDrag, handleDragMove, fireDragOver, dragDelta,
   setHitTestingDisabled,
-} from '../src/core/dragInteraction.js';
+} from '../src/input/dragInteraction.js';
 
 /** A chart double recording everything the module does to it. */
 const makeChart = ({

@@ -27,8 +27,8 @@ import {
   privateCharts,
   publicCharts,
   renderingMode,
-} from '../../core/chartRegistry.js';
-import { disableWebgl, webglSupported } from '../../core/webglSupport.js';
+} from '../../chart/chartRegistry.js';
+import { disableWebgl, webglSupported } from '../../webgl/webglSupport.js';
 
 /** Fallback size when the target element measures zero in either direction. */
 const DEFAULT_DIMENSION = 100;

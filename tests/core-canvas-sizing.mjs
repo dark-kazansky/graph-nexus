@@ -39,7 +39,7 @@ globalThis.document = documentStub;
 
 const {
   firstNumberIn, sizeCanvasToContainer, resolveContainer, rampAt, detailForScale,
-} = await import('../src/core/canvasSizing.js');
+} = await import('../src/chart/canvasSizing.js');
 const { applyFont } = await import('../src/chart/textMeasurement.js');
 
 /**

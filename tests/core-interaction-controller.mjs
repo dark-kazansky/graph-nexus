@@ -31,7 +31,7 @@
 import assert from 'node:assert';
 import {
   createInteractionController, PendingLinkAggregation,
-} from '../src/core/interactionController.js';
+} from '../src/input/interactionController.js';
 
 /** An event bus double that records fires and dispatches private ones to registered handlers. */
 const makeEvents = () => {

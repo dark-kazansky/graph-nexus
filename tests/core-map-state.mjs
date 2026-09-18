@@ -36,7 +36,7 @@
  * Run: node core-map-state.mjs   (also run by `npm test`)
  */
 import assert from 'node:assert';
-import { createMapState } from '../src/core/mapState.js';
+import { createMapState } from '../src/map/mapState.js';
 
 /** A node. `pos` present means it has geographic coordinates. */
 const node = (id, extra = {}) => ({ id, type: 'node', x: 0, y: 0, ...extra });

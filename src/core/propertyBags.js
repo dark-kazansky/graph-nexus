@@ -16,7 +16,7 @@
  *   ra -> lookupOrIdentity        aa -> normalisePropertySpec
  */
 
-import { ArrayPropertyMap, ConstantPropertyMap, StringLabelMap } from './vertexArrays.js';
+import { ArrayPropertyMap, ConstantPropertyMap, StringLabelMap } from '../geometry/vertexArrays.js';
 import { fromRange, map as mapIterator, single } from './lazyIterators.js';
 
 /** A null table means "identity"; past the end of a real table means "absent". */

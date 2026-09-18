@@ -13,10 +13,10 @@
  */
 
 import { applyDefaults, indexById } from '../chart/coreUtils.js';
-import { expandBox } from '../core/geometry.js';
-import { clampTightness } from '../core/layoutGeometry.js';
-import { tightnessToSpacing } from '../core/layoutSizing.js';
-import { nodeSizer } from '../core/phasedLayout.js';
+import { expandBox } from '../geometry/geometry.js';
+import { clampTightness } from '../layout-core/layoutGeometry.js';
+import { tightnessToSpacing } from '../layout-core/layoutSizing.js';
+import { nodeSizer } from '../layout-core/phasedLayout.js';
 import { HALF_PI, TWO_PI, paddingMultiplier } from './comboPacking.js';
 
 /** Default padding between packed children, and between rings. */

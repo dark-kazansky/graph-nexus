@@ -28,14 +28,14 @@
 import assert from 'node:assert';
 
 import { createLayoutDispatcher, reconcilePackingAndTidy } from '../src/layout/infra/layoutDispatcher.js';
-import { createLayoutFactory } from '../src/core/layoutFactory.js';
+import { createLayoutFactory } from '../src/layout-core/layoutFactory.js';
 import {
   LENS_BASE, PACKING_PADDING, buildFixedGroupProperties, buildLayoutProperties,
-} from '../src/core/layoutProperties.js';
+} from '../src/layout-core/layoutProperties.js';
 import { createLayoutOrchestrator } from '../src/layout/infra/layoutOrchestrator.js';
 import { createLayoutGraphBuilder } from '../src/layout/infra/layoutGraphBuilder.js';
-import { ARROW_AXIS_RATIO, arrowLength } from '../src/core/arrowheads.js';
-import { dot2d, layoutMath } from '../src/core/layoutMath.js';
+import { ARROW_AXIS_RATIO, arrowLength } from '../src/render/arrowheads.js';
+import { dot2d, layoutMath } from '../src/layout-core/layoutMath.js';
 import { layoutHierarchy } from '../src/layout/infra/hierarchyLayout.js';
 import {
   applyOrientation, groupByComponentAndLevel, layoutRadial, meanRealNodeRadius,
@@ -45,7 +45,7 @@ import {
   buildStructuralGraph, groupByIdenticalNeighbourhood, layoutStructural, placeUnlessFixed,
 } from '../src/layout/infra/structuralLayout.js';
 import { adaptiveStateFor, layoutSequential } from '../src/layout/infra/sequentialLayout.js';
-import { poolLevelsAcrossComponents, shiftedX } from '../src/core/sequentialAlignment.js';
+import { poolLevelsAcrossComponents, shiftedX } from '../src/layout-core/sequentialAlignment.js';
 import {
   distributeGroupPosition, spaceAndPackComponents, spaceLevelsEqually, spaceLevelsJustified,
 } from '../src/layout/infra/sequentialSpacing.js';
@@ -54,20 +54,20 @@ import {
 } from '../src/layout/infra/sequentialVertical.js';
 import {
   orderComponentsByPosition, partitionComponentsForPacking,
-} from '../src/core/componentOrdering.js';
+} from '../src/graph-core/componentOrdering.js';
 import {
   create, createChart, createOne, isDomElement, missingElementError, normaliseDefinition,
   reportMissingElement, throwMissingElement,
 } from '../src/layout/infra/componentFactory.js';
 import { createComponent, instantiateComponent } from '../src/layout/infra/componentInstantiation.js';
-import { resetWebglProbe, webglSupported } from '../src/core/webglSupport.js';
+import { resetWebglProbe, webglSupported } from '../src/webgl/webglSupport.js';
 
-import { LayoutProperty } from '../src/core/layoutCommon.js';
+import { LayoutProperty } from '../src/layout-core/layoutCommon.js';
 import { STYLE } from '../src/core/constants.js';
-import { buildAnalysisGraph } from '../src/core/analysisGraph.js';
-import { emptyAdaptiveState } from '../src/core/layoutDrivers.js';
-import { DUMMY_ID_PREFIX } from '../src/core/layoutGeometry.js';
-import { privateCharts, publicCharts, renderingMode } from '../src/core/chartRegistry.js';
+import { buildAnalysisGraph } from '../src/graph-core/analysisGraph.js';
+import { emptyAdaptiveState } from '../src/layout-core/layoutDrivers.js';
+import { DUMMY_ID_PREFIX } from '../src/layout-core/layoutGeometry.js';
+import { privateCharts, publicCharts, renderingMode } from '../src/chart/chartRegistry.js';
 
 /* ------------------------------------------------------------------ shared harness ------------- */
 

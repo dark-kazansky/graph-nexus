@@ -23,7 +23,7 @@ import {
 } from '../chart/coreUtils.js';
 import { NAMED_COLORS, parseColorChannels } from '../core/color.js';
 import { FALLBACK_FONT_FAMILY, primaryFontFamily } from '../chart/textMeasurement.js';
-import { ARROW_SIZES } from '../core/arrowheads.js';
+import { ARROW_SIZES } from '../render/arrowheads.js';
 
 /** True for a plain object — not null, not a Date, not an array. */
 const isPlainObject = value => !(typeof value !== 'object'

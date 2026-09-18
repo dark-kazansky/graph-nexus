@@ -27,35 +27,35 @@ import assert from 'node:assert';
 import {
   bandExitFraction, rayExitFraction, boxBandExitFraction, circleExitFraction,
   shapesExitFractionShrunkAndShifted, endpointClipFraction, endpointClipFractionShrunk,
-} from '../src/core/linkClipping.js';
+} from '../src/links/linkClipping.js';
 import {
   trimLinkEnds, backOffForArrowhead, uprightTextAngle, accumulateEditRegion, tightModeInset,
-} from '../src/core/linkEndpoints.js';
-import { emitHiddenLink, emitLinkLabel } from '../src/core/linkPrimitives.js';
+} from '../src/links/linkEndpoints.js';
+import { emitHiddenLink, emitLinkLabel } from '../src/links/linkPrimitives.js';
 import { INTERNAL_API_TOKEN, installInternalApiHandle, readInternalApi } from '../src/chart/apiHandle.js';
-import { createWebglScene, buildDrawList } from '../src/core/webglSceneState.js';
-import { createWebglCamera } from '../src/core/webglCamera.js';
+import { createWebglScene, buildDrawList } from '../src/webgl/webglSceneState.js';
+import { createWebglCamera } from '../src/webgl/webglCamera.js';
 import {
   COMPASS_ALIGNMENTS, alignOffset, positionLabel, stackLabelOffsets, marginOffset,
   labelId, indexedLabelId, labelSpecs, verticalLabelOffset, horizontalLabelOffset,
   resolveVertical, resolveHorizontal, resolveAlignment, stretchAxis,
-} from '../src/core/labelAlignment.js';
+} from '../src/text/labelAlignment.js';
 import {
   growDirectionFor, circleEdgeOffset, rectEdgeOffset, compassGlyphOffset, glyphOffset,
-} from '../src/core/glyphPlacement.js';
-import { describeDonut } from '../src/core/donutRing.js';
-import { throwChartDestroyed } from '../src/core/chartRegistry.js';
-import { buildBubbleDescriptor } from '../src/core/bubbleRendering.js';
-import { createLabel } from '../src/core/labelObject.js';
-import { effectiveScaleFactor, hasUsableDimensions } from '../src/core/nodeShape.js';
+} from '../src/text/glyphPlacement.js';
+import { describeDonut } from '../src/render/donutRing.js';
+import { throwChartDestroyed } from '../src/chart/chartRegistry.js';
+import { buildBubbleDescriptor } from '../src/render/bubbleRendering.js';
+import { createLabel } from '../src/text/labelObject.js';
+import { effectiveScaleFactor, hasUsableDimensions } from '../src/layout-core/nodeShape.js';
 import { measureText as measureTextForLabel } from '../src/chart/textMeasurement.js';
 import { NAMED_COLORS } from '../src/core/color.js';
 import {
   describeGlyphWidget, glyphOffsetsAndSelfLink, describeNodeGlyphs, describeBubbleGlyphs,
-} from '../src/core/glyphWidgets.js';
-import { glyphRadius } from '../src/core/glyphSizing.js';
+} from '../src/render/glyphWidgets.js';
+import { glyphRadius } from '../src/text/glyphSizing.js';
 import { LinkShape, ID_SUFFIX_SEPARATOR, STYLE, COMPASS_DIRECTIONS, PrimitiveType } from '../src/core/constants.js';
-import { LABEL_BOX_DEFAULTS } from '../src/core/styleProperties.js';
+import { LABEL_BOX_DEFAULTS } from '../src/items/styleProperties.js';
 
 let failures = 0;
 function group(name) { console.log(name); }

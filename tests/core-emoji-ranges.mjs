@@ -37,8 +37,8 @@
  * Run: node core-emoji-ranges.mjs   (also run by `npm test`)
  */
 import assert from 'node:assert';
-import { EMOJI_CODEPOINT_RANGES, isEmojiCharacter, containsEmoji } from '../src/core/emojiRanges.js';
-import { splitCodePoints, codePointOf } from '../src/core/unicode.js';
+import { EMOJI_CODEPOINT_RANGES, isEmojiCharacter, containsEmoji } from '../src/text/emojiRanges.js';
+import { splitCodePoints, codePointOf } from '../src/text/unicode.js';
 
 /** A codepoint as the one-or-two-unit string the split produces. */
 const charOf = codePoint => String.fromCodePoint(codePoint);

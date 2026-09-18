@@ -11,8 +11,8 @@
  */
 
 import { isFiniteNumber } from '../chart/coreUtils.js';
-import { EXPORT_ERRORS, loadFonts, PDF_STANDARD_FONTS, warnAboutFallbacks, wrapExportErrors } from '../core/exportFonts.js';
-import { imageTypeOf, toDataUri } from '../core/imageRecords.js';
+import { EXPORT_ERRORS, loadFonts, PDF_STANDARD_FONTS, warnAboutFallbacks, wrapExportErrors } from '../text/exportFonts.js';
+import { imageTypeOf, toDataUri } from '../chart/imageRecords.js';
 import { beginTransparencyGroup, endTransparencyGroup } from './pdfShapes.js';
 
 /**

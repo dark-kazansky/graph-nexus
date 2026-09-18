@@ -27,11 +27,11 @@
  * Run: node core-bubble-rendering.mjs   (also run by `npm test`)
  */
 import assert from 'node:assert';
-import { largestOf, emitBubbleTail, emitBubble, buildBubbleDescriptor } from '../src/core/bubbleRendering.js';
-import { describeDonut } from '../src/core/donutRing.js';
+import { largestOf, emitBubbleTail, emitBubble, buildBubbleDescriptor } from '../src/render/bubbleRendering.js';
+import { describeDonut } from '../src/render/donutRing.js';
 import { LinkShape, ID_SUFFIX_SEPARATOR, PrimitiveType, STYLE } from '../src/core/constants.js';
 import { NAMED_COLORS } from '../src/core/color.js';
-import { LAYER } from '../src/core/layerStack.js';
+import { LAYER } from '../src/render/layerStack.js';
 
 globalThis.document = {
   body: { appendChild() {}, removeChild() {} },

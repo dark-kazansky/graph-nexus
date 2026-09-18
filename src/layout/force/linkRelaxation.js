@@ -21,15 +21,15 @@
  *   Kc -> applyConstraints
  */
 
-import { LayoutProperty, ProgressCounter } from '../../core/layoutCommon.js';
-import { ArrayPropertyMap, ConstantPropertyMap } from '../../core/vertexArrays.js';
-import { allocateVertexInts, bfs } from '../../core/graphTraversal.js';
-import { fastStress } from '../../core/enclosingCircle.js';
-import { lerpTowards } from '../../core/delaunay.js';
+import { LayoutProperty, ProgressCounter } from '../../layout-core/layoutCommon.js';
+import { ArrayPropertyMap, ConstantPropertyMap } from '../../geometry/vertexArrays.js';
+import { allocateVertexInts, bfs } from '../../graph-core/graphTraversal.js';
+import { fastStress } from '../../geometry/enclosingCircle.js';
+import { lerpTowards } from '../../geometry/delaunay.js';
 import { SMALL_EPSILON } from '../../core/random.js';
 import { fromArray, map as mapIterator } from '../../core/lazyIterators.js';
 import { removeInPlace, fill } from '../../core/arrayOps.js';
-import { tensorOfShape } from '../../core/tensor.js';
+import { tensorOfShape } from '../../geometry/tensor.js';
 import { mergeAll } from '../../core/deepMerge.js';
 
 export const LINK_RELAXATION_DEFAULTS = {

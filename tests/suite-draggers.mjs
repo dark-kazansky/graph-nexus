@@ -18,14 +18,14 @@
  */
 import assert from 'node:assert';
 
-import { createLinkDragger } from '../src/core/createLinkDragger.js';
+import { createLinkDragger } from '../src/input/createLinkDragger.js';
 import { marqueeDragger } from '../src/draggers/marqueeDragger.js';
 import { nodeMoveDragger, comboParentsOf, alsoDragFromLegacyRequest } from '../src/draggers/nodeMoveDragger.js';
 import {
   resizeDragger, HANDLE_EDGES, handleEdgesFor, resizeSubIdOf, linkIsPathRouted,
   chooseDraggerKind, createDragger,
 } from '../src/draggers/resizeDragger.js';
-import { viewPanDragger } from '../src/core/viewPanDragger.js';
+import { viewPanDragger } from '../src/input/viewPanDragger.js';
 import { panDragger } from '../src/draggers/panDragger.js';
 import { linkOffsetDragger } from '../src/draggers/linkOffsetDragger.js';
 import {
@@ -36,7 +36,7 @@ import {
   createShadowHitTester, createShadowColourMap, NOTHING_HIT, MAX_SEARCH_STEPS,
 } from '../src/draggers/shadowHitTest.js';
 import { PrimitiveType } from '../src/core/constants.js';
-import { LAYER } from '../src/core/layerStack.js';
+import { LAYER } from '../src/render/layerStack.js';
 import { NAMED_COLORS, rgb, toRgbaChannelsCached } from '../src/core/color.js';
 
 /**

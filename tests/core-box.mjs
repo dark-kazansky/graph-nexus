@@ -22,7 +22,7 @@ import assert from 'node:assert';
 import {
   create, copy, copyTo, width, height, moveTo, center, equals, contains, containsPoint,
   intersects, union, resize, resizeBy, scale, boxes,
-} from '../src/core/box.js';
+} from '../src/geometry/box.js';
 
 const box = (x1, y1, x2, y2) => ({ tl: { x: x1, y: y1 }, br: { x: x2, y: y2 } });
 

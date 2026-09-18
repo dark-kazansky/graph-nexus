@@ -93,7 +93,7 @@ import { STYLE } from '../core/constants.js';
 import {
   addPaddingToSize, boxAroundCenter, createPadding, createUniformBox, expandBoxByPadding,
   offsetPointByPadding, unionBoxList,
-} from '../core/geometry.js';
+} from '../geometry/geometry.js';
 import { groupConsecutive } from '../chart/coreUtils.js';
 import {
   chainsHorizontally, continuesPreviousLine, remainingHeight, remainingWidth, resolveLabelGroup,
@@ -101,8 +101,8 @@ import {
 } from './labelMetrics.js';
 import {
   horizontalLabelOffset, indexedLabelId, labelId, verticalLabelOffset,
-} from '../core/labelAlignment.js';
-import { makeRectangleDescriptor } from '../core/itemStyleRendering.js';
+} from '../text/labelAlignment.js';
+import { makeRectangleDescriptor } from './itemStyleRendering.js';
 
 const { epsilon, glyphLabelOverLap, lineGap, textPaddingFactor } = STYLE;
 

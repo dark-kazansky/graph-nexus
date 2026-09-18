@@ -22,8 +22,8 @@ import {
   setsEqual,
   toArray,
 } from '../chart/coreUtils.js';
-import { PROPERTY_INTERPOLATORS, interpolateStyleValue, prepareAnimationColours } from '../core/styleAnimation.js';
-import { defaultForProperty } from '../core/styleProperties.js';
+import { PROPERTY_INTERPOLATORS, interpolateStyleValue, prepareAnimationColours } from './styleAnimation.js';
+import { defaultForProperty } from './styleProperties.js';
 
 /**
  * @param {object} dependencies

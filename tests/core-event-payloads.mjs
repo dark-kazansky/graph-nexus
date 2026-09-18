@@ -20,7 +20,7 @@
  */
 import assert from 'node:assert';
 import { createItemEvent, createPointerEvent, createKeyEvent } from '../src/core/eventPayloads.js';
-import { ArrayPropertyMap, ConstantPropertyMap, StringLabelMap } from '../src/core/vertexArrays.js';
+import { ArrayPropertyMap, ConstantPropertyMap, StringLabelMap } from '../src/geometry/vertexArrays.js';
 import { fromArray, drainToArray } from '../src/core/lazyIterators.js';
 
 const SEPARATOR = '\u2704';

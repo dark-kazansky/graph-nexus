@@ -215,7 +215,7 @@ import { drawSmoothArea } from './canvasSmoothArea.js';
 import { createAnimation, createAnimationRunner, createTween } from '../core/animationQueue.js';
 import { createShadowHitTester } from '../draggers/shadowHitTest.js';
 import { createPointerEvent } from '../core/eventPayloads.js';
-import { CURSOR_ASSETS } from '../core/cursorAssets.js';
+import { CURSOR_ASSETS } from '../export/cursorAssets.js';
 import { toUtcTimestamp } from '../core/dateFormat.js';
 import {
   TIMEBAR_BAR_LINE_ID,

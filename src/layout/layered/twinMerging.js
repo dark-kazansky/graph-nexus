@@ -13,7 +13,7 @@
  */
 
 import { forEachValue } from '../../chart/coreUtils.js';
-import { buildAdjacencyMap } from '../../core/layoutGeometry.js';
+import { buildAdjacencyMap } from '../../layout-core/layoutGeometry.js';
 import { createGroupNode } from '../../graph/nodeGrouping.js';
 
 /**

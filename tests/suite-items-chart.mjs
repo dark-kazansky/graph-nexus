@@ -29,13 +29,13 @@ import assert from 'node:assert';
 import { createItemGenerator } from '../src/items/itemGenerator.js';
 import { createItemModel, isFullyBackedOff } from '../src/items/itemModel.js';
 import { createItemNormalizer } from '../src/items/itemNormalizer.js';
-import { DONUT_DEFAULTS } from '../src/core/styleProperties.js';
+import { DONUT_DEFAULTS } from '../src/items/styleProperties.js';
 import {
   createItemSelection, includeSelectedLinkEndpoints, matchesItemScope,
   selectLinksBetweenSelectedNodes,
 } from '../src/items/itemSelection.js';
 import { createSelectionAnimation } from '../src/items/selectionAnimation.js';
-import { parseSubId } from '../src/core/subItemIds.js';
+import { parseSubId } from '../src/chart/subItemIds.js';
 import {
   centredExtent, chainsHorizontally, continuesPreviousLine, groupHeight, groupWidth,
   horizontalAnchorOf, horizontalBucketOf, measureLabelBounds, mergeMaxMargins, remainingExtent,
@@ -46,7 +46,7 @@ import { NUDGE_LIMITS, createIconAlignmentStore } from '../src/items/iconAlignme
 import {
   BUILD_LICENCE, BUILD_VERSION, info, paths, setSize, webglDiagnostics,
 } from '../src/items/chartControl.js';
-import { privateCharts, publicCharts, renderingMode } from '../src/core/chartRegistry.js';
+import { privateCharts, publicCharts, renderingMode } from '../src/chart/chartRegistry.js';
 import {
   COLOUR_OPTIONS, DEFAULT_AGGREGATE_LINKS, DEFAULT_CONTROL_COLOUR, OPTIONS_NEEDING_OVERLAY_UPDATE,
   OPTIONS_NEEDING_REDRAW, SIDE_EFFECTS_BY_OPTION, createChartOptions, defaultBand, defaultBands,
@@ -65,21 +65,21 @@ import {
   installFullscreenChangeListener, isFullscreenElement, notifyFullscreenChange,
   pointerPagePosition, requestFullscreen, toggleFullScreen,
 } from '../src/items/browserSupport.js';
-import { CURSOR_ASSETS, CURSOR_ASSET_NAMES } from '../src/core/cursorAssets.js';
-import { EMOJI_CODEPOINT_RANGES, containsEmoji, isEmojiCharacter } from '../src/core/emojiRanges.js';
+import { CURSOR_ASSETS, CURSOR_ASSET_NAMES } from '../src/export/cursorAssets.js';
+import { EMOJI_CODEPOINT_RANGES, containsEmoji, isEmojiCharacter } from '../src/text/emojiRanges.js';
 import {
   LENS_DEFAULTS, LENS_PHASE_DEFAULTS, Lens, LensSchedule, analysisProps, createLens, lens,
   lensRepulsionKernel,
 } from '../src/items/lens.js';
-import { LayoutProperty } from '../src/core/layoutCommon.js';
-import { addScaled, dot, multiplyScalar, tensorOfShape, unstack } from '../src/core/tensor.js';
+import { LayoutProperty } from '../src/layout-core/layoutCommon.js';
+import { addScaled, dot, multiplyScalar, tensorOfShape, unstack } from '../src/geometry/tensor.js';
 import { createOverlayManager } from '../src/items/overlayManager.js';
 import { MISSING_IMAGE_PNG, createImageStore, defaultImageFactory } from '../src/export/imageStore.js';
 
-import { createLabel } from '../src/core/labelObject.js';
+import { createLabel } from '../src/text/labelObject.js';
 import { ID_SUFFIX_SEPARATOR, PrimitiveType } from '../src/core/constants.js';
 import { idSuffix, idWithoutSuffix } from '../src/chart/coreUtils.js';
-import { LAYER } from '../src/core/layerStack.js';
+import { LAYER } from '../src/render/layerStack.js';
 
 /* ============================================================ harness ============================================================ */
 

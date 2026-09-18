@@ -9,8 +9,8 @@
  */
 
 import { cloneDeep, isFiniteNumber } from '../chart/coreUtils.js';
-import { imageBasePath, publicCharts, privateCharts, renderingMode } from '../core/chartRegistry.js';
-import { getWebglContext, webglDriverInfo } from '../core/webglSupport.js';
+import { imageBasePath, publicCharts, privateCharts, renderingMode } from '../chart/chartRegistry.js';
+import { getWebglContext, webglDriverInfo } from '../webgl/webglSupport.js';
 import { isDomElement } from '../layout/infra/componentFactory.js';
 import { INTERNAL_API_TOKEN } from '../chart/apiHandle.js';
 

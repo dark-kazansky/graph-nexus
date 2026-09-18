@@ -17,7 +17,7 @@
  */
 
 import { dummyChainEndpoints } from './dummyChainEnds.js';
-import { compactOrderPositions } from '../../core/sequentialStructure.js';
+import { compactOrderPositions } from '../../layout-core/sequentialStructure.js';
 
 /** Marks a node whose barycenter has not been computed. */
 const NO_BARYCENTER = Infinity;

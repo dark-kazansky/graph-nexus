@@ -40,9 +40,9 @@
  * recording because the two uses are quite different: the exporter asks "can this font encode it", and
  * this asks "does it come from the image atlas".
  */
-import { resolveBidi } from '../core/bidi.js';
-import { EMOJI_CODEPOINT_RANGES } from '../core/emojiRanges.js';
-import { codePointOf, splitCodePoints } from '../core/unicode.js';
+import { resolveBidi } from '../text/bidi.js';
+import { EMOJI_CODEPOINT_RANGES } from '../text/emojiRanges.js';
+import { codePointOf, splitCodePoints } from '../text/unicode.js';
 
 /**
  * The 67 characters the text atlas is always built with.

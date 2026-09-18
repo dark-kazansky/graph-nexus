@@ -29,17 +29,17 @@
  *   Yc -> createClusterState  Dc -> createSharedEdgeState
  */
 
-import { LayoutProperty, ProgressCounter } from '../../core/layoutCommon.js';
-import { nodeSizer, circumcircleFromRadiusProp } from '../../core/phasedLayout.js';
-import { AdjacencyGraph, SubgraphBuilder } from '../../core/adjacencyGraph.js';
-import { BarnesHutTree } from '../../core/quadtree.js';
-import { ConstantPropertyMap } from '../../core/vertexArrays.js';
+import { LayoutProperty, ProgressCounter } from '../../layout-core/layoutCommon.js';
+import { nodeSizer, circumcircleFromRadiusProp } from '../../layout-core/phasedLayout.js';
+import { AdjacencyGraph, SubgraphBuilder } from '../../graph-core/adjacencyGraph.js';
+import { BarnesHutTree } from '../../geometry/quadtree.js';
+import { ConstantPropertyMap } from '../../geometry/vertexArrays.js';
 import { dbscan } from '../../core/dbscan.js';
-import { diameter } from '../../core/graphMetrics.js';
-import { dot2d } from '../../core/layoutMath.js';
+import { diameter } from '../../graph-core/graphMetrics.js';
+import { dot2d } from '../../layout-core/layoutMath.js';
 import { MACHINE_EPSILON, SMALL_EPSILON, clamp, logisticBlend } from '../../core/random.js';
 import { reduce as reduceIterator } from '../../core/lazyIterators.js';
-import { fillTensor, tensorOfShape, unstack } from '../../core/tensor.js';
+import { fillTensor, tensorOfShape, unstack } from '../../geometry/tensor.js';
 import { swap } from '../../core/arrayOps.js';
 import { mergeAll } from '../../core/deepMerge.js';
 

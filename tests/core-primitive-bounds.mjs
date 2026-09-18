@@ -22,7 +22,7 @@
 import assert from 'node:assert';
 import {
   anchorOffset, primitiveBounds, circleContainsPoint, circleContainsRect,
-} from '../src/core/primitiveBounds.js';
+} from '../src/render/primitiveBounds.js';
 import { PrimitiveType } from '../src/core/constants.js';
 
 const QUARTER_TURN = Math.PI / 2;

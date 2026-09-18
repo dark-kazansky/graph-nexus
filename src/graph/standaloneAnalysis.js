@@ -14,7 +14,7 @@ import { cloneDeep, forEachValue, toArray, applyDefaults } from '../chart/coreUt
 import { createEventBus } from '../core/events.js';
 import { createHandlerRegistry } from '../core/handlerRegistry.js';
 import { createItemNormalizer } from '../items/itemNormalizer.js';
-import { propagateFlagThroughCombos } from '../core/styleProperties.js';
+import { propagateFlagThroughCombos } from '../items/styleProperties.js';
 import { createGraphAnalysis } from './graphAnalysis.js';
 
 /**

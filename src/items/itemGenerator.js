@@ -58,7 +58,7 @@
  * cannot come back.
  */
 import { emitArcLink, emitLinkHalos } from '../links/arcLinkRendering.js';
-import { emitBubble, emitBubbleTail } from '../core/bubbleRendering.js';
+import { emitBubble, emitBubbleTail } from '../render/bubbleRendering.js';
 import { NAMED_COLORS } from '../core/color.js';
 import { ID_SUFFIX_SEPARATOR, PrimitiveType, STYLE } from '../core/constants.js';
 import {
@@ -66,19 +66,19 @@ import {
 } from '../chart/coreUtils.js';
 import {
   mapNonZero, scaleBox, scaleCircle, scaleDelta, scaleTriangle,
-} from '../core/geometry.js';
+} from '../geometry/geometry.js';
 import { ICON_BOX_FACTOR, emitFontIcon, emitGlyphRow } from '../render/glyphRendering.js';
 import { roundedRectRegions } from '../draggers/hitRegions.js';
-import { withItemLayer } from '../core/itemLayerScope.js';
-import { LAYER, SELECTION_BORDER_FOR } from '../core/layerStack.js';
-import { maxLabelLength } from '../core/styleProperties.js';
-import { accumulateEditRegion } from '../core/linkEndpoints.js';
-import { emitLinkLabel } from '../core/linkPrimitives.js';
+import { withItemLayer } from '../render/itemLayerScope.js';
+import { LAYER, SELECTION_BORDER_FOR } from '../render/layerStack.js';
+import { maxLabelLength } from './styleProperties.js';
+import { accumulateEditRegion } from '../links/linkEndpoints.js';
+import { emitLinkLabel } from '../links/linkPrimitives.js';
 import { emitBezierLink, emitStraightLink } from '../links/linkRendering.js';
-import { createHaloScratch, isOpenCombo, writeHaloBounds } from '../core/nodeShape.js';
-import { circleContainsPoint, circleContainsRect } from '../core/primitiveBounds.js';
+import { createHaloScratch, isOpenCombo, writeHaloBounds } from '../layout-core/nodeShape.js';
+import { circleContainsPoint, circleContainsRect } from '../render/primitiveBounds.js';
 import { drawHandlesForPrimitive } from '../draggers/selectionHandles.js';
-import { truncateAndSplitLines } from '../core/autoFitFontSize.js';
+import { truncateAndSplitLines } from '../text/autoFitFontSize.js';
 import { DEFAULT_FONT_SIZE, FALLBACK_FONT_FAMILY, measureText } from '../chart/textMeasurement.js';
 
 /** Scratch for image bounds. Module state, so a per-node image costs no allocation. */

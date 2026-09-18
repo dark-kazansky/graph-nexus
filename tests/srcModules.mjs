@@ -46,7 +46,8 @@ export function listSrcModules({ all = false } = {}) {
  */
 export function referencedModules(text) {
   const names = new Set();
-  for (const m of text.matchAll(/['"`]\.\.\/src\/(?:[A-Za-z0-9_/]+\/)?([A-Za-z0-9_]+)\.js/g)) {
+  // Folder segments may contain hyphens (`graph-core/`, `layout-core/`); the module basename may not.
+  for (const m of text.matchAll(/['"`]\.\.\/src\/(?:[A-Za-z0-9_-]+\/)*([A-Za-z0-9_]+)\.js/g)) {
     names.add(`${m[1]}.js`);
   }
   return names;

@@ -23,7 +23,7 @@ import assert from 'node:assert';
 import {
   LAYER, SELECTION_BORDER_FOR, SEGMENT_CONTENT_LAYERS, LAYER_FLAGS, ALL_LAYER_FLAGS,
   createLayerStack,
-} from '../src/core/layerStack.js';
+} from '../src/render/layerStack.js';
 
 /** Every layer in render order, as dotted paths. */
 function renderOrder(stack) {

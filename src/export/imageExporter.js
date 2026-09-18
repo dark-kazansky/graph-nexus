@@ -6,14 +6,14 @@
  */
 
 import { applyFormatOptions, drawExportBackground } from './exportSetup.js';
-import { captureMapLayers, drawCapturedMapLayers } from '../core/mapTileCapture.js';
-import { wrapExportErrors } from '../core/exportFonts.js';
+import { captureMapLayers, drawCapturedMapLayers } from '../map/mapTileCapture.js';
+import { wrapExportErrors } from '../text/exportFonts.js';
 import { createExportView } from './exportView.js';
 import {
   createBackgroundExportOverlays, createMapAttributionExportOverlays,
   createRequiredExportOverlays, renderExportOverlays,
 } from './exportOverlays.js';
-import { drawLayers } from '../core/drawLoop.js';
+import { drawLayers } from '../render/drawLoop.js';
 
 export function loadExportPlugin(plugin, request, warnings, onReady) {
   if (plugin.pluginType === 'export-image' && plugin.name && typeof plugin.load === 'function') {

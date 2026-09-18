@@ -15,9 +15,9 @@
  */
 
 import { forEachValue, isFiniteNumber } from '../chart/coreUtils.js';
-import { DUMMY_ID_PATTERN } from '../core/layoutGeometry.js';
-import { visitExpandingGroups } from '../core/gridArranger.js';
-import { orientationTransform } from '../core/treeLayout.js';
+import { DUMMY_ID_PATTERN } from '../layout-core/layoutGeometry.js';
+import { visitExpandingGroups } from '../packing-core/gridArranger.js';
+import { orientationTransform } from '../layout-core/treeLayout.js';
 
 /** The directions a sequential layout can flow in. */
 export const ORIENTATIONS = ['up', 'down', 'left', 'right'];

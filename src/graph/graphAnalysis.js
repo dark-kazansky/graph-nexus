@@ -21,7 +21,7 @@
  */
 
 import { createAnalysisModel } from './analysisCache.js';
-import { components } from '../core/analysisGraph.js';
+import { components } from '../graph-core/analysisGraph.js';
 import { betweenness } from './betweenness.js';
 import { closeness, distances } from './shortestPath.js';
 import { clusters, weightedDegrees } from './clusters.js';

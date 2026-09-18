@@ -9,11 +9,11 @@
  */
 
 import { forEachValue } from '../chart/coreUtils.js';
-import { EXPORT_ERRORS, FONT_DATA_URI_ENCODING, loadFonts, warnAboutFallbacks } from '../core/exportFonts.js';
-import { arrayBufferToBase64, createSvgElement, SVG_FONT_FORMATS, SVG_NAMESPACE } from '../core/svgElements.js';
+import { EXPORT_ERRORS, FONT_DATA_URI_ENCODING, loadFonts, warnAboutFallbacks } from '../text/exportFonts.js';
+import { arrayBufferToBase64, createSvgElement, SVG_FONT_FORMATS, SVG_NAMESPACE } from './svgElements.js';
 import {
   appendArc, appendBezier, appendCircle, appendLine, appendPath, appendRectangle,
-} from '../core/svgShapes.js';
+} from './svgShapes.js';
 import {
   addLinearGradient, appendImage, appendText, appendTriangle, cutOutClipPath,
 } from './svgTextAndImages.js';

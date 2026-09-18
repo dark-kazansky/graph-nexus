@@ -36,14 +36,14 @@
 import assert from 'node:assert';
 import {
   PRIMITIVE_RENDERERS, createUnboundedViewport, renderPrimitive, renderText, renderTriangle,
-} from '../src/core/primitiveRenderers.js';
+} from '../src/render/primitiveRenderers.js';
 import { AreaType, PrimitiveType, STYLE } from '../src/core/constants.js';
 import { NAMED_COLORS } from '../src/core/color.js';
 import { getBrowserFontState, setBrowserMinimumFontSize } from '../src/chart/textMeasurement.js';
-import { renderArc } from '../src/core/arcRendering.js';
-import { renderBezier } from '../src/core/bezierRendering.js';
-import { renderCircle } from '../src/core/shapeRendering.js';
-import { renderCustomShape, renderImage, renderLine, renderRect } from '../src/core/rectRendering.js';
+import { renderArc } from '../src/render/arcRendering.js';
+import { renderBezier } from '../src/render/bezierRendering.js';
+import { renderCircle } from '../src/render/shapeRendering.js';
+import { renderCustomShape, renderImage, renderLine, renderRect } from '../src/render/rectRendering.js';
 
 /**
  * A viewport whose every method returns a DISTINCT function of its argument.

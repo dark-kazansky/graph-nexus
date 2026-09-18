@@ -26,7 +26,7 @@ import assert from 'node:assert';
 import {
   LayoutProperty, noopLayout, ProgressCounter, RANDOM_SCATTER_DEFAULTS,
   RandomScatter, createRandomScatter, findAdaptiveGroups, adaptiveExpand, layoutSupport,
-} from '../src/core/layoutCommon.js';
+} from '../src/layout-core/layoutCommon.js';
 import { createSeededGenerator, INT32_MAX } from '../src/core/random.js';
 import { fromArray } from '../src/core/lazyIterators.js';
 

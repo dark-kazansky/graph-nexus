@@ -17,10 +17,10 @@
  */
 
 import { forEachValue } from '../../chart/coreUtils.js';
-import { unionBoxList } from '../../core/geometry.js';
-import { DUMMY_ID_PREFIX } from '../../core/layoutGeometry.js';
-import { visitExpandingGroups } from '../../core/gridArranger.js';
-import { vertexBoxes } from '../../core/organicLayout.js';
+import { unionBoxList } from '../../geometry/geometry.js';
+import { DUMMY_ID_PREFIX } from '../../layout-core/layoutGeometry.js';
+import { visitExpandingGroups } from '../../packing-core/gridArranger.js';
+import { vertexBoxes } from '../../layout-core/organicLayout.js';
 
 /** Matches the synthetic ids created by the dummy phase. */
 const DUMMY_ID_PATTERN = new RegExp(`^${DUMMY_ID_PREFIX}`);

@@ -42,7 +42,7 @@
 
 import { createAnimation } from '../core/animationQueue.js';
 import { NAMED_COLORS } from '../core/color.js';
-import { LAYER } from '../core/layerStack.js';
+import { LAYER } from '../render/layerStack.js';
 
 /** One full revolution of the spinner, in milliseconds. */
 const SPIN_PERIOD_MS = 1200;

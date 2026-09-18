@@ -12,9 +12,9 @@
  *   fc -> ADAPTIVE_PACKING_OVERRIDES
  */
 
-import { PhasedLayout } from '../../core/phasedLayout.js';
-import { noopLayout } from '../../core/layoutCommon.js';
-import { createGroupPacking } from '../../core/diskPacking.js';
+import { PhasedLayout } from '../../layout-core/phasedLayout.js';
+import { noopLayout } from '../../layout-core/layoutCommon.js';
+import { createGroupPacking } from '../../packing-core/diskPacking.js';
 import { createRectPacking } from './rectPacking.js';
 import { createPin } from './rectPacking.js';
 import { oneOf } from '../../chart/coreUtils.js';

@@ -20,11 +20,11 @@
  *   ql -> RECT_PACKING_DEFAULTS
  */
 
-import * as boxes from '../../core/box.js';
-import { LayoutProperty } from '../../core/layoutCommon.js';
-import { boundingBoxFromRadiusProp } from '../../core/phasedLayout.js';
-import { Solver as BinSolver, estimateDimensions } from '../../core/binPacking.js';
-import { boundsOfBoxes, boundsOfCircles } from '../../core/delaunay.js';
+import * as boxes from '../../geometry/box.js';
+import { LayoutProperty } from '../../layout-core/layoutCommon.js';
+import { boundingBoxFromRadiusProp } from '../../layout-core/phasedLayout.js';
+import { Solver as BinSolver, estimateDimensions } from '../../packing-core/binPacking.js';
+import { boundsOfBoxes, boundsOfCircles } from '../../geometry/delaunay.js';
 import { SMALL_EPSILON, clamp } from '../../core/random.js';
 import { drainToArray, fromArray, fromRange, map as mapIterator } from '../../core/lazyIterators.js';
 import { mergeAll } from '../../core/deepMerge.js';

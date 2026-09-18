@@ -45,7 +45,7 @@
  */
 import assert from 'node:assert';
 
-import { DynamicBins, estimateDimensions, Solver, binPacking } from '../src/core/binPacking.js';
+import { DynamicBins, estimateDimensions, Solver, binPacking } from '../src/packing-core/binPacking.js';
 import {
   RECT_PACKING_DEFAULTS, RectPacking, createRectPacking, rectPacking,
   PinLayout, createPin, pin,
@@ -59,24 +59,24 @@ import {
 } from '../src/combos/comboPacking.js';
 import {
   longestSideConcavity, circleConcavity, concave, concavity,
-} from '../src/core/concavity.js';
+} from '../src/geometry/concavity.js';
 import {
   placeShell, radialPlacement, knownIds, translateArranged,
 } from '../src/layout/packing/radialPlacement.js';
 import { gridPlacement, ringPlacement } from '../src/layout/packing/gridPlacement.js';
 import { tidyArrange, arrange } from '../src/layout/packing/arrange.js';
 
-import * as boxes from '../src/core/box.js';
+import * as boxes from '../src/geometry/box.js';
 import { STYLE } from '../src/core/constants.js';
-import { LayoutProperty } from '../src/core/layoutCommon.js';
-import { noopLayout } from '../src/core/layoutCommon.js';
+import { LayoutProperty } from '../src/layout-core/layoutCommon.js';
+import { noopLayout } from '../src/layout-core/layoutCommon.js';
 import { buildProperty } from '../src/core/propertyBags.js';
 import { fromArray, drainToArray } from '../src/core/lazyIterators.js';
 import { SMALL_EPSILON } from '../src/core/random.js';
-import { triangulate } from '../src/core/delaunay.js';
-import { tensorFrom } from '../src/core/tensor.js';
-import { GroupPacking } from '../src/core/diskPacking.js';
-import { PhasedLayout } from '../src/core/phasedLayout.js';
+import { triangulate } from '../src/geometry/delaunay.js';
+import { tensorFrom } from '../src/geometry/tensor.js';
+import { GroupPacking } from '../src/packing-core/diskPacking.js';
+import { PhasedLayout } from '../src/layout-core/phasedLayout.js';
 
 /* ------------------------------------------------------------------ helpers */
 

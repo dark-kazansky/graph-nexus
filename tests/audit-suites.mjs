@@ -31,7 +31,7 @@ const moduleFiles = modules.map(m => m.file);
 const importers = new Map();
 for (const { file, path } of modules) {
   const text = readFileSync(path, 'utf8');
-  for (const match of text.matchAll(/from ['"](?:\.\.?\/[A-Za-z0-9_/]*\/)?([A-Za-z0-9_]+)\.js['"]/g)) {
+  for (const match of text.matchAll(/from ['"](?:\.\.?\/[A-Za-z0-9_/-]*\/)?([A-Za-z0-9_]+)\.js['"]/g)) {
     const target = `${match[1]}.js`;
     if (target === file) continue;
     if (!importers.has(target)) importers.set(target, new Set());

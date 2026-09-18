@@ -186,8 +186,8 @@ import {
 import {
   CANVAS_2D_HANDLERS, clearCanvas, compositeCanvas, createOffscreenContext, drawToCanvas,
 } from '../src/render/canvasRenderer.js';
-import { drawLayers, setPrimitiveRenderer } from '../src/core/drawLoop.js';
-import { createDrawScheduler, DEFAULT_REDRAW_QUALITY } from '../src/core/drawScheduler.js';
+import { drawLayers, setPrimitiveRenderer } from '../src/render/drawLoop.js';
+import { createDrawScheduler, DEFAULT_REDRAW_QUALITY } from '../src/render/drawScheduler.js';
 import {
   applyCssGradient, paintBackgroundColour, paintBackgroundGradient,
 } from '../src/render/backgroundPaint.js';
@@ -198,23 +198,23 @@ import {
 } from '../src/render/primitiveFactory.js';
 import {
   createUnboundedViewport, PRIMITIVE_RENDERERS, renderPrimitive, renderText, renderTriangle,
-} from '../src/core/primitiveRenderers.js';
+} from '../src/render/primitiveRenderers.js';
 import {
   buildRoundedRectPath, renderCircle, resolveBorderWidth, resolveFillAndStroke,
-} from '../src/core/shapeRendering.js';
-import { rectBounds, renderCustomShape, renderImage, renderLine, renderRect } from '../src/core/rectRendering.js';
+} from '../src/render/shapeRendering.js';
+import { rectBounds, renderCustomShape, renderImage, renderLine, renderRect } from '../src/render/rectRendering.js';
 import {
   arcGradient, buildArcSegments, interpolateColourRamp, pointOnCircle, renderArc,
-} from '../src/core/arcRendering.js';
+} from '../src/render/arcRendering.js';
 import {
   buildBezierGradients, buildTangentGradient, projectOntoRay, renderBezier,
-} from '../src/core/bezierRendering.js';
+} from '../src/render/bezierRendering.js';
 import { emitFontIcon, emitGlyph, emitGlyphRow, ICON_BOX_FACTOR } from '../src/render/glyphRendering.js';
-import { withItemLayer } from '../src/core/itemLayerScope.js';
+import { withItemLayer } from '../src/render/itemLayerScope.js';
 import { measureText } from '../src/chart/textMeasurement.js';
 import { PrimitiveType, AreaType, STYLE } from '../src/core/constants.js';
 import { NAMED_COLORS } from '../src/core/color.js';
-import { LAYER } from '../src/core/layerStack.js';
+import { LAYER } from '../src/render/layerStack.js';
 
 /* ------------------------------------------------------------- shared fixtures */
 

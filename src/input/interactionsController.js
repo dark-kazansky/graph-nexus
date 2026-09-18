@@ -27,10 +27,10 @@
  */
 
 import { delay, idWithoutSuffix } from '../chart/coreUtils.js';
-import { createLinkDragger } from '../core/createLinkDragger.js';
+import { createLinkDragger } from './createLinkDragger.js';
 import { createItemEvent } from '../core/eventPayloads.js';
 import { handleHoverMove } from './inputWiring.js';
-import { LAYER } from '../core/layerStack.js';
+import { LAYER } from '../render/layerStack.js';
 
 export function createInteractionsController(events, legacyEvents) {
   let services = null;

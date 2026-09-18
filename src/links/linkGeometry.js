@@ -7,7 +7,7 @@
  *   `yw` -> `clipShapeBounds`
  */
 
-import { FINE_SAMPLE_COUNT } from '../core/bezierMath.js';
+import { FINE_SAMPLE_COUNT } from '../geometry/bezierMath.js';
 
 /**
  * The linear length ratio at which one half of a two-segment curve is treated as degenerate.

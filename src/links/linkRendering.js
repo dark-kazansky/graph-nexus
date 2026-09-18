@@ -9,19 +9,19 @@
  *                                     already holds it, so both fold into the one export)
  */
 
-import { ARROW_AXIS_RATIO, arrowLength, emitArrowhead } from '../core/arrowheads.js';
+import { ARROW_AXIS_RATIO, arrowLength, emitArrowhead } from '../render/arrowheads.js';
 import {
   evaluateAcrossSplit, evaluateCubic, evaluateCubicDerivative,
   remapThroughMidpoint, splitCubic,
-} from '../core/bezierMath.js';
+} from '../geometry/bezierMath.js';
 import { ID_SUFFIX_SEPARATOR, LinkShape } from '../core/constants.js';
 import { clipBezierToNodes } from './bezierLinkGeometry.js';
 import {
   backOffForArrowhead, joinPointUnusable, nodeDrawsBorderOrFill,
   tightModeInset, trimLinkEnds, uprightTextAngle,
-} from '../core/linkEndpoints.js';
-import { emitHiddenLink } from '../core/linkPrimitives.js';
-import { isOpenCombo } from '../core/nodeShape.js';
+} from './linkEndpoints.js';
+import { emitHiddenLink } from './linkPrimitives.js';
+import { isOpenCombo } from '../layout-core/nodeShape.js';
 import { DEFAULT_OPEN_COMBO_STYLE } from '../core/constants.js';
 
 /**

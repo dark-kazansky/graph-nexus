@@ -51,7 +51,7 @@ for (const entry of readdirSync(covDir)) {
   }
   profiles += 1;
   for (const script of profile.result || []) {
-    const match = /\/src\/(?:[A-Za-z0-9_/]+\/)?([A-Za-z0-9_]+\.js)$/.exec(script.url || '');
+    const match = /\/src\/(?:[A-Za-z0-9_/-]+\/)?([A-Za-z0-9_]+\.js)$/.exec(script.url || '');
     if (!match) continue;
     const total = painted.get(match[1]);
     if (!total) continue;

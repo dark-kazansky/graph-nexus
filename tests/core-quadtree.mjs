@@ -28,9 +28,9 @@
 import assert from 'node:assert';
 import {
   mortonCode, lastIndexAtOrBelow, QuadNode, QuadPath, Quadtree, BarnesHutTree, quadtrees,
-} from '../src/core/quadtree.js';
-import * as boxes from '../src/core/box.js';
-import { tensorFrom, tensorOfShape } from '../src/core/tensor.js';
+} from '../src/geometry/quadtree.js';
+import * as boxes from '../src/geometry/box.js';
+import { tensorFrom, tensorOfShape } from '../src/geometry/tensor.js';
 
 /** Quadrant order used throughout the module. */
 const NW = 0;

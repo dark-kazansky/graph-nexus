@@ -15,11 +15,11 @@
 import { applyDefaults, quoteIfNeeded } from '../chart/coreUtils.js';
 import { FALLBACK_FONT_FAMILY } from '../chart/textMeasurement.js';
 import { toHex } from '../core/color.js';
-import { splitCodePoints, joinGraphemes } from '../core/unicode.js';
-import { resolveBidi } from '../core/bidi.js';
-import { pathFromPoints } from '../core/svgPaths.js';
-import { PDF_STANDARD_FONTS, GENERIC_FAMILY_ALIASES } from '../core/exportFonts.js';
-import { containsEmoji } from '../core/emojiRanges.js';
+import { splitCodePoints, joinGraphemes } from '../text/unicode.js';
+import { resolveBidi } from '../text/bidi.js';
+import { pathFromPoints } from './svgPaths.js';
+import { PDF_STANDARD_FONTS, GENERIC_FAMILY_ALIASES } from '../text/exportFonts.js';
+import { containsEmoji } from '../text/emojiRanges.js';
 import { applyStroke, applyFill, applyOutline, paint } from './pdfShapes.js';
 
 const DEGREES_PER_RADIAN = 180 / Math.PI;

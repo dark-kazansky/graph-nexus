@@ -13,7 +13,7 @@
  */
 
 import { toHex } from '../core/color.js';
-import { arcPath, roundedRectanglePath } from '../core/svgPaths.js';
+import { arcPath, roundedRectanglePath } from './svgPaths.js';
 
 /** Radians to degrees, for PDFKit's `rotate`. */
 const DEGREES_PER_RADIAN = 180 / Math.PI;

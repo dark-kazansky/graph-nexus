@@ -19,7 +19,7 @@
  */
 
 import { forEachValue } from '../../chart/coreUtils.js';
-import { boxAroundPoints } from '../../core/geometry.js';
+import { boxAroundPoints } from '../../geometry/geometry.js';
 import { STYLE } from '../../core/constants.js';
 
 const BASE_RADIUS = STYLE.baseRadius;

@@ -41,8 +41,8 @@
 
 import { COMPASS_DIRECTIONS } from '../core/constants.js';
 import { parseColorChannels } from '../core/color.js';
-import { createGraphemeCache } from '../core/unicode.js';
-import { DONUT_DEFAULTS, LABEL_BOX_DEFAULTS } from '../core/styleProperties.js';
+import { createGraphemeCache } from '../text/unicode.js';
+import { DONUT_DEFAULTS, LABEL_BOX_DEFAULTS } from './styleProperties.js';
 import {
   alwaysTrue,
   applyDefaults,
@@ -54,7 +54,7 @@ import {
   isString,
   toArray,
 } from '../chart/coreUtils.js';
-import { toPadding, toQuad } from '../core/geometry.js';
+import { toPadding, toQuad } from '../geometry/geometry.js';
 
 /**
  * The repeated inline guard in the original. Excludes arrays and Dates, both of

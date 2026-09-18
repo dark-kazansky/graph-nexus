@@ -12,7 +12,7 @@
  */
 
 import { AreaType, PrimitiveType } from '../core/constants.js';
-import { drawLayers } from '../core/drawLoop.js';
+import { drawLayers } from './drawLoop.js';
 import {
   drawCircle,
   drawImage,

@@ -22,9 +22,9 @@
  */
 
 import { indexById, forEachValue } from '../chart/coreUtils.js';
-import { createNodeMetrics, nodeBox, nodeCircle, boundsOfNodes } from '../core/nodeMetrics.js';
-import { createUniformBox } from '../core/geometry.js';
-import { createGridArranger } from '../core/gridArranger.js';
+import { createNodeMetrics, nodeBox, nodeCircle, boundsOfNodes } from '../layout-core/nodeMetrics.js';
+import { createUniformBox } from '../geometry/geometry.js';
+import { createGridArranger } from '../packing-core/gridArranger.js';
 
 /**
  * Builds the combo layout dispatchers.

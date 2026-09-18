@@ -15,9 +15,9 @@
  */
 
 import { forEachValue } from '../chart/coreUtils.js';
-import { translateBox, unionBoxList } from '../core/geometry.js';
-import { defaultDummyBounds } from '../core/layoutGeometry.js';
-import { createGridArranger } from '../core/gridArranger.js';
+import { translateBox, unionBoxList } from '../geometry/geometry.js';
+import { defaultDummyBounds } from '../layout-core/layoutGeometry.js';
+import { createGridArranger } from '../packing-core/gridArranger.js';
 
 /** Groups of at least this many members may be squared off rather than laid in a line. */
 const MIN_MEMBERS_TO_SQUARE = 4;

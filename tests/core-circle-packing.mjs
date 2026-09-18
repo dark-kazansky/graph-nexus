@@ -50,8 +50,8 @@
  * Run: node core-circle-packing.mjs   (also run by `npm test`)
  */
 import assert from 'node:assert';
-import { InterleavingCircles, Solver, circlePacking } from '../src/core/circlePacking.js';
-import { tensorOfShape, unstack } from '../src/core/tensor.js';
+import { InterleavingCircles, Solver, circlePacking } from '../src/packing-core/circlePacking.js';
+import { tensorOfShape, unstack } from '../src/geometry/tensor.js';
 import { buildProperty } from '../src/core/propertyBags.js';
 import { SMALL_EPSILON } from '../src/core/random.js';
 import { fillSequential } from '../src/core/arrayOps.js';

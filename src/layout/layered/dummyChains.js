@@ -17,7 +17,7 @@
  * specifies, including the corruption fixes noted below.
  */
 
-import { DUMMY_ID_PREFIX, DEFAULT_NODE_RADIUS } from '../../core/layoutGeometry.js';
+import { DUMMY_ID_PREFIX, DEFAULT_NODE_RADIUS } from '../../layout-core/layoutGeometry.js';
 
 /**
  * Creates the dummy-insertion helpers for one layout run.

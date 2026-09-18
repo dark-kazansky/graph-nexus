@@ -40,9 +40,9 @@
 import { NAMED_COLORS } from '../core/color.js';
 import { ID_SUFFIX_SEPARATOR, STYLE } from '../core/constants.js';
 import { idWithoutSuffix } from '../chart/coreUtils.js';
-import { effectiveScale, glyphBorderColour, glyphRadius } from '../core/glyphSizing.js';
-import { emitLinkLabel } from '../core/linkPrimitives.js';
-import { createHaloScratch, writeHaloBounds } from '../core/nodeShape.js';
+import { effectiveScale, glyphBorderColour, glyphRadius } from '../text/glyphSizing.js';
+import { emitLinkLabel } from '../links/linkPrimitives.js';
+import { createHaloScratch, writeHaloBounds } from '../layout-core/nodeShape.js';
 import { measureText } from '../chart/textMeasurement.js';
 
 const { glyphBaseRadius, glyphBorderWidth, glyphFontSizes } = STYLE;

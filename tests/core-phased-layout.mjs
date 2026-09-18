@@ -20,8 +20,8 @@
 import assert from 'node:assert';
 import {
   PhasedLayout, nodeSizer, boundingBoxFromRadiusProp, circumcircleFromRadiusProp, boundingCircleOf,
-} from '../src/core/phasedLayout.js';
-import { LayoutProperty } from '../src/core/layoutCommon.js';
+} from '../src/layout-core/phasedLayout.js';
+import { LayoutProperty } from '../src/layout-core/layoutCommon.js';
 
 /** A layout that finishes after `steps` runs, recording what it was given. */
 function fakeLayout(steps = 1, extras = {}) {

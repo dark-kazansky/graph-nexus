@@ -19,18 +19,18 @@
  * sweep's start, which way the arrowheads point, which side of the chord the centre falls on. That
  * is what `isClockwise` and its `±1` companion express throughout.
  */
-import { arrowLength, ARROW_AXIS_RATIO, emitArrowhead } from '../core/arrowheads.js';
+import { arrowLength, ARROW_AXIS_RATIO, emitArrowhead } from '../render/arrowheads.js';
 import {
   DEFAULT_OPEN_COMBO_STYLE, ID_SUFFIX_SEPARATOR, LinkShape, STYLE,
 } from '../core/constants.js';
 import { forEachValue } from '../chart/coreUtils.js';
-import { LAYER } from '../core/layerStack.js';
+import { LAYER } from '../render/layerStack.js';
 import { arcEndpointsVisible, circleCircleAngles, trimArcAngleToNode } from './arcLinkGeometry.js';
-import { nodeDrawsBorderOrFill, uprightTextAngle } from '../core/linkEndpoints.js';
-import { emitHiddenLink } from '../core/linkPrimitives.js';
+import { nodeDrawsBorderOrFill, uprightTextAngle } from './linkEndpoints.js';
+import { emitHiddenLink } from './linkPrimitives.js';
 import { emitBezierLink, emitStraightLink, LABEL_FRACTIONS } from './linkRendering.js';
-import { isOpenCombo } from '../core/nodeShape.js';
-import { INTERNAL_HALO_KEYS } from '../core/styleProperties.js';
+import { isOpenCombo } from '../layout-core/nodeShape.js';
+import { INTERNAL_HALO_KEYS } from '../items/styleProperties.js';
 
 const FULL_TURN = 2 * Math.PI;
 const QUARTER_TURN = Math.PI / 2;

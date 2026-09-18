@@ -37,7 +37,7 @@
 import assert from 'node:assert';
 import {
   partitionComponentsForPacking, orderComponentsByPosition,
-} from '../src/core/componentOrdering.js';
+} from '../src/graph-core/componentOrdering.js';
 
 /**
  * Builds the fixture triple the two functions read.

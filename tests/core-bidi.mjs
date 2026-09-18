@@ -28,11 +28,11 @@
  * Run: node core-bidi.mjs   (also run by `npm test`)
  */
 import assert from 'node:assert';
-import { resolveBidi, clearBidiCache, bidiClassOf } from '../src/core/bidi.js';
+import { resolveBidi, clearBidiCache, bidiClassOf } from '../src/text/bidi.js';
 import {
   BidiClass, DirectionOverride, JoiningType,
   EXPLICIT_FORMATTING_CLASSES, DIRECTIONAL_CLASSES, NEUTRAL_CLASSES,
-} from '../src/core/bidiTypes.js';
+} from '../src/text/bidiTypes.js';
 import { BIDI_CLASS_RANGES, MAX_EMBEDDING_DEPTH } from '../src/data/bidiTables.js';
 
 /** Splits a string into graphemes the way callers do. */

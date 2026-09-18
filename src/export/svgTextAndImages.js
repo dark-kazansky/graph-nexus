@@ -13,10 +13,10 @@
 
 import { quoteIfNeeded } from '../chart/coreUtils.js';
 import { FALLBACK_FONT_FAMILY } from '../chart/textMeasurement.js';
-import { toDataUri } from '../core/imageRecords.js';
+import { toDataUri } from '../chart/imageRecords.js';
 import { MISSING_IMAGE_PNG } from './imageStore.js';
-import { createSvgElement, SVG_NAMESPACE, WEB_SAFE_FONT_FAMILIES } from '../core/svgElements.js';
-import { rotationTransform, fillAttributes, outlineAttributes } from '../core/svgShapes.js';
+import { createSvgElement, SVG_NAMESPACE, WEB_SAFE_FONT_FAMILIES } from './svgElements.js';
+import { rotationTransform, fillAttributes, outlineAttributes } from './svgShapes.js';
 
 /** Id of the shared circular clip path, referenced by every cut-out image. */
 export const CUT_OUT_CLIP_PATH_ID = 'cut-out-clip-path';

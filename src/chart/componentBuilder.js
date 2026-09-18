@@ -28,10 +28,10 @@
  */
 
 import { createImageStore, defaultImageFactory } from '../export/imageStore.js';
-import { createGraphemeCache } from '../core/unicode.js';
-import { sizeCanvasToContainer } from '../core/canvasSizing.js';
+import { createGraphemeCache } from '../text/unicode.js';
+import { sizeCanvasToContainer } from './canvasSizing.js';
 import { requestFrame, cancelFrame } from './coreUtils.js';
-import { webglSupported } from '../core/webglSupport.js';
+import { webglSupported } from '../webgl/webglSupport.js';
 import {
   getBrowserFontState, applyFont, setBrowserMinimumFontSize, setMinimumFontChecked,
 } from './textMeasurement.js';

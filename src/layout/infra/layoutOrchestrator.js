@@ -13,8 +13,8 @@
  */
 
 import { applyDefaults, callSync, delay, forEachValue } from '../../chart/coreUtils.js';
-import { translateBox, unionBoxList } from '../../core/geometry.js';
-import { boundsOfNodes, createNodeMetrics, nodeBoxAt } from '../../core/nodeMetrics.js';
+import { translateBox, unionBoxList } from '../../geometry/geometry.js';
+import { boundsOfNodes, createNodeMetrics, nodeBoxAt } from '../../layout-core/nodeMetrics.js';
 import { createLayoutDispatcher } from './layoutDispatcher.js';
 import { defaultEase, linearEase } from '../../core/bezierEasing.js';
 

@@ -27,7 +27,7 @@ import assert from 'node:assert';
 import {
   NODE_SHAPE, cornerRadiiToPadding, resolveNodeShape, isOpenCombo,
   hasUsableDimensions, effectiveScaleFactor, createHaloScratch, writeHaloBounds,
-} from '../src/core/nodeShape.js';
+} from '../src/layout-core/nodeShape.js';
 import { STYLE } from '../src/core/constants.js';
 
 /** `1 - 1/sqrt(2)`, the sagitta of a quarter-circle corner. */

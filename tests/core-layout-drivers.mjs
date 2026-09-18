@@ -19,8 +19,8 @@
 import assert from 'node:assert';
 import {
   makeLayoutCompletionHandler, runLayoutAsync, runLayoutSync, emptyAdaptiveState,
-} from '../src/core/layoutDrivers.js';
-import { LayoutName, SetTimeoutRunner } from '../src/core/layoutRunner.js';
+} from '../src/layout-core/layoutDrivers.js';
+import { LayoutName, SetTimeoutRunner } from '../src/layout-core/layoutRunner.js';
 
 /** Captured before any test stubs the global, so yielding to the event loop is always genuine. */
 const realSetTimeoutRef = globalThis.setTimeout;

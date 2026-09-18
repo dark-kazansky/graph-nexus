@@ -17,14 +17,14 @@
  */
 
 import { applyDefaults, createSeededRandom } from '../../chart/coreUtils.js';
-import { boxCentre } from '../../core/layoutGeometry.js';
-import { boundsOfNodes } from '../../core/nodeMetrics.js';
-import { assignLegacyRadii } from '../../core/layoutSizing.js';
-import { emptyAdaptiveState, makeLayoutCompletionHandler } from '../../core/layoutDrivers.js';
-import { createLayoutFactory } from '../../core/layoutFactory.js';
+import { boxCentre } from '../../layout-core/layoutGeometry.js';
+import { boundsOfNodes } from '../../layout-core/nodeMetrics.js';
+import { assignLegacyRadii } from '../../layout-core/layoutSizing.js';
+import { emptyAdaptiveState, makeLayoutCompletionHandler } from '../../layout-core/layoutDrivers.js';
+import { createLayoutFactory } from '../../layout-core/layoutFactory.js';
 import { createLayoutGraphBuilder } from './layoutGraphBuilder.js';
 import { arrange } from '../packing/arrange.js';
-import { runOrganicSync } from '../../core/organicLayout.js';
+import { runOrganicSync } from '../../layout-core/organicLayout.js';
 import { runOrganicComponents } from '../force/organicOrchestrator.js';
 import { layoutHierarchy } from './hierarchyLayout.js';
 import { layoutSequential } from './sequentialLayout.js';

@@ -20,9 +20,9 @@ import { idWithoutSuffix } from '../chart/coreUtils.js';
 import { panDragger } from './panDragger.js';
 import { marqueeDragger } from './marqueeDragger.js';
 import { nodeMoveDragger } from './nodeMoveDragger.js';
-import { viewPanDragger } from '../core/viewPanDragger.js';
+import { viewPanDragger } from '../input/viewPanDragger.js';
 import { linkOffsetDragger } from './linkOffsetDragger.js';
-import { createLinkDragger } from '../core/createLinkDragger.js';
+import { createLinkDragger } from '../input/createLinkDragger.js';
 
 /**
  * Which box edges each compass handle moves.

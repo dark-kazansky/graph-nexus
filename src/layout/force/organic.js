@@ -20,11 +20,11 @@
  *   Jc -> INITIALISATION_MODES   _c -> ORGANIC_DEFAULTS
  */
 
-import { PhasedLayout } from '../../core/phasedLayout.js';
-import { createRandomScatter } from '../../core/layoutCommon.js';
+import { PhasedLayout } from '../../layout-core/phasedLayout.js';
+import { createRandomScatter } from '../../layout-core/layoutCommon.js';
 import { createLinkRelaxation } from './linkRelaxation.js';
 import { createForceDirected } from './forceDirected.js';
-import { removeOverlaps } from '../../core/diskPacking.js';
+import { removeOverlaps } from '../../packing-core/diskPacking.js';
 import { createPack } from '../packing/pack.js';
 import { oneOf } from '../../chart/coreUtils.js';
 import { mergeAll } from '../../core/deepMerge.js';

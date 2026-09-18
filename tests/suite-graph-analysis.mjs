@@ -45,11 +45,11 @@ import { arrangeGroupMembers, createGroupNode } from '../src/graph/nodeGrouping.
 import { createGroup, createGroupTree } from '../src/graph/groupTree.js';
 import { createLinkedList } from '../src/graph/linkedList.js';
 
-import { components } from '../src/core/analysisGraph.js';
+import { components } from '../src/graph-core/analysisGraph.js';
 import { createEventBus } from '../src/core/events.js';
-import { createGridArranger } from '../src/core/gridArranger.js';
-import { ConstantPropertyMap } from '../src/core/vertexArrays.js';
-import { tensorFrom } from '../src/core/tensor.js';
+import { createGridArranger } from '../src/packing-core/gridArranger.js';
+import { ConstantPropertyMap } from '../src/geometry/vertexArrays.js';
+import { tensorFrom } from '../src/geometry/tensor.js';
 
 /**
  * A real analysis model over plain data. Node positions are irrelevant to every measure here except

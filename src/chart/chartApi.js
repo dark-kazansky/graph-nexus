@@ -61,14 +61,14 @@
 import {
   applyDefaults, idSuffix, idWithoutSuffix, mergeInto, unwrapItems,
 } from './coreUtils.js';
-import { parseSubId } from '../core/subItemIds.js';
-import { resolveContainer } from '../core/canvasSizing.js';
+import { parseSubId } from './subItemIds.js';
+import { resolveContainer } from './canvasSizing.js';
 import {
   clearAppliedFont, clearTextMeasurementCaches, forgetContainerDirection,
 } from './textMeasurement.js';
-import { clearBidiCache } from '../core/bidi.js';
+import { clearBidiCache } from '../text/bidi.js';
 import { clearColorCaches } from '../core/color.js';
-import { clearFontSizeCaches } from '../core/autoFitFontSize.js';
+import { clearFontSizeCaches } from '../text/autoFitFontSize.js';
 import { assembleChartApi } from './chartApiSurface.js';
 import { wireChartServices, wireDrawScheduling } from './chartWiring.js';
 import { createChartQueryHelpers } from './chartQueryHelpers.js';

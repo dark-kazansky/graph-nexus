@@ -72,7 +72,7 @@ const {
   EXPORT_ERRORS, FONT_WARNINGS, FONT_DATA_URI_ENCODING, EMBEDDABLE_FONT_FORMATS,
   PDF_STANDARD_FONTS, GENERIC_FAMILY_ALIASES,
   pushFontWarning, warnAboutFallbacks, checkFontFormat, loadFonts, wrapExportErrors,
-} = await import('../src/core/exportFonts.js');
+} = await import('../src/text/exportFonts.js');
 const { quoteIfNeeded } = await import('../src/chart/coreUtils.js');
 
 /**

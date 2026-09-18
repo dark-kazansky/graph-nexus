@@ -36,7 +36,7 @@ const moduleFiles = modules.map(m => m.file);
 const importers = new Map();
 for (const { file, path } of modules) {
   const text = readFileSync(path, 'utf8');
-  for (const match of text.matchAll(/from ['"](?:\.\.?\/[A-Za-z0-9_/]*\/)?([A-Za-z0-9_]+)\.js['"]/g)) {
+  for (const match of text.matchAll(/from ['"](?:\.\.?\/[A-Za-z0-9_/-]*\/)?([A-Za-z0-9_]+)\.js['"]/g)) {
     const target = `${match[1]}.js`;
     if (target === file) continue;
     if (!importers.has(target)) importers.set(target, new Set());
@@ -79,7 +79,7 @@ for (const line of readFileSync('PROGRESS.md', 'utf8').split('\n')) {
 const owner = new Map();
 for (const suite of readdirSync('tests').filter(name => name.startsWith('suite-'))) {
   const text = readFileSync(`tests/${suite}`, 'utf8');
-  for (const match of text.matchAll(/['"`]\.\.\/src\/(?:[A-Za-z0-9_/]+\/)?([A-Za-z0-9_]+)\.js/g)) {
+  for (const match of text.matchAll(/['"`]\.\.\/src\/(?:[A-Za-z0-9_/-]+\/)?([A-Za-z0-9_]+)\.js/g)) {
     const module = `${match[1]}.js`;
     if (firstWave.has(module) || owner.has(module)) continue;
     owner.set(module, suite);

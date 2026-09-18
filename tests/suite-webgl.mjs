@@ -318,7 +318,7 @@ function glScript(gl, only) {
 
 /* =================================================================== imports */
 
-const quadPacking = await import('../src/core/webglQuadPacking.js');
+const quadPacking = await import('../src/webgl/webglQuadPacking.js');
 const lineWriters = await import('../src/webgl/webglLineWriters.js');
 const primitiveWriters = await import('../src/webgl/webglPrimitiveWriters.js');
 const shaders = await import('../src/webgl/webglShaders.js');

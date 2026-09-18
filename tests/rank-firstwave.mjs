@@ -58,7 +58,7 @@ const limit = Number(process.argv.find(argument => /^\d+$/.test(argument)) || 0)
 
 // Folder-agnostic since the flat-to-folder move: matches `../src/X.js` and `../src/core/X.js` alike,
 // capturing the module basename (the last segment before `.js`).
-const SRC_REFERENCE = /['"`]\.\.\/src\/(?:[A-Za-z0-9_/]+\/)?([A-Za-z0-9_]+)\.js/g;
+const SRC_REFERENCE = /['"`]\.\.\/src\/(?:[A-Za-z0-9_/-]+\/)?([A-Za-z0-9_]+)\.js/g;
 
 const modules = listSrcModules();
 const moduleFiles = modules.map(m => m.file);
@@ -68,7 +68,7 @@ const pathOf = new Map(modules.map(m => [m.file, m.path]));
 const importers = new Map();
 for (const { file, path } of modules) {
   const text = readFileSync(path, 'utf8');
-  for (const match of text.matchAll(/from ['"](?:\.\.?\/[A-Za-z0-9_/]*\/)?([A-Za-z0-9_]+)\.js['"]/g)) {
+  for (const match of text.matchAll(/from ['"](?:\.\.?\/[A-Za-z0-9_/-]*\/)?([A-Za-z0-9_]+)\.js['"]/g)) {
     const target = `${match[1]}.js`;
     if (target === file) continue;
     if (!importers.has(target)) importers.set(target, new Set());

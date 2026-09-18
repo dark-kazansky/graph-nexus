@@ -5,7 +5,7 @@
  * The damaged/unported `bA` is deliberately injected as `createView`.
  */
 
-import { LAYER } from '../core/layerStack.js';
+import { LAYER } from '../render/layerStack.js';
 import { DEFAULT_FONT_SIZE, measureText } from '../chart/textMeasurement.js';
 import { rgba, scaleAlpha } from '../core/color.js';
 

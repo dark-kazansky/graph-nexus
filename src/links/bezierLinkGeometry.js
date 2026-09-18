@@ -11,8 +11,8 @@
 
 import {
   COARSE_QUADRATURE, FINE_QUADRATURE, FINE_SAMPLE_COUNT, splitCubic,
-} from '../core/bezierMath.js';
-import { endpointClipFractionShrunk } from '../core/linkClipping.js';
+} from '../geometry/bezierMath.js';
+import { endpointClipFractionShrunk } from './linkClipping.js';
 import {
   clipShapeBounds, collapseDegenerateHalf, isTooShortForDecoration,
 } from './linkGeometry.js';

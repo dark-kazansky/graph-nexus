@@ -8,7 +8,7 @@
  * Artifact provenance: `eA` -> `createImageExportPlugin` (16557-16593).
  */
 
-import { EXPORT_ERRORS } from '../core/exportFonts.js';
+import { EXPORT_ERRORS } from '../text/exportFonts.js';
 
 /**
  * Above this, browsers start failing to allocate or encode the canvas.

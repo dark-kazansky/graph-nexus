@@ -103,22 +103,22 @@
 import { ID_SUFFIX_SEPARATOR, PrimitiveType, STYLE } from '../core/constants.js';
 import { NAMED_COLORS } from '../core/color.js';
 import { applyDefaults, cloneDeep, forEachValue } from '../chart/coreUtils.js';
-import { GLYPH_BORDER_RADIUS_STEPS, glyphRadius } from '../core/glyphSizing.js';
-import { describeBubbleGlyphs, describeNodeGlyphs } from '../core/glyphWidgets.js';
+import { GLYPH_BORDER_RADIUS_STEPS, glyphRadius } from '../text/glyphSizing.js';
+import { describeBubbleGlyphs, describeNodeGlyphs } from '../render/glyphWidgets.js';
 import {
   hasVisibleBorder, makeBorderDescriptor, makeCircleDescriptor, makeHaloDescriptors,
   makeRectangleDescriptor,
-} from '../core/itemStyleRendering.js';
-import { labelSpecs } from '../core/labelAlignment.js';
+} from './itemStyleRendering.js';
+import { labelSpecs } from '../text/labelAlignment.js';
 import { measureLabelBounds } from './labelMetrics.js';
-import { createLabel } from '../core/labelObject.js';
+import { createLabel } from '../text/labelObject.js';
 import { buildLabelWidgets } from './labelWidgets.js';
 import {
   effectiveScaleFactor, hasUsableDimensions, isOpenCombo, NODE_SHAPE, resolveNodeShape,
-} from '../core/nodeShape.js';
-import { STYLABLE_PROPERTIES, maxLabelLength } from '../core/styleProperties.js';
-import { buildBubbleDescriptor } from '../core/bubbleRendering.js';
-import { describeDonut } from '../core/donutRing.js';
+} from '../layout-core/nodeShape.js';
+import { STYLABLE_PROPERTIES, maxLabelLength } from './styleProperties.js';
+import { buildBubbleDescriptor } from '../render/bubbleRendering.js';
+import { describeDonut } from '../render/donutRing.js';
 import { DEFAULT_FONT_SIZE, FALLBACK_FONT_FAMILY } from '../chart/textMeasurement.js';
 
 const { baseRadius, defaultBorderWidth, defaultOpenComboStyle } = STYLE;

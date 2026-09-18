@@ -13,11 +13,11 @@
  */
 
 import { forEachValue, toArray, toIdLookup } from '../../chart/coreUtils.js';
-import { unionBoxList } from '../../core/geometry.js';
-import { splitIntoComponents } from '../../core/layoutGeometry.js';
+import { unionBoxList } from '../../geometry/geometry.js';
+import { splitIntoComponents } from '../../layout-core/layoutGeometry.js';
 import {
   layoutParameters, orientToFurthest, runOrganicAsync, vertexBoxes,
-} from '../../core/organicLayout.js';
+} from '../../layout-core/organicLayout.js';
 
 /** Milliseconds of uninterrupted work before yielding to the event loop. */
 const YIELD_AFTER_MS = 16;

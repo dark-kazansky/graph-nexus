@@ -46,19 +46,19 @@ import { assignLevelsByDistance, assignLevels } from '../src/layout/force/distan
 import {
   buildLevelIndexMap, assignCustomLevels, assignLevelsFromProperty,
 } from '../src/layout/force/customLevels.js';
-import { AdjacencyGraph } from '../src/core/adjacencyGraph.js';
-import { LayoutProperty } from '../src/core/layoutCommon.js';
+import { AdjacencyGraph } from '../src/graph-core/adjacencyGraph.js';
+import { LayoutProperty } from '../src/layout-core/layoutCommon.js';
 import { fromArray } from '../src/core/lazyIterators.js';
 // The three collaborators that make `LinkRelaxation.run` drivable: the analysis graph the solver walks,
 // the property bag it reads every input through, and the label mapping that is what `@@vAdaptive` /
 // `@@eAdaptive` actually are at runtime. All real — see the note above the constraint-solver section.
-import { buildAnalysisGraph } from '../src/core/analysisGraph.js';
-import { buildLayoutProperties } from '../src/core/layoutProperties.js';
+import { buildAnalysisGraph } from '../src/graph-core/analysisGraph.js';
+import { buildLayoutProperties } from '../src/layout-core/layoutProperties.js';
 import { buildLabelMapping } from '../src/core/propertyBags.js';
 // Only to check the KEY the orchestrator's phantom `fixed` entry lands under, which the assertion there turns
 // on. Covered by its own suite; used here so that reasoning is not left as an assumption.
 import { toIdLookup } from '../src/chart/coreUtils.js';
-import { PhasedLayout } from '../src/core/phasedLayout.js';
+import { PhasedLayout } from '../src/layout-core/phasedLayout.js';
 // Used to pin the ARGUMENTS `Schedule.theta` passes, which is the part a monotonicity law cannot see. The
 // helper itself is covered by its own suite.
 import { logisticBlend } from '../src/core/random.js';

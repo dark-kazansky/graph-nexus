@@ -49,7 +49,7 @@
  * The `(t, [])` arguments are the substitution template rather than a real argument list —
  * `initialise` takes none — so they are dropped.
  */
-import { buildDrawList, createWebglScene } from '../core/webglSceneState.js';
+import { buildDrawList, createWebglScene } from './webglSceneState.js';
 import { createWebglRendererCore } from './webglRendererCore.js';
 
 /**

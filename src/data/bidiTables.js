@@ -4,7 +4,7 @@
  * vo, Ao, wo, Mo, Io and Eo.
  */
 
-import { BidiClass, JoiningType } from '../core/bidiTypes.js';
+import { BidiClass, JoiningType } from '../text/bidiTypes.js';
 
 /**
  * Bidi class lookup as an upper-bound table: entries are

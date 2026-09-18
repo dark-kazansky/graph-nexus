@@ -20,7 +20,7 @@
  */
 
 import { applyDefaults, cloneDeep, isFiniteNumber } from '../chart/coreUtils.js';
-import { centreOfNodes } from '../core/nodeMetrics.js';
+import { centreOfNodes } from '../layout-core/nodeMetrics.js';
 // Already defined here from an earlier port; not redeclared. See GAPS.
 import { COMBO_ID_PREFIX } from './comboPacking.js';
 

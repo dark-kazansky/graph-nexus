@@ -11,7 +11,7 @@
  */
 
 import { idSuffix, idWithoutSuffix } from '../chart/coreUtils.js';
-import { parseSubId } from './subItemIds.js';
+import { parseSubId } from '../chart/subItemIds.js';
 
 /**
  * An event about a specific item.

@@ -13,7 +13,7 @@
 
 import { cloneDeep } from '../../chart/coreUtils.js';
 import { dummyChainEndpoints } from './dummyChainEnds.js';
-import { compactOrderPositions } from '../../core/sequentialStructure.js';
+import { compactOrderPositions } from '../../layout-core/sequentialStructure.js';
 import { orderLevelByBarycenter } from './barycenterOrdering.js';
 import { countCrossingsBetweenLevels } from './crossingCount.js';
 import { refineAllLevelsBySwaps } from './crossingReduction.js';

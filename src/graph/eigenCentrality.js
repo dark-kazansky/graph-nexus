@@ -19,7 +19,7 @@
  */
 
 import { applyDefaults, forEachValue } from '../chart/coreUtils.js';
-import { components, normaliseAllFlag, validateWeights } from '../core/analysisGraph.js';
+import { components, normaliseAllFlag, validateWeights } from '../graph-core/analysisGraph.js';
 
 /** Iteration budget: a floor of 100, growing slowly with component size. */
 const MIN_ITERATIONS = 100;

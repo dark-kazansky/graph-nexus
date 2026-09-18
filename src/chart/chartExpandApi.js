@@ -85,9 +85,9 @@
  * is unchanged, rather than importing an unrelated function for its truthiness.
  */
 import { applyDefaults, cloneDeep, forEachValue, mergeInto, toArray } from './coreUtils.js';
-import { buildAnalysisGraph } from '../core/analysisGraph.js';
-import { connectedComponents } from '../core/connectedComponents.js';
-import { findAdaptiveGroups } from '../core/layoutCommon.js';
+import { buildAnalysisGraph } from '../graph-core/analysisGraph.js';
+import { connectedComponents } from '../graph-core/connectedComponents.js';
+import { findAdaptiveGroups } from '../layout-core/layoutCommon.js';
 
 /** Layout fix modes `expand` accepts; anything else falls back to `'adaptive'`. */
 const FIX_MODES = Object.freeze(['adaptive', 'nonadjacent', 'adjacent', 'none', 'all']);

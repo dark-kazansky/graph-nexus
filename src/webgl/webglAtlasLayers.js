@@ -52,13 +52,13 @@
 
 import { FALLBACK_FONT_FAMILY, isContainerRtl, measureText } from '../chart/textMeasurement.js';
 import { quoteIfNeeded } from '../chart/coreUtils.js';
-import { resolveBidi } from '../core/bidi.js';
-import { createDebugCanvas } from '../core/imageRecolouring.js';
+import { resolveBidi } from '../text/bidi.js';
+import { createDebugCanvas } from '../export/imageRecolouring.js';
 import { packImageAtlas } from './textureAtlas.js';
 import { PrimitiveType, LinkShape } from '../core/constants.js';
 import {
   ARC_SEGMENTS, packArcPrimitive, packCircle, shouldRebuildItem,
-} from '../core/webglQuadPacking.js';
+} from './webglQuadPacking.js';
 import {
   ARC_COLOUR_BYTES,
   ARC_CORE_FLOATS,
@@ -71,7 +71,7 @@ import {
   TRIANGLE_SHADOW_BYTES,
   TRIANGLE_TEXTURE_FLOATS,
 } from './webglShaders.js';
-import { FINE_SAMPLE_COUNT as BEZIER_SEGMENTS } from '../core/bezierMath.js';
+import { FINE_SAMPLE_COUNT as BEZIER_SEGMENTS } from '../geometry/bezierMath.js';
 // The primitive packers this module dispatches to, from the two neighbouring artifact spans.
 import {
   packBezierPrimitive,

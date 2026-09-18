@@ -13,11 +13,11 @@
  */
 
 import { forEachValue, toArray, applyDefaults } from '../../chart/coreUtils.js';
-import { clampTightness, splitIntoComponents } from '../../core/layoutGeometry.js';
-import { componentsFromGroups } from '../../core/analysisGraph.js';
-import { createLayoutFactory } from '../../core/layoutFactory.js';
-import { PACKING_PADDING } from '../../core/layoutProperties.js';
-import { makeLayoutCompletionHandler } from '../../core/layoutDrivers.js';
+import { clampTightness, splitIntoComponents } from '../../layout-core/layoutGeometry.js';
+import { componentsFromGroups } from '../../graph-core/analysisGraph.js';
+import { createLayoutFactory } from '../../layout-core/layoutFactory.js';
+import { PACKING_PADDING } from '../../layout-core/layoutProperties.js';
+import { makeLayoutCompletionHandler } from '../../layout-core/layoutDrivers.js';
 import { gridPlacement, ringPlacement } from './gridPlacement.js';
 import { knownIds, radialPlacement, translateArranged } from './radialPlacement.js';
 

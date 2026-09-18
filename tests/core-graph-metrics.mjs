@@ -20,8 +20,8 @@
 import assert from 'node:assert';
 import {
   degrees, avgNeighborDegree, diameter, kCore, assertDegreesMatchVertexCount,
-} from '../src/core/graphMetrics.js';
-import { ArrayPropertyMap } from '../src/core/vertexArrays.js';
+} from '../src/graph-core/graphMetrics.js';
+import { ArrayPropertyMap } from '../src/geometry/vertexArrays.js';
 
 /**
  * A graph double reproducing the three contracts `graphMetrics` uses: `countVertices`,

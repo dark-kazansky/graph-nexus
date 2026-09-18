@@ -17,7 +17,7 @@
  */
 
 import { forEachValue } from '../../chart/coreUtils.js';
-import { ARROW_AXIS_RATIO, arrowLength } from '../../core/arrowheads.js';
+import { ARROW_AXIS_RATIO, arrowLength } from '../../render/arrowheads.js';
 
 /**
  * Builds the reducer.

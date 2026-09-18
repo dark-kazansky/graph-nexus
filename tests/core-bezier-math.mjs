@@ -30,7 +30,7 @@ import {
   FINE_SAMPLE_COUNT, fineSegmentDeltaAt, coarseSegmentDeltaAt, FINE_QUADRATURE, COARSE_QUADRATURE,
   bezierLength, evaluateCubic, evaluateCubicDerivative, evaluateAcrossSplit,
   remapThroughMidpoint, splitCubic, CUBIC_POINTS, SPLIT_POINTS, SECOND_CUBIC_OFFSET,
-} from '../src/core/bezierMath.js';
+} from '../src/geometry/bezierMath.js';
 
 /** The control points of a straight line from 0 to 1, evenly parameterised. */
 const UNIT_LINE = [0, 1 / 3, 2 / 3, 1];

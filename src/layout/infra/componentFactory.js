@@ -27,7 +27,7 @@
  */
 
 import { callSync, requestFrame, toArray } from '../../chart/coreUtils.js';
-import { nextComponentId, publicCharts } from '../../core/chartRegistry.js';
+import { nextComponentId, publicCharts } from '../../chart/chartRegistry.js';
 
 /** Component types the public API accepts. */
 const VALID_TYPES = ['chart', 'timebar'];

@@ -12,7 +12,7 @@
  */
 
 import { forEachValue, interpolate } from '../chart/coreUtils.js';
-import { effectiveScale } from '../core/glyphSizing.js';
+import { effectiveScale } from '../text/glyphSizing.js';
 import { STYLE } from '../core/constants.js';
 
 /**

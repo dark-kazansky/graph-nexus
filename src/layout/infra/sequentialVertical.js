@@ -14,7 +14,7 @@
  */
 
 import { forEachValue } from '../../chart/coreUtils.js';
-import { visitExpandingGroups } from '../../core/gridArranger.js';
+import { visitExpandingGroups } from '../../packing-core/gridArranger.js';
 
 /**
  * Per-level vertical extents, pooled across every component.

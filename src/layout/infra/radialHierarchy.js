@@ -15,9 +15,9 @@
  */
 
 import { forEachValue } from '../../chart/coreUtils.js';
-import { boxAroundPoints } from '../../core/geometry.js';
-import { clampTightness, DUMMY_ID_PREFIX } from '../../core/layoutGeometry.js';
-import { orientationTransform } from '../../core/treeLayout.js';
+import { boxAroundPoints } from '../../geometry/geometry.js';
+import { clampTightness, DUMMY_ID_PREFIX } from '../../layout-core/layoutGeometry.js';
+import { orientationTransform } from '../../layout-core/treeLayout.js';
 
 /** Matches the synthetic ids created by the dummy phase. */
 const DUMMY_ID_PATTERN = new RegExp(`^${DUMMY_ID_PREFIX}`);

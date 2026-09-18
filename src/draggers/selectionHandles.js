@@ -14,7 +14,7 @@
  */
 
 import { NAMED_COLORS } from '../core/color.js';
-import { primitiveBounds } from '../core/primitiveBounds.js';
+import { primitiveBounds } from '../render/primitiveBounds.js';
 
 /** Handle half-extent, before scaling. */
 const HANDLE_HALF_SIZE = 4;
