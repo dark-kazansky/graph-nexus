@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no" />
+    <title>Centrality — Social Network Analysis</title>
+    <link rel="stylesheet" type="text/css" href="centrality.css" />
+
+    <!-- Demo logic as a native ES module. It imports the KeyLines runtime
+         straight from ../src/keylines-entry.js and the dataset — no bundle. -->
+    <script src="centrality.js" type="module"></script>
+  </head>
+  <body>
+    <div class="app">
+      <!-- Main chart -->
+      <section class="chart-area">
+        <div id="klchart"></div>
+        <div class="controloverlay">
+          <ul>
+            <li><a id="home" title="Home / fit">⌂</a></li>
+            <li><a id="layout" title="Re-run layout">↻</a></li>
+            <li><a id="changeMode" title="Toggle drag mode"><span id="iconMode">✥</span></a></li>
+            <li><a id="zoomIn" title="Zoom in">+</a></li>
+            <li><a id="zoomOut" title="Zoom out">−</a></li>
+          </ul>
+        </div>
+      </section>
+
+      <!-- Right-hand controls -->
+      <aside class="rhs">
+        <div class="title-bar">Transaction Network Analysis</div>
+
+        <div class="tabsdiv">
+          <button class="tablinks active" type="button" data-tab="controlsTab">Controls</button>
+          <button class="tablinks" type="button" data-tab="aboutTab">About</button>
+        </div>
+
+        <!-- Controls tab -->
+        <div class="tabcontent is-visible" id="controlsTab">
+          <p>Click a node to highlight its neighbours and preview them in the mini chart. Pick a centrality strategy to resize nodes.</p>
+
+          <div id="miniContainer">
+            <div id="minikl"></div>
+          </div>
+
+          <div class="section-title">Transaction Volumes</div>
+          <div class="btn-row">
+            <div class="btn-group">
+              <button class="volume btn active" type="button" value="off">Off</button>
+              <button class="volume btn" type="button" value="on">On</button>
+            </div>
+          </div>
+
+          <div class="section-title">Size by</div>
+          <div class="btn-row">
+            <div class="btn-group">
+              <button class="size btn active" type="button" value="same">Same</button>
+              <button class="size btn" type="button" value="degrees">Degree</button>
+              <button class="size btn" type="button" value="closeness">Closeness</button>
+              <button class="size btn" type="button" value="betweenness">Betweenness</button>
+              <button class="size btn" type="button" value="pageRank">PageRank</button>
+              <button class="size btn" type="button" value="eigenCentrality">EigenCentrality</button>
+            </div>
+          </div>
+
+          <div class="section-title">Analyse direction</div>
+          <div class="btn-row">
+            <div class="btn-group">
+              <button class="direction btn" type="button" value="from">Sent</button>
+              <button class="direction btn" type="button" value="to">Received</button>
+              <button class="direction btn active" type="button" value="any">All</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- About tab -->
+        <div class="tabcontent" id="aboutTab">
+          <h4>Centrality Analysis</h4>
+          <p>Centrality algorithms score each node in different ways. Those scores drive node size here, highlighting influential actors in the network.</p>
+          <p><b>Degree</b> counts the directly connected nodes each node has.</p>
+          <p><b>Closeness</b> measures how many steps each node is from every other node — good for spotting broadcasters.</p>
+          <p><b>Betweenness</b> counts the shortest paths passing through a node, identifying important bridges.</p>
+          <p><b>Eigenvector centrality</b> weighs influence by both a node's links and the influence of its neighbours.</p>
+          <p><b>PageRank</b> ranks nodes by incoming links weighted by the scores of their originators.</p>
+        </div>
+
+        <footer>Graph Nexus — Centrality example, bundled from <code>src/</code>.</footer>
+      </aside>
+    </div>
+
+    <script>
+      // Minimal tab switching (no framework needed).
+      document.querySelectorAll('.tablinks').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          document.querySelectorAll('.tablinks').forEach((b) => b.classList.remove('active'));
+          document.querySelectorAll('.tabcontent').forEach((c) => c.classList.remove('is-visible'));
+          btn.classList.add('active');
+          document.getElementById(btn.dataset.tab).classList.add('is-visible');
+        });
+      });
+    </script>
+  </body>
+</html>

@@ -1,0 +1,357 @@
+import KeyLines from '../src/keylines-entry.js';
+import { data, colours } from './enron-data.js';
+
+let chart;
+let miniChart;
+let restoreIds = [];
+
+// Track UI state
+const state = {
+  sizeBy: 'same',
+  volume: 'off',
+  direction: 'any',
+};
+
+const colourMap = {};
+
+/**
+ * debounce - delays execution of "fn" until "timeToWait" ms have passed since
+ * the last call, keeping drag interactions performant.
+ */
+function debounce(fn, timeToWait = 100) {
+  let timeoutId;
+  return function debouncedFn(...args) {
+    const timeoutFn = () => {
+      timeoutId = undefined;
+      fn.apply(this, args);
+    };
+    if (timeoutId !== undefined) {
+      clearTimeout(timeoutId);
+    }
+    timeoutId = setTimeout(timeoutFn, timeToWait);
+  };
+}
+
+// Avoid reloading the mini chart too often while dragging a selection marquee.
+const loadMiniChart = debounce((items) => {
+  miniChart.load({
+    type: 'LinkChart',
+    items,
+  });
+  miniChart.layout('organic', { consistent: true });
+});
+
+function isLink(id) {
+  return id.match('-');
+}
+
+function updateHighlight(itemIds) {
+  const props = [];
+
+  // Remove previous styles
+  if (restoreIds) {
+    props.push(
+      ...restoreIds.map((id) => {
+        const colour = colourMap[id] || (isLink(id) ? colours.link : colours.node);
+        return {
+          id,
+          c: colour,
+          b: colour,
+          ha0: null,
+        };
+      }),
+    );
+    restoreIds = [];
+  }
+
+  // Add new styles
+  if (itemIds.length) {
+    const toHighlight = [];
+    itemIds.forEach((id) => {
+      if (isLink(id)) {
+        const link = chart.getItem(id);
+        toHighlight.push(id, link.id1, link.id2);
+      } else {
+        const neighbours = chart.graph().neighbours(id);
+        toHighlight.push(id, ...neighbours.nodes, ...neighbours.links);
+      }
+    });
+
+    toHighlight.forEach((id) => {
+      restoreIds.push(id);
+      const style = { id };
+      if (isLink(id)) {
+        style.c = colours.selected;
+      } else {
+        style.ha0 = {
+          c: colours.selected,
+          r: 34,
+          w: 6,
+        };
+      }
+      props.push(style);
+    });
+  }
+
+  chart.setProperties(props);
+}
+
+async function runLayout(inconsistent, mode) {
+  const packing = mode === 'adaptive' ? 'adaptive' : 'circle';
+  return chart.layout('organic', {
+    time: 500, tightness: 4, consistent: !inconsistent, packing, mode,
+  });
+}
+
+function klReady(charts) {
+  [chart, miniChart] = charts;
+
+  chart.load(data);
+  chart.zoom('fit', { animate: false }).then(runLayout);
+
+  // On selection change:
+  //   1) style the targeted and neighbouring items
+  //   2) copy the selected item and its neighbours to the miniChart
+  chart.on('selection-change', () => {
+    const ids = chart.selection();
+
+    updateHighlight(ids);
+
+    const miniChartItems = [];
+
+    if (ids.length > 0) {
+      const { nodes, links } = chart.graph().neighbours(ids);
+
+      chart.each({ type: 'node' }, (node) => {
+        if (ids.includes(node.id) || nodes.includes(node.id)) {
+          // Copy before mutating: the main chart holds these live node objects,
+          // so mutating them here (resetting position, stripping the selection
+          // halo) would erase the main chart's highlight and collapse the
+          // highlighted nodes to the origin. The mini-chart gets its own copy.
+          miniChartItems.push({ ...node, x: 0, y: 0, ha0: null });
+        }
+      });
+
+      chart.each({ type: 'link' }, (link) => {
+        if (ids.includes(link.id) || links.includes(link.id)) {
+          miniChartItems.push({ ...link, c: colours.link });
+        }
+      });
+    }
+    loadMiniChart(miniChartItems);
+  });
+}
+
+// Pick a colour from a range of bands based on the normalized value.
+function colourPicker(value) {
+  const { bands, node } = colours;
+  if (value > 0.75) {
+    return bands[2];
+  }
+  if (value > 0.5) {
+    return bands[1];
+  }
+  if (value > 0.25) {
+    return bands[0];
+  }
+  return node;
+}
+
+function normalize(max, min, value) {
+  if (max === min) {
+    return min;
+  }
+  return (value - min) / (max - min);
+}
+
+function miniChartFilter(items) {
+  return items.filter(({ id }) => miniChart.getItem(id));
+}
+
+async function animateValues(values, links) {
+  const valuesArray = Object.values(values);
+
+  const max = Math.max(...valuesArray);
+  const min = Math.min(...valuesArray);
+
+  const items = Object.entries(values).map(([id, value]) => {
+    const normalized = normalize(max, min, value);
+    const e = Math.max(1, normalized * 5);
+    const c = max !== min ? colourPicker(normalized) : colours.node;
+    colourMap[id] = c;
+    return { id, e, c, b: c };
+  }).concat(links);
+
+  const miniItems = miniChartFilter(items);
+
+  return Promise.all([
+    chart.animateProperties(items, { time: 500 }).then(() => runLayout(undefined, 'adaptive')),
+    miniChart.animateProperties(miniItems, { time: 500 }).then(() => miniChart.layout('organic', { consistent: true })),
+  ]);
+}
+
+function same() {
+  return new Promise((resolve) => {
+    const sizes = {};
+    chart.each({ type: 'node' }, (node) => {
+      sizes[node.id] = 0;
+    });
+    resolve(sizes);
+  });
+}
+
+function wrapCallback(fn) {
+  return (options) => new Promise((resolve) => resolve(fn(options)));
+}
+
+function getAnalysisFunction(name) {
+  if (name.match(/^(degrees|pageRank|eigenCentrality)$/)) {
+    return wrapCallback(chart.graph()[name]);
+  }
+  if (name.match(/^(closeness|betweenness)$/)) {
+    return chart.graph()[name];
+  }
+  return same;
+}
+
+async function analyseChart() {
+  const { sizeBy, volume } = state;
+
+  const options = {};
+  if (volume === 'on') {
+    if (sizeBy.match(/^(betweenness|closeness)$/)) {
+      options.weights = true;
+    }
+    options.value = 'count';
+  }
+  if (sizeBy.match(/^(betweenness|pageRank)$/)) {
+    options.directed = state.direction !== 'any';
+  } else {
+    options.direction = state.direction;
+  }
+
+  const analyse = getAnalysisFunction(sizeBy);
+  const values = await analyse(options);
+  const linkWidths = calculateLinkWidths(volume === 'on');
+  return animateValues(values, linkWidths);
+}
+
+function calculateLinkWidths(showValue) {
+  const links = [];
+  chart.each({ type: 'link' }, (link) => {
+    const linkcount = link.d.count;
+    let width = 1;
+    if (showValue) {
+      if (linkcount > 300) {
+        width = 36;
+      } else if (linkcount > 200) {
+        width = 27;
+      } else if (linkcount > 100) {
+        width = 18;
+      } else if (linkcount > 50) {
+        width = 9;
+      }
+    }
+    links.push({ id: link.id, w: width });
+  });
+  return links;
+}
+
+function doZoom(name) {
+  chart.zoom(name, { animate: true, time: 350 });
+}
+
+function registerClickHandler(id, fn) {
+  const el = document.getElementById(id);
+  if (el) {
+    el.addEventListener('click', fn);
+  }
+}
+
+function updateActiveState(nodes, activeValue) {
+  nodes.forEach((node) => {
+    if (node.value === activeValue) {
+      node.classList.add('active');
+    } else {
+      node.classList.remove('active');
+    }
+  });
+}
+
+function registerButtonGroup(className, handler) {
+  const nodes = document.querySelectorAll(`.${className}`);
+  nodes.forEach((node) => {
+    node.addEventListener('click', () => {
+      const { value } = node;
+      updateActiveState(nodes, value);
+      handler(value);
+    });
+  });
+}
+
+function initUI() {
+  registerClickHandler('home', () => doZoom('fit'));
+  registerClickHandler('zoomIn', () => doZoom('in'));
+  registerClickHandler('zoomOut', () => doZoom('out'));
+  registerClickHandler('layout', () => runLayout(true, 'full'));
+  registerClickHandler('changeMode', () => {
+    const hand = !!chart.options().handMode;
+    chart.options({ handMode: !hand });
+    const icon = document.getElementById('iconMode');
+    if (icon) {
+      icon.classList.toggle('mode-pan');
+      icon.classList.toggle('mode-edit');
+    }
+  });
+
+  registerButtonGroup('volume', (volume) => {
+    state.volume = volume;
+    analyseChart();
+  });
+  registerButtonGroup('size', (sizeBy) => {
+    state.sizeBy = sizeBy;
+    analyseChart();
+  });
+  registerButtonGroup('direction', (direction) => {
+    state.direction = direction;
+    analyseChart();
+  });
+}
+
+async function loadKeyLines() {
+  initUI();
+
+  const baseOpts = {
+    arrows: 'normal',
+    handMode: true,
+    navigation: { shown: false },
+    overview: { icon: false },
+    selectedNode: {
+      c: colours.selected,
+      b: colours.selected,
+      fbc: colours.selected,
+    },
+    selectedLink: {
+      c: colours.selected,
+    },
+  };
+
+  const mainChartConfig = {
+    container: 'klchart',
+    options: Object.assign({}, baseOpts, {
+      drag: { links: false },
+      logo: { u: '' },
+    }),
+  };
+
+  const miniChartConfig = {
+    container: 'minikl',
+    options: baseOpts,
+  };
+
+  // KeyLines is imported directly from ../src (native ES modules, no bundle).
+  const charts = await KeyLines.create([mainChartConfig, miniChartConfig]);
+  klReady(charts);
+}
+
+window.addEventListener('DOMContentLoaded', loadKeyLines);
