@@ -100,7 +100,7 @@ export function chooseResolution(times, showWarnings = false) {
   const candidates = requested === 'nanosecond'
     ? ['nanosecond', 'microsecond', 'millisecond']
     : requested === 'microsecond' ? ['microsecond', 'millisecond'] : ['millisecond'];
-  const origin = (minimum + maximum) / 2n;
+  const midpoint = (minimum + maximum) / 2n;
   const resolution = candidates.find(name => {
     const divisor = BigInt(RESOLUTIONS[name]);
     const extent = maximum - minimum;
@@ -109,6 +109,8 @@ export function chooseResolution(times, showWarnings = false) {
   if (resolution !== requested) {
     warn(`Timeline ${requested} precision is unsafe for this time span; using ${resolution} precision.`, showWarnings);
   }
+  const divisor = BigInt(RESOLUTIONS[resolution]);
+  const origin = floorDiv(midpoint, divisor) * divisor;
   return { resolution, unitNanoseconds: RESOLUTIONS[resolution], origin };
 }
 

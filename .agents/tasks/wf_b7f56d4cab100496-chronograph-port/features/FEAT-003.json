@@ -22,5 +22,5 @@
     "npm test"
   ],
   "blocked_reason": null,
-  "findings": "Implemented Timeline pointer, pen, touch, keyboard, wheel, click/double-click/double-tap, context/long-press, drag override/cancel, delayed hover, synthetic movement, state-event, and debounced range behavior. Renderer hit regions now cover scales, controls, summaries, folds, cells, labels/rows, lens scrollbar, glyphs, chart points, and background in CSS pixels. createEmitter now snapshots handler Sets and exposes live defaultPrevented without changing Chart/TimeBar legacy handlers. Verification: Timeline browser suite 35/35, API browser suite 102/102, and npm test passed."
+  "findings": "Implemented the complete Timeline input/event contract with validated public facade arity, cancelable defaults, constrained pointer navigation, entity-level lens wheel scrolling, valid group/run highlighting, fold animation, and synthetic movement. Verification passed: Timeline browser suite 42/42, API browser suite 104/104, and npm test passed."
 }

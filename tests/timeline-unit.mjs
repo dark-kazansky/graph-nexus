@@ -61,6 +61,8 @@ check('CG-100 CG-101 CG-103 CG-061 CG-062', 'strict option, event, heatmap, and 
   validationError(() => validateOptions({ scales: { dateTimeFormats: { nope: 'yyyy' } } }));
   validationError(() => validateOptions({ entities: { standardRowHeight: Infinity } }));
   validationError(() => validateOptions({ events: { revealHeatmapAlpha: 2 } }));
+  validationError(() => validateOptions({ events: { heatmapColor: ['#000', { value: 2, color: '#fff' }] } }));
+  validationError(() => validateOptions({ events: { heatmapColor: [{ value: 2, color: '#fff' }, { eventType: 'urgent', color: '#000' }] } }));
   assert.deepEqual(parseColor('#0f8'), { red: 0, green: 255, blue: 136, alpha: 1 });
   assert.deepEqual(parseColor('rebeccapurple'), { red: 102, green: 51, blue: 153, alpha: 1 });
   assert.deepEqual(parseColor('rgba(1, 2, 3, 0.25)'), { red: 1, green: 2, blue: 3, alpha: 0.25 });
@@ -119,6 +121,14 @@ check('CG-071 CG-104', 'unsafe precision fallback is deterministic and warning-c
     const huge = chooseResolution([0n, span * 1001n], true);
     assert.equal(huge.resolution, 'millisecond');
     assert.equal(messages.length, 2);
+    const model = new TimelineModel();
+    model.set({ entities: { x: {} }, events: {
+      first: { entityIds: ['x'], time: 0, timeNanoseconds: 1 },
+      last: { entityIds: ['x'], time: 20_000_000_000, timeNanoseconds: 2 },
+    } });
+    assert.equal(model.normalized.resolution.resolution, 'microsecond');
+    assert.equal(model.getEvent('first').timeNanoseconds % 1000, 0);
+    assert.equal(model.getEvent('last').timeNanoseconds % 1000, 0);
   } finally { console.warn = original; }
 });
 
@@ -179,6 +189,7 @@ const fixture = () => ({
 
 check('CG-010 CG-040 CG-041 CG-042 CG-050 CG-051 CG-052 CG-053 CG-054 CG-055 CG-071 CG-080 CG-081 CG-082', 'normalization, inheritance, endpoints, charts, and stacks', () => {
   const data = fixture();
+  data.events.e5 = { entityIds: { from: ['a', 'b'], to: ['a', 'c'] }, time: 5500 };
   const model = new TimelineModel({}, { now: () => 10_000 });
   model.set(data);
   assert.equal(model.normalized.entities.a.style.color, '#111111');
@@ -186,6 +197,7 @@ check('CG-010 CG-040 CG-041 CG-042 CG-050 CG-051 CG-052 CG-053 CG-054 CG-055 CG-
   assert.equal(model.normalized.entities.a.style.lineWidth, 3);
   assert.equal(model.normalized.entities.c.style.implicit, true);
   assert.deepEqual(model.normalized.events.e1.endpoints, { from: ['a'], to: ['b'], all: ['a', 'b'] });
+  assert.deepEqual(model.normalized.events.e5.endpoints, { from: ['a', 'b'], to: ['a', 'c'], all: ['a', 'b', 'c'] });
   assert.equal(model.normalized.events.e1.style.color, '#ff0000');
   assert.equal(model.normalized.events.e2.range.start.epochNanoseconds, toEpochNanoseconds(2000));
   assert.equal(model.normalized.events.e2.range.end.epochNanoseconds, toEpochNanoseconds(3000));
@@ -220,7 +232,7 @@ check('CG-010 CG-024 CG-028 CG-029 CG-102', 'defensive getters and range queries
   assert.deepEqual(Object.keys(model.getInRangeItems().events).sort(), ['e1', 'e2']);
   assert.deepEqual(Object.keys(model.getInRangeItems().entities).sort(), ['a', 'b', 'c']);
   const range = model.range(); range.start.setFullYear(1900);
-  assert.equal(toWallMilliseconds(model.range().start), 900);
+  assert.equal(toWallMilliseconds(model.range().start), 1000);
 });
 
 check('CG-015 CG-016 CG-017 CG-018 CG-021 CG-023', 'focus, highlight, pin, lens, reveal, and ordering state', () => {
@@ -322,6 +334,8 @@ check('CG-043 CG-044 CG-045 CG-046 CG-047 CG-048', 'grouped, ordered, compressed
   assert.equal(rows.rows[0].id, 'a');
   model.lens('b'); rows = deriveRows(model, { y1: 0, y2: 48 });
   assert.equal(rows.lens.entityId, 'b');
+  assert.ok(rows.rows.slice(rows.lens.start, rows.lens.end).every(row => row.type === 'entity'));
+  assert.ok(rows.rows.slice(rows.lens.start, rows.lens.end).some(row => row.id === 'b'));
   assert.ok([-1, 0, 1].includes(lensScrollOffset(rows, 1)));
   model.focus('e1'); rows = deriveRows(model, { y1: 0, y2: 200 });
   assert.deepEqual(new Set(rows.rows.filter(row => row.type === 'entity').map(row => row.id)), new Set(['a', 'b']));

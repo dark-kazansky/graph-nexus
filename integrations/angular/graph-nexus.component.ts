@@ -26,6 +26,7 @@ abstract class GraphNexusBase<T extends Chart | TimeBar | Timeline> implements A
   @Output() graphEvent = new EventEmitter<{ name: string; event: unknown }>();
   protected component: T | null = null;
   protected abstract type: 'chart' | 'timebar' | 'timeline';
+  private destroyed = false;
   abstract data: unknown;
   abstract options: unknown;
 
@@ -40,7 +41,9 @@ abstract class GraphNexusBase<T extends Chart | TimeBar | Timeline> implements A
     GraphNexus.create({ container: this.host.nativeElement, type: this.type, options: (this.options || {}) as TimelineOptions })
       .then(created => {
         const made = created as unknown as T;
+        if (this.destroyed) { made.destroy(); return; }
         this.component = made;
+        if (this.options) made.options(this.options as ChartOptions & TimeBarOptions & TimelineOptions);
         const forward = (name: string) => (event: unknown) => this.graphEvent.emit({ name, event });
         if (this.type === 'timeline') TIMELINE_EVENTS.forEach(name => (made as Timeline).on(name, forward(name) as never));
         else made.on('all' as never, ((e: { name: string; event: unknown }) => forward(e.name)(e.event)) as never);
@@ -55,6 +58,7 @@ abstract class GraphNexusBase<T extends Chart | TimeBar | Timeline> implements A
   }
 
   ngOnDestroy(): void {
+    this.destroyed = true;
     if (this.component) this.component.destroy();
     this.component = null;
   }

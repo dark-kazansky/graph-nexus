@@ -1,16 +1,128 @@
 {
-  "task_id": "task-chronograph-port",
-  "iteration": 1,
-  "verdict": "APPROVED",
-  "summary": "Cross-feature integration is complete. All 76 inventory ids have implementation owners and passing behavioral evidence, and no FEAT seam or omission was found.",
-  "findings": [],
-  "verification": {
-    "npm run build": "PASS; generated CJS and UMD bundles.",
-    "npm test": "PASS; graph-engine, camera3d, and layout3d passed.",
-    "node tests/timeline-unit.mjs": "PASS; 15 inventory-linked groups passed.",
-    "BASE_URL=http://localhost:5050 npm run test:api": "PASS; 104/104 checks passed.",
-    "BASE_URL=http://localhost:5050 npm run test:timeline": "PASS; 41/41 checks passed, including ESM, CJS, UMD, state, geometry, pixels, interaction, lifecycle, and oracle differential behavior.",
-    "inventory audit": "PASS; 76/76 ids are present exactly once in verification.md with no missing, extra, or duplicate rows.",
-    "server cleanup": "PASS; the port 5050 verification server was stopped."
-  }
+  "verdict": "CHANGES_REQUESTED",
+  "response_status": "READY_FOR_REREVIEW",
+  "summary": "Reviewer findings 2–14 were addressed and the full required suite passes. Finding 1 was rejected by the parent session because it conflicts with the approved inventory defaults.",
+  "findings": [
+    {
+      "severity": "blocking",
+      "file": "src/engine/timeline/defaults.js",
+      "line": 138,
+      "description": "Reviewer requested true defaults for showEventFolds, scales.twelveHourClock, and showWarnings.",
+      "required_change": "Use the executable bundle defaults and update runtime, declarations, documentation, and differential assertions consistently.",
+      "disposition": "REJECTED_BY_PARENT",
+      "response": "The approved inventory is authoritative and explicitly requires all three defaults to remain false. Runtime, documentation, tests, and verification retain those approved values."
+    },
+    {
+      "severity": "blocking",
+      "file": "src/engine/timeline.js",
+      "line": 367,
+      "description": "createTimelineWithController forwarded unchecked calls.",
+      "disposition": "FIXED",
+      "response": "The public facade now validates exact arity and values before forwarding, including rejected export validation."
+    },
+    {
+      "severity": "blocking",
+      "file": "src/engine/timeline/validation.js",
+      "line": 155,
+      "description": "Extra method arguments and heterogeneous heatmap color arrays were accepted.",
+      "disposition": "FIXED",
+      "response": "Facade arity is strict and heatmap arrays must use one homogeneous palette, numeric-step, or event-priority mode."
+    },
+    {
+      "severity": "blocking",
+      "file": "src/engine/timeline/render.js",
+      "line": 294,
+      "description": "Scales lacked adaptive tiers, localization, and guides.",
+      "disposition": "FIXED",
+      "response": "Top and bottom scales now render two adaptive tiers using configured formats, names, date order, and clock style. Pointer guides snap and render configured readouts."
+    },
+    {
+      "severity": "blocking",
+      "file": "src/engine/timeline/render.js",
+      "line": 144,
+      "description": "Accepted presentation options lacked distinct behavior.",
+      "disposition": "FIXED",
+      "response": "Entity circles/fading/type glyphs, event icons/join/line modes, marker icons, reveal fading, and grouped pings now affect rendered output."
+    },
+    {
+      "severity": "blocking",
+      "file": "src/engine/timeline/rows.js",
+      "line": 108,
+      "description": "The lens did not expand compressed runs.",
+      "disposition": "FIXED",
+      "response": "The lens replaces its compressed subset with individual entity rows and scrolls by entity while preserving full membership."
+    },
+    {
+      "severity": "blocking",
+      "file": "src/engine/timeline/model.js",
+      "line": 144,
+      "description": "Simultaneous source/target roles and event adaptation were incomplete.",
+      "disposition": "FIXED",
+      "response": "Endpoint overlap is accepted; summaries paint line/join geometry; folds use zoom gating, one-open state, expansion animation, and constrained view adjustment."
+    },
+    {
+      "severity": "blocking",
+      "file": "src/engine/timeline/render.js",
+      "line": 241,
+      "description": "Stacked charts shared an incorrect forced-zero scale.",
+      "disposition": "FIXED",
+      "response": "Each child chart computes its own min/max transform while sharing the stack row."
+    },
+    {
+      "severity": "blocking",
+      "file": "src/engine/timeline/model.js",
+      "line": 278,
+      "description": "Selected precision fallback was metadata-only.",
+      "disposition": "FIXED",
+      "response": "Events, charts, markers, and ranges are quantized through the selected resolution before rendering and API output."
+    },
+    {
+      "severity": "blocking",
+      "file": "src/engine/timeline/model.js",
+      "line": 357,
+      "description": "Range limits differed by mutation path.",
+      "disposition": "FIXED",
+      "response": "TimelineModel centralizes quantization, pan limits, zoom-out limits, and wrapped-base constraints for API and interaction paths."
+    },
+    {
+      "severity": "blocking",
+      "file": "src/engine/timeline/model.js",
+      "line": 392,
+      "description": "Row highlighting and lens wheel routing were incomplete.",
+      "disposition": "FIXED",
+      "response": "Valid group/run ids remain highlightable and vertical wheel input anywhere in the lens event region scrolls entity detail."
+    },
+    {
+      "severity": "major",
+      "file": "integrations/vue/index.js",
+      "line": 31,
+      "description": "Wrappers had stale-prop and late-resolution lifecycle races.",
+      "disposition": "FIXED",
+      "response": "All wrappers destroy instances that resolve after unmount and apply current data/options/ready callbacks after creation."
+    },
+    {
+      "severity": "major",
+      "file": "API Document/chrono-graph-nexus/js/api.html",
+      "line": 602,
+      "description": "Published defaults and fadeAtLeft disagreed with runtime.",
+      "disposition": "FIXED",
+      "response": "JS and React API pages now use the approved false defaults, explain opt-in warnings, and omit unsupported fadeAtLeft."
+    },
+    {
+      "severity": "blocking",
+      "file": "tests/timeline.html",
+      "line": 110,
+      "description": "CG-labelled checks overstated behavior coverage.",
+      "disposition": "FIXED",
+      "response": "The suite now asserts strict facade validation, option-specific pixels/state, entity-level lens rows, fold/marker targets, dual scale tiers/localized labels, snapped guides, precision reduction, and independent chart scaling. Timeline reports 42/42."
+    }
+  ],
+  "verification": [
+    "node tests/timeline-unit.mjs: PASS, 15 CG-labelled groups.",
+    "npm run build: PASS, CJS 413.7kb and UMD 433.8kb.",
+    "npm test: PASS, graph-engine, camera3d, and layout3d.",
+    "BASE_URL=http://localhost:5050 npm run test:api: PASS, 104/104.",
+    "BASE_URL=http://localhost:5050 npm run test:timeline: PASS, 42/42.",
+    "Framework wrapper esbuild check: PASS for React, Vue, and Angular."
+  ]
 }

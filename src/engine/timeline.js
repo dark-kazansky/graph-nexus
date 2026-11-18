@@ -7,8 +7,9 @@ import { getRowEntityIds, lensScrollOffset } from './timeline/rows.js';
 import { fromEpochNanoseconds, normalizeTime, toEpochNanoseconds } from './timeline/time.js';
 import {
   assertAllowedProperties, assertBoolean, assertFiniteNumber, assertOneOf,
-  assertPlainObject, assertString, ChronoGraphValidationError, fail, parseColor,
-  validateEventName,
+  assertPlainObject, assertString, assertUniqueStringArray, assertValidTime,
+  ChronoGraphValidationError, fail, parseColor, validateEventName, validateOptions,
+  validateTimeRange,
 } from './timeline/validation.js';
 
 let nextCanvasId = 1;
@@ -68,6 +69,7 @@ function createController(container, options) {
   let labelAreaWidth = 125;
   let lensOffset = 0;
   let marquee = null;
+  let guide = null;
   let interaction = null;
   let rangeEventTimer = null;
   let pings = [];
@@ -95,11 +97,11 @@ function createController(container, options) {
     context.setTransform(dpr, 0, 0, dpr, 0, 0);
     pings = pings.filter(ping => now < ping.start + ping.options.time * ping.options.repeat);
     frame = renderTimeline(context, { width, height }, model, {
-      foldState, labelAreaMode, labelAreaWidth, lensOffset, marquee, pings, now,
+      foldState, labelAreaMode, labelAreaWidth, lensOffset, marquee, guide, pings, now,
     });
     interaction?.afterDraw();
     emitter.emit('draw', { targetType: 'background', id: null, x: 0, y: 0 });
-    if (pings.length) requestDraw();
+    if (pings.length || frame.aggregation.folds.some(fold => fold.open && fold.progress < 1)) requestDraw();
     return frame;
   }
 
@@ -142,7 +144,10 @@ function createController(container, options) {
   }
 
   function setHighlight(ids, why = 'auto') {
-    const before = model.highlight(); const result = model.highlight(ids);
+    const before = model.highlight();
+    const values = Array.isArray(ids) ? ids : [ids];
+    const known = values.filter(id => model.normalized.entities[id] || currentFrame().rows.rowIndex[id]);
+    const result = model.highlight(known);
     if (before.join('\0') !== result.join('\0')) { requestDraw(); emitter.emit('highlight', { highlight: result, why }); }
     return result;
   }
@@ -348,7 +353,21 @@ function createController(container, options) {
       },
       toggleFold(id) {
         const fold = currentFrame().aggregation.folds.find(item => item.id === id);
-        if (fold) { foldState.toggle(fold.time); requestDraw(); }
+        if (fold) {
+          const opened = foldState.toggle(fold.time);
+          if (opened) {
+            const value = model.range();
+            const start = toEpochNanoseconds(value.start, value.startNanoseconds);
+            const end = toEpochNanoseconds(value.end, value.endNanoseconds);
+            const widthNs = end - start;
+            setRangeNanoseconds(fold.time - widthNs / 2n, fold.time + widthNs / 2n, 'user', false);
+          }
+          requestDraw();
+        }
+      },
+      setGuide(value) {
+        const same = guide === value || (guide && value && guide.x === value.x && guide.y === value.y && guide.time.epochNanoseconds === value.time.epochNanoseconds);
+        guide = value; if (!same) requestDraw();
       },
       setMarquee(value) { marquee = value; requestDraw(); },
       restoreDrag(state) {
@@ -364,10 +383,78 @@ function createController(container, options) {
   return controller;
 }
 
+function assertArity(name, args, allowed) {
+  if (!allowed.includes(args.length)) fail(name, `${name} expects ${allowed.join(' or ')} argument${allowed.length === 1 && allowed[0] === 1 ? '' : 's'}; received ${args.length}`);
+}
+
+function validateIds(value, context) {
+  const values = Array.isArray(value) ? value : [value];
+  assertUniqueStringArray(values, context);
+}
+
+function validateFacadeCall(name, args, shadow) {
+  const arities = {
+    set: [1], fit: [0], range: [0, 2, 3, 4], pan: [1, 2], zoom: [1], focus: [0, 1], highlight: [0, 1],
+    pin: [1, 2], getPinnedEntityIds: [0], lens: [0, 1], labelAreaWidth: [0, 1, 2], markers: [0, 1],
+    reveal: [0, 1], ping: [1, 2], setOrdering: [1], getEntity: [1], getEvent: [1], getEntityPosition: [1],
+    getEventPosition: [1], getRowEntityIds: [1], getInRangeItems: [0, 1], inRange: [1, 2], options: [0, 1],
+    on: [2], off: [2], export: [1], setContainer: [1], destroy: [0],
+  };
+  assertArity(name, args, arities[name]);
+  if (name === 'set') shadow.set(args[0]);
+  else if (name === 'range' && args.length) {
+    assertValidTime(args[0], 'range start'); assertValidTime(args[1], 'range end');
+    if (args.length > 2) assertFiniteNumber(args[2], 'range startNanoseconds');
+    if (args.length > 3) assertFiniteNumber(args[3], 'range endNanoseconds');
+    if (toEpochNanoseconds(args[0], args[2] || 0) >= toEpochNanoseconds(args[1], args[3] || 0)) fail('range', 'range start must be before range end');
+  } else if (name === 'pan') {
+    assertOneOf(args[0], ['left', 'right'], 'pan direction'); if (args.length > 1) assertFiniteNumber(args[1], 'pan amount', { min: 0 });
+  } else if (name === 'zoom') assertOneOf(args[0], ['in', 'out'], 'zoom direction');
+  else if (name === 'focus' || name === 'highlight' || name === 'reveal') { if (args.length) validateIds(args[0], `${name} ids`); }
+  else if (name === 'pin') { validateIds(args[0], 'entity ids'); if (args.length > 1) assertBoolean(args[1], 'pinned'); }
+  else if (name === 'lens' && args.length && args[0] !== null) assertString(args[0], 'lens entity id');
+  else if (name === 'labelAreaWidth' && args.length) {
+    assertOneOf(args[0], ['auto', 'fixed'], 'label area width mode');
+    if (args[0] === 'auto' && args.length !== 1) fail(name, 'labelAreaWidth auto overload accepts no width');
+    if (args.length > 1) assertFiniteNumber(args[1], 'label area width', { positive: true });
+  } else if (name === 'markers' && args.length) shadow.markers(args[0]);
+  else if (name === 'ping') {
+    validateIds(args[0], 'ping ids');
+    const value = args[1] || {};
+    assertAllowedProperties(value, ['color', 'mode', 'repeat', 'spread', 'strokeWidth', 'time'], 'ping options');
+    if (Object.prototype.hasOwnProperty.call(value, 'color')) parseColor(value.color);
+    if (Object.prototype.hasOwnProperty.call(value, 'mode')) assertOneOf(value.mode, ['individual', 'grouped'], 'ping mode');
+    ['repeat', 'spread', 'strokeWidth', 'time'].forEach(key => { if (Object.prototype.hasOwnProperty.call(value, key)) assertFiniteNumber(value[key], `ping ${key}`, { positive: true }); });
+  } else if (name === 'setOrdering') assertOneOf(args[0], ['firstevent', 'lastevent', 'keyorder', 'alphabetical', 'shorteneventlines'], 'ordering');
+  else if (['getEntity', 'getEvent', 'getEntityPosition', 'getEventPosition', 'getRowEntityIds'].includes(name)) assertString(args[0], `${name} id`);
+  else if (name === 'getInRangeItems' && args.length) {
+    assertAllowedProperties(args[0], ['focus'], 'getInRangeItems options');
+    if (Object.prototype.hasOwnProperty.call(args[0], 'focus')) assertBoolean(args[0].focus, 'getInRangeItems focus');
+  } else if (name === 'inRange') {
+    if (typeof args[0] !== 'string') {
+      if (args[0] && typeof args[0] === 'object' && !(args[0] instanceof Date)) validateTimeRange(args[0], 'range item');
+      else assertValidTime(args[0], 'range item');
+    }
+    if (args.length > 1) assertFiniteNumber(args[1], 'nanoseconds');
+  } else if (name === 'options' && args.length) validateOptions(args[0]);
+  else if (name === 'on' || name === 'off') {
+    validateEventName(args[0]); if (typeof args[1] !== 'function') fail('Timeline event handler', 'Timeline event handler must be a function');
+  } else if (name === 'export') {
+    assertAllowedProperties(args[0], ['type'], 'export options');
+    if (!Object.prototype.hasOwnProperty.call(args[0], 'type')) fail('export options', "export options is missing 'type'");
+    assertOneOf(args[0].type, ['png'], 'export type');
+  } else if (name === 'setContainer' && args[0] !== null) resolveContainer(args[0]);
+}
+
 function publicFacade(controller) {
   if (!controller || typeof controller !== 'object') fail('Timeline controller', 'Timeline controller must be an object');
+  const shadow = new TimelineModel();
   const method = name => (...args) => {
     if (typeof controller[name] !== 'function') throw new TypeError(`Timeline controller does not implement '${name}'`);
+    if (name === 'export') {
+      return Promise.resolve().then(() => { validateFacadeCall(name, args, shadow); return controller[name](...args); });
+    }
+    validateFacadeCall(name, args, shadow);
     return controller[name](...args);
   };
   return {

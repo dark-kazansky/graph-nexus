@@ -403,7 +403,7 @@
 </ul>
 </div>
 <div class="param"><span class="name">revealHeatmapAlpha</span><span class="type">number</span><span class="default">default: 1</span><p>Alpha applied to fade out rows that have no revealed events.</p></div>
-<div class="param"><span class="name">showEventFolds</span><span class="type">boolean</span><span class="default">default: true</span><p>Whether to show openable folds for events that occur at the same time. See the Event Folds docs for details.</p></div>
+<div class="param"><span class="name">showEventFolds</span><span class="type">boolean</span><span class="default">default: false</span><p>Whether to show openable folds for events that occur at the same time. See the Event Folds docs for details.</p></div>
 <div class="param"><span class="name">showLines</span><span class="type">'all' | 'focus'</span><span class="default">default: 'all'</span>
 <p>Controls when to show event lines:</p>
 <ul><li>'all' - Show event lines for all individual events.</li><li>'focus' - Only show event lines for focused entities.</li></ul>
@@ -449,14 +449,13 @@
 <div class="param"><span class="name">shortDayOfWeekNames</span><span class="type">string[]</span><p>The short names of days of the week, starting with Sunday.</p></div>
 <div class="param"><span class="name">shortMonthNames</span><span class="type">string[]</span><p>The short names of months, starting with January.</p></div>
 </div>
-<div class="param"><span class="name">fadeAtLeft</span><span class="type">boolean</span><span class="default">default: true</span><p>Controls whether the scale fades at the left.</p></div>
 <div class="param"><span class="name">panLimit</span><span class="type">'auto' | 'off'</span><span class="default">default: 'auto'</span>
 <p>Controls how far the user can pan: 'auto' limits the range the user can pan so data is always in view; 'off' allows the user to pan to anywhere on the timeline (use for lazy loading content).</p></div>
 <div class="param"><span class="name">showAtBottom</span><span class="type">boolean</span><span class="default">default: true</span><p>Controls if the scale at the bottom of the timeline is shown.</p></div>
 <div class="param"><span class="name">showAtTop</span><span class="type">boolean</span><span class="default">default: true</span><p>Controls if the scale at the top of the timeline is shown.</p></div>
 <div class="param"><span class="name">textColor</span><span class="type">string</span><span class="default">default: '#e5e8eb'</span><p>The color of the scale's text. Also changes the color of the markers and their labels.</p></div>
 <div class="param"><span class="name">textSize</span><span class="type">number</span><span class="default">default: 14</span><p>The text size of the scale.</p></div>
-<div class="param"><span class="name">twelveHourClock</span><span class="type">boolean</span><span class="default">default: true</span><p>Whether a 12-hour clock should be used. False specifies a 24-hour clock.</p></div>
+<div class="param"><span class="name">twelveHourClock</span><span class="type">boolean</span><span class="default">default: false</span><p>Whether a 12-hour clock should be used. False specifies a 24-hour clock.</p></div>
 <div class="param"><span class="name">wrapping</span><span class="type">'off' | 'day' | 'week' | 'month' | 'year'</span><span class="default">default: 'off'</span>
 <p>Controls Scale Wrapping, i.e. the way time is wrapped in the scale.</p></div>
 <div class="param"><span class="name">zoomOutLimit</span><span class="type">'auto' | object</span><span class="default">default: 'auto'</span>

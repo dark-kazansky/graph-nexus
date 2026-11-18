@@ -252,6 +252,7 @@ export function createTimelineInteraction({ canvas, emitter, model, getFrame, ac
       if (pointer) pointer.current = current;
     }
     const payload = payloadAt(current.x, current.y, event, synthetic ? { synthetic: true } : {});
+    actions.setGuide?.({ ...current, time: timeAt(current.x) });
     const prevented = emit('pointer-move', payload);
     scheduleHover(payload);
     if (prevented) return;
@@ -299,7 +300,9 @@ export function createTimelineInteraction({ canvas, emitter, model, getFrame, ac
     const payload = payloadAt(current.x, current.y, event, { deltaX: event.deltaX, deltaY: event.deltaY, deltaMode: event.deltaMode });
     if (emit('wheel', payload)) return;
     event.preventDefault();
-    if (payload.targetType === 'lensScrollbar' || payload.targetType === 'lensControl') actions.scrollLens(event.deltaY < 0 ? -1 : 1, 'user');
+    const frame = getFrame();
+    const inLens = !!frame.rows.lens && current.y >= frame.geometry.events.y1 && current.y <= frame.geometry.events.y2;
+    if (inLens) actions.scrollLens(event.deltaY < 0 ? -1 : 1, 'user');
     else if (Math.abs(event.deltaX) > Math.abs(event.deltaY)) actions.panPixels(-event.deltaX, 'user', true);
     else actions.zoomAt(current.x, event.deltaY < 0 ? 'in' : 'out', 'user', true);
   }
@@ -323,7 +326,7 @@ export function createTimelineInteraction({ canvas, emitter, model, getFrame, ac
   listen(canvas, 'pointermove', onPointerMove);
   listen(canvas, 'pointerup', onPointerUp);
   listen(canvas, 'pointercancel', onPointerCancel);
-  listen(canvas, 'pointerleave', () => { clearLongPress(); actions.highlight([], 'user'); });
+  listen(canvas, 'pointerleave', () => { clearLongPress(); actions.setGuide?.(null); actions.highlight([], 'user'); });
   listen(canvas, 'contextmenu', onContextMenu);
   listen(canvas, 'wheel', onWheel, { passive: false });
   listen(canvas, 'keydown', onKeyDown);

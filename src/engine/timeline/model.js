@@ -8,7 +8,7 @@ import {
   fail, isPlainObject, parseColor, validateOptions, validateTimeRange, warn,
 } from './validation.js';
 import {
-  chooseResolution, exportTimeRange, normalizeTime, normalizeTimeRange,
+  chooseResolution, decodeTime, encodeTime, exportTimeRange, normalizeTime, normalizeTimeRange,
   toEpochNanoseconds, wrapTime, wrappedIntersects, WRAP_BASE_RANGES,
 } from './time.js';
 
@@ -141,7 +141,6 @@ function normalizeEndpoints(value, context, entityIds) {
     to = own(value, 'to') ? (Array.isArray(value.to) ? value.to : [value.to]) : [];
     assertUniqueStringArray(from, `${context}.from`, { nonEmpty: true });
     assertUniqueStringArray(to, `${context}.to`);
-    if (new Set([...from, ...to]).size !== from.length + to.length) fail(context, `${context} contains duplicate entity ids`);
   }
   [...from, ...to].forEach(id => { if (!own(entityIds, id)) fail(context, `${context} references missing entity '${id}'`); });
   return { from, to, all: [...new Set([...from, ...to])] };
@@ -251,12 +250,12 @@ function buildCandidate(data, options, previous) {
       }
       return [id, { id, input: value, typeName, style: { ...type, label: id, ...clone(value) } }];
     }));
-  const events = previous && data.events === previous.references.events
+  let events = previous && data.events === previous.references.events
     && data.entities === previous.references.entities
     && data.eventTypes === previous.references.eventTypes
     ? previous.events
     : Object.fromEntries(Object.entries(data.events).map(([id, value]) => [id, normalizeEvent(value, id, data.entities, eventTypes)]));
-  const charts = previous && data.timeSeriesCharts === previous.references.timeSeriesCharts
+  let charts = previous && data.timeSeriesCharts === previous.references.timeSeriesCharts
     ? previous.charts
     : (() => {
       validateDictionary(data.timeSeriesCharts || {}, 'timeSeriesCharts');
@@ -276,11 +275,31 @@ function buildCandidate(data, options, previous) {
   Object.values(events).forEach(event => times.push(event.range.start.epochNanoseconds, event.range.end.epochNanoseconds));
   Object.values(charts).forEach(chart => chart.data.forEach(point => times.push(point.epochNanoseconds)));
   const resolution = chooseResolution(times, options.showWarnings);
+  const quantize = point => {
+    const epochNanoseconds = decodeTime(encodeTime(point.epochNanoseconds, resolution), resolution);
+    return normalizeTime(...fromEpochInput(epochNanoseconds));
+  };
+  const resolutionChanged = !previous
+    || previous.resolution.resolution !== resolution.resolution
+    || previous.resolution.origin !== resolution.origin;
+  if (resolution.unitNanoseconds > 1 || resolutionChanged) {
+    events = Object.fromEntries(Object.entries(events).map(([id, event]) => [id, {
+      ...event,
+      range: { start: quantize(event.range.start), end: quantize(event.range.end) },
+    }]));
+    charts = Object.fromEntries(Object.entries(charts).map(([id, chart]) => [id, {
+      ...chart,
+      data: chart.data.map(point => ({ ...point, ...quantize(point) })),
+    }]));
+  }
   let bounds = null;
-  if (times.length) {
-    const minimum = times.reduce((a, b) => a < b ? a : b);
-    const maximum = times.reduce((a, b) => a > b ? a : b);
-    bounds = { start: normalizeTime(...Object.values(fromEpochInput(minimum))), end: normalizeTime(...Object.values(fromEpochInput(maximum))) };
+  const quantizedTimes = [];
+  Object.values(events).forEach(event => quantizedTimes.push(event.range.start.epochNanoseconds, event.range.end.epochNanoseconds));
+  Object.values(charts).forEach(chart => chart.data.forEach(point => quantizedTimes.push(point.epochNanoseconds)));
+  if (quantizedTimes.length) {
+    const minimum = quantizedTimes.reduce((a, b) => a < b ? a : b);
+    const maximum = quantizedTimes.reduce((a, b) => a > b ? a : b);
+    bounds = { start: normalizeTime(...fromEpochInput(minimum)), end: normalizeTime(...fromEpochInput(maximum)) };
   }
   return {
     references: Object.fromEntries(DATA_KEYS.map(key => [key, data[key]])),
@@ -298,6 +317,12 @@ function fromEpochInput(value) {
 function defaultRange(now) {
   return normalizeTimeRange({ start: Date.UTC(2011, 4, 6), end: now });
 }
+
+const ZOOM_UNITS_NS = {
+  nanosecond: 1n, microsecond: 1000n, millisecond: 1000000n, second: 1000000000n,
+  minute: 60000000000n, hour: 3600000000000n, day: 86400000000000n,
+  week: 604800000000000n, month: 2629800000000000n, year: 31557600000000000n,
+};
 
 function idList(value, context) {
   const values = Array.isArray(value) ? value : [value];
@@ -339,7 +364,7 @@ export class TimelineModel {
     this._model = candidate;
     this._focusRoots = this._focusRoots.filter(id => candidate.entities[id] || candidate.events[id]);
     this._focus = this._focus.filter(id => candidate.entities[id] || candidate.events[id]);
-    this._highlight = this._highlight.filter(id => candidate.entities[id]);
+    this._highlight = this._highlight.filter(id => candidate.entities[id] || /^_(?:group|run)\|/.test(id));
     this._pinned = this._pinned.filter(id => candidate.entities[id]);
     this._reveal = this._reveal.filter(id => candidate.events[id]);
     if (this._lens && !candidate.entities[this._lens]) this._lens = null;
@@ -354,13 +379,57 @@ export class TimelineModel {
     return this.range();
   }
 
+  _constrainRange(candidate) {
+    const wrapping = this._options.scales.wrapping;
+    let start = candidate.start.epochNanoseconds;
+    let end = candidate.end.epochNanoseconds;
+    const resolution = this._model.resolution;
+    const unit = BigInt(resolution.unitNanoseconds);
+    start = start / unit * unit;
+    end = end / unit * unit;
+    if (end <= start) end = start + BigInt(resolution.unitNanoseconds);
+
+    if (wrapping !== 'off') {
+      const base = normalizeTimeRange(WRAP_BASE_RANGES[wrapping]);
+      const minimum = base.start.epochNanoseconds;
+      const maximum = base.end.epochNanoseconds;
+      const width = end - start;
+      if (width >= maximum - minimum) return base;
+      if (start < minimum) { end += minimum - start; start = minimum; }
+      if (end > maximum) { start -= end - maximum; end = maximum; }
+    } else {
+      const limit = this._options.scales.zoomOutLimit;
+      let maximumWidth = null;
+      if (limit !== 'auto') maximumWidth = ZOOM_UNITS_NS[limit.unit] * BigInt(Math.round((limit.value ?? 1) * 1000000)) / 1000000n;
+      else if (this._model.bounds) {
+        const dataWidth = this._model.bounds.end.epochNanoseconds - this._model.bounds.start.epochNanoseconds;
+        if (dataWidth > 0n) maximumWidth = dataWidth * 11n / 10n;
+      }
+      if (maximumWidth && end - start > maximumWidth) {
+        const center = (start + end) / 2n;
+        start = center - maximumWidth / 2n;
+        end = start + maximumWidth;
+      }
+      if (this._options.scales.panLimit === 'auto' && this._model.bounds) {
+        const minimum = this._model.bounds.start.epochNanoseconds;
+        const maximum = this._model.bounds.end.epochNanoseconds;
+        const width = end - start;
+        if (maximum > minimum && width <= maximum - minimum) {
+          if (start < minimum) { end += minimum - start; start = minimum; }
+          if (end > maximum) { start -= end - maximum; end = maximum; }
+        }
+      }
+    }
+    return { start: normalizeTime(...fromEpochInput(start)), end: normalizeTime(...fromEpochInput(end)) };
+  }
+
   range(start, end, startNanoseconds = 0, endNanoseconds = 0) {
     if (start === undefined) return exportTimeRange(this._range);
     assertValidTime(start, 'range start'); assertValidTime(end, 'range end');
     assertFiniteNumber(startNanoseconds, 'range startNanoseconds'); assertFiniteNumber(endNanoseconds, 'range endNanoseconds');
     const candidate = { start: normalizeTime(start, startNanoseconds), end: normalizeTime(end, endNanoseconds) };
     if (candidate.start.epochNanoseconds >= candidate.end.epochNanoseconds) fail('range', 'range start must be before range end');
-    this._range = candidate;
+    this._range = this._constrainRange(candidate);
     return this.range();
   }
 
@@ -391,7 +460,7 @@ export class TimelineModel {
 
   highlight(ids) {
     if (ids === undefined) return [...this._highlight];
-    this._highlight = idList(ids, 'highlight ids').filter(id => this._model.entities[id]);
+    this._highlight = idList(ids, 'highlight ids').filter(id => this._model.entities[id] || /^_(?:group|run)\|/.test(id));
     return [...this._highlight];
   }
 
@@ -434,7 +503,10 @@ export class TimelineModel {
       return result;
     });
     if (!Array.isArray(markers)) fail('markers', 'markers must be an array');
-    const candidate = markers.map(normalizeMarker);
+    const candidate = markers.map(normalizeMarker).map(marker => {
+      const quantize = point => normalizeTime(...fromEpochInput(decodeTime(encodeTime(point.epochNanoseconds, this._model.resolution), this._model.resolution)));
+      return { ...marker, range: { start: quantize(marker.range.start), end: quantize(marker.range.end) } };
+    });
     this._markers = candidate;
     return this.markers();
   }

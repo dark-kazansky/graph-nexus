@@ -28,8 +28,12 @@ function makeComponent(type) {
     setup(props, { emit, expose, attrs }) {
       const el = ref(null);
       let component = null;
+      let alive = true;
       onMounted(async () => {
-        component = await GraphNexus.create({ container: el.value, type, options: props.options || {} });
+        const made = await GraphNexus.create({ container: el.value, type, options: props.options || {} });
+        if (!alive) { made.destroy(); return; }
+        component = made;
+        if (props.options) component.options(props.options);
         const forward = name => event => { emit(name, event); emit('graph-event', { name, event }); };
         if (type === 'timeline') TIMELINE_EVENTS.forEach(name => component.on(name, forward(name)));
         else component.on('all', ({ name, event }) => forward(name)(event));
@@ -38,7 +42,7 @@ function makeComponent(type) {
       });
       watch(() => props.data, data => { if (component && data) setData(component, type, data); });
       watch(() => props.options, options => { if (component && options) component.options(options); }, { deep: true });
-      onBeforeUnmount(() => { if (component) component.destroy(); component = null; });
+      onBeforeUnmount(() => { alive = false; if (component) component.destroy(); component = null; });
       expose({ component: () => component });
       return () => h('div', { ref: el, class: attrs.class, style: [{ width: '100%', height: '100%' }, attrs.style] });
     },

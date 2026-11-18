@@ -20,7 +20,9 @@ function useComponent(type, { data, options, on, onReady }) {
   const element = useRef(null);
   const component = useRef(null);
   const handlers = useRef(on);
+  const latest = useRef({ data, options, onReady });
   handlers.current = on;
+  latest.current = { data, options, onReady };
 
   useEffect(() => {
     let alive = true;
@@ -34,8 +36,9 @@ function useComponent(type, { data, options, on, onReady }) {
       };
       if (type === 'timeline') TIMELINE_EVENTS.forEach(name => made.on(name, forward(name)));
       else made.on('all', ({ name, event }) => forward(name)(event));
-      const ready = data ? Promise.resolve(setData(made, type, data)) : Promise.resolve();
-      ready.then(() => { if (alive && onReady) onReady(made); });
+      if (latest.current.options) made.options(latest.current.options);
+      const ready = latest.current.data ? Promise.resolve(setData(made, type, latest.current.data)) : Promise.resolve();
+      ready.then(() => { if (alive && latest.current.onReady) latest.current.onReady(made); });
     });
     return () => {
       alive = false;

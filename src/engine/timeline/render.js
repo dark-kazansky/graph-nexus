@@ -1,3 +1,4 @@
+import { DATE_TIME_FORMATS } from './defaults.js';
 import { aggregateEvents, resolveEventColor } from './aggregation.js';
 import { deriveRows } from './rows.js';
 import {
@@ -74,14 +75,18 @@ function drawGlyph(ctx, row, x, y, options, hitRegions) {
   hitRegions.push({ targetType: 'glyph', id: entity.id, x1: x - 7, x2: x + 7, y1: y - 7, y2: y + 7 });
 }
 
-function drawRows(ctx, model, rows, geometry, hitRegions, entityPositions) {
+function drawRows(ctx, model, rows, geometry, hitRegions, entityPositions, xForTime) {
   const options = model.options();
   const focus = new Set(model.focus());
   const highlight = new Set(model.highlight());
+  const reveal = new Set(model.reveal());
+  const revealedEntities = new Set([...reveal].flatMap(id => model.normalized.events[id]?.endpoints.all || []));
   rows.visibleRows.forEach(row => {
+    ctx.save();
+    if (reveal.size && !row.entityIds.some(id => revealedEntities.has(id))) ctx.globalAlpha = Math.max(0.15, 1 - options.events.revealHeatmapAlpha * 0.75);
     const centre = (row.y1 + row.y2) / 2;
     const active = row.entityIds.some(id => focus.has(id));
-    const highlighted = row.entityIds.some(id => highlight.has(id));
+    const highlighted = highlight.has(row.id) || row.entityIds.some(id => highlight.has(id));
     if (active) { ctx.fillStyle = options.focus.backgroundColor; ctx.fillRect(0, row.y1, geometry.width, row.height); }
     if (highlighted) { ctx.fillStyle = options.highlightColor; ctx.fillRect(0, row.y1, geometry.width, row.height); }
     if (row.type === 'group' || row.type === 'run') {
@@ -99,10 +104,34 @@ function drawRows(ctx, model, rows, geometry, hitRegions, entityPositions) {
     if (showLine) {
       ctx.strokeStyle = lineColor;
       ctx.lineWidth = Math.max(0.5, representative?.style.lineWidth || 1);
-      ctx.beginPath(); ctx.moveTo(geometry.timeline.x1, centre); ctx.lineTo(geometry.timeline.x2, centre); ctx.stroke();
+      const drawLine = (x1, x2, alpha = 1) => {
+        ctx.save(); ctx.globalAlpha *= alpha;
+        ctx.beginPath(); ctx.moveTo(x1, centre); ctx.lineTo(x2, centre); ctx.stroke(); ctx.restore();
+      };
+      if (representative?.style.fadeOutsideRange && row.type === 'entity') {
+        const related = Object.values(model.normalized.events).filter(event => event.endpoints.all.includes(row.id));
+        drawLine(geometry.timeline.x1, geometry.timeline.x2, 0.2);
+        if (related.length) {
+          const first = related.reduce((value, event) => event.range.start.epochNanoseconds < value.epochNanoseconds ? event.range.start : value, related[0].range.start);
+          const last = related.reduce((value, event) => event.range.end.epochNanoseconds > value.epochNanoseconds ? event.range.end : value, related[0].range.end);
+          drawLine(Math.max(geometry.timeline.x1, xForTime(first)), Math.min(geometry.timeline.x2, xForTime(last)));
+        }
+      } else drawLine(geometry.timeline.x1, geometry.timeline.x2);
+    }
+    if (options.entities.showCircles && row.type === 'entity') {
+      ctx.fillStyle = lineColor; ctx.beginPath(); ctx.arc(geometry.timeline.x1, centre, 3, 0, Math.PI * 2); ctx.fill();
     }
     const glyphX = options.entities.glyphPosition === 'left' ? 12 + row.depth * 8 : geometry.label.x2 - 12;
-    drawGlyph(ctx, row, glyphX, centre, options, hitRegions);
+    if (row.type === 'group' && row.style?.typeGlyph !== false && row.style?.typeGlyph) {
+      const glyph = row.style.typeGlyph;
+      const icon = typeof glyph === 'object' ? glyph.fontIcon : null;
+      ctx.fillStyle = typeof glyph === 'object' && glyph.color ? glyph.color : lineColor;
+      if (icon?.text) {
+        ctx.font = `${icon.fontWeight || 'normal'} ${Math.max(8, row.height * 0.55 * (icon.scale ?? 1))}px ${icon.fontFamily || options.fontFamily}`;
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(icon.text, glyphX + (icon.dx || 0), centre + (icon.dy || 0));
+      } else { ctx.beginPath(); ctx.arc(glyphX, centre, GLYPH_RADIUS, 0, Math.PI * 2); ctx.fill(); }
+      hitRegions.push({ targetType: 'glyph', id: row.id, entityIds: [...row.entityIds], x1: glyphX - 7, x2: glyphX + 7, y1: centre - 7, y2: centre + 7 });
+    } else drawGlyph(ctx, row, glyphX, centre, options, hitRegions);
     const textX = options.entities.glyphPosition === 'left' ? glyphX + 10 : 8 + row.depth * 8;
     if (options.entities.labelBackgroundColor) {
       ctx.fillStyle = options.entities.labelBackgroundColor;
@@ -132,6 +161,7 @@ function drawRows(ctx, model, rows, geometry, hitRegions, entityPositions) {
       hitRegions.push({ targetType: 'lensControl', action: 'open', id: row.id, label: row.label, x1: right - CONTROL_SIZE, x2: right, y1: centre - CONTROL_SIZE / 2, y2: centre + CONTROL_SIZE / 2 });
     }
     row.entityIds.forEach(id => { entityPositions[id] = { x1: geometry.timeline.x1, x2: geometry.timeline.x2, y1: row.y1, y2: row.y2 }; });
+    ctx.restore();
   });
 }
 
@@ -147,7 +177,13 @@ function drawIndividualEvents(ctx, model, rows, aggregation, xForTime, hitRegion
     const segments = splitWrappedRange(event.range, options.scales.wrapping);
     const eventBounds = [];
     segments.forEach(segment => {
-      const x1 = xForTime(segment.start); const x2 = xForTime(segment.end);
+      let x1 = xForTime(segment.start); let x2 = xForTime(segment.end);
+      const fold = aggregation.folds.find(item => item.open && item.eventIds.includes(event.id));
+      if (fold) {
+        const index = fold.eventIds.indexOf(event.id) - (fold.eventIds.length - 1) / 2;
+        const offset = index * 8 * (fold.progress ?? 1);
+        x1 += offset; x2 += offset;
+      }
       const rowList = event.endpoints.all.map(id => rows.entityIndex[id]).filter(Boolean);
       if (!rowList.length) return;
       const centres = rowList.map(row => (row.y1 + row.y2) / 2);
@@ -155,11 +191,26 @@ function drawIndividualEvents(ctx, model, rows, aggregation, xForTime, hitRegion
       const lineWidth = eventLineWidth(event);
       const color = eventStroke(ctx, model, event, event.endpoints.all[0]);
       ctx.strokeStyle = color; ctx.fillStyle = color; ctx.lineWidth = lineWidth;
+      const showConnections = options.events.showLines === 'all' || model.focus().includes(event.id)
+        || event.endpoints.all.some(id => model.focus().includes(id));
       if (x1 === x2 || Math.abs(x2 - x1) < 1) {
-        ctx.beginPath(); ctx.moveTo(x1, top); ctx.lineTo(x1, bottom); ctx.stroke();
+        if (showConnections && centres.length > 1) {
+          ctx.beginPath();
+          if (options.events.joinStyle === 'horizontal') {
+            ctx.moveTo(x1, top); ctx.lineTo(x1 + 8, top); ctx.lineTo(x1 + 8, bottom); ctx.lineTo(x1, bottom);
+          } else { ctx.moveTo(x1, top); ctx.lineTo(x1, bottom); }
+          ctx.stroke();
+        }
         centres.forEach((y, index) => {
           ctx.beginPath(); ctx.arc(x1, y, Math.max(2.5, lineWidth + 1), 0, Math.PI * 2); ctx.fill();
           if (event.style.showArrows && index >= event.endpoints.from.length) arrow(ctx, x1, y, 1, resolveEventColor(model, event, event.endpoints.all[index]));
+          if (event.style.fontIcon?.text) {
+            const icon = event.style.fontIcon;
+            ctx.fillStyle = icon.color || resolveEventColor(model, event, event.endpoints.all[index]);
+            ctx.font = `${icon.fontWeight || 'normal'} ${Math.max(8, 10 * (icon.scale ?? 1))}px ${icon.fontFamily || options.fontFamily}`;
+            ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+            ctx.fillText(icon.text, x1 + (icon.dx || 0), y + (icon.dy || 0));
+          }
         });
       } else {
         centres.forEach(y => {
@@ -180,9 +231,14 @@ function drawIndividualEvents(ctx, model, rows, aggregation, xForTime, hitRegion
 
 function drawSummaries(ctx, aggregation, hitRegions, eventPositions) {
   aggregation.summaries.forEach(summary => {
+    ctx.strokeStyle = multiplyColorAlpha(summary.color, 0.45); ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.moveTo(summary.x - 6, summary.y); ctx.lineTo(summary.x + 6, summary.y); ctx.stroke();
+    if (summary.y2 > summary.y1) {
+      ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(summary.x, summary.y1); ctx.lineTo(summary.x, summary.y2); ctx.stroke();
+    }
     ctx.fillStyle = multiplyColorAlpha(summary.color, 0.65);
     ctx.beginPath(); ctx.arc(summary.x, summary.y, 6, 0, Math.PI * 2); ctx.fill();
-    const bounds = { x1: summary.x - 7, x2: summary.x + 7, y1: summary.y - 7, y2: summary.y + 7 };
+    const bounds = { x1: summary.x - 7, x2: summary.x + 7, y1: Math.min(summary.y - 7, summary.y1), y2: Math.max(summary.y + 7, summary.y2) };
     hitRegions.push({ targetType: 'eventSummary', id: summary.id, eventIds: [...summary.eventIds], range: summary.range, ...bounds });
     summary.eventIds.forEach(id => { eventPositions[id] = bounds; });
   });
@@ -190,7 +246,7 @@ function drawSummaries(ctx, aggregation, hitRegions, eventPositions) {
 
 function drawFolds(ctx, model, rows, aggregation, xForTime, hitRegions, eventPositions) {
   aggregation.folds.forEach(fold => {
-    const x = xForTime({ epochNanoseconds: fold.time });
+    const x = xForTime(normalizeTime(Number(fold.time / 1000000n), Number(fold.time % 1000000n)));
     const relatedRows = new Set();
     fold.eventIds.forEach(id => model.normalized.events[id].endpoints.all.forEach(entityId => {
       const row = rows.entityIndex[entityId]; if (row) relatedRows.add(row);
@@ -238,9 +294,9 @@ function drawCharts(ctx, model, geometry, xForTime, hitRegions) {
     ctx.fillStyle = row.labelColor; ctx.font = `11px ${model.options().fontFamily}`; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
     ctx.fillText(truncate(ctx, row.label, geometry.label.x2 - 8, 40), 8, (y1 + y2) / 2);
     hitRegions.push({ targetType: 'timeSeriesChart', id: row.id, label: row.label, x1: 0, x2: geometry.label.x2, y1, y2 });
-    const values = row.charts.flatMap(chart => chart.data.map(point => point.value));
-    const minimum = Math.min(0, ...values); const maximum = Math.max(1, ...values); const span = maximum - minimum || 1;
     row.charts.forEach(chart => {
+      const values = chart.data.map(point => point.value);
+      const minimum = Math.min(...values); const maximum = Math.max(...values); const span = maximum - minimum || 1;
       const points = chart.data.map((point, index) => ({ point, index, x: xForTime(point), y: y2 - 4 - ((point.value - minimum) / span) * Math.max(1, height - 8) }))
         .filter(point => point.x >= geometry.timeline.x1 - 2 && point.x <= geometry.timeline.x2 + 2);
       if (!points.length) return;
@@ -279,6 +335,13 @@ function drawMarkers(ctx, model, geometry, xForTime, hitRegions) {
     if (x1 !== x2) { ctx.fillStyle = multiplyColorAlpha(color, 0.2); ctx.fillRect(Math.min(x1, x2), geometry.timeline.y1, Math.abs(x2 - x1), geometry.timeline.y2 - geometry.timeline.y1); }
     if (style.showLine) { ctx.strokeStyle = color; ctx.beginPath(); ctx.moveTo(x1, geometry.timeline.y1); ctx.lineTo(x1, geometry.timeline.y2); ctx.stroke(); }
     ctx.fillStyle = color; ctx.beginPath(); ctx.arc(x1, geometry.timeline.y1, 4, 0, Math.PI * 2); ctx.fill();
+    if (style.fontIcon?.text) {
+      const icon = style.fontIcon;
+      ctx.fillStyle = icon.color || color;
+      ctx.font = `${icon.fontWeight || 'normal'} ${Math.max(8, 12 * (icon.scale ?? 1))}px ${icon.fontFamily || model.options().fontFamily}`;
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(icon.text, x1 + (icon.dx || 0), geometry.timeline.y1 + (icon.dy || 0));
+    }
     ['top', 'bottom'].forEach(position => {
       if (!style[`showAt${position[0].toUpperCase()}${position.slice(1)}`]) return;
       const y = position === 'top' ? geometry.timeline.y1 - 4 : geometry.timeline.y2 + 4;
@@ -291,49 +354,120 @@ function drawMarkers(ctx, model, geometry, xForTime, hitRegions) {
   });
 }
 
-function drawScale(ctx, model, geometry, position, xForTime, range, hitRegions) {
+function scaleFormatSlot(interval, upper) {
+  if (upper) {
+    if (['nanosecond', 'microsecond', 'millisecond', 'second', 'minute', 'hour'].includes(interval.unit)) return 'dateNoYear';
+    if (['day', 'week'].includes(interval.unit)) return 'fullMonthYear';
+    return 'year';
+  }
+  if (interval.unit === 'nanosecond') return interval.value >= 100 ? 'hundredNanoseconds' : interval.value >= 10 ? 'tenNanoseconds' : 'nanoseconds';
+  if (interval.unit === 'microsecond') return interval.value >= 100 ? 'hundredMicroseconds' : interval.value >= 10 ? 'tenMicroseconds' : 'microseconds';
+  if (interval.unit === 'millisecond') return 'milliseconds';
+  if (interval.unit === 'second') return 'timeSeconds';
+  if (interval.unit === 'minute' || interval.unit === 'hour') return 'time';
+  if (interval.unit === 'day' || interval.unit === 'week') return 'dateNoYear';
+  if (interval.unit === 'month') return 'fullMonthYear';
+  return 'year';
+}
+
+function defaultScaleFormat(slot, options) {
+  let format = DATE_TIME_FORMATS[slot] || DATE_TIME_FORMATS.dateTimeSeconds;
+  if (options.dateOrder === 'dmy') {
+    format = format.replace(/^MMM d, yyyy/, 'd MMM yyyy').replace(/^MMM d/, 'd MMM');
+  }
+  return options.dateTimeFormats?.[slot] || format;
+}
+
+function drawScaleTier(ctx, model, geometry, position, xForTime, range, hitRegions, interval, upper, y1, y2) {
   const options = model.options();
-  if (!options.scales[`showAt${position === 'top' ? 'Top' : 'Bottom'}`]) return;
-  const y1 = position === 'top' ? 0 : geometry.height - geometry.scaleHeight;
-  if (options.scales.backgroundColor) { ctx.fillStyle = options.scales.backgroundColor; ctx.fillRect(0, y1, geometry.width, geometry.scaleHeight); }
-  if (options.scales.borderColor) { ctx.strokeStyle = options.scales.borderColor; ctx.beginPath(); ctx.moveTo(0, position === 'top' ? geometry.scaleHeight - 0.5 : y1 + 0.5); ctx.lineTo(geometry.width, position === 'top' ? geometry.scaleHeight - 0.5 : y1 + 0.5); ctx.stroke(); }
-  const interval = selectInterval(range.start.epochNanoseconds, range.end.epochNanoseconds, Math.max(1, geometry.timeline.x2 - geometry.timeline.x1), 70);
   const step = BigInt(Math.max(1, Math.round(interval.nanoseconds)));
   let tick = range.start.epochNanoseconds - range.start.epochNanoseconds % step;
   if (tick < range.start.epochNanoseconds) tick += step;
-  const format = interval.unit === 'year' ? 'yyyy' : interval.unit === 'month' ? 'MMM yyyy' : interval.unit === 'day' || interval.unit === 'week' ? 'MMM d' : interval.unit === 'hour' || interval.unit === 'minute' ? 'HH:mm' : 'HH:mm:ss';
-  ctx.font = `${options.scales.textSize}px ${options.fontFamily}`; ctx.fillStyle = options.scales.textColor; ctx.strokeStyle = options.scales.borderColor || options.scales.textColor; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  hitRegions.push({ targetType: 'scale', id: `_scale-${position}`, range, x1: geometry.timeline.x1, x2: geometry.timeline.x2, y1, y2: y1 + geometry.scaleHeight });
+  const slot = scaleFormatSlot(interval, upper);
+  const format = defaultScaleFormat(slot, options.scales);
+  const direction = position === 'top' ? -1 : 1;
+  const baseline = position === 'top' ? y2 : y1;
   let count = 0;
   while (tick <= range.end.epochNanoseconds && count++ < 1000) {
     const time = normalizeTime(Number(tick / 1000000n), Number(tick % 1000000n));
     const endTick = tick + step;
     const intervalEnd = normalizeTime(Number(endTick / 1000000n), Number(endTick % 1000000n));
     const x = xForTime(time); const nextX = xForTime(intervalEnd);
-    const baseY = position === 'top' ? geometry.scaleHeight - 1 : y1 + 1;
-    ctx.beginPath(); ctx.moveTo(x, baseY); ctx.lineTo(x, baseY + (position === 'top' ? -5 : 5)); ctx.stroke();
-    ctx.fillText(formatTime(time.time, time.timeNanoseconds, format, options.scales), x, baseY + (position === 'top' ? -12 : 12));
-    hitRegions.push({ targetType: 'scale', id: `_scale-${position}-${tick}-${endTick}`, range: { start: time, end: intervalEnd }, x1: Math.max(geometry.timeline.x1, x), x2: Math.min(geometry.timeline.x2, nextX), y1, y2: y1 + geometry.scaleHeight });
+    ctx.beginPath(); ctx.moveTo(x, baseline); ctx.lineTo(x, baseline + direction * 4); ctx.stroke();
+    const label = formatTime(time.time, time.timeNanoseconds, format, options.scales);
+    ctx.fillText(label, (x + Math.min(nextX, geometry.timeline.x2)) / 2, (y1 + y2) / 2);
+    hitRegions.push({
+      targetType: 'scale', id: `_scale-${position}-${upper ? 'upper' : 'lower'}-${tick}-${endTick}`,
+      range: { start: time, end: intervalEnd }, subItem: { tier: upper ? 'upper' : 'lower', position, formatSlot: slot, label },
+      x1: Math.max(geometry.timeline.x1, x), x2: Math.min(geometry.timeline.x2, nextX), y1, y2,
+    });
     tick = endTick;
   }
 }
 
+function drawScale(ctx, model, geometry, position, xForTime, range, hitRegions) {
+  const options = model.options();
+  if (!options.scales[`showAt${position === 'top' ? 'Top' : 'Bottom'}`]) return;
+  const y1 = position === 'top' ? 0 : geometry.height - geometry.scaleHeight;
+  const y2 = y1 + geometry.scaleHeight;
+  if (options.scales.backgroundColor) { ctx.fillStyle = options.scales.backgroundColor; ctx.fillRect(0, y1, geometry.width, geometry.scaleHeight); }
+  if (options.scales.borderColor) { ctx.strokeStyle = options.scales.borderColor; ctx.beginPath(); ctx.moveTo(0, position === 'top' ? y2 - 0.5 : y1 + 0.5); ctx.lineTo(geometry.width, position === 'top' ? y2 - 0.5 : y1 + 0.5); ctx.stroke(); }
+  const pixels = Math.max(1, geometry.timeline.x2 - geometry.timeline.x1);
+  const lower = selectInterval(range.start.epochNanoseconds, range.end.epochNanoseconds, pixels, 70);
+  const upper = selectInterval(range.start.epochNanoseconds, range.end.epochNanoseconds, pixels, 210);
+  ctx.font = `${options.scales.textSize}px ${options.fontFamily}`; ctx.fillStyle = options.scales.textColor;
+  ctx.strokeStyle = options.scales.borderColor || options.scales.textColor; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  const middle = y1 + geometry.scaleHeight / 2;
+  drawScaleTier(ctx, model, geometry, position, xForTime, range, hitRegions, upper, true, y1, middle);
+  drawScaleTier(ctx, model, geometry, position, xForTime, range, hitRegions, lower, false, middle, y2);
+}
+
+function drawScaleGuide(ctx, model, geometry, state, xForTime) {
+  if (!state.guide || state.guide.x < geometry.timeline.x1 || state.guide.x > geometry.timeline.x2) return null;
+  const options = model.options();
+  let x = state.guide.x;
+  let time = state.guide.time;
+  const candidates = Object.values(model.normalized.events).map(event => ({ x: xForTime(event.range.start), time: event.range.start }));
+  const nearest = candidates.sort((a, b) => Math.abs(a.x - x) - Math.abs(b.x - x))[0];
+  if (nearest && Math.abs(nearest.x - x) <= options.scaleGuide.snapDistance) { x = nearest.x; time = nearest.time; }
+  ctx.save();
+  ctx.strokeStyle = options.scaleGuide.lineColor; ctx.lineWidth = options.scaleGuide.width;
+  ctx.beginPath(); ctx.moveTo(x, geometry.timeline.y1); ctx.lineTo(x, geometry.timeline.y2); ctx.stroke();
+  const slot = options.scaleGuide.textFormat === 'auto' ? 'dateTimeSeconds' : null;
+  const format = slot ? defaultScaleFormat(slot, options.scales) : options.scaleGuide.textFormat;
+  const label = formatTime(time.time, time.timeNanoseconds, format, options.scales);
+  ctx.font = `${options.scales.textSize}px ${options.fontFamily}`; ctx.fillStyle = options.scaleGuide.textColor; ctx.textAlign = 'center';
+  if (options.scaleGuide.showAtTop) { ctx.textBaseline = 'top'; ctx.fillText(label, x, 1); }
+  if (options.scaleGuide.showAtBottom) { ctx.textBaseline = 'bottom'; ctx.fillText(label, x, geometry.height - 1); }
+  ctx.restore();
+  return { x, time, label };
+}
+
 function drawPings(ctx, model, rows, pings, xForTime, now) {
+  const paintedPoints = [];
   pings.forEach(ping => {
     const elapsed = now - ping.start;
     const cycle = elapsed / ping.options.time;
     if (cycle >= ping.options.repeat) return;
     const amount = cycle % 1;
+    const points = [];
     ping.ids.forEach(id => {
       const event = model.normalized.events[id]; if (!event) return;
       const x = xForTime(event.range.start);
       event.endpoints.all.forEach(entityId => {
-        const row = rows.entityIndex[entityId]; if (!row) return;
-        ctx.strokeStyle = multiplyColorAlpha(ping.options.color, 1 - amount); ctx.lineWidth = ping.options.strokeWidth;
-        ctx.beginPath(); ctx.arc(x, (row.y1 + row.y2) / 2, Math.max(1, ping.options.spread * amount), 0, Math.PI * 2); ctx.stroke();
+        const row = rows.entityIndex[entityId]; if (row) points.push({ x, y: (row.y1 + row.y2) / 2 });
       });
     });
+    const painted = ping.options.mode === 'grouped' && points.length
+      ? [{ x: points.reduce((sum, point) => sum + point.x, 0) / points.length, y: points.reduce((sum, point) => sum + point.y, 0) / points.length }]
+      : points;
+    painted.forEach(point => {
+      paintedPoints.push({ ...point, mode: ping.options.mode });
+      ctx.strokeStyle = multiplyColorAlpha(ping.options.color, 1 - amount); ctx.lineWidth = ping.options.strokeWidth;
+      ctx.beginPath(); ctx.arc(point.x, point.y, Math.max(1, ping.options.spread * amount), 0, Math.PI * 2); ctx.stroke();
+    });
   });
+  return paintedPoints;
 }
 
 export function renderTimeline(ctx, size, model, state = {}) {
@@ -366,16 +500,17 @@ export function renderTimeline(ctx, size, model, state = {}) {
   const rows = deriveRows(model, { y1: events.y1, y2: events.y2, lensOffset: state.lensOffset || 0 });
   const hitRegions = [];
   const entityPositions = Object.create(null); const eventPositions = Object.create(null);
-  drawRows(ctx, model, rows, geometry, hitRegions, entityPositions);
-  const aggregation = aggregateEvents(model, rows, { xForTime, timelineBounds: geometry.timeline, foldState: state.foldState });
+  drawRows(ctx, model, rows, geometry, hitRegions, entityPositions, xForTime);
+  const aggregation = aggregateEvents(model, rows, { xForTime, timelineBounds: geometry.timeline, foldState: state.foldState, now: state.now || Date.now() });
   drawHeatmap(ctx, aggregation, hitRegions, eventPositions);
   drawSummaries(ctx, aggregation, hitRegions, eventPositions);
   drawFolds(ctx, model, rows, aggregation, xForTime, hitRegions, eventPositions);
   drawIndividualEvents(ctx, model, rows, aggregation, xForTime, hitRegions, eventPositions);
   const charts = drawCharts(ctx, model, geometry, xForTime, hitRegions);
   drawMarkers(ctx, model, geometry, xForTime, hitRegions);
-  drawPings(ctx, model, rows, state.pings || [], xForTime, state.now || Date.now());
+  const pingPoints = drawPings(ctx, model, rows, state.pings || [], xForTime, state.now || Date.now());
   drawScale(ctx, model, geometry, 'top', xForTime, range, hitRegions); drawScale(ctx, model, geometry, 'bottom', xForTime, range, hitRegions);
+  const scaleGuide = drawScaleGuide(ctx, model, geometry, state, xForTime);
   ctx.strokeStyle = '#9aa5b1'; ctx.beginPath(); ctx.moveTo(labelWidth + 0.5, top); ctx.lineTo(labelWidth + 0.5, height - bottom); ctx.stroke();
   hitRegions.push({ targetType: 'labelAreaBorder', id: '_labelAreaBorder', x1: labelWidth - 4, x2: labelWidth + 4, y1: top, y2: height - bottom });
   if (rows.lens) {
@@ -386,13 +521,13 @@ export function renderTimeline(ctx, size, model, state = {}) {
     hitRegions.push({ targetType: 'lensControl', action: 'close', id: '_lensClose', x1: 2, x2: 18, y1: events.y1 + 2, y2: events.y1 + 18 });
     const track = { x1: 20, x2: 28, y1: events.y1 + 2, y2: events.y2 - 2 };
     ctx.strokeRect(track.x1, track.y1, track.x2 - track.x1, Math.max(1, track.y2 - track.y1));
-    const rowCount = Math.max(1, rows.rows.length); const visibleCount = Math.max(1, rows.lens.end - rows.lens.start);
+    const rowCount = Math.max(1, rows.lens.entityCount); const visibleCount = Math.max(1, rows.lens.end - rows.lens.start);
     const thumbHeight = Math.max(10, (track.y2 - track.y1) * visibleCount / rowCount);
     const travel = Math.max(0, track.y2 - track.y1 - thumbHeight);
-    const thumbY = track.y1 + travel * rows.lens.start / Math.max(1, rowCount - visibleCount);
+    const thumbY = track.y1 + travel * rows.lens.entityStart / Math.max(1, rowCount - visibleCount);
     ctx.fillStyle = '#9aa5b1'; ctx.fillRect(track.x1 + 1, thumbY, track.x2 - track.x1 - 2, thumbHeight);
     hitRegions.push({ targetType: 'lensScrollbar', id: '_lensScrollbar', subItem: { x: track.x1, y: thumbY, width: track.x2 - track.x1, height: thumbHeight }, ...track });
   }
   if (state.marquee) { ctx.fillStyle = 'rgba(229,232,235,0.2)'; ctx.fillRect(state.marquee.x1, events.y1, state.marquee.x2 - state.marquee.x1, events.y2 - events.y1); }
-  return { geometry, rows, aggregation, charts, hitRegions, entityPositions, eventPositions, xForTime, range };
+  return { geometry, rows, aggregation, charts, pingPoints, scaleGuide, hitRegions, entityPositions, eventPositions, xForTime, range };
 }

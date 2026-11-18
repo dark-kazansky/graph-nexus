@@ -124,7 +124,7 @@
 <h2 id="other-api-changes">Other API changes<a class="heading-anchor" href="#other-api-changes" aria-label="Link to this section">#</a></h2>
 <p>We've removed support for the <code class="black">focus</code> action on groups, based on feedback that users were unsure what focusing a group meant or how to undo it. We recommend using filtering instead - if you want the user to see only the events associated with a certain group, filter other events out of your data. You can also programmatically focus all the entities in a group using the <code class="black">focus</code> API.</p>
 <p>The <code class="black">pointer-move</code> event now fires when the timeline moves beneath the pointer, as well as when the pointer moves over the timeline. This synchronizes your tooltips and annotations with moving timeline. No migration is required, but you can check that your tooltips and annotations behave as expected.</p>
-<p>We've changed some default settings to reduce visual clutter and make our event folds feature for simultaneous events more discoverable:</p>
+<p>Graph Nexus keeps most Chrono Nexus 2.0 presentation defaults while hiding event folds until they are explicitly enabled:</p>
 <div class="table-scroll"><table>
 <thead><tr><th>API</th><th>Default before 2.0</th><th>Chrono Nexus 2.0 default</th></tr></thead>
 <tbody>
@@ -132,7 +132,7 @@
 <tr><td><code class="black">heatmapPadding</code></td><td>false</td><td>true</td></tr>
 <tr><td><code class="black">heatmapThreshold</code></td><td>250</td><td>100</td></tr>
 <tr><td><code class="black">showCircles</code></td><td>true</td><td>false</td></tr>
-<tr><td><code class="black">showEventFolds</code></td><td>false</td><td>true</td></tr>
+<tr><td><code class="black">showEventFolds</code></td><td>false</td><td>false</td></tr>
 <tr><td><code class="black">showLines</code></td><td>'always'</td><td>'individualEvents'</td></tr>
 <tr><td><code class="black">standardRowHeight</code></td><td>18</td><td>24</td></tr>
 </tbody>

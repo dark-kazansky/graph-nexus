@@ -159,12 +159,20 @@ const color = (value, context) => { try { parseColor(value); } catch { fail(cont
 function validateHeatmapColor(value, context) {
   if (value === null || typeof value === 'string') { if (value !== null) color(value, context); return; }
   if (!Array.isArray(value)) fail(context, `${context} must be a color, array, or null`);
+  const modes = new Set(value.map(entry => typeof entry === 'string'
+    ? 'palette'
+    : isPlainObject(entry) && own(entry, 'eventType') ? 'eventType' : 'value'));
+  if (modes.size > 1) fail(context, `${context} entries must all use the same heatmap color mode`);
   value.forEach((entry, index) => {
     if (typeof entry === 'string') return color(entry, `${context}[${index}]`);
     assertAllowedProperties(entry, own(entry, 'eventType') ? ['eventType', 'color'] : ['value', 'color'], `${context}[${index}]`);
+    if (!own(entry, 'color')) fail(context, `${context}[${index}] is missing 'color'`);
     color(entry.color, `${context}[${index}].color`);
     if (own(entry, 'eventType')) assertString(entry.eventType, `${context}[${index}].eventType`);
-    else assertFiniteNumber(entry.value, `${context}[${index}].value`);
+    else {
+      if (!own(entry, 'value')) fail(context, `${context}[${index}] is missing 'value'`);
+      assertFiniteNumber(entry.value, `${context}[${index}].value`);
+    }
   });
 }
 

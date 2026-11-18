@@ -128,12 +128,17 @@ function buildSummaries(model, rows, events, xForTime) {
     },
     x: group.x,
     y: (group.row.y1 + group.row.y2) / 2,
+    y1: Math.min(...group.events.flatMap(event => event.endpoints.all.map(id => rows.entityIndex[id]).filter(Boolean).map(row => (row.y1 + row.y2) / 2))),
+    y2: Math.max(...group.events.flatMap(event => event.endpoints.all.map(id => rows.entityIndex[id]).filter(Boolean).map(row => (row.y1 + row.y2) / 2))),
     color: averageColors(group.events.map(event => resolveEventColor(model, event, group.row.entityIds[0]))),
   }));
 }
 
-function buildFolds(model, events, reveal, openFoldTime) {
+function buildFolds(model, events, reveal, openFoldTime, openedAt, xForTime, now) {
   if (!model.options().events.showEventFolds || reveal.size) return [];
+  const distinctX = [...new Set(events.map(event => Math.round(xForTime(event.range.start))))].sort((a, b) => a - b);
+  const minimumGap = distinctX.length < 2 ? Infinity : Math.min(...distinctX.slice(1).map((value, index) => value - distinctX[index]));
+  if (minimumGap < 8) return [];
   const groups = new Map();
   events.forEach(event => {
     if (event.range.start.epochNanoseconds !== event.range.end.epochNanoseconds) return;
@@ -143,29 +148,31 @@ function buildFolds(model, events, reveal, openFoldTime) {
   });
   return [...groups.entries()].filter(([, items]) => items.length > 1).map(([time, items]) => ({
     id: `_fold|${time}`, time: BigInt(time), eventIds: items.map(item => item.id), open: time === openFoldTime,
+    progress: time === openFoldTime ? Math.min(1, Math.max(0, (now - openedAt) / 180)) : 0,
   }));
 }
 
 export class FoldState {
-  constructor() { this.openTime = null; }
-  toggle(time) {
+  constructor() { this.openTime = null; this.openedAt = 0; }
+  toggle(time, now = Date.now()) {
     const value = time === null ? null : String(time);
     this.openTime = this.openTime === value ? null : value;
+    this.openedAt = this.openTime ? now : 0;
     return this.openTime;
   }
-  clearForReveal(revealIds) { if (revealIds.length) this.openTime = null; }
+  clearForReveal(revealIds) { if (revealIds.length) { this.openTime = null; this.openedAt = 0; } }
 }
 
 /** Select detail, summary, fold, and heatmap presentations from one event snapshot. */
 export function aggregateEvents(model, rows, {
-  xForTime, timelineBounds, foldState = new FoldState(),
+  xForTime, timelineBounds, foldState = new FoldState(), now = Date.now(),
 } = {}) {
   const events = visibleEvents(model, rows);
   const reveal = new Set(model.reveal());
   foldState.clearForReveal([...reveal]);
   const threshold = model.options().events.heatmapThreshold;
   const heatmapAlpha = threshold === 0 ? 1 : Math.max(0, Math.min(1, (events.length - threshold * 0.8) / Math.max(1, threshold * 0.2)));
-  const folds = heatmapAlpha < 1 ? buildFolds(model, events, reveal, foldState.openTime) : [];
+  const folds = heatmapAlpha < 1 ? buildFolds(model, events, reveal, foldState.openTime, foldState.openedAt, xForTime, now) : [];
   const foldEvents = new Set(folds.flatMap(fold => fold.eventIds));
   const summaries = heatmapAlpha < 1 ? buildSummaries(model, rows, events.filter(event => !reveal.has(event.id) && !foldEvents.has(event.id)), xForTime) : [];
   const summarized = new Set(summaries.flatMap(summary => summary.eventIds));

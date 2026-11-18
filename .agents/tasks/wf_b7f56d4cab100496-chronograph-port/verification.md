@@ -6,10 +6,11 @@ Verified 2026-11-18. Every inventory id present in `inventory.md` has an impleme
 
 | Command / assertion | Result |
 |---|---|
-| `npm run build` | PASS. esbuild generated `dist/graph-nexus.cjs` (392.5kb) and `dist/graph-nexus.umd.js` (411.7kb). |
+| `node tests/timeline-unit.mjs` | PASS. 15 CG-labelled validation, time, model, rows, aggregation, precision-reduction, and atomicity groups passed. |
+| `npm run build` | PASS. esbuild generated `dist/graph-nexus.cjs` (413.7kb) and `dist/graph-nexus.umd.js` (433.8kb). |
 | `npm test` | PASS. `graph-engine`, `camera3d`, and `layout3d` reported all assertions passing. |
 | `BASE_URL=http://localhost:5050 npm run test:api` | PASS, 104/104 named API checks, including Timeline creation/coexistence, emitter behavior, and registry cleanup. |
-| `BASE_URL=http://localhost:5050 npm run test:timeline` | PASS, 41/41 named browser checks. Checks exercised source ESM plus generated CJS/UMD surfaces and state, geometry, pixels, interaction, lifecycle, and reference differential behavior. |
+| `BASE_URL=http://localhost:5050 npm run test:timeline` | PASS, 42/42 named browser checks. Checks exercised source ESM plus generated CJS/UMD surfaces and state, geometry, pixels, interaction, lifecycle, and reference differential behavior. |
 | Served guide assertion | PASS. Playwright opened JS/React getting-started and API pages; each loaded its `<main>`, used the shipped `graph-nexus` contract, and contained no unavailable/expired-package text. |
 | Inventory audit | PASS. All 76 CG ids present in `inventory.md` appear once below with implementation and passing-test evidence. |
 
@@ -20,7 +21,7 @@ Test names are exact labels from `tests/timeline-unit.mjs` or `tests/timeline.ht
 | ID | Implementation owner | Exact passing behavioral test |
 |---|---|---|
 | CG-001 | `src/engine/timeline.js`, `src/graph-nexus.js` | `CG-001 CG-004 direct synchronous creation by id and element` |
-| CG-002 | `src/engine/timeline.js` | `CG-002 controller injection seam` |
+| CG-002 | `src/engine/timeline.js` | `CG-002 controller injection seam validates before forwarding` |
 | CG-003 | `src/engine/timeline.js`, `src/engine/timeline/render.js` | `CG-003 parent resize redraws in CSS pixels` |
 | CG-004 | `src/engine/timeline.js` | `CG-001 CG-004 direct synchronous creation by id and element` |
 | CG-005 | `src/engine/timeline.js`, `src/graph-nexus.js` | `CG-005 detach reattach and destroy lifecycle` |
@@ -48,14 +49,14 @@ Test names are exact labels from `tests/timeline-unit.mjs` or `tests/timeline.ht
 | CG-031 | `src/engine/events.js`, `src/engine/timeline.js` | `CG-031 supported on/off validates and preserves handler order` |
 | CG-032 | `src/engine/timeline.js` | `CG-032 PNG export decodes and validates failure paths` |
 | CG-040 | `src/engine/timeline/model.js` | `CG-010 CG-040 CG-050 set and defensive entity/event getters` |
-| CG-041 | `src/engine/timeline/model.js`, `src/engine/timeline/render.js` | `CG-041 CG-046 CG-047 CG-048 entity pixels, glyphs, controls and lines` |
+| CG-041 | `src/engine/timeline/model.js`, `src/engine/timeline/render.js` | `CG-041 CG-047 CG-048 CG-052 CG-054 CG-063 CG-077 option-specific presentation` |
 | CG-042 | `src/engine/timeline/model.js` | `normalization, inheritance, endpoints, charts, and stacks` |
 | CG-043 | `src/engine/timeline/rows.js` | `CG-023 CG-043 all orderings and nested groups` |
-| CG-044 | `src/engine/timeline/rows.js`, `src/engine/timeline/render.js` | `CG-044 CG-045 compression and lens preserve membership` |
-| CG-045 | `src/engine/timeline/rows.js`, `src/engine/timeline/render.js` | `CG-044 CG-045 compression and lens preserve membership` |
+| CG-044 | `src/engine/timeline/rows.js`, `src/engine/timeline/render.js` | `CG-044 CG-045 compression and lens expands entity detail` |
+| CG-045 | `src/engine/timeline/rows.js`, `src/engine/timeline/render.js` | `CG-044 CG-045 compression and lens expands entity detail` |
 | CG-046 | `src/engine/timeline/render.js` | `CG-041 CG-046 CG-047 CG-048 entity pixels, glyphs, controls and lines` |
-| CG-047 | `src/engine/timeline/render.js` | `CG-041 CG-046 CG-047 CG-048 entity pixels, glyphs, controls and lines` |
-| CG-048 | `src/engine/timeline/render.js` | `CG-041 CG-046 CG-047 CG-048 entity pixels, glyphs, controls and lines` |
+| CG-047 | `src/engine/timeline/render.js` | `CG-041 CG-047 CG-048 CG-052 CG-054 CG-063 CG-077 option-specific presentation` |
+| CG-048 | `src/engine/timeline/render.js` | `CG-041 CG-047 CG-048 CG-052 CG-054 CG-063 CG-077 option-specific presentation` |
 | CG-050 | `src/engine/timeline/model.js` | `CG-010 CG-040 CG-050 set and defensive entity/event getters` |
 | CG-051 | `src/engine/timeline/model.js`, `src/engine/timeline/render.js` | `CG-051 CG-054 CG-055 CG-056 CG-057 event ranges, joins, colors and summaries` |
 | CG-052 | `src/engine/timeline/model.js`, `src/engine/timeline/render.js` | `normalization, inheritance, endpoints, charts, and stacks` |
@@ -69,18 +70,18 @@ Test names are exact labels from `tests/timeline-unit.mjs` or `tests/timeline.ht
 | CG-061 | `src/engine/timeline/aggregation.js` | `CG-060 CG-061 CG-062 CG-063 heatmap threshold, values, colors and cells` |
 | CG-062 | `src/engine/timeline/aggregation.js` | `CG-060 CG-061 CG-062 CG-063 heatmap threshold, values, colors and cells` |
 | CG-063 | `src/engine/timeline/aggregation.js`, `src/engine/timeline/render.js` | `CG-060 CG-061 CG-062 CG-063 heatmap threshold, values, colors and cells` |
-| CG-070 | `src/engine/timeline/time.js`, `src/engine/timeline/render.js` | `CG-070 CG-073 CG-074 dual scales localization and chart suppression when wrapped` |
+| CG-070 | `src/engine/timeline/time.js`, `src/engine/timeline/render.js` | `CG-070 CG-073 CG-074 CG-076 dual scales localization guide and wrapping` |
 | CG-071 | `src/engine/timeline/time.js`, `src/engine/timeline/model.js` | `local Date semantics and exact high-resolution round trips` |
 | CG-072 | `src/engine/timeline/time.js` | `local Date semantics and exact high-resolution round trips` |
 | CG-073 | `src/engine/timeline/time.js`, `src/engine/timeline/render.js` | `adaptive intervals, rounding, names, and all fractional tokens` |
 | CG-074 | `src/engine/timeline/time.js`, `src/engine/timeline/render.js` | `all wrapping modes and leap/year boundaries` |
 | CG-075 | `src/engine/timeline/model.js`, `src/engine/timeline/time.js` | `CG-075 zoom limit and pan limit` |
-| CG-076 | `src/engine/timeline/render.js`, `src/engine/timeline/interaction.js` | `CG-091 CG-092 pointer payload and complete event surface` (pointer time/nanoseconds and scale targeting), plus `CG-090 painted geometry exposes every pointer target form` |
+| CG-076 | `src/engine/timeline/render.js`, `src/engine/timeline/interaction.js` | `CG-070 CG-073 CG-074 CG-076 dual scales localization guide and wrapping` (snapped guide geometry/readout), plus `CG-090 painted geometry exposes every pointer target form` |
 | CG-077 | `src/engine/timeline/model.js`, `src/engine/timeline/render.js` | `CG-020 CG-077 marker cloning and painted hit region` |
-| CG-080 | `src/engine/timeline/model.js`, `src/engine/timeline/render.js` | `CG-080 CG-081 CG-082 CG-083 charts, stack, style and nearest-point hit data` |
-| CG-081 | `src/engine/timeline/render.js` | `CG-080 CG-081 CG-082 CG-083 charts, stack, style and nearest-point hit data` |
-| CG-082 | `src/engine/timeline/model.js`, `src/engine/timeline/render.js` | `CG-080 CG-081 CG-082 CG-083 charts, stack, style and nearest-point hit data` |
-| CG-083 | `src/engine/timeline/render.js`, `src/engine/timeline/interaction.js` | `CG-080 CG-081 CG-082 CG-083 charts, stack, style and nearest-point hit data` |
+| CG-080 | `src/engine/timeline/model.js`, `src/engine/timeline/render.js` | `CG-080 CG-081 CG-082 CG-083 charts use independent scales in shared stack` |
+| CG-081 | `src/engine/timeline/render.js` | `CG-080 CG-081 CG-082 CG-083 charts use independent scales in shared stack` |
+| CG-082 | `src/engine/timeline/model.js`, `src/engine/timeline/render.js` | `CG-080 CG-081 CG-082 CG-083 charts use independent scales in shared stack` |
+| CG-083 | `src/engine/timeline/render.js`, `src/engine/timeline/interaction.js` | `CG-080 CG-081 CG-082 CG-083 charts use independent scales in shared stack` |
 | CG-090 | `src/engine/timeline/render.js`, `src/engine/timeline/interaction.js` | `CG-090 painted geometry exposes every pointer target form` |
 | CG-091 | `src/engine/timeline/interaction.js` | `CG-091 CG-092 pointer payload and complete event surface` |
 | CG-092 | `src/engine/timeline/interaction.js`, `src/engine/events.js` | `CG-091 CG-092 pointer payload and complete event surface` |

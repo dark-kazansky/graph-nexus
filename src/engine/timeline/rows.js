@@ -105,21 +105,48 @@ function compressRows(rows, capacity, pinned) {
   return [...fixed, ...runs];
 }
 
-function applyLens(rows, lensId, height, standardHeight, offset = 0) {
+function applyLens(rows, entityRows, lensId, height, standardHeight, offset = 0) {
   if (!lensId) return { rows, lens: null };
-  const index = rows.findIndex(row => row.entityIds.includes(lensId));
-  if (index < 0) return { rows, lens: null };
-  const detailCount = Math.max(1, Math.floor(height / standardHeight) - 2);
+  const centerIndex = entityRows.findIndex(row => row.id === lensId);
+  if (centerIndex < 0) return { rows, lens: null };
+  const detailCount = Math.max(1, Math.min(entityRows.length, Math.floor(height / standardHeight) - 2));
   const half = Math.floor(detailCount / 2);
-  const start = Math.max(0, Math.min(rows.length - detailCount, index - half + offset));
-  const end = Math.min(rows.length, start + detailCount);
+  const maximumStart = Math.max(0, entityRows.length - detailCount);
+  const startEntity = Math.max(0, Math.min(maximumStart, centerIndex - half + offset));
+  const detail = entityRows.slice(startEntity, startEntity + detailCount);
+  const detailIds = new Set(detail.map(row => row.id));
+  let insertion = rows.findIndex(row => row.entityIds.some(id => detailIds.has(id)));
+  if (insertion < 0) insertion = rows.length;
+  const compact = [];
+  rows.forEach((row, index) => {
+    if (index === insertion) compact.push(...detail);
+    const remaining = row.entityIds.filter(id => !detailIds.has(id));
+    if (!remaining.length) return;
+    if (remaining.length === row.entityIds.length) compact.push(row);
+    else {
+      const first = entityRows.find(item => item.id === remaining[0]);
+      const last = entityRows.find(item => item.id === remaining.at(-1));
+      compact.push({
+        ...row,
+        id: remaining.length === 1 ? remaining[0] : rowId('run', [remaining[0], remaining.at(-1)]),
+        type: remaining.length === 1 ? 'entity' : 'run',
+        label: remaining.length === 1 ? first.label : `${first.label} – ${last.label}`,
+        entityIds: remaining,
+        entity: remaining.length === 1 ? first.entity : undefined,
+      });
+    }
+  });
+  if (insertion === rows.length) compact.push(...detail);
+  const start = compact.findIndex(row => row.id === detail[0]?.id);
+  const end = start + detail.length;
   return {
-    rows,
+    rows: compact,
     lens: {
-      entityId: lensId, rowIndex: index, start, end,
-      firstEntityId: rows[start]?.entityIds[0] || null,
-      lastEntityId: rows[end - 1]?.entityIds.at(-1) || null,
-      canScrollUp: start > 0, canScrollDown: end < rows.length,
+      entityId: lensId, rowIndex: compact.findIndex(row => row.id === lensId), start, end,
+      entityStart: startEntity, entityCount: entityRows.length,
+      firstEntityId: detail[0]?.id || null,
+      lastEntityId: detail.at(-1)?.id || null,
+      canScrollUp: startEntity > 0, canScrollDown: startEntity + detail.length < entityRows.length,
     },
   };
 }
@@ -147,7 +174,7 @@ export function deriveRows(model, { y1 = 0, y2 = 100, lensOffset = 0 } = {}) {
   const entityRows = natural.filter(row => row.type === 'entity');
   const compressed = entityRows.length * standardHeight > height;
   let rows = compressed ? compressRows(natural, Math.max(1, Math.floor(height / Math.max(3, standardHeight / 3))), pinned) : natural;
-  const lensed = applyLens(rows, model.lens(), height, standardHeight, lensOffset);
+  const lensed = applyLens(rows, entityRows, model.lens(), height, standardHeight, lensOffset);
   rows = lensed.rows;
   const compactHeight = compressed ? Math.max(3, Math.min(standardHeight, height / Math.max(1, rows.length))) : standardHeight;
   let cursor = y1;
