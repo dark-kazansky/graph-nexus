@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createEmitter } from '../src/engine/events.js';
 import {
   ALLOWED_VALUES, DATE_TIME_FORMAT_SLOTS, DEFAULT_OPTIONS, INTERVAL_CANDIDATES,
 } from '../src/engine/timeline/defaults.js';
@@ -36,9 +37,9 @@ check('CG-030 CG-058 CG-072 CG-104', 'executable defaults and documentation conf
   assert.equal(DEFAULT_OPTIONS.highlightColor, '#515f6c');
   assert.equal(DEFAULT_OPTIONS.hover, 150);
   assert.equal(DEFAULT_OPTIONS.showLensHighlight, true);
-  assert.equal(DEFAULT_OPTIONS.events.showEventFolds, false);
-  assert.equal(DEFAULT_OPTIONS.scales.twelveHourClock, false);
-  assert.equal(DEFAULT_OPTIONS.showWarnings, false);
+  assert.equal(DEFAULT_OPTIONS.events.showEventFolds, true);
+  assert.equal(DEFAULT_OPTIONS.scales.twelveHourClock, true);
+  assert.equal(DEFAULT_OPTIONS.showWarnings, true);
   assert.deepEqual(DEFAULT_OPTIONS.controls, { focus: { show: true }, pin: { show: true } });
   assert.equal(DEFAULT_OPTIONS.entities.standardRowHeight, 24);
   assert.equal(DEFAULT_OPTIONS.events.heatmapThreshold, 100);
@@ -105,23 +106,28 @@ check('CG-071 CG-072 CG-104', 'local Date semantics and exact high-resolution ro
   assert.equal(RESOLUTIONS.nanosecond, 1);
 });
 
-check('CG-071 CG-104', 'unsafe precision fallback is deterministic and warning-controlled', () => {
-  const span = BigInt(Number.MAX_SAFE_INTEGER) + 1n;
+check('CG-071 CG-104 G01', 'midpoint endpoint precision fallback is deterministic and warning-controlled', () => {
+  const safeIntegerSpan = BigInt(Number.MAX_SAFE_INTEGER) - BigInt(Number.MIN_SAFE_INTEGER);
+  const nanosecondLimit = safeIntegerSpan / 1000000n * 1000000n;
+  const microsecondLimit = safeIntegerSpan / 1000n * 1000000n;
   const messages = [];
   const original = console.warn;
   console.warn = warning => messages.push(warning);
   try {
-    const hidden = chooseResolution([0n, span], false);
-    assert.equal(hidden.resolution, 'microsecond');
+    assert.equal(chooseResolution([-nanosecondLimit + 1n, 0n], false).resolution, 'nanosecond');
+    assert.equal(chooseResolution([0n, nanosecondLimit - 1n], false).resolution, 'nanosecond');
+    assert.equal(chooseResolution([-nanosecondLimit, 1n], false).resolution, 'microsecond');
     assert.equal(messages.length, 0);
-    const visible = chooseResolution([0n, span], true);
-    assert.equal(visible.resolution, 'microsecond');
+    assert.equal(chooseResolution([1n, nanosecondLimit + 1n], true).resolution, 'microsecond');
     assert.equal(messages.length, 1);
     assert.ok(messages[0] instanceof ChronoGraphValidationWarning);
-    const huge = chooseResolution([0n, span * 1001n], true);
-    assert.equal(huge.resolution, 'millisecond');
+
+    assert.equal(chooseResolution([-microsecondLimit + 1000n, 0n], false).resolution, 'microsecond');
+    assert.equal(chooseResolution([0n, microsecondLimit - 1000n], false).resolution, 'microsecond');
+    assert.equal(chooseResolution([-microsecondLimit + 1000n, 1000n], true).resolution, 'millisecond');
     assert.equal(messages.length, 2);
-    const model = new TimelineModel();
+
+    const model = new TimelineModel({ showWarnings: false });
     model.set({ entities: { x: {} }, events: {
       first: { entityIds: ['x'], time: 0, timeNanoseconds: 1 },
       last: { entityIds: ['x'], time: 20_000_000_000, timeNanoseconds: 2 },
@@ -130,6 +136,51 @@ check('CG-071 CG-104', 'unsafe precision fallback is deterministic and warning-c
     assert.equal(model.getEvent('first').timeNanoseconds % 1000, 0);
     assert.equal(model.getEvent('last').timeNanoseconds % 1000, 0);
   } finally { console.warn = original; }
+});
+
+check('G17 P01', 'fit padding, one-time minimum, and marker-excluded resolution', () => {
+  const rangeWidth = range => toEpochNanoseconds(range.end, range.endNanoseconds)
+    - toEpochNanoseconds(range.start, range.startNanoseconds);
+  const model = new TimelineModel({ showWarnings: false }, { now: () => 10_000 });
+  model.set({ entities: { x: {} }, events: {
+    first: { entityIds: ['x'], time: 0 },
+    last: { entityIds: ['x'], time: 1000 },
+  } });
+  model.fit();
+  assert.equal(rangeWidth(model.range()), 1100000000n);
+
+  model.set({ entities: { x: {} }, events: {
+    only: { entityIds: ['x'], time: 1000, timeNanoseconds: 1 },
+  } });
+  const beforeEvent = model.getEvent('only');
+  const beforeResolution = model.normalized.resolution;
+  model.fit();
+  assert.equal(rangeWidth(model.range()), 95040000000000n);
+  model.markers([{ label: 'far', time: 20_000_000_000, timeNanoseconds: 2 }]);
+  assert.equal(model.normalized.resolution.resolution, beforeResolution.resolution);
+  assert.equal(model.normalized.resolution.origin, beforeResolution.origin);
+  assert.deepEqual(model.getEvent('only'), beforeEvent);
+  model.fit();
+  assert.ok(rangeWidth(model.range()) > 95040000000000n);
+});
+
+check('G04 G18', 'Timeline emitter retains duplicate handlers and removes all copies', () => {
+  const emitter = createEmitter({ allowDuplicates: true });
+  const calls = [];
+  const handler = value => calls.push(value);
+  emitter.on('draw', handler);
+  emitter.on('draw', handler);
+  emitter.emit('draw');
+  assert.deepEqual(calls, [undefined, undefined]);
+  emitter.off('draw', handler);
+  emitter.emit('draw');
+  assert.deepEqual(calls, [undefined, undefined]);
+
+  const shared = createEmitter();
+  shared.on('draw', handler);
+  shared.on('draw', handler);
+  shared.emit('draw', 1);
+  assert.deepEqual(calls, [undefined, undefined, 1]);
 });
 
 check('CG-070 CG-073', 'adaptive intervals, rounding, names, and all fractional tokens', () => {
@@ -311,7 +362,7 @@ check('CG-043 CG-104', 'grouping warnings obey showWarnings', () => {
   const data = { entities: { x: { type: 'grouped', data: { group: { nested: true } } } }, entityTypes: { grouped: { groupBy: ['group'] } }, events: {} };
   const messages = []; const original = console.warn; console.warn = warning => messages.push(warning);
   try {
-    new TimelineModel().set(data); assert.equal(messages.length, 0);
+    new TimelineModel({ showWarnings: false }).set(data); assert.equal(messages.length, 0);
     new TimelineModel({ showWarnings: true }).set(data);
     assert.equal(messages.length, 1);
     assert.ok(messages[0] instanceof ChronoGraphValidationWarning);

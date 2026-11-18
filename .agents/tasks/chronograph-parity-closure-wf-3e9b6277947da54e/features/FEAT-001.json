@@ -1,0 +1,31 @@
+{
+  "id": "FEAT-001",
+  "type": "fix",
+  "description": "Restore Chronograph time/range, default, state-event, emitter, resize, lifecycle, return, and private-surface contracts while preserving approved Graph Nexus extensions and exact marker-excluded resolution selection.",
+  "status": "completed",
+  "steps": [
+    "Read context.json and the G01, G04, G12, G13, G16, G17, G18, G21, and P01 rows in plan.md first; use chronograph.js only as an oracle and do not re-derive repository context.",
+    "Update src/engine/timeline/time.js and model.js for midpoint endpoint safety and reference fit padding/minimum width; preserve marker exclusion from resolution selection and only use lossless internal requantization.",
+    "Update defaults.js, timeline.js, events.js, and graph-nexus.js for true live defaults, void navigation returns, direct-event suppression, duplicate Timeline handler registration, observer-versus-RAF scheduling, restricted private identity, and full post-destroy/pending-export cleanup.",
+    "Replace incorrect assertions and add fixed-clock direct comparisons in the Timeline unit/browser/parity suites for every listed contract; keep all production imports free of chronograph.js.",
+    "Run this feature's commands, update this file to completed with downstream findings, then stage only named feature files and commit locally without pushing or including unrelated staged work."
+  ],
+  "acceptance_criteria": [
+    "Safe nanosecond/microsecond spans remain at the reference resolution through both midpoint endpoints and downgrade at the same next boundary.",
+    "One-time fit has finite nonzero geometry; multi-time fit padding and host-size behavior match the oracle; fit, pan, and zoom return undefined.",
+    "Live options report showEventFolds, twelveHourClock, and showWarnings as true.",
+    "Direct state/range calls do not emit source state events, user and model-correction paths still do, and duplicate Timeline registrations fire in order without changing Chart/TimeBar emitter defaults.",
+    "ResizeObserver avoids permanent polling; fallback resize and DPR redraw still work.",
+    "Destroy is idempotent, every other method fails clearly afterward, pending export cannot resolve or leak a URL, and all timers/listeners/observers are cleaned.",
+    "The public object has no custom toString and its private object contains only reference-compatible non-channel helpers; Graph Nexus registry/callback recognition still works.",
+    "Calling markers never changes the chosen model resolution or event/chart public values."
+  ],
+  "verification": [
+    "node tests/timeline-unit.mjs",
+    "npm test",
+    "Start npx serve . -l 5050; run BASE_URL=http://localhost:5050 npm run test:timeline and BASE_URL=http://localhost:5050 npm run test:timeline:parity; stop the server",
+    "git diff --check -- src/engine/events.js src/engine/timeline.js src/engine/timeline src/graph-nexus.js tests/timeline-unit.mjs tests/timeline.html tests/timeline.spec.mjs tests/timeline-parity.html tests/timeline-parity.spec.mjs package.json"
+  ],
+  "blocked_reason": null,
+  "findings": "Closed G01/G04/G12/G13/G16/G17/G18/G21 and preserved P01. Reference nanosecond downgrade occurs at a 18,014,398,509 ms span; both positive and negative boundaries now match. Fit uses 5% endpoint padding and a 12-hour one-point half-width, includes markers in fit bounds without letting them select resolution, and navigation returns void. Timeline uses duplicate-preserving handlers with zero-argument draw dispatch while the shared emitter remains Set-based by default. Direct state/range setters suppress events; automatic corrections and user wheel range events remain. ResizeObserver mode no longer polls continuously; fallback polling, window/DPR redraw, detach/reattach, idempotent destroy, guarded post-destroy methods, and pending export rejection/URL cleanup are covered. The facade now exposes only private.getScaleInfo/private.options and no custom toString; Graph Nexus recognition uses module-owned WeakSet identity. Focused browser tests use public DOM/API behavior instead of the removed full-controller private surface. Verification: timeline units 17/17, npm test passed, served Timeline 29/29, direct-reference parity 9/9, and scoped git diff --check passed. Later steps must update declarations/docs for true defaults, void returns, draw arity, and restricted private typing, then regenerate bundles; this feature intentionally did not edit phase-4 files."
+}

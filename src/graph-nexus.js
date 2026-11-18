@@ -35,7 +35,7 @@ import {
 } from './engine/decorations.js';
 import { createTimebar } from './engine/timebar.js';
 import {
-  ChronoGraphValidationError, createTimeline as createTimelineEngine, createTimelineWithController,
+  ChronoGraphValidationError, createTimeline as createTimelineEngine, createTimelineWithController, isTimeline,
 } from './engine/timeline.js';
 import { createGLLayer, parseColour } from './engine/webgl.js';
 import { createCamera3D, coneOutline } from './engine/camera3d.js';
@@ -2615,7 +2615,7 @@ const ASYNC_METHODS = new Set([
 // These take a function as their first argument, so only a second one is a callback.
 const FN_FIRST = new Set(['filter', 'foreground']);
 const NESTED = new Set(['graph', 'combo', 'map']);
-const isTimeline = target => !!(target && target.private && target.private.__timelineController);
+const isTimelineComponent = target => isTimeline(target);
 
 function withCallbacks(target) {
   return new Proxy(target, {
@@ -2631,7 +2631,7 @@ function withCallbacks(target) {
           return undefined;
         };
       }
-      const isAsync = isTimeline(target) ? key === 'export' : ASYNC_METHODS.has(key) || FN_FIRST.has(key);
+      const isAsync = isTimelineComponent(target) ? key === 'export' : ASYNC_METHODS.has(key) || FN_FIRST.has(key);
       if (!isAsync) return value;
       return (...args) => {
         const last = args[args.length - 1];

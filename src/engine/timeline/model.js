@@ -336,6 +336,7 @@ export class TimelineModel {
     this._options = merge(cloneDefaults(), options);
     this._options.entities.standardRowHeight = Math.max(14, this._options.entities.standardRowHeight);
     this._model = buildCandidate({ entities: {}, events: {} }, this._options, null);
+    this._now = now;
     this._range = defaultRange(now());
     this._markers = [];
     this._focus = [];
@@ -370,12 +371,41 @@ export class TimelineModel {
     if (this._lens && !candidate.entities[this._lens]) this._lens = null;
   }
 
+  _dataBounds() {
+    const ranges = [this._model.bounds, ...this._markers.map(marker => marker.range)].filter(Boolean);
+    if (!ranges.length) return null;
+    const start = ranges.reduce((minimum, range) => range.start.epochNanoseconds < minimum ? range.start.epochNanoseconds : minimum, ranges[0].start.epochNanoseconds);
+    const end = ranges.reduce((maximum, range) => range.end.epochNanoseconds > maximum ? range.end.epochNanoseconds : maximum, ranges[0].end.epochNanoseconds);
+    return { start: normalizeTime(...fromEpochInput(start)), end: normalizeTime(...fromEpochInput(end)) };
+  }
+
   fit() {
     const wrapping = this._options.scales.wrapping;
     if (wrapping !== 'off') {
       const base = WRAP_BASE_RANGES[wrapping];
       this._range = normalizeTimeRange(base);
-    } else if (this._model.bounds) this._range = this._model.bounds;
+      return this.range();
+    }
+    const bounds = this._dataBounds();
+    let start;
+    let end;
+    if (!bounds) {
+      const center = toEpochNanoseconds(this._now());
+      start = center - 43200000000000n;
+      end = center + 43200000000000n;
+    } else {
+      start = bounds.start.epochNanoseconds;
+      end = bounds.end.epochNanoseconds;
+      if (start === end) {
+        start -= 43200000000000n;
+        end += 43200000000000n;
+      }
+    }
+    const padding = (end - start) / 20n;
+    this._range = this._constrainRange({
+      start: normalizeTime(...fromEpochInput(start - padding)),
+      end: normalizeTime(...fromEpochInput(end + padding)),
+    });
     return this.range();
   }
 
@@ -400,9 +430,10 @@ export class TimelineModel {
     } else {
       const limit = this._options.scales.zoomOutLimit;
       let maximumWidth = null;
+      const dataBounds = this._dataBounds();
       if (limit !== 'auto') maximumWidth = ZOOM_UNITS_NS[limit.unit] * BigInt(Math.round((limit.value ?? 1) * 1000000)) / 1000000n;
-      else if (this._model.bounds) {
-        const dataWidth = this._model.bounds.end.epochNanoseconds - this._model.bounds.start.epochNanoseconds;
+      else if (dataBounds) {
+        const dataWidth = dataBounds.end.epochNanoseconds - dataBounds.start.epochNanoseconds;
         if (dataWidth > 0n) maximumWidth = dataWidth * 11n / 10n;
       }
       if (maximumWidth && end - start > maximumWidth) {
@@ -410,9 +441,9 @@ export class TimelineModel {
         start = center - maximumWidth / 2n;
         end = start + maximumWidth;
       }
-      if (this._options.scales.panLimit === 'auto' && this._model.bounds) {
-        const minimum = this._model.bounds.start.epochNanoseconds;
-        const maximum = this._model.bounds.end.epochNanoseconds;
+      if (this._options.scales.panLimit === 'auto' && dataBounds) {
+        const minimum = dataBounds.start.epochNanoseconds;
+        const maximum = dataBounds.end.epochNanoseconds;
         const width = end - start;
         if (maximum > minimum && width <= maximum - minimum) {
           if (start < minimum) { end += minimum - start; start = minimum; }
@@ -504,7 +535,12 @@ export class TimelineModel {
     });
     if (!Array.isArray(markers)) fail('markers', 'markers must be an array');
     const candidate = markers.map(normalizeMarker).map(marker => {
-      const quantize = point => normalizeTime(...fromEpochInput(decodeTime(encodeTime(point.epochNanoseconds, this._model.resolution), this._model.resolution)));
+      const divisor = BigInt(this._model.resolution.unitNanoseconds);
+      const quantize = point => {
+        const relative = point.epochNanoseconds - this._model.resolution.origin;
+        const epochNanoseconds = this._model.resolution.origin + relative / divisor * divisor;
+        return normalizeTime(...fromEpochInput(epochNanoseconds));
+      };
       return { ...marker, range: { start: quantize(marker.range.start), end: quantize(marker.range.end) } };
     });
     this._markers = candidate;

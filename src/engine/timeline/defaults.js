@@ -135,7 +135,7 @@ export const DEFAULT_OPTIONS = deepFreeze({
   events: {
     heatmapColor: null, heatmapDirection: 'any', heatmapPadding: true,
     heatmapThreshold: 100, heatmapValue: null, joinStyle: 'auto',
-    revealHeatmapAlpha: 1, showEventFolds: false, showLines: 'all',
+    revealHeatmapAlpha: 1, showEventFolds: true, showLines: 'all',
   },
   focus: { backgroundColor: '#8b041b', reorder: true, showEventsOnNeighbors: false },
   fontFamily: 'sans-serif',
@@ -144,11 +144,11 @@ export const DEFAULT_OPTIONS = deepFreeze({
   scales: {
     backgroundColor: null, borderColor: '#e5e8eb', dateOrder: 'mdy',
     dateTimeFormats: {}, dateTimeNames: {}, panLimit: 'auto', showAtBottom: true,
-    showAtTop: true, textColor: '#e5e8eb', textSize: 14, twelveHourClock: false,
+    showAtTop: true, textColor: '#e5e8eb', textSize: 14, twelveHourClock: true,
     wrapping: 'off', zoomOutLimit: 'auto',
   },
   showLensHighlight: true,
-  showWarnings: false,
+  showWarnings: true,
   timeSeriesCharts: { position: 'top', sizePercent: 25 },
 });
 

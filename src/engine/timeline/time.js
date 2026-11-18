@@ -9,6 +9,11 @@ export const RESOLUTIONS = Object.freeze({
 
 const NS_PER_MS = 1000000n;
 const MS_PER_DAY = 86400000;
+const SAFE_INTEGER_SPAN = BigInt(Number.MAX_SAFE_INTEGER) - BigInt(Number.MIN_SAFE_INTEGER);
+const SAFE_SPAN_NANOSECONDS = Object.freeze({
+  nanosecond: SAFE_INTEGER_SPAN / 1000000n * 1000000n,
+  microsecond: SAFE_INTEGER_SPAN / 1000n * 1000000n,
+});
 
 function utcFromComponents(year, month, day, hours, minutes, seconds, milliseconds) {
   const date = new Date(0);
@@ -103,8 +108,13 @@ export function chooseResolution(times, showWarnings = false) {
   const midpoint = (minimum + maximum) / 2n;
   const resolution = candidates.find(name => {
     const divisor = BigInt(RESOLUTIONS[name]);
-    const extent = maximum - minimum;
-    return extent / divisor <= BigInt(Number.MAX_SAFE_INTEGER);
+    const origin = floorDiv(midpoint, divisor) * divisor;
+    const encodedMinimum = (minimum - origin) / divisor;
+    const encodedMaximum = (maximum - origin) / divisor;
+    const safeSpan = SAFE_SPAN_NANOSECONDS[name];
+    return (!safeSpan || maximum - minimum < safeSpan)
+      && encodedMinimum >= BigInt(Number.MIN_SAFE_INTEGER)
+      && encodedMaximum <= BigInt(Number.MAX_SAFE_INTEGER);
   }) || 'millisecond';
   if (resolution !== requested) {
     warn(`Timeline ${requested} precision is unsafe for this time span; using ${resolution} precision.`, showWarnings);

@@ -26,20 +26,24 @@ function legacyArgs(props) {
   return [];
 }
 
-export function createEmitter() {
-  const handlers = new Map(); // modern name -> Set(fn)
+export function createEmitter({ allowDuplicates = false } = {}) {
+  const handlers = new Map(); // modern name -> Set(fn) or Array(fn)
   const legacy = new Map(); // legacy name -> Map(userFn -> wrapper)
 
   function on(name, fn) {
     if (typeof fn !== 'function') throw new TypeError(`on('${name}'): handler must be a function`);
-    if (!handlers.has(name)) handlers.set(name, new Set());
-    handlers.get(name).add(fn);
+    if (!handlers.has(name)) handlers.set(name, allowDuplicates ? [] : new Set());
+    if (allowDuplicates) handlers.get(name).push(fn);
+    else handlers.get(name).add(fn);
   }
 
   function off(name, fn) {
     if (name === undefined) { handlers.clear(); return; }
     if (fn === undefined) handlers.delete(name);
-    else if (handlers.has(name)) handlers.get(name).delete(fn);
+    else if (handlers.has(name)) {
+      if (allowDuplicates) handlers.set(name, handlers.get(name).filter(handler => handler !== fn));
+      else handlers.get(name).delete(fn);
+    }
   }
 
   function bind(name, fn) {
@@ -73,15 +77,18 @@ export function createEmitter() {
         get: () => prevented,
       });
     }
-    // Snapshot each Set so removing a later handler does not alter this dispatch.
+    // Snapshot each collection so removing a later handler does not alter this dispatch.
     // One throwing handler must not stop the others, or the caller (e.g. a redraw).
-    const call = (fn, arg) => { try { fn(arg); } catch (err) { setTimeout(() => { throw err; }); } };
-    [...(handlers.get(name) || [])].forEach(fn => call(fn, event));
+    const call = (fn, arg, hasArgument = true) => {
+      try { if (hasArgument) fn(arg); else fn(); } catch (err) { setTimeout(() => { throw err; }); }
+    };
+    [...(handlers.get(name) || [])].forEach(fn => call(fn, event, props !== undefined));
     [...(handlers.get('all') || [])].forEach(fn => call(fn, { name, event }));
     return prevented;
   }
 
-  const has = name => (handlers.get(name)?.size || 0) + (handlers.get('all')?.size || 0) > 0;
+  const count = collection => allowDuplicates ? collection?.length || 0 : collection?.size || 0;
+  const has = name => count(handlers.get(name)) + count(handlers.get('all')) > 0;
 
   return { on, off, bind, unbind, emit, has, clear: () => { handlers.clear(); legacy.clear(); } };
 }

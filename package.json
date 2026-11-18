@@ -11,6 +11,7 @@
     "test:graphengine": "node tests/graph-engine.mjs",
     "test:api": "node tests/api.spec.mjs",
     "test:timeline": "node tests/timeline.spec.mjs",
+    "test:timeline:parity": "node tests/timeline-parity.spec.mjs",
     "test:3d": "node tests/view3d.spec.mjs",
     "example:centrality": "cd Examples/Centrality && ./run.sh",
     "example:aggregated-links": "cd Examples/AggregatedLinks && ./run.sh",

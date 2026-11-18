@@ -46,7 +46,7 @@ const ZOOM_UNITS_NS = {
 
 function createController(container, options) {
   const model = new TimelineModel(options);
-  const emitter = createEmitter();
+  const emitter = createEmitter({ allowDuplicates: true });
   const canvas = document.createElement('canvas');
   canvas.id = `graph-nexus-timeline-${nextCanvasId++}`;
   canvas.tabIndex = 8888;
@@ -74,6 +74,7 @@ function createController(container, options) {
   let rangeEventTimer = null;
   let pings = [];
   const objectUrls = new Set();
+  const pendingExports = new Set();
   const foldState = new FoldState();
 
   function measure() {
@@ -100,7 +101,7 @@ function createController(container, options) {
       foldState, labelAreaMode, labelAreaWidth, lensOffset, marquee, guide, pings, now,
     });
     interaction?.afterDraw();
-    emitter.emit('draw', { targetType: 'background', id: null, x: 0, y: 0 });
+    emitter.emit('draw');
     if (pings.length || frame.aggregation.folds.some(fold => fold.open && fold.progress < 1)) requestDraw();
     return frame;
   }
@@ -116,16 +117,22 @@ function createController(container, options) {
     monitorToken = raf(monitor);
   }
 
+  function handleWindowResize() {
+    measure();
+    requestDraw();
+  }
+
   if (typeof ResizeObserver === 'function') {
     observer = new ResizeObserver(() => { measure(); requestDraw(); });
     observer.observe(host);
-  }
-  monitorToken = raf(monitor);
+  } else monitorToken = raf(monitor);
+  window.addEventListener('resize', handleWindowResize);
   requestDraw();
 
   function currentFrame() { return frame || drawNow(); }
 
   function emitRange(why = 'auto', debounced = false) {
+    if (why === 'direct') return;
     const fire = () => { rangeEventTimer = null; emitter.emit('range', { ...model.range(), why }); };
     if (!debounced) { if (rangeEventTimer !== null) clearTimeout(rangeEventTimer); fire(); return; }
     if (rangeEventTimer !== null) clearTimeout(rangeEventTimer);
@@ -139,7 +146,10 @@ function createController(container, options) {
 
   function setFocus(ids, why = 'auto') {
     const before = model.focus(); const result = model.focus(ids);
-    if (before.join('\0') !== result.join('\0')) { requestDraw(); emitter.emit('focus', { focus: result, why }); }
+    if (before.join('\0') !== result.join('\0')) {
+      requestDraw();
+      if (why !== 'direct') emitter.emit('focus', { focus: result, why });
+    }
     return result;
   }
 
@@ -148,19 +158,28 @@ function createController(container, options) {
     const values = Array.isArray(ids) ? ids : [ids];
     const known = values.filter(id => model.normalized.entities[id] || currentFrame().rows.rowIndex[id]);
     const result = model.highlight(known);
-    if (before.join('\0') !== result.join('\0')) { requestDraw(); emitter.emit('highlight', { highlight: result, why }); }
+    if (before.join('\0') !== result.join('\0')) {
+      requestDraw();
+      if (why !== 'direct') emitter.emit('highlight', { highlight: result, why });
+    }
     return result;
   }
 
   function setPin(ids, pinned = true, why = 'auto') {
     const before = model.getPinnedEntityIds(); model.pin(ids, pinned); const result = model.getPinnedEntityIds();
-    if (before.join('\0') !== result.join('\0')) { lensOffset = 0; requestDraw(); emitter.emit('pin', { pin: result, why }); }
+    if (before.join('\0') !== result.join('\0')) {
+      lensOffset = 0; requestDraw();
+      if (why !== 'direct') emitter.emit('pin', { pin: result, why });
+    }
     return result;
   }
 
   function setLens(id, why = 'auto') {
     const before = model.lens(); const result = model.lens(id);
-    if (before !== result) { lensOffset = 0; requestDraw(); emitter.emit('lens', { lens: result, why }); }
+    if (before !== result) {
+      lensOffset = 0; requestDraw();
+      if (why !== 'direct') emitter.emit('lens', { lens: result, why });
+    }
     return result;
   }
 
@@ -182,12 +201,10 @@ function createController(container, options) {
   }
 
   const controller = {
-    __timelineController: true,
     canvas,
     model,
     emitter,
     foldState,
-    get private() { return controller; },
     get frame() { return currentFrame(); },
     requestDraw,
     drawNow,
@@ -199,8 +216,8 @@ function createController(container, options) {
       if (pin.join('\0') !== model.getPinnedEntityIds().join('\0')) emitter.emit('pin', { pin: model.getPinnedEntityIds(), why: 'auto' });
       if (lens !== model.lens()) emitter.emit('lens', { lens: model.lens(), why: 'auto' });
     },
-    fit() { const result = model.fit(); requestDraw(); emitRange('auto'); return result; },
-    range(...args) { const result = model.range(...args); if (args.length) { requestDraw(); emitRange('auto'); } return result; },
+    fit() { model.fit(); requestDraw(); emitRange('auto'); },
+    range(...args) { const result = model.range(...args); if (args.length) { requestDraw(); emitRange('direct'); } return result; },
     pan(direction, amount = 0.3) {
       assertOneOf(direction, ['left', 'right'], 'pan direction');
       assertFiniteNumber(amount, 'pan amount', { min: 0 });
@@ -215,9 +232,9 @@ function createController(container, options) {
         const maximum = model.normalized.bounds.end.epochNanoseconds;
         if (nextStart < minimum) { nextEnd += minimum - nextStart; nextStart = minimum; }
         if (nextEnd > maximum) { nextStart -= nextEnd - maximum; nextEnd = maximum; }
-        if (nextStart >= nextEnd) return model.range();
+        if (nextStart >= nextEnd) return;
       }
-      return setRangeNanoseconds(nextStart, nextEnd, 'auto', false);
+      setRangeNanoseconds(nextStart, nextEnd, 'auto', false);
     },
     zoom(direction) {
       assertOneOf(direction, ['in', 'out'], 'zoom direction');
@@ -236,13 +253,13 @@ function createController(container, options) {
         widthNs = widthNs > dataWidth * 11n / 10n ? dataWidth * 11n / 10n : widthNs;
       }
       if (widthNs < 2n) widthNs = 2n;
-      return setRangeNanoseconds(center - widthNs / 2n, center + widthNs / 2n, 'auto', false);
+      setRangeNanoseconds(center - widthNs / 2n, center + widthNs / 2n, 'auto', false);
     },
-    focus(ids) { return ids === undefined ? model.focus() : setFocus(ids, 'auto'); },
-    highlight(ids) { return ids === undefined ? model.highlight() : setHighlight(ids, 'auto'); },
-    pin(ids, pinned = true) { setPin(ids, pinned, 'auto'); },
+    focus(ids) { return ids === undefined ? model.focus() : setFocus(ids, 'direct'); },
+    highlight(ids) { return ids === undefined ? model.highlight() : setHighlight(ids, 'direct'); },
+    pin(ids, pinned = true) { setPin(ids, pinned, 'direct'); },
     getPinnedEntityIds() { return model.getPinnedEntityIds(); },
-    lens(id) { return id === undefined ? model.lens() : setLens(id, 'auto'); },
+    lens(id) { return id === undefined ? model.lens() : setLens(id, 'direct'); },
     labelAreaWidth(mode, value) {
       if (mode === undefined) return { mode: labelAreaMode, width: currentFrame().geometry.label.x2 };
       assertOneOf(mode, ['auto', 'fixed'], 'label area width mode');
@@ -267,6 +284,7 @@ function createController(container, options) {
       if (known.length) { pings.push({ ids: known, options: next, start: Date.now() }); requestDraw(); }
     },
     setOrdering(value) { model.setOrdering(value); requestDraw(); },
+    getScaleInfo() { return { ...model.normalized.resolution }; },
     getEntity(id) { return model.getEntity(id); },
     getEvent(id) { return model.getEvent(id); },
     getEntityPosition(id) { assertString(id, 'entity id'); return currentFrame().entityPositions[id] ? { ...currentFrame().entityPositions[id] } : null; },
@@ -290,21 +308,24 @@ function createController(container, options) {
     on(name, handler) { validateEventName(name); if (typeof handler !== 'function') fail('Timeline event handler', 'Timeline event handler must be a function'); emitter.on(name, handler); },
     off(name, handler) { validateEventName(name); if (typeof handler !== 'function') fail('Timeline event handler', 'Timeline event handler must be a function'); emitter.off(name, handler); },
     export(optionsValue) {
-      return Promise.resolve().then(() => {
-        assertAllowedProperties(optionsValue, ['type'], 'export options');
-        if (!Object.prototype.hasOwnProperty.call(optionsValue, 'type')) fail('export options', "export options is missing 'type'");
-        assertOneOf(optionsValue.type, ['png'], 'export type');
-        drawNow();
-        return new Promise((resolve, reject) => {
-          try {
-            canvas.toBlob(blob => {
-              if (!blob) { reject(new Error('Failed to export timeline to blob.')); return; }
-              try {
-                const url = URL.createObjectURL(blob); objectUrls.add(url); resolve({ url });
-              } catch (error) { reject(error); }
-            }, 'image/png');
-          } catch (error) { reject(error); }
-        });
+      assertAllowedProperties(optionsValue, ['type'], 'export options');
+      if (!Object.prototype.hasOwnProperty.call(optionsValue, 'type')) fail('export options', "export options is missing 'type'");
+      assertOneOf(optionsValue.type, ['png'], 'export type');
+      drawNow();
+      return new Promise((resolve, reject) => {
+        const pending = { reject };
+        pendingExports.add(pending);
+        try {
+          canvas.toBlob(blob => {
+            if (!pendingExports.delete(pending)) return;
+            if (!blob) { reject(new Error('Failed to export timeline to blob.')); return; }
+            try {
+              const url = URL.createObjectURL(blob);
+              if (destroyed) { URL.revokeObjectURL(url); reject(new Error('Timeline has been destroyed.')); return; }
+              objectUrls.add(url); resolve({ url });
+            } catch (error) { reject(error); }
+          }, 'image/png');
+        } catch (error) { pendingExports.delete(pending); reject(error); }
       });
     },
     setContainer(value) {
@@ -320,8 +341,11 @@ function createController(container, options) {
       if (drawToken !== null) caf(drawToken);
       if (monitorToken !== null) caf(monitorToken);
       if (rangeEventTimer !== null) clearTimeout(rangeEventTimer);
+      window.removeEventListener('resize', handleWindowResize);
       interaction?.destroy();
       observer?.disconnect();
+      pendingExports.forEach(pending => pending.reject(new Error('Timeline has been destroyed.')));
+      pendingExports.clear();
       if (host && host.style.overflow === 'hidden') host.style.overflow = priorOverflow;
       canvas.remove(); emitter.clear(); objectUrls.forEach(url => URL.revokeObjectURL(url)); objectUrls.clear();
     },
@@ -446,18 +470,50 @@ function validateFacadeCall(name, args, shadow) {
   } else if (name === 'setContainer' && args[0] !== null) resolveContainer(args[0]);
 }
 
+const timelineFacades = new WeakSet();
+
+export function isTimeline(value) {
+  return !!(value && typeof value === 'object' && timelineFacades.has(value));
+}
+
 function publicFacade(controller) {
   if (!controller || typeof controller !== 'object') fail('Timeline controller', 'Timeline controller must be an object');
   const shadow = new TimelineModel();
+  let destroyed = false;
+  const destroyedError = () => new Error('Timeline has been destroyed.');
+  const assertAlive = () => { if (destroyed) throw destroyedError(); };
   const method = name => (...args) => {
-    if (typeof controller[name] !== 'function') throw new TypeError(`Timeline controller does not implement '${name}'`);
-    if (name === 'export') {
-      return Promise.resolve().then(() => { validateFacadeCall(name, args, shadow); return controller[name](...args); });
+    if (name === 'destroy') {
+      validateFacadeCall(name, args, shadow);
+      if (destroyed) return undefined;
+      if (typeof controller.destroy !== 'function') throw new TypeError("Timeline controller does not implement 'destroy'");
+      const result = controller.destroy();
+      destroyed = true;
+      return result;
     }
+    if (name === 'export') {
+      return Promise.resolve().then(() => {
+        assertAlive();
+        if (typeof controller.export !== 'function') throw new TypeError("Timeline controller does not implement 'export'");
+        validateFacadeCall(name, args, shadow);
+        return controller.export(...args);
+      });
+    }
+    assertAlive();
+    if (typeof controller[name] !== 'function') throw new TypeError(`Timeline controller does not implement '${name}'`);
     validateFacadeCall(name, args, shadow);
-    return controller[name](...args);
+    const result = controller[name](...args);
+    return ['fit', 'pan', 'zoom'].includes(name) ? undefined : result;
   };
-  return {
+  const privateSurface = Object.freeze({
+    getScaleInfo() {
+      assertAlive();
+      if (typeof controller.getScaleInfo !== 'function') throw new TypeError("Timeline controller does not implement 'getScaleInfo'");
+      return controller.getScaleInfo();
+    },
+    options: method('options'),
+  });
+  const facade = {
     set: method('set'), fit: method('fit'), range: method('range'), pan: method('pan'), zoom: method('zoom'),
     focus: method('focus'), highlight: method('highlight'), pin: method('pin'), getPinnedEntityIds: method('getPinnedEntityIds'),
     lens: method('lens'), labelAreaWidth: method('labelAreaWidth'), markers: method('markers'), reveal: method('reveal'),
@@ -465,9 +521,10 @@ function publicFacade(controller) {
     getEntityPosition: method('getEntityPosition'), getEventPosition: method('getEventPosition'), getRowEntityIds: method('getRowEntityIds'),
     getInRangeItems: method('getInRangeItems'), inRange: method('inRange'), options: method('options'),
     on: method('on'), off: method('off'), export: method('export'), setContainer: method('setContainer'), destroy: method('destroy'),
-    private: controller,
-    toString: () => '[GraphNexus timeline]',
+    private: privateSurface,
   };
+  timelineFacades.add(facade);
+  return facade;
 }
 
 export function createTimelineWithController(controller) {
