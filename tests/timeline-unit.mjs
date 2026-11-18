@@ -148,7 +148,7 @@ check('G17 P01', 'fit padding, one-time minimum, and marker-excluded resolution'
     last: { entityIds: ['x'], time: 1000 },
   } });
   model.fit();
-  assert.equal(rangeWidth(model.range()), 1100000000n);
+  assert.equal(rangeWidth(model.range()), 1106000000n);
 
   model.set({ entities: { x: {} }, events: {
     only: { entityIds: ['x'], time: 1000, timeNanoseconds: 1 },
@@ -188,12 +188,15 @@ check('CG-070 CG-073', 'adaptive intervals, rounding, names, and all fractional 
   assert.equal(selectInterval(0n, 1000000000n, 1000, 100).unit, 'millisecond');
   assert.equal(toWallMilliseconds(roundToInterval(utc(2024, 5, 7, 8, 9), { unit: 'hour', value: 1 })), utc(2024, 5, 7, 8));
   assert.equal(toWallMilliseconds(roundToInterval(utc(2024, 5, 7, 8, 9), { unit: 'hour', value: 1 }, 'ceil')), utc(2024, 5, 7, 9));
+  assert.equal(toWallMilliseconds(roundToInterval(utc(2024, 2, 1), { unit: 'day', value: 2 })), utc(2024, 1, 29));
+  assert.equal(toWallMilliseconds(roundToInterval(utc(2024, 2, 3), { unit: 'week', value: 1 })), utc(2024, 1, 26));
+  assert.equal(toWallMilliseconds(roundToInterval(utc(2024, 2, 3), { unit: 'week', value: 1 }, 'ceil')), utc(2024, 2, 4));
   const time = new Date(2024, 1, 29, 13, 5, 6, 7);
-  assert.equal(formatTime(time, 890123, 'yyyy yy MMMM MMM EEEE EEE MM M dd d HH H hh h mm m ss s a'), '2024 24 February Feb Thursday Thu 02 2 29 29 13 13 01 1 05 5 06 6 PM');
+  assert.equal(formatTime(time, 890123, 'yyyy yy MMMM MMM dddd ddd MM M dd d HH H hh h mm m ss s tt t'), '2024 24 February Feb Thursday Thu 02 2 29 29 13 13 01 1 05 5 06 6 PM P');
   for (let digits = 1; digits <= 9; digits++) {
-    assert.equal(formatTime(time, 890123, 'S'.repeat(digits)), '007890123'.slice(0, digits));
+    assert.equal(formatTime(time, 890123, 'f'.repeat(digits)), '007890123'.slice(0, digits));
   }
-  assert.equal(formatTime(time, 0, 'HH:mm a', { twelveHourClock: true, dateTimeNames: { ampmNames: ['am!', 'pm!'] } }), '01:05 pm!');
+  assert.equal(formatTime(time, 0, 'HH:mm tt', { twelveHourClock: true, dateTimeNames: { ampmNames: ['am!', 'pm!'] } }), '01:05 pm!');
   assert.equal(formatTime(time, 0, 'HH:mm', { twelveHourClock: true, dateTimeNames: { ampmNames: ['am!', 'pm!'] } }), '01:05 pm!');
   assert.equal(formatTime(time, 0, 'MMMMM / MMMM', { dateTimeNames: {
     fullMonthNames: Array(12).fill('standalone'), fullMonthNamesInDate: Array(12).fill('in-date'),
@@ -419,6 +422,14 @@ check('G11', 'shorten-event-lines topology and group-boundary compression', () =
   let rows = deriveRows(model, { y1: 0, y2: 300 });
   assert.deepEqual(rows.rows.filter(row => row.type === 'entity').map(row => row.id), ['b', 'a', 'd', 'c']);
 
+  const nestedEntities = {}; const nestedEvents = {}; let eventIndex = 0;
+  for (let index = 0; index < 10; index++) nestedEntities[`e${index}`] = { type: 'nested', data: { region: index < 5 ? 'west' : 'east', team: index % 2 ? 'odd' : 'even' } };
+  const connect = (left, right, count = 1) => { for (let index = 0; index < count; index++) nestedEvents[`n${eventIndex++}`] = { entityIds: [left, right], time: eventIndex }; };
+  connect('e0', 'e4', 3); connect('e1', 'e3', 2); connect('e4', 'e5', 4); connect('e5', 'e9', 3); connect('e6', 'e8', 2); connect('e2', 'e7');
+  model.set({ entities: nestedEntities, events: nestedEvents, entityTypes: { nested: { groupBy: ['region', 'team'] } }, ordering: 'shorteneventlines' });
+  model.fit(); rows = deriveRows(model, { y1: 0, y2: 500 });
+  assert.deepEqual(rows.rows.filter(row => row.type === 'entity').map(row => row.id), ['e6', 'e8', 'e2', 'e0', 'e4', 'e5', 'e9', 'e7', 'e1', 'e3']);
+
   const entities = {}; const events = {};
   for (let index = 0; index < 24; index++) {
     const id = `e${index}`;
@@ -530,6 +541,23 @@ check('G10 W01', 'scale-aligned density, reveal, fold, ping, icon, and label pha
   assert.ok(Math.abs(frame.pingPoints[0].alpha - Math.SQRT1_2) < 1e-9);
   assert.ok(Math.abs(frame.pingPoints[0].spread - (0.1 + 41.9 * Math.SQRT1_2)) < 1e-9);
   assert.ok(Math.abs(frame.pingPoints[0].strokeWidth - (0.1 + 11.9 * Math.SQRT1_2)) < 1e-9);
+
+  painted.set({ entities: { a: {}, b: {} }, events: {
+    range: { entityIds: ['a'], time: { start: -500, end: 500 } },
+    later: { entityIds: ['b'], time: { start: 250, end: 750 } },
+  } });
+  painted.range(-1000, 1000);
+  frame = renderTimeline(ctx, { width: 220, height: 120 }, painted, {
+    aggregationState: new AggregationState(), foldState: new FoldState(),
+    pings: [{ ids: ['range'], options: { color: '#909090', mode: 'individual', repeat: 1, spread: 42, strokeWidth: 12, time: 800 }, start: 0 }], now: 400,
+  });
+  assert.ok(frame.pingPoints[0].x1 < frame.pingPoints[0].x2);
+  frame = renderTimeline(ctx, { width: 220, height: 120 }, painted, {
+    aggregationState: new AggregationState(), foldState: new FoldState(),
+    pings: [{ ids: ['range', 'later'], options: { color: '#909090', mode: 'grouped', repeat: 1, spread: 42, strokeWidth: 12, time: 800 }, start: 0 }], now: 400,
+  });
+  assert.equal(frame.pingPoints.length, 1);
+  assert.ok(frame.pingPoints[0].x1 < frame.pingPoints[0].x2 && frame.pingPoints[0].y1 < frame.pingPoints[0].y2);
 });
 
 check('G03 G05 G06 G07 G08 G09 G19', 'deterministic painted geometry, targets, markers, scales, and charts', () => {
@@ -572,8 +600,11 @@ check('G03 G05 G06 G07 G08 G09 G19', 'deterministic painted geometry, targets, m
   wrapped.set({ entities: { a: {} }, events: { e: { entityIds: ['a'], time: utc(2024, 0, 1, 12) } } });
   wrapped.markers([{ label: 'overnight', time: { start: utc(2024, 0, 1, 23), end: utc(2024, 0, 2, 1) } }]);
   wrapped.fit();
-  commands.fills.length = 0; commands.arcs.length = 0;
+  commands.fills.length = 0; commands.arcs.length = 0; commands.text.length = 0;
   frame = renderTimeline(ctx, { width: 500, height: 300 }, wrapped, { foldState: new FoldState() });
+  assert.equal(frame.geometry.timeline.y1, 28); assert.equal(frame.geometry.timeline.y2, 272);
+  const markerLabels = commands.text.filter(([text]) => text === 'overnight');
+  assert.ok(markerLabels.every(([, , y]) => y >= 0 && y <= 300));
   const bands = commands.fills.filter(([, y, width, height]) => y === frame.geometry.timeline.y1 && height === frame.geometry.timeline.y2 - frame.geometry.timeline.y1 && width > 0 && width < 500);
   assert.ok(bands.length >= 2);
   assert.ok(commands.arcs.some(([, y]) => y === frame.geometry.timeline.y1));

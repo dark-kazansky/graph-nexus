@@ -354,7 +354,7 @@ function drawCharts(ctx, model, geometry, xForTime, hitRegions, highlightedPoint
       ctx.restore();
       points.forEach(({ point, x, y }) => {
         const subItem = { index: point.index, subId: point.id, time: new Date(point.time.getTime()), timeNanoseconds: point.timeNanoseconds, value: point.value, x, y };
-        nearestPoints.push({ subItem, x, y });
+        nearestPoints.push({ chartId: chart.id, subItem, x, y });
         if (highlightedPointId === point.id) {
           ctx.save(); ctx.fillStyle = chart.style.color; ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2;
           ctx.beginPath(); ctx.arc(x, y, 4, 0, Math.PI * 2); ctx.fill(); ctx.stroke(); ctx.restore();
@@ -443,14 +443,14 @@ function defaultScaleFormat(slot, options) {
   let format = DATE_TIME_FORMATS[slot] || DATE_TIME_FORMATS.dateTimeSeconds;
   if ((slot === 'fullMonth' || slot === 'fullMonthYear') && !options.dateTimeFormats?.[slot]) format = format.replace('MMMM', 'MMMMM');
   if (options.dateOrder === 'dmy') {
-    format = format.replace(/^MMM d, yyyy/, 'd MMM yyyy').replace(/^MMM d/, 'd MMM');
+    format = format.replace(/^MMMM d, yyyy/, 'd MMMM yyyy').replace(/^MMMM d/, 'd MMMM');
   }
   return options.dateTimeFormats?.[slot] || format;
 }
 
 function drawScaleTier(ctx, model, geometry, position, xForTime, range, hitRegions, interval, upper, y1, y2) {
   const options = model.options();
-  const calendar = interval.unit === 'month' || interval.unit === 'year';
+  const calendar = ['day', 'week', 'month', 'year'].includes(interval.unit);
   const step = BigInt(Math.max(1, Math.round(interval.nanoseconds)));
   let tick = calendar
     ? normalizeTime(roundToInterval(range.start.time, interval, 'ceil')).epochNanoseconds
@@ -517,7 +517,7 @@ function drawScaleGuide(ctx, model, geometry, state, xForTime) {
 }
 
 function drawPings(ctx, model, rows, pings, xForTime, now) {
-  const paintedPoints = [];
+  const paintedBounds = [];
   pings.forEach(ping => {
     const elapsed = now - ping.start;
     const cycle = elapsed / ping.options.time;
@@ -527,31 +527,61 @@ function drawPings(ctx, model, rows, pings, xForTime, now) {
     const alpha = Math.cos(amount * Math.PI / 2);
     const spread = 0.1 + (ping.options.spread - 0.1) * sineOut;
     const strokeWidth = 0.1 + (ping.options.strokeWidth - 0.1) * sineOut;
-    const points = [];
-    ping.ids.forEach(id => {
-      const event = model.normalized.events[id]; if (!event) return;
-      const x = xForTime(event.range.start);
-      event.endpoints.all.forEach(entityId => {
-        const row = rows.entityIndex[entityId]; if (row) points.push({ x, y: (row.y1 + row.y2) / 2 });
-      });
-    });
-    const painted = ping.options.mode === 'grouped' && points.length
-      ? [{ x: points.reduce((sum, point) => sum + point.x, 0) / points.length, y: points.reduce((sum, point) => sum + point.y, 0) / points.length }]
-      : points;
-    painted.forEach(point => {
-      paintedPoints.push({ ...point, mode: ping.options.mode, alpha, spread, strokeWidth });
+    const bounds = ping.ids.map(id => {
+      const event = model.normalized.events[id];
+      if (!event) return null;
+      const eventRows = event.endpoints.all.map(entityId => rows.entityIndex[entityId]).filter(Boolean);
+      if (!eventRows.length) return null;
+      const centers = eventRows.map(row => (row.y1 + row.y2) / 2);
+      return {
+        id, x1: xForTime(event.range.start), x2: xForTime(event.range.end),
+        y1: Math.min(...centers), y2: Math.max(...centers),
+      };
+    }).filter(Boolean);
+    const painted = ping.options.mode === 'grouped' && bounds.length
+      ? [{
+        id: ping.ids.join('|'), x1: Math.min(...bounds.map(item => item.x1)), x2: Math.max(...bounds.map(item => item.x2)),
+        y1: Math.min(...bounds.map(item => item.y1)), y2: Math.max(...bounds.map(item => item.y2)),
+      }]
+      : bounds;
+    painted.forEach(bound => {
+      const point = bound.x1 === bound.x2 && bound.y1 === bound.y2;
+      const output = { ...bound, x: (bound.x1 + bound.x2) / 2, y: (bound.y1 + bound.y2) / 2, mode: ping.options.mode, alpha, spread, strokeWidth };
+      paintedBounds.push(output);
       ctx.strokeStyle = multiplyColorAlpha(ping.options.color, alpha); ctx.lineWidth = strokeWidth;
-      ctx.beginPath(); ctx.arc(point.x, point.y, spread, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath();
+      if (point) ctx.arc(bound.x1, bound.y1, spread, 0, Math.PI * 2);
+      else {
+        const margin = spread / Math.SQRT2;
+        const x1 = bound.x1 - margin; const x2 = bound.x2 + margin;
+        const y1 = bound.y1 - margin; const y2 = bound.y2 + margin;
+        const radius = bound.x1 === bound.x2 && bound.y1 !== bound.y2 ? margin : Math.min(4, (x2 - x1) / 2, (y2 - y1) / 2);
+        ctx.moveTo(x1 + radius, y1); ctx.lineTo(x2 - radius, y1); ctx.arcTo(x2, y1, x2, y1 + radius, radius);
+        ctx.lineTo(x2, y2 - radius); ctx.arcTo(x2, y2, x2 - radius, y2, radius);
+        ctx.lineTo(x1 + radius, y2); ctx.arcTo(x1, y2, x1, y2 - radius, radius);
+        ctx.lineTo(x1, y1 + radius); ctx.arcTo(x1, y1, x1 + radius, y1, radius); ctx.closePath();
+      }
+      ctx.stroke();
     });
   });
-  return paintedPoints;
+  return paintedBounds;
+}
+
+function markerMargins(model) {
+  const markers = model._markers || [];
+  return {
+    top: markers.some(marker => marker.style.showAtTop) ? 28 : 0,
+    bottom: markers.some(marker => marker.style.showAtBottom) ? 28 : 0,
+  };
 }
 
 export function renderTimeline(ctx, size, model, state = {}) {
   const options = model.options();
   const width = Math.max(1, size.width); const height = Math.max(1, size.height);
   const scaleHeight = Math.round(options.scales.textSize * SCALE_ROWS);
-  const top = options.scales.showAtTop ? scaleHeight : 0; const bottom = options.scales.showAtBottom ? scaleHeight : 0;
+  const margins = markerMargins(model);
+  const top = (options.scales.showAtTop ? scaleHeight : 0) + margins.top;
+  const bottom = (options.scales.showAtBottom ? scaleHeight : 0) + margins.bottom;
   ctx.clearRect(0, 0, width, height); ctx.fillStyle = options.backgroundColor; ctx.fillRect(0, 0, width, height);
   ctx.font = `12px ${options.fontFamily}`;
   const allLabels = Object.values(model.normalized.entities).map(entity => entity.style.label);

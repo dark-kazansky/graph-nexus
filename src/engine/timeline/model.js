@@ -13,6 +13,11 @@ import {
 } from './time.js';
 
 const own = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
+const floorDiv = (value, divisor) => {
+  let result = value / divisor;
+  if (value < 0n && value % divisor !== 0n) result -= 1n;
+  return result;
+};
 const DATA_KEYS = ['entities', 'events', 'entityTypes', 'eventTypes', 'ordering', 'timeSeriesCharts', 'timeSeriesChartStacks'];
 const ENTITY_KEYS = ['color', 'data', 'fadeOutsideRange', 'fontIcon', 'glyph', 'label', 'labelColor', 'lineWidth', 'type'];
 const EVENT_KEYS = ['color', 'data', 'entityIds', 'fontIcon', 'lineWidth', 'showArrows', 'time', 'timeNanoseconds', 'type'];
@@ -403,9 +408,36 @@ export class TimelineModel {
       }
     }
     const padding = (end - start) / 20n;
+    start -= padding;
+    end += padding;
+
+    // Chronograph keeps time items inside the central 90% of the fitted view.
+    // If that region falls wholly between sparse items, extend it to the closer
+    // boundary item before deriving the final view width.
+    if (bounds) {
+      const width = end - start;
+      let innerStart = start + width / 20n;
+      let innerEnd = start + width * 19n / 20n;
+      const times = [
+        ...Object.values(this._model.events).flatMap(event => [event.range.start.epochNanoseconds, event.range.end.epochNanoseconds]),
+        ...Object.values(this._model.charts).flatMap(chart => chart.data.map(point => point.epochNanoseconds)),
+        ...this._markers.flatMap(marker => [marker.range.start.epochNanoseconds, marker.range.end.epochNanoseconds]),
+      ].sort((left, right) => left < right ? -1 : left > right ? 1 : 0);
+      if (!times.some(time => time >= innerStart && time <= innerEnd)) {
+        const before = [...times].reverse().find(time => time <= innerStart);
+        const after = times.find(time => time >= innerEnd);
+        if (before !== undefined || after !== undefined) {
+          if (after === undefined || (before !== undefined && after - innerEnd > innerStart - before)) innerStart = before;
+          else innerEnd = after;
+          const fittedWidth = (innerEnd - innerStart) * 10n / 9n;
+          start = innerStart - fittedWidth / 20n;
+          end = start + fittedWidth;
+        }
+      }
+    }
     this._range = this._constrainRange({
-      start: normalizeTime(...fromEpochInput(start - padding)),
-      end: normalizeTime(...fromEpochInput(end + padding)),
+      start: normalizeTime(...fromEpochInput(start)),
+      end: normalizeTime(...fromEpochInput(end)),
     });
     return this.range();
   }
@@ -416,8 +448,8 @@ export class TimelineModel {
     let end = candidate.end.epochNanoseconds;
     const resolution = this._model.resolution;
     const unit = BigInt(resolution.unitNanoseconds);
-    start = start / unit * unit;
-    end = end / unit * unit;
+    start = floorDiv(start, unit) * unit;
+    end = floorDiv(end, unit) * unit;
     if (end <= start) end = start + BigInt(resolution.unitNanoseconds);
 
     if (wrapping !== 'off') {
@@ -435,7 +467,7 @@ export class TimelineModel {
       if (limit !== 'auto') maximumWidth = ZOOM_UNITS_NS[limit.unit] * BigInt(Math.round((limit.value ?? 1) * 1000000)) / 1000000n;
       else if (dataBounds) {
         const dataWidth = dataBounds.end.epochNanoseconds - dataBounds.start.epochNanoseconds;
-        if (dataWidth > 0n) maximumWidth = dataWidth * 11n / 10n;
+        if (dataWidth > 0n) maximumWidth = dataWidth * 20n / 9n;
       }
       if (maximumWidth && end - start > maximumWidth) {
         const center = (start + end) / 2n;

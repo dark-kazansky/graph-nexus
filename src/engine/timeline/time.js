@@ -177,34 +177,40 @@ export function addInterval(time, interval, count = 1) {
   assertValidTime(time, 'time');
   assertFiniteNumber(count, 'interval count');
   const milliseconds = toWallMilliseconds(time);
-  if (interval.unit === 'month' || interval.unit === 'year') {
-    const date = new Date(milliseconds);
-    const amount = interval.value * count;
-    return interval.unit === 'year'
-      ? fromWallMilliseconds(utcFromComponents(date.getUTCFullYear() + amount, date.getUTCMonth(), date.getUTCDate(), date.getUTCHours(), date.getUTCMinutes(), date.getUTCSeconds(), date.getUTCMilliseconds()))
-      : fromWallMilliseconds(utcFromComponents(date.getUTCFullYear(), date.getUTCMonth() + amount, date.getUTCDate(), date.getUTCHours(), date.getUTCMinutes(), date.getUTCSeconds(), date.getUTCMilliseconds()));
+  const date = new Date(milliseconds);
+  const amount = (interval.value ?? interval.count ?? 1) * count;
+  if (interval.unit === 'year') date.setUTCFullYear(date.getUTCFullYear() + amount);
+  else if (interval.unit === 'month') date.setUTCMonth(date.getUTCMonth() + amount);
+  else if (interval.unit === 'week') date.setUTCDate(date.getUTCDate() + 7 * amount);
+  else if (interval.unit === 'day') date.setUTCDate(date.getUTCDate() + amount);
+  else return fromWallMilliseconds(milliseconds + FIXED_INTERVAL_MS[interval.unit] * amount);
+  return fromWallMilliseconds(date.getTime());
+}
+
+function roundCalendarDown(milliseconds, interval) {
+  const date = new Date(milliseconds);
+  const multiple = interval.value ?? interval.count ?? 1;
+  if (interval.unit === 'year') return utcFromComponents(Math.floor(date.getUTCFullYear() / multiple) * multiple, 0, 1, 0, 0, 0, 0);
+  if (interval.unit === 'month') return utcFromComponents(date.getUTCFullYear(), Math.floor(date.getUTCMonth() / multiple) * multiple, 1, 0, 0, 0, 0);
+  if (interval.unit === 'day') return utcFromComponents(date.getUTCFullYear(), date.getUTCMonth(), Math.floor(date.getUTCDate() / multiple) * multiple, 0, 0, 0, 0);
+  if (interval.unit === 'week') {
+    const mondayAnchor = utcFromComponents(2000, 0, 3, 0, 0, 0, 0);
+    const day = utcFromComponents(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate(), 0, 0, 0, 0);
+    return mondayAnchor + Math.floor((day - mondayAnchor) / (multiple * 7 * MS_PER_DAY)) * multiple * 7 * MS_PER_DAY;
   }
-  return fromWallMilliseconds(milliseconds + FIXED_INTERVAL_MS[interval.unit] * interval.value * count);
+  return null;
 }
 
 export function roundToInterval(time, interval, direction = 'floor') {
   assertOneOf(direction, ['floor', 'ceil'], 'rounding direction');
   assertValidTime(time, 'time');
   const milliseconds = toWallMilliseconds(time);
-  if (interval.unit === 'month' || interval.unit === 'year') {
-    const date = new Date(milliseconds);
-    const multiple = interval.value;
-    const field = interval.unit === 'year' ? date.getUTCFullYear() : date.getUTCFullYear() * 12 + date.getUTCMonth();
-    let rounded = direction === 'ceil' ? Math.ceil(field / multiple) * multiple : Math.floor(field / multiple) * multiple;
-    const isBoundary = interval.unit === 'year'
-      ? date.getUTCMonth() === 0 && date.getUTCDate() === 1 && milliseconds === utcFromComponents(date.getUTCFullYear(), 0, 1, 0, 0, 0, 0)
-      : date.getUTCDate() === 1 && milliseconds === utcFromComponents(date.getUTCFullYear(), date.getUTCMonth(), 1, 0, 0, 0, 0);
-    if (direction === 'ceil' && isBoundary) rounded = field;
-    return interval.unit === 'year'
-      ? fromWallMilliseconds(utcFromComponents(rounded, 0, 1, 0, 0, 0, 0))
-      : fromWallMilliseconds(utcFromComponents(Math.floor(rounded / 12), rounded % 12, 1, 0, 0, 0, 0));
+  if (['year', 'month', 'week', 'day'].includes(interval.unit)) {
+    const floor = roundCalendarDown(milliseconds, interval);
+    if (direction === 'floor' || floor === milliseconds) return fromWallMilliseconds(floor);
+    return addInterval(fromWallMilliseconds(floor), interval);
   }
-  const size = FIXED_INTERVAL_MS[interval.unit] * interval.value;
+  const size = FIXED_INTERVAL_MS[interval.unit] * (interval.value ?? interval.count ?? 1);
   const operation = direction === 'ceil' ? Math.ceil : Math.floor;
   return fromWallMilliseconds(operation(milliseconds / size) * size);
 }
@@ -229,14 +235,15 @@ export function formatTime(time, nanoseconds = 0, format = DATE_TIME_FORMATS.dat
     HH: pad(hour24), H: hour24, hh: pad(hour12), h: hour12,
     mm: pad(date.getUTCMinutes()), m: date.getUTCMinutes(),
     ss: pad(date.getUTCSeconds()), s: date.getUTCSeconds(),
-    a: names.ampmNames[hour24 < 12 ? 0 : 1],
+    tt: names.ampmNames[hour24 < 12 ? 0 : 1],
+    t: names.ampmNames[hour24 < 12 ? 0 : 1].charAt(0),
   };
   let effective = options.twelveHourClock
     ? format.replace(/HH/g, 'hh').replace(/\bH\b/g, 'h')
     : format;
-  if (options.twelveHourClock && /(?:hh|\bh\b)/.test(effective) && !/(^|[^A-Za-z])a([^A-Za-z]|$)/.test(effective)) effective += ' a';
-  return effective.replace(/S{1,9}|yyyy|MMMMM|MMMM|EEEE|dddd|MMM|EEE|ddd|yy|MM|dd|HH|hh|mm|ss|M|d|H|h|m|s|a/g, token => {
-    if (token[0] === 'S') return fraction.slice(0, token.length);
+  if (options.twelveHourClock && /(?:hh|\bh\b)/.test(effective) && !/(^|[^A-Za-z])tt?([^A-Za-z]|$)/.test(effective)) effective += ' tt';
+  return effective.replace(/f{1,9}|yyyy|MMMMM|MMMM|dddd|MMM|ddd|yy|MM|dd|HH|hh|mm|ss|tt|M|d|H|h|m|s|t/g, token => {
+    if (token[0] === 'f') return fraction.slice(0, token.length);
     return String(values[token]);
   });
 }

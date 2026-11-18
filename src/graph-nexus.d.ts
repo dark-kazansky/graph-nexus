@@ -616,10 +616,17 @@ export interface TimeBar {
   unbind(name?: string, handler?: Function): void;
 }
 
+export type TimelineScaleWrapping = 'off' | 'day' | 'week' | 'month' | 'year';
+export interface TimelineScaleInfoRange { start: number; end: number; }
 export interface TimelineScaleInfo {
-  resolution: 'millisecond' | 'microsecond' | 'nanosecond';
-  unitNanoseconds: number;
-  origin: bigint;
+  resolution: 0 | 1 | 2;
+  zeroTime: number;
+  scaleWrapping: TimelineScaleWrapping;
+  wrappingInfo?: {
+    baseRanges: [TimelineScaleInfoRange, TimelineScaleInfoRange, TimelineScaleInfoRange];
+    intervalStep: { unit: Exclude<TimelineScaleWrapping, 'off'>; count: 1 };
+  };
+  wrappedZeroTime: number;
 }
 export interface TimelinePrivate {
   getScaleInfo(): TimelineScaleInfo;

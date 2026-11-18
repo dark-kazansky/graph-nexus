@@ -44,6 +44,30 @@ const ZOOM_UNITS_NS = {
   week: 604800000000000n, month: 2629800000000000n, year: 31557600000000000n,
 };
 
+const SCALE_RESOLUTION = { millisecond: 0, microsecond: 1, nanosecond: 2 };
+const WRAPPING_SCALE_INFO = {
+  day: { baseRanges: [{ start: 946684800000, end: 946771200000 }, { start: 0, end: 86400000000 }, { start: 0, end: 86400000000000 }], intervalStep: { unit: 'day', count: 1 }, wrappedZeroTime: 946684800000 },
+  week: { baseRanges: [{ start: 946857600000, end: 947462400000 }, { start: 0, end: 604800000000 }, { start: 0, end: 604800000000000 }], intervalStep: { unit: 'week', count: 1 }, wrappedZeroTime: 946857600000 },
+  month: { baseRanges: [{ start: 946684800000, end: 949363200000 }, { start: 0, end: 2678400000000 }, { start: 0, end: 2678400000000000 }], intervalStep: { unit: 'month', count: 1 }, wrappedZeroTime: 946684800000 },
+  year: { baseRanges: [{ start: 946684800000, end: 978307200000 }, { start: -15724800000000, end: 15897600000000 }, { start: -15724800000000000, end: 15897600000000000 }], intervalStep: { unit: 'year', count: 1 }, wrappedZeroTime: 962409600000 },
+};
+
+function publicScaleInfo(model) {
+  const source = model.normalized.resolution;
+  const resolution = SCALE_RESOLUTION[source.resolution];
+  const originMilliseconds = source.origin / 1000000n - (source.origin < 0n && source.origin % 1000000n !== 0n ? 1n : 0n);
+  const zeroTime = resolution === 0 ? 0 : Number(originMilliseconds);
+  const scaleWrapping = model.options().scales.wrapping;
+  const wrapping = WRAPPING_SCALE_INFO[scaleWrapping];
+  return {
+    resolution,
+    zeroTime,
+    scaleWrapping,
+    wrappingInfo: wrapping ? { baseRanges: wrapping.baseRanges.map(range => ({ ...range })), intervalStep: { ...wrapping.intervalStep } } : undefined,
+    wrappedZeroTime: scaleWrapping === 'off' || resolution === 0 ? zeroTime : wrapping.wrappedZeroTime,
+  };
+}
+
 function createController(container, options) {
   const model = new TimelineModel(options);
   const emitter = createEmitter({ allowDuplicates: true });
@@ -252,7 +276,7 @@ function createController(container, options) {
         if (widthNs > maximum) widthNs = maximum;
       } else if (model.normalized.bounds && direction === 'out') {
         const dataWidth = model.normalized.bounds.end.epochNanoseconds - model.normalized.bounds.start.epochNanoseconds;
-        widthNs = widthNs > dataWidth * 11n / 10n ? dataWidth * 11n / 10n : widthNs;
+        widthNs = widthNs > dataWidth * 20n / 9n ? dataWidth * 20n / 9n : widthNs;
       }
       if (widthNs < 2n) widthNs = 2n;
       setRangeNanoseconds(center - widthNs / 2n, center + widthNs / 2n, 'auto', false);
@@ -286,7 +310,7 @@ function createController(container, options) {
       if (known.length) { pings.push({ ids: known, options: next, start: Date.now() }); requestDraw(); }
     },
     setOrdering(value) { model.setOrdering(value); requestDraw(); },
-    getScaleInfo() { return { ...model.normalized.resolution }; },
+    getScaleInfo() { return publicScaleInfo(model); },
     getEntity(id) { return model.getEntity(id); },
     getEvent(id) { return model.getEvent(id); },
     getEntityPosition(id) { assertString(id, 'entity id'); return currentFrame().entityPositions[id] ? { ...currentFrame().entityPositions[id] } : null; },
@@ -355,7 +379,12 @@ function createController(container, options) {
       const hit = [...currentFrame().hitRegions].reverse().find(item => x >= item.x1 && x <= item.x2 && y >= item.y1 && y <= item.y2);
       if (!hit) return { targetType: null, id: null };
       if (!hit.nearestPoints) return hit;
-      const nearest = [...hit.nearestPoints].sort((left, right) => Math.hypot(left.x - x, left.y - y) - Math.hypot(right.x - x, right.y - y))[0];
+      const nearestByChart = new Map();
+      hit.nearestPoints.forEach(point => {
+        const previous = nearestByChart.get(point.chartId);
+        if (!previous || Math.abs(point.x - x) < Math.abs(previous.x - x)) nearestByChart.set(point.chartId, point);
+      });
+      const nearest = [...nearestByChart.values()].sort((left, right) => Math.hypot(left.x - x, left.y - y) - Math.hypot(right.x - x, right.y - y))[0];
       const { nearestPoints, ...publicHit } = hit;
       return nearest ? { ...publicHit, subItem: nearest.subItem } : publicHit;
     },

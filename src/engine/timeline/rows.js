@@ -16,54 +16,67 @@ function eventTimes(normalized) {
   return times;
 }
 
-function lineLength(order, normalized) {
-  const positions = new Map(order.map((entity, index) => [entity.id, index]));
-  return Object.values(normalized.events).reduce((total, event) => {
-    const indexes = event.endpoints.all.map(id => positions.get(id)).filter(index => index !== undefined);
-    return indexes.length < 2 ? total : total + Math.max(...indexes) - Math.min(...indexes);
-  }, 0);
+function topologyCost(order, weights, outside = new Map()) {
+  const positions = new Map(order.map((item, index) => [item, index]));
+  let total = 0;
+  weights.forEach((weight, key) => {
+    const [left, right] = key;
+    total += weight * Math.abs(positions.get(left) - positions.get(right));
+  });
+  order.forEach((item, index) => {
+    const pull = outside.get(item);
+    if (pull) total += pull.left * index + pull.right * (order.length - 1 - index);
+  });
+  return total;
 }
 
-function topologyOrder(entities, normalized, keyOrder) {
-  if (entities.length < 3) return entities;
-  const compareKeyOrder = (left, right) => keyOrder.get(left.id) - keyOrder.get(right.id);
-  let order = [...entities].sort(compareKeyOrder);
-  if (order.length <= 8) {
-    let best = order;
-    let bestLength = lineLength(best, normalized);
-    const source = [...order];
-    const used = new Set();
-    const candidate = [];
+function optimizeTopology(items, weights, outside, keyOrder) {
+  if (items.length < 2) return items;
+  const source = [...items].sort((left, right) => keyOrder(left) - keyOrder(right));
+  let best = source; let bestCost = topologyCost(best, weights, outside);
+  if (source.length <= 8) {
+    const used = new Set(); const candidate = [];
     const visit = () => {
       if (candidate.length === source.length) {
-        const length = lineLength(candidate, normalized);
-        if (length < bestLength) { best = [...candidate]; bestLength = length; }
+        const cost = topologyCost(candidate, weights, outside);
+        if (cost < bestCost) { best = [...candidate]; bestCost = cost; }
         return;
       }
-      source.forEach(entity => {
-        if (used.has(entity.id)) return;
-        used.add(entity.id); candidate.push(entity); visit(); candidate.pop(); used.delete(entity.id);
+      source.forEach(item => {
+        if (used.has(item)) return;
+        used.add(item); candidate.push(item); visit(); candidate.pop(); used.delete(item);
       });
     };
     visit();
     return best;
   }
-  let improved = true;
-  while (improved) {
-    improved = false;
-    let bestLength = lineLength(order, normalized);
-    for (let from = 0; from < order.length; from++) {
-      for (let to = 0; to < order.length; to++) {
-        if (from === to) continue;
-        const next = [...order];
-        const [entity] = next.splice(from, 1);
-        next.splice(to, 0, entity);
-        const length = lineLength(next, normalized);
-        if (length < bestLength) { order = next; bestLength = length; improved = true; }
-      }
+  const degrees = new Map(source.map(item => [item, 0]));
+  weights.forEach((weight, [left, right]) => {
+    degrees.set(left, degrees.get(left) + weight); degrees.set(right, degrees.get(right) + weight);
+  });
+  const remaining = [...source].sort((left, right) => degrees.get(right) - degrees.get(left) || keyOrder(left) - keyOrder(right));
+  best = [remaining.shift()];
+  remaining.forEach(item => {
+    let nextBest = null; let nextCost = Infinity;
+    for (let index = 0; index <= best.length; index++) {
+      const candidate = [...best.slice(0, index), item, ...best.slice(index)];
+      const cost = topologyCost(candidate, weights, outside);
+      if (cost < nextCost) { nextBest = candidate; nextCost = cost; }
     }
-  }
-  return order;
+    best = nextBest;
+  });
+  return best;
+}
+
+function topologyPairs(normalized) {
+  const pairs = [];
+  Object.values(normalized.events).forEach(event => {
+    const ids = event.endpoints.all;
+    for (let left = 0; left < ids.length; left++) {
+      for (let right = left + 1; right < ids.length; right++) pairs.push([ids[left], ids[right]]);
+    }
+  });
+  return pairs;
 }
 
 function compareEntities(a, b, ordering, times, keyOrder) {
@@ -83,7 +96,7 @@ function compareEntities(a, b, ordering, times, keyOrder) {
 }
 
 function groupPath(entity) {
-  const values = (entity.style.groupBy || []).map(key => String(entity.input.data?.[key] ?? ''));
+  const values = (entity.style.groupBy || []).map(key => String(entity.input.data?.[key] ?? '')).reverse();
   return [entity.typeName, ...values];
 }
 
@@ -106,15 +119,64 @@ function makeGroups(entities) {
   return roots;
 }
 
+function orderTopologyGroups(roots, normalized, keyOrder) {
+  const pairs = topologyPairs(normalized);
+  const entityById = normalized.entities;
+  const firstOrder = item => Math.min(...item.entities.map(entity => keyOrder.get(entity.id)));
+  const contains = (item, id) => item.entities.some(entity => entity.id === id);
+  const orderLevel = (groups, parent = null, parentSiblings = [], inheritedSides = new Map()) => {
+    if (!parent && !groups.size) return;
+    let items = parent && !groups.size ? [...parent.entities] : [...groups.values()];
+    const members = item => item.id ? [item.id] : item.entities.map(entity => entity.id);
+    const itemFor = id => items.find(item => members(item).includes(id));
+    const weights = new Map(); const outside = new Map(items.map(item => [item, { left: 0, right: 0 }]));
+    pairs.forEach(([leftId, rightId]) => {
+      const left = itemFor(leftId); const right = itemFor(rightId);
+      if (left && right && left !== right) weights.set([left, right], 1);
+      else if (left || right) {
+        const inside = left || right; const externalId = left ? rightId : leftId;
+        let side = inheritedSides.get(externalId);
+        if (!side && parentSiblings.length) {
+          const parentIndex = parentSiblings.indexOf(parent);
+          const siblingIndex = parentSiblings.findIndex(sibling => contains(sibling, externalId));
+          if (siblingIndex >= 0) side = siblingIndex < parentIndex ? 'left' : 'right';
+        }
+        if (side) outside.get(inside)[side] += 1;
+      }
+    });
+    const orderKey = item => item.id ? keyOrder.get(item.id) : firstOrder(item);
+    if (!parent) {
+      items.sort((left, right) => {
+        const leftOrder = normalized.entityTypes.resolved[left.key]?.order ?? 0;
+        const rightOrder = normalized.entityTypes.resolved[right.key]?.order ?? 0;
+        return leftOrder - rightOrder || orderKey(left) - orderKey(right);
+      });
+      const ordered = [];
+      for (let index = 0; index < items.length;) {
+        const order = normalized.entityTypes.resolved[items[index].key]?.order ?? 0;
+        let end = index + 1;
+        while (end < items.length && (normalized.entityTypes.resolved[items[end].key]?.order ?? 0) === order) end++;
+        ordered.push(...optimizeTopology(items.slice(index, end), weights, outside, orderKey)); index = end;
+      }
+      items = ordered;
+    } else items = optimizeTopology(items, weights, outside, orderKey);
+    if (groups.size) {
+      groups.clear(); items.forEach(item => groups.set(item.key, item));
+      items.forEach(item => {
+        const sides = new Map(inheritedSides);
+        items.forEach((sibling, index) => {
+          if (sibling === item) return;
+          sibling.entities.forEach(entity => sides.set(entity.id, index < items.indexOf(item) ? 'left' : 'right'));
+        });
+        orderLevel(item.children, item, items, sides);
+      });
+    } else parent.entities = items;
+  };
+  orderLevel(roots);
+}
+
 function flattenGroups(groups, output, typeState) {
-  [...groups.values()].sort((a, b) => {
-    if (a.path.length === 1) {
-      const left = typeState.resolved[a.key]?.order ?? 0;
-      const right = typeState.resolved[b.key]?.order ?? 0;
-      if (left !== right) return left - right;
-    }
-    return compareText(a.key, b.key);
-  }).forEach(group => {
+  [...groups.values()].forEach(group => {
     const type = typeState.resolved[group.path[0]] || typeState.resolved.default;
     const isType = group.path.length === 1;
     const label = isType ? (type.typeLabel === false ? '' : type.typeLabel || group.key) : group.key;
@@ -245,11 +307,12 @@ export function deriveRows(model, { y1 = 0, y2 = 100, lensOffset = 0 } = {}) {
   const times = eventTimes(normalized);
   const keyOrder = new Map(Object.keys(normalized.entities).map((id, index) => [id, index]));
   entities.sort((a, b) => compareEntities(a, b, normalized.ordering, times, keyOrder));
-  if (normalized.ordering === 'shorteneventlines') entities = topologyOrder(entities, normalized, keyOrder);
   if (focus.size && options.focus.reorder) entities.sort((a, b) => Number(!focus.has(a.id)) - Number(!focus.has(b.id)));
 
   const natural = [];
-  flattenGroups(makeGroups(entities), natural, normalized.entityTypes);
+  const groups = makeGroups(entities);
+  if (normalized.ordering === 'shorteneventlines') orderTopologyGroups(groups, normalized, keyOrder);
+  flattenGroups(groups, natural, normalized.entityTypes);
   const height = Math.max(0, y2 - y1);
   const standardHeight = options.entities.standardRowHeight;
   const entityRows = natural.filter(row => row.type === 'entity');

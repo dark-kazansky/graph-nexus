@@ -4148,35 +4148,35 @@ var DATE_TIME_NAMES = deepFreeze({
   shortMonthNames: ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 });
 var DATE_TIME_FORMATS = deepFreeze({
-  centiseconds: "ss.SS",
-  date: "MMM d, yyyy",
-  dateNoYear: "MMM d",
-  dateNoYearTime: "MMM d HH:mm",
-  dateNoYearTimeSeconds: "MMM d HH:mm:ss",
-  dateTimeSeconds: "MMM d, yyyy HH:mm:ss",
+  centiseconds: ".ff",
+  date: "MMMM d, yyyy",
+  dateNoYear: "MMMM d",
+  dateNoYearTime: "MMMM d  HH:mm",
+  dateNoYearTimeSeconds: "MMMM d  HH:mm:ss",
+  dateTimeSeconds: "MMMM d, yyyy  HH:mm:ss",
   dayOfMonth: "d",
-  dayOfMonthTime: "d HH:mm",
-  dayOfMonthTimeSeconds: "d HH:mm:ss",
-  fullDayOfWeek: "EEEE",
-  fullDayOfWeekTime: "EEEE HH:mm",
-  fullDayOfWeekTimeSeconds: "EEEE HH:mm:ss",
+  dayOfMonthTime: "d  HH:mm",
+  dayOfMonthTimeSeconds: "d  HH:mm:ss",
+  fullDayOfWeek: "dddd",
+  fullDayOfWeekTime: "dddd  HH:mm",
+  fullDayOfWeekTimeSeconds: "dddd  HH:mm:ss",
   fullMonth: "MMMM",
   fullMonthYear: "MMMM yyyy",
-  hundredMicroseconds: "ss.SSSS",
-  hundredNanoseconds: "ss.SSSSSSS",
-  microseconds: "ss.SSSSSS",
-  milliseconds: "ss.SSS",
-  nanoseconds: "ss.SSSSSSSSS",
-  shortDayOfWeek: "EEE",
+  hundredMicroseconds: ".ffff",
+  hundredNanoseconds: ".fffffff",
+  microseconds: ".ffffff",
+  milliseconds: ".fff",
+  nanoseconds: ".fffffffff",
+  shortDayOfWeek: "ddd",
   shortMonth: "MMM",
-  tenMicroseconds: "ss.SSSSS",
-  tenNanoseconds: "ss.SSSSSSSS",
+  tenMicroseconds: ".fffff",
+  tenNanoseconds: ".ffffffff",
   time: "HH:mm",
   timeSeconds: "HH:mm:ss",
-  timeSecondsTenths: "HH:mm:ss.S",
-  timeMilliseconds: "HH:mm:ss.SSS",
-  timeMicroseconds: "HH:mm:ss.SSSSSS",
-  timeNanoseconds: "HH:mm:ss.SSSSSSSSS",
+  timeSecondsTenths: "HH:mm:ss.f",
+  timeMilliseconds: "HH:mm:ss.fff",
+  timeMicroseconds: "HH:mm:ss.ffffff",
+  timeNanoseconds: "HH:mm:ss.fffffffff",
   year: "yyyy"
 });
 var NS = 1;
@@ -4864,27 +4864,38 @@ function addInterval(time, interval, count = 1) {
   assertValidTime(time, "time");
   assertFiniteNumber(count, "interval count");
   const milliseconds = toWallMilliseconds(time);
-  if (interval.unit === "month" || interval.unit === "year") {
-    const date = new Date(milliseconds);
-    const amount = interval.value * count;
-    return interval.unit === "year" ? fromWallMilliseconds(utcFromComponents(date.getUTCFullYear() + amount, date.getUTCMonth(), date.getUTCDate(), date.getUTCHours(), date.getUTCMinutes(), date.getUTCSeconds(), date.getUTCMilliseconds())) : fromWallMilliseconds(utcFromComponents(date.getUTCFullYear(), date.getUTCMonth() + amount, date.getUTCDate(), date.getUTCHours(), date.getUTCMinutes(), date.getUTCSeconds(), date.getUTCMilliseconds()));
+  const date = new Date(milliseconds);
+  const amount = (interval.value ?? interval.count ?? 1) * count;
+  if (interval.unit === "year") date.setUTCFullYear(date.getUTCFullYear() + amount);
+  else if (interval.unit === "month") date.setUTCMonth(date.getUTCMonth() + amount);
+  else if (interval.unit === "week") date.setUTCDate(date.getUTCDate() + 7 * amount);
+  else if (interval.unit === "day") date.setUTCDate(date.getUTCDate() + amount);
+  else return fromWallMilliseconds(milliseconds + FIXED_INTERVAL_MS[interval.unit] * amount);
+  return fromWallMilliseconds(date.getTime());
+}
+function roundCalendarDown(milliseconds, interval) {
+  const date = new Date(milliseconds);
+  const multiple = interval.value ?? interval.count ?? 1;
+  if (interval.unit === "year") return utcFromComponents(Math.floor(date.getUTCFullYear() / multiple) * multiple, 0, 1, 0, 0, 0, 0);
+  if (interval.unit === "month") return utcFromComponents(date.getUTCFullYear(), Math.floor(date.getUTCMonth() / multiple) * multiple, 1, 0, 0, 0, 0);
+  if (interval.unit === "day") return utcFromComponents(date.getUTCFullYear(), date.getUTCMonth(), Math.floor(date.getUTCDate() / multiple) * multiple, 0, 0, 0, 0);
+  if (interval.unit === "week") {
+    const mondayAnchor = utcFromComponents(2e3, 0, 3, 0, 0, 0, 0);
+    const day = utcFromComponents(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate(), 0, 0, 0, 0);
+    return mondayAnchor + Math.floor((day - mondayAnchor) / (multiple * 7 * MS_PER_DAY)) * multiple * 7 * MS_PER_DAY;
   }
-  return fromWallMilliseconds(milliseconds + FIXED_INTERVAL_MS[interval.unit] * interval.value * count);
+  return null;
 }
 function roundToInterval(time, interval, direction = "floor") {
   assertOneOf(direction, ["floor", "ceil"], "rounding direction");
   assertValidTime(time, "time");
   const milliseconds = toWallMilliseconds(time);
-  if (interval.unit === "month" || interval.unit === "year") {
-    const date = new Date(milliseconds);
-    const multiple = interval.value;
-    const field = interval.unit === "year" ? date.getUTCFullYear() : date.getUTCFullYear() * 12 + date.getUTCMonth();
-    let rounded = direction === "ceil" ? Math.ceil(field / multiple) * multiple : Math.floor(field / multiple) * multiple;
-    const isBoundary = interval.unit === "year" ? date.getUTCMonth() === 0 && date.getUTCDate() === 1 && milliseconds === utcFromComponents(date.getUTCFullYear(), 0, 1, 0, 0, 0, 0) : date.getUTCDate() === 1 && milliseconds === utcFromComponents(date.getUTCFullYear(), date.getUTCMonth(), 1, 0, 0, 0, 0);
-    if (direction === "ceil" && isBoundary) rounded = field;
-    return interval.unit === "year" ? fromWallMilliseconds(utcFromComponents(rounded, 0, 1, 0, 0, 0, 0)) : fromWallMilliseconds(utcFromComponents(Math.floor(rounded / 12), rounded % 12, 1, 0, 0, 0, 0));
+  if (["year", "month", "week", "day"].includes(interval.unit)) {
+    const floor = roundCalendarDown(milliseconds, interval);
+    if (direction === "floor" || floor === milliseconds) return fromWallMilliseconds(floor);
+    return addInterval(fromWallMilliseconds(floor), interval);
   }
-  const size = FIXED_INTERVAL_MS[interval.unit] * interval.value;
+  const size = FIXED_INTERVAL_MS[interval.unit] * (interval.value ?? interval.count ?? 1);
   const operation = direction === "ceil" ? Math.ceil : Math.floor;
   return fromWallMilliseconds(operation(milliseconds / size) * size);
 }
@@ -4920,12 +4931,13 @@ function formatTime(time, nanoseconds = 0, format = DATE_TIME_FORMATS.dateTimeSe
     m: date.getUTCMinutes(),
     ss: pad(date.getUTCSeconds()),
     s: date.getUTCSeconds(),
-    a: names.ampmNames[hour24 < 12 ? 0 : 1]
+    tt: names.ampmNames[hour24 < 12 ? 0 : 1],
+    t: names.ampmNames[hour24 < 12 ? 0 : 1].charAt(0)
   };
   let effective = options.twelveHourClock ? format.replace(/HH/g, "hh").replace(/\bH\b/g, "h") : format;
-  if (options.twelveHourClock && /(?:hh|\bh\b)/.test(effective) && !/(^|[^A-Za-z])a([^A-Za-z]|$)/.test(effective)) effective += " a";
-  return effective.replace(/S{1,9}|yyyy|MMMMM|MMMM|EEEE|dddd|MMM|EEE|ddd|yy|MM|dd|HH|hh|mm|ss|M|d|H|h|m|s|a/g, (token) => {
-    if (token[0] === "S") return fraction.slice(0, token.length);
+  if (options.twelveHourClock && /(?:hh|\bh\b)/.test(effective) && !/(^|[^A-Za-z])tt?([^A-Za-z]|$)/.test(effective)) effective += " tt";
+  return effective.replace(/f{1,9}|yyyy|MMMMM|MMMM|dddd|MMM|ddd|yy|MM|dd|HH|hh|mm|ss|tt|M|d|H|h|m|s|t/g, (token) => {
+    if (token[0] === "f") return fraction.slice(0, token.length);
     return String(values[token]);
   });
 }
@@ -5679,6 +5691,11 @@ function createTimelineInteraction({ canvas, emitter, model, getFrame, actions }
 
 // src/engine/timeline/model.js
 var own2 = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
+var floorDiv2 = (value, divisor) => {
+  let result = value / divisor;
+  if (value < 0n && value % divisor !== 0n) result -= 1n;
+  return result;
+};
 var DATA_KEYS = ["entities", "events", "entityTypes", "eventTypes", "ordering", "timeSeriesCharts", "timeSeriesChartStacks"];
 var ENTITY_KEYS = ["color", "data", "fadeOutsideRange", "fontIcon", "glyph", "label", "labelColor", "lineWidth", "type"];
 var EVENT_KEYS = ["color", "data", "entityIds", "fontIcon", "lineWidth", "showArrows", "time", "timeNanoseconds", "type"];
@@ -6066,9 +6083,32 @@ var TimelineModel = class {
       }
     }
     const padding = (end - start) / 20n;
+    start -= padding;
+    end += padding;
+    if (bounds) {
+      const width = end - start;
+      let innerStart = start + width / 20n;
+      let innerEnd = start + width * 19n / 20n;
+      const times = [
+        ...Object.values(this._model.events).flatMap((event) => [event.range.start.epochNanoseconds, event.range.end.epochNanoseconds]),
+        ...Object.values(this._model.charts).flatMap((chart) => chart.data.map((point) => point.epochNanoseconds)),
+        ...this._markers.flatMap((marker) => [marker.range.start.epochNanoseconds, marker.range.end.epochNanoseconds])
+      ].sort((left, right) => left < right ? -1 : left > right ? 1 : 0);
+      if (!times.some((time) => time >= innerStart && time <= innerEnd)) {
+        const before = [...times].reverse().find((time) => time <= innerStart);
+        const after = times.find((time) => time >= innerEnd);
+        if (before !== void 0 || after !== void 0) {
+          if (after === void 0 || before !== void 0 && after - innerEnd > innerStart - before) innerStart = before;
+          else innerEnd = after;
+          const fittedWidth = (innerEnd - innerStart) * 10n / 9n;
+          start = innerStart - fittedWidth / 20n;
+          end = start + fittedWidth;
+        }
+      }
+    }
     this._range = this._constrainRange({
-      start: normalizeTime(...fromEpochInput(start - padding)),
-      end: normalizeTime(...fromEpochInput(end + padding))
+      start: normalizeTime(...fromEpochInput(start)),
+      end: normalizeTime(...fromEpochInput(end))
     });
     return this.range();
   }
@@ -6078,8 +6118,8 @@ var TimelineModel = class {
     let end = candidate.end.epochNanoseconds;
     const resolution = this._model.resolution;
     const unit = BigInt(resolution.unitNanoseconds);
-    start = start / unit * unit;
-    end = end / unit * unit;
+    start = floorDiv2(start, unit) * unit;
+    end = floorDiv2(end, unit) * unit;
     if (end <= start) end = start + BigInt(resolution.unitNanoseconds);
     if (wrapping !== "off") {
       const base2 = normalizeTimeRange(WRAP_BASE_RANGES[wrapping]);
@@ -6102,7 +6142,7 @@ var TimelineModel = class {
       if (limit !== "auto") maximumWidth = ZOOM_UNITS_NS[limit.unit] * BigInt(Math.round((limit.value ?? 1) * 1e6)) / 1000000n;
       else if (dataBounds) {
         const dataWidth = dataBounds.end.epochNanoseconds - dataBounds.start.epochNanoseconds;
-        if (dataWidth > 0n) maximumWidth = dataWidth * 11n / 10n;
+        if (dataWidth > 0n) maximumWidth = dataWidth * 20n / 9n;
       }
       if (maximumWidth && end - start > maximumWidth) {
         const center = (start + end) / 2n;
@@ -6278,64 +6318,79 @@ function eventTimes(normalized) {
   });
   return times;
 }
-function lineLength(order, normalized) {
-  const positions = new Map(order.map((entity, index) => [entity.id, index]));
-  return Object.values(normalized.events).reduce((total, event) => {
-    const indexes = event.endpoints.all.map((id) => positions.get(id)).filter((index) => index !== void 0);
-    return indexes.length < 2 ? total : total + Math.max(...indexes) - Math.min(...indexes);
-  }, 0);
+function topologyCost(order, weights, outside = /* @__PURE__ */ new Map()) {
+  const positions = new Map(order.map((item, index) => [item, index]));
+  let total = 0;
+  weights.forEach((weight, key) => {
+    const [left, right] = key;
+    total += weight * Math.abs(positions.get(left) - positions.get(right));
+  });
+  order.forEach((item, index) => {
+    const pull = outside.get(item);
+    if (pull) total += pull.left * index + pull.right * (order.length - 1 - index);
+  });
+  return total;
 }
-function topologyOrder(entities, normalized, keyOrder) {
-  if (entities.length < 3) return entities;
-  const compareKeyOrder = (left, right) => keyOrder.get(left.id) - keyOrder.get(right.id);
-  let order = [...entities].sort(compareKeyOrder);
-  if (order.length <= 8) {
-    let best = order;
-    let bestLength = lineLength(best, normalized);
-    const source = [...order];
+function optimizeTopology(items, weights, outside, keyOrder) {
+  if (items.length < 2) return items;
+  const source = [...items].sort((left, right) => keyOrder(left) - keyOrder(right));
+  let best = source;
+  let bestCost = topologyCost(best, weights, outside);
+  if (source.length <= 8) {
     const used = /* @__PURE__ */ new Set();
     const candidate = [];
     const visit = () => {
       if (candidate.length === source.length) {
-        const length = lineLength(candidate, normalized);
-        if (length < bestLength) {
+        const cost = topologyCost(candidate, weights, outside);
+        if (cost < bestCost) {
           best = [...candidate];
-          bestLength = length;
+          bestCost = cost;
         }
         return;
       }
-      source.forEach((entity) => {
-        if (used.has(entity.id)) return;
-        used.add(entity.id);
-        candidate.push(entity);
+      source.forEach((item) => {
+        if (used.has(item)) return;
+        used.add(item);
+        candidate.push(item);
         visit();
         candidate.pop();
-        used.delete(entity.id);
+        used.delete(item);
       });
     };
     visit();
     return best;
   }
-  let improved = true;
-  while (improved) {
-    improved = false;
-    let bestLength = lineLength(order, normalized);
-    for (let from = 0; from < order.length; from++) {
-      for (let to = 0; to < order.length; to++) {
-        if (from === to) continue;
-        const next = [...order];
-        const [entity] = next.splice(from, 1);
-        next.splice(to, 0, entity);
-        const length = lineLength(next, normalized);
-        if (length < bestLength) {
-          order = next;
-          bestLength = length;
-          improved = true;
-        }
+  const degrees = new Map(source.map((item) => [item, 0]));
+  weights.forEach((weight, [left, right]) => {
+    degrees.set(left, degrees.get(left) + weight);
+    degrees.set(right, degrees.get(right) + weight);
+  });
+  const remaining = [...source].sort((left, right) => degrees.get(right) - degrees.get(left) || keyOrder(left) - keyOrder(right));
+  best = [remaining.shift()];
+  remaining.forEach((item) => {
+    let nextBest = null;
+    let nextCost = Infinity;
+    for (let index = 0; index <= best.length; index++) {
+      const candidate = [...best.slice(0, index), item, ...best.slice(index)];
+      const cost = topologyCost(candidate, weights, outside);
+      if (cost < nextCost) {
+        nextBest = candidate;
+        nextCost = cost;
       }
     }
-  }
-  return order;
+    best = nextBest;
+  });
+  return best;
+}
+function topologyPairs(normalized) {
+  const pairs = [];
+  Object.values(normalized.events).forEach((event) => {
+    const ids = event.endpoints.all;
+    for (let left = 0; left < ids.length; left++) {
+      for (let right = left + 1; right < ids.length; right++) pairs.push([ids[left], ids[right]]);
+    }
+  });
+  return pairs;
 }
 function compareEntities(a, b, ordering, times, keyOrder) {
   if (ordering === "keyorder") return keyOrder.get(a.id) - keyOrder.get(b.id);
@@ -6353,7 +6408,7 @@ function compareEntities(a, b, ordering, times, keyOrder) {
   return keyOrder.get(a.id) - keyOrder.get(b.id);
 }
 function groupPath(entity) {
-  const values = (entity.style.groupBy || []).map((key) => String(entity.input.data?.[key] ?? ""));
+  const values = (entity.style.groupBy || []).map((key) => String(entity.input.data?.[key] ?? "")).reverse();
   return [entity.typeName, ...values];
 }
 function rowId(kind, parts) {
@@ -6373,15 +6428,68 @@ function makeGroups(entities) {
   });
   return roots;
 }
+function orderTopologyGroups(roots, normalized, keyOrder) {
+  const pairs = topologyPairs(normalized);
+  const entityById = normalized.entities;
+  const firstOrder = (item) => Math.min(...item.entities.map((entity) => keyOrder.get(entity.id)));
+  const contains = (item, id) => item.entities.some((entity) => entity.id === id);
+  const orderLevel = (groups, parent = null, parentSiblings = [], inheritedSides = /* @__PURE__ */ new Map()) => {
+    if (!parent && !groups.size) return;
+    let items = parent && !groups.size ? [...parent.entities] : [...groups.values()];
+    const members = (item) => item.id ? [item.id] : item.entities.map((entity) => entity.id);
+    const itemFor = (id) => items.find((item) => members(item).includes(id));
+    const weights = /* @__PURE__ */ new Map();
+    const outside = new Map(items.map((item) => [item, { left: 0, right: 0 }]));
+    pairs.forEach(([leftId, rightId]) => {
+      const left = itemFor(leftId);
+      const right = itemFor(rightId);
+      if (left && right && left !== right) weights.set([left, right], 1);
+      else if (left || right) {
+        const inside = left || right;
+        const externalId = left ? rightId : leftId;
+        let side = inheritedSides.get(externalId);
+        if (!side && parentSiblings.length) {
+          const parentIndex = parentSiblings.indexOf(parent);
+          const siblingIndex = parentSiblings.findIndex((sibling) => contains(sibling, externalId));
+          if (siblingIndex >= 0) side = siblingIndex < parentIndex ? "left" : "right";
+        }
+        if (side) outside.get(inside)[side] += 1;
+      }
+    });
+    const orderKey = (item) => item.id ? keyOrder.get(item.id) : firstOrder(item);
+    if (!parent) {
+      items.sort((left, right) => {
+        const leftOrder = normalized.entityTypes.resolved[left.key]?.order ?? 0;
+        const rightOrder = normalized.entityTypes.resolved[right.key]?.order ?? 0;
+        return leftOrder - rightOrder || orderKey(left) - orderKey(right);
+      });
+      const ordered = [];
+      for (let index = 0; index < items.length; ) {
+        const order = normalized.entityTypes.resolved[items[index].key]?.order ?? 0;
+        let end = index + 1;
+        while (end < items.length && (normalized.entityTypes.resolved[items[end].key]?.order ?? 0) === order) end++;
+        ordered.push(...optimizeTopology(items.slice(index, end), weights, outside, orderKey));
+        index = end;
+      }
+      items = ordered;
+    } else items = optimizeTopology(items, weights, outside, orderKey);
+    if (groups.size) {
+      groups.clear();
+      items.forEach((item) => groups.set(item.key, item));
+      items.forEach((item) => {
+        const sides = new Map(inheritedSides);
+        items.forEach((sibling, index) => {
+          if (sibling === item) return;
+          sibling.entities.forEach((entity) => sides.set(entity.id, index < items.indexOf(item) ? "left" : "right"));
+        });
+        orderLevel(item.children, item, items, sides);
+      });
+    } else parent.entities = items;
+  };
+  orderLevel(roots);
+}
 function flattenGroups(groups, output, typeState) {
-  [...groups.values()].sort((a, b) => {
-    if (a.path.length === 1) {
-      const left = typeState.resolved[a.key]?.order ?? 0;
-      const right = typeState.resolved[b.key]?.order ?? 0;
-      if (left !== right) return left - right;
-    }
-    return compareText(a.key, b.key);
-  }).forEach((group) => {
+  [...groups.values()].forEach((group) => {
     const type = typeState.resolved[group.path[0]] || typeState.resolved.default;
     const isType = group.path.length === 1;
     const label = isType ? type.typeLabel === false ? "" : type.typeLabel || group.key : group.key;
@@ -6525,10 +6633,11 @@ function deriveRows(model, { y1 = 0, y2 = 100, lensOffset = 0 } = {}) {
   const times = eventTimes(normalized);
   const keyOrder = new Map(Object.keys(normalized.entities).map((id, index) => [id, index]));
   entities.sort((a, b) => compareEntities(a, b, normalized.ordering, times, keyOrder));
-  if (normalized.ordering === "shorteneventlines") entities = topologyOrder(entities, normalized, keyOrder);
   if (focus.size && options.focus.reorder) entities.sort((a, b) => Number(!focus.has(a.id)) - Number(!focus.has(b.id)));
   const natural = [];
-  flattenGroups(makeGroups(entities), natural, normalized.entityTypes);
+  const groups = makeGroups(entities);
+  if (normalized.ordering === "shorteneventlines") orderTopologyGroups(groups, normalized, keyOrder);
+  flattenGroups(groups, natural, normalized.entityTypes);
   const height = Math.max(0, y2 - y1);
   const standardHeight = options.entities.standardRowHeight;
   const entityRows = natural.filter((row) => row.type === "entity");
@@ -6991,7 +7100,7 @@ function drawCharts(ctx, model, geometry, xForTime, hitRegions, highlightedPoint
       ctx.restore();
       points.forEach(({ point, x, y }) => {
         const subItem = { index: point.index, subId: point.id, time: new Date(point.time.getTime()), timeNanoseconds: point.timeNanoseconds, value: point.value, x, y };
-        nearestPoints.push({ subItem, x, y });
+        nearestPoints.push({ chartId: chart.id, subItem, x, y });
         if (highlightedPointId === point.id) {
           ctx.save();
           ctx.fillStyle = chart.style.color;
@@ -7104,13 +7213,13 @@ function defaultScaleFormat(slot, options) {
   let format = DATE_TIME_FORMATS[slot] || DATE_TIME_FORMATS.dateTimeSeconds;
   if ((slot === "fullMonth" || slot === "fullMonthYear") && !options.dateTimeFormats?.[slot]) format = format.replace("MMMM", "MMMMM");
   if (options.dateOrder === "dmy") {
-    format = format.replace(/^MMM d, yyyy/, "d MMM yyyy").replace(/^MMM d/, "d MMM");
+    format = format.replace(/^MMMM d, yyyy/, "d MMMM yyyy").replace(/^MMMM d/, "d MMMM");
   }
   return options.dateTimeFormats?.[slot] || format;
 }
 function drawScaleTier(ctx, model, geometry, position, xForTime, range, hitRegions, interval, upper, y1, y2) {
   const options = model.options();
-  const calendar = interval.unit === "month" || interval.unit === "year";
+  const calendar = ["day", "week", "month", "year"].includes(interval.unit);
   const step = BigInt(Math.max(1, Math.round(interval.nanoseconds)));
   let tick = calendar ? normalizeTime(roundToInterval(range.start.time, interval, "ceil")).epochNanoseconds : range.start.epochNanoseconds - range.start.epochNanoseconds % step;
   if (!calendar && tick < range.start.epochNanoseconds) tick += step;
@@ -7208,7 +7317,7 @@ function drawScaleGuide(ctx, model, geometry, state, xForTime) {
   return { x, time, label };
 }
 function drawPings(ctx, model, rows, pings, xForTime, now) {
-  const paintedPoints = [];
+  const paintedBounds = [];
   pings.forEach((ping) => {
     const elapsed = now - ping.start;
     const cycle = elapsed / ping.options.time;
@@ -7218,35 +7327,73 @@ function drawPings(ctx, model, rows, pings, xForTime, now) {
     const alpha = Math.cos(amount * Math.PI / 2);
     const spread = 0.1 + (ping.options.spread - 0.1) * sineOut;
     const strokeWidth = 0.1 + (ping.options.strokeWidth - 0.1) * sineOut;
-    const points = [];
-    ping.ids.forEach((id) => {
+    const bounds = ping.ids.map((id) => {
       const event = model.normalized.events[id];
-      if (!event) return;
-      const x = xForTime(event.range.start);
-      event.endpoints.all.forEach((entityId) => {
-        const row = rows.entityIndex[entityId];
-        if (row) points.push({ x, y: (row.y1 + row.y2) / 2 });
-      });
-    });
-    const painted = ping.options.mode === "grouped" && points.length ? [{ x: points.reduce((sum, point) => sum + point.x, 0) / points.length, y: points.reduce((sum, point) => sum + point.y, 0) / points.length }] : points;
-    painted.forEach((point) => {
-      paintedPoints.push({ ...point, mode: ping.options.mode, alpha, spread, strokeWidth });
+      if (!event) return null;
+      const eventRows = event.endpoints.all.map((entityId) => rows.entityIndex[entityId]).filter(Boolean);
+      if (!eventRows.length) return null;
+      const centers = eventRows.map((row) => (row.y1 + row.y2) / 2);
+      return {
+        id,
+        x1: xForTime(event.range.start),
+        x2: xForTime(event.range.end),
+        y1: Math.min(...centers),
+        y2: Math.max(...centers)
+      };
+    }).filter(Boolean);
+    const painted = ping.options.mode === "grouped" && bounds.length ? [{
+      id: ping.ids.join("|"),
+      x1: Math.min(...bounds.map((item) => item.x1)),
+      x2: Math.max(...bounds.map((item) => item.x2)),
+      y1: Math.min(...bounds.map((item) => item.y1)),
+      y2: Math.max(...bounds.map((item) => item.y2))
+    }] : bounds;
+    painted.forEach((bound) => {
+      const point = bound.x1 === bound.x2 && bound.y1 === bound.y2;
+      const output = { ...bound, x: (bound.x1 + bound.x2) / 2, y: (bound.y1 + bound.y2) / 2, mode: ping.options.mode, alpha, spread, strokeWidth };
+      paintedBounds.push(output);
       ctx.strokeStyle = multiplyColorAlpha(ping.options.color, alpha);
       ctx.lineWidth = strokeWidth;
       ctx.beginPath();
-      ctx.arc(point.x, point.y, spread, 0, Math.PI * 2);
+      if (point) ctx.arc(bound.x1, bound.y1, spread, 0, Math.PI * 2);
+      else {
+        const margin = spread / Math.SQRT2;
+        const x1 = bound.x1 - margin;
+        const x2 = bound.x2 + margin;
+        const y1 = bound.y1 - margin;
+        const y2 = bound.y2 + margin;
+        const radius = bound.x1 === bound.x2 && bound.y1 !== bound.y2 ? margin : Math.min(4, (x2 - x1) / 2, (y2 - y1) / 2);
+        ctx.moveTo(x1 + radius, y1);
+        ctx.lineTo(x2 - radius, y1);
+        ctx.arcTo(x2, y1, x2, y1 + radius, radius);
+        ctx.lineTo(x2, y2 - radius);
+        ctx.arcTo(x2, y2, x2 - radius, y2, radius);
+        ctx.lineTo(x1 + radius, y2);
+        ctx.arcTo(x1, y2, x1, y2 - radius, radius);
+        ctx.lineTo(x1, y1 + radius);
+        ctx.arcTo(x1, y1, x1 + radius, y1, radius);
+        ctx.closePath();
+      }
       ctx.stroke();
     });
   });
-  return paintedPoints;
+  return paintedBounds;
+}
+function markerMargins(model) {
+  const markers = model._markers || [];
+  return {
+    top: markers.some((marker) => marker.style.showAtTop) ? 28 : 0,
+    bottom: markers.some((marker) => marker.style.showAtBottom) ? 28 : 0
+  };
 }
 function renderTimeline(ctx, size, model, state = {}) {
   const options = model.options();
   const width = Math.max(1, size.width);
   const height = Math.max(1, size.height);
   const scaleHeight = Math.round(options.scales.textSize * SCALE_ROWS);
-  const top = options.scales.showAtTop ? scaleHeight : 0;
-  const bottom = options.scales.showAtBottom ? scaleHeight : 0;
+  const margins = markerMargins(model);
+  const top = (options.scales.showAtTop ? scaleHeight : 0) + margins.top;
+  const bottom = (options.scales.showAtBottom ? scaleHeight : 0) + margins.bottom;
   ctx.clearRect(0, 0, width, height);
   ctx.fillStyle = options.backgroundColor;
   ctx.fillRect(0, 0, width, height);
@@ -7372,6 +7519,28 @@ var ZOOM_UNITS_NS2 = {
   month: 2629800000000000n,
   year: 31557600000000000n
 };
+var SCALE_RESOLUTION = { millisecond: 0, microsecond: 1, nanosecond: 2 };
+var WRAPPING_SCALE_INFO = {
+  day: { baseRanges: [{ start: 9466848e5, end: 9467712e5 }, { start: 0, end: 864e8 }, { start: 0, end: 864e11 }], intervalStep: { unit: "day", count: 1 }, wrappedZeroTime: 9466848e5 },
+  week: { baseRanges: [{ start: 9468576e5, end: 9474624e5 }, { start: 0, end: 6048e8 }, { start: 0, end: 6048e11 }], intervalStep: { unit: "week", count: 1 }, wrappedZeroTime: 9468576e5 },
+  month: { baseRanges: [{ start: 9466848e5, end: 9493632e5 }, { start: 0, end: 26784e8 }, { start: 0, end: 26784e11 }], intervalStep: { unit: "month", count: 1 }, wrappedZeroTime: 9466848e5 },
+  year: { baseRanges: [{ start: 9466848e5, end: 9783072e5 }, { start: -157248e8, end: 158976e8 }, { start: -157248e11, end: 158976e11 }], intervalStep: { unit: "year", count: 1 }, wrappedZeroTime: 9624096e5 }
+};
+function publicScaleInfo(model) {
+  const source = model.normalized.resolution;
+  const resolution = SCALE_RESOLUTION[source.resolution];
+  const originMilliseconds = source.origin / 1000000n - (source.origin < 0n && source.origin % 1000000n !== 0n ? 1n : 0n);
+  const zeroTime = resolution === 0 ? 0 : Number(originMilliseconds);
+  const scaleWrapping = model.options().scales.wrapping;
+  const wrapping = WRAPPING_SCALE_INFO[scaleWrapping];
+  return {
+    resolution,
+    zeroTime,
+    scaleWrapping,
+    wrappingInfo: wrapping ? { baseRanges: wrapping.baseRanges.map((range) => ({ ...range })), intervalStep: { ...wrapping.intervalStep } } : void 0,
+    wrappedZeroTime: scaleWrapping === "off" || resolution === 0 ? zeroTime : wrapping.wrappedZeroTime
+  };
+}
 function createController(container, options) {
   const model = new TimelineModel(options);
   const emitter = createEmitter({ allowDuplicates: true });
@@ -7632,7 +7801,7 @@ function createController(container, options) {
         if (widthNs > maximum) widthNs = maximum;
       } else if (model.normalized.bounds && direction === "out") {
         const dataWidth = model.normalized.bounds.end.epochNanoseconds - model.normalized.bounds.start.epochNanoseconds;
-        widthNs = widthNs > dataWidth * 11n / 10n ? dataWidth * 11n / 10n : widthNs;
+        widthNs = widthNs > dataWidth * 20n / 9n ? dataWidth * 20n / 9n : widthNs;
       }
       if (widthNs < 2n) widthNs = 2n;
       setRangeNanoseconds(center - widthNs / 2n, center + widthNs / 2n, "auto", false);
@@ -7696,7 +7865,7 @@ function createController(container, options) {
       requestDraw();
     },
     getScaleInfo() {
-      return { ...model.normalized.resolution };
+      return publicScaleInfo(model);
     },
     getEntity(id) {
       return model.getEntity(id);
@@ -7817,7 +7986,12 @@ function createController(container, options) {
       const hit = [...currentFrame().hitRegions].reverse().find((item) => x >= item.x1 && x <= item.x2 && y >= item.y1 && y <= item.y2);
       if (!hit) return { targetType: null, id: null };
       if (!hit.nearestPoints) return hit;
-      const nearest = [...hit.nearestPoints].sort((left, right) => Math.hypot(left.x - x, left.y - y) - Math.hypot(right.x - x, right.y - y))[0];
+      const nearestByChart = /* @__PURE__ */ new Map();
+      hit.nearestPoints.forEach((point) => {
+        const previous = nearestByChart.get(point.chartId);
+        if (!previous || Math.abs(point.x - x) < Math.abs(previous.x - x)) nearestByChart.set(point.chartId, point);
+      });
+      const nearest = [...nearestByChart.values()].sort((left, right) => Math.hypot(left.x - x, left.y - y) - Math.hypot(right.x - x, right.y - y))[0];
       const { nearestPoints, ...publicHit } = hit;
       return nearest ? { ...publicHit, subItem: nearest.subItem } : publicHit;
     }

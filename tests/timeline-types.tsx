@@ -33,9 +33,10 @@ timeline.on('click', event => {
 });
 
 const scale = timeline.private.getScaleInfo();
-const origin: bigint = scale.origin;
+const resolution: 0 | 1 | 2 = scale.resolution;
+const zeroTime: number = scale.zeroTime;
 const options = timeline.private.options();
-void [origin, options];
+void [resolution, zeroTime, options];
 // @ts-expect-error the restricted private surface does not expose controller internals
 timeline.private.canvas;
 
