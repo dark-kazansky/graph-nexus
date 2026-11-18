@@ -12,6 +12,8 @@
     "test:api": "node tests/api.spec.mjs",
     "test:timeline": "node tests/timeline.spec.mjs",
     "test:timeline:parity": "node tests/timeline-parity.spec.mjs",
+    "test:types": "npx --yes --package typescript@5.7.3 tsc -p tests/tsconfig.timeline.json",
+    "test:wrappers": "node tests/timeline-wrappers.mjs",
     "test:3d": "node tests/view3d.spec.mjs",
     "example:centrality": "cd Examples/Centrality && ./run.sh",
     "example:aggregated-links": "cd Examples/AggregatedLinks && ./run.sh",
@@ -31,8 +33,14 @@
       "require": "./dist/graph-nexus.cjs"
     },
     "./umd": "./dist/graph-nexus.umd.js",
-    "./react": "./integrations/react/index.js",
-    "./vue": "./integrations/vue/index.js",
+    "./react": {
+      "types": "./integrations/react/index.d.ts",
+      "import": "./integrations/react/index.js"
+    },
+    "./vue": {
+      "types": "./integrations/vue/index.d.ts",
+      "import": "./integrations/vue/index.js"
+    },
     "./angular": "./integrations/angular/graph-nexus.component.ts",
     "./assets/*": "./assets/*",
     "./package.json": "./package.json"

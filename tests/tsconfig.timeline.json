@@ -1,0 +1,22 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "strict": true,
+    "noEmit": true,
+    "jsx": "react-jsx",
+    "experimentalDecorators": true,
+    "baseUrl": "..",
+    "paths": {
+      "graph-nexus": ["src/graph-nexus.d.ts"],
+      "graph-nexus/react": ["integrations/react/index.d.ts"],
+      "graph-nexus/vue": ["integrations/vue/index.d.ts"],
+      "graph-nexus/angular": ["integrations/angular/graph-nexus.component.ts"]
+    }
+  },
+  "files": [
+    "timeline-types-stubs.d.ts",
+    "timeline-types.tsx"
+  ]
+}

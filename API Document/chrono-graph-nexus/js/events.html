@@ -154,7 +154,7 @@ timeline.on('click', clickHandler);</pre>
 <p>Because the events happen simultaneously, we imagine they are folded behind the timeline. To "unfold" them, event folds can be clicked and opened which brings the individual events into view.</p>
 <p>The event folds are only visible once the timeline is sufficiently zoomed in so that any event summary they're part of has been resolved to single event times. Only one event fold can be open at a time.</p>
 <p>All events within the fold have the same time stamp, shown by where the fold is attached to the scale. The time is accessible via the <code class="black">Event</code> object, so a tooltip can be added if needed.</p>
-<p>Event folds are hidden by default. Enable them with <code class="black">timeline.options({ events: { showEventFolds: true } })</code>.</p>
+<p>Event folds are shown by default. Hide them with <code class="black">timeline.options({ events: { showEventFolds: false } })</code>.</p>
 <p>When interacting with the fold, the <code class="black">targetType</code> in the event handler is 'fold' and the <code class="black">eventIds</code> property contains the ids of the events within the fold:</p>
 <pre>function clickHandler({ targetType, eventIds }) {
   // the user clicked a fold

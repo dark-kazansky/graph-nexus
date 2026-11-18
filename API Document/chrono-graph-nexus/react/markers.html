@@ -92,10 +92,11 @@
 <h1>Markers</h1>
 <span id="markers"></span>
 <p>Markers allow you to flag a specific time or time range with a line that vertically crosses all the visible entities on the timeline.</p>
-<p>Add markers inside the Timeline <code class="black">data</code> prop.</p>
+<p>Pass markers through the Timeline <code class="black">markers</code> prop. Markers remain separate from the entity/event <code class="black">data</code> prop.</p>
 <p>By default, markers inherit their colors and text size from the <code class="black">scales</code> options. However, markers can be individually styled by specifying <code class="black">color</code>, <code class="black">fontIcon</code> or <code class="black">labelColor</code> and other options in the <a href="api.html#Marker"><code class="black">Marker</code></a> object.</p>
 <pre>&lt;Timeline
-  data={{ entities, events, markers: [
+  data={{ entities, events }}
+  markers={[
     {
       label: 'Incident',
       time: {
@@ -109,7 +110,7 @@
       color: '#a3c096',
       labelColor: '#219ebc',
     },
-  ] }}
+  ]}
 /&gt;</pre>
 <p>See more in the Markers story.</p>
 <nav class="page-nav" aria-label="Previous and next page">

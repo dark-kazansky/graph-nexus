@@ -108,7 +108,8 @@ const storedDate = '2016-05-22T15:58:33.592Z';
 const dateToUse = new Date(storedDate);
 
 &lt;Timeline
-  data={{ entities, events, markers: [{ label: 'dateInLocalTime', time: dateToUse }] }}
+  data={{ entities, events }}
+  markers={[{ label: 'dateInLocalTime', time: dateToUse }]}
 /&gt;</pre>
 <p>Chrono Nexus will then display the date in the user's time zone.</p>
 <p>If your dates don't have time zones, when JavaScript creates the date object it will assume the date is in local time already:</p>
@@ -135,7 +136,8 @@ const convertedDate = myCustomDateConverter(storedDate);
 const dateToUse = new Date(convertedDate.time);
 
 &lt;Timeline
-  data={{ entities, events, markers: [{ label: 'dateInConvertedTime', time: dateToUse }] }}
+  data={{ entities, events }}
+  markers={[{ label: 'dateInConvertedTime', time: dateToUse }]}
 /&gt;</pre>
 <p>Passing this value to Chrono Nexus will display dates in the converted time.</p>
 <h2 id="millisecond-conversions">Millisecond Conversions<a class="heading-anchor" href="#millisecond-conversions" aria-label="Link to this section">#</a></h2>

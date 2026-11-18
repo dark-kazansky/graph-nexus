@@ -51,12 +51,15 @@ const timelineData = {
 // Direct synchronous factory.
 const timeline = createTimeline({ container: 'timeline', options: {} });
 timeline.set(timelineData);
+timeline.markers([{ label: 'Launch', time: new Date(2025, 0, 15, 10, 0) }]);
 timeline.fit();
 
 // Generic asynchronous factory with registry and callback support.
 const registeredTimeline = await GraphNexus.create({ container: 'timeline-2', type: 'timeline' });
 registeredTimeline.set(timelineData);
 ```
+
+Markers use the separate `timeline.markers()` API. The default Timeline configuration shows event folds, uses a 12-hour clock, and logs validation warnings. Set `events.showEventFolds`, `scales.twelveHourClock`, or `showWarnings` to `false` to disable them.
 
 ### No build step
 
@@ -72,20 +75,20 @@ Copy `dist/graph-nexus.umd.js` into your app:
 import { Chart, TimeBar, Timeline } from 'graph-nexus/react';
 <Chart data={graphData} options={{ handMode: true }} on={{ click: e => {} }}
        onReady={chart => chart.layout()} style={{ height: 600 }} />
-<Timeline data={timelineData} options={{}} on={{ click: e => {} }}
+<Timeline data={timelineData} markers={timelineMarkers} options={{}} on={{ click: e => {} }}
           onReady={timeline => timeline.fit()} style={{ height: 400 }} />
 ```
 
 ```js
 // Vue 3
 import { GraphNexusChart, GraphNexusTimeBar, GraphNexusTimeline } from 'graph-nexus/vue';
-// <GraphNexusTimeline :data="timelineData" :options="options" @ready="timeline => timeline.fit()" @click="onClick" />
+// <GraphNexusTimeline :data="timelineData" :markers="timelineMarkers" :options="options" @ready="timeline => timeline.fit()" @click="onClick" />
 ```
 
 ```ts
 // Angular: import the standalone components from the TypeScript source
 import { GraphNexusChartComponent, GraphNexusTimeBarComponent, GraphNexusTimelineComponent } from 'graph-nexus/angular';
-// <graph-nexus-timeline [data]="timelineData" [options]="options" (ready)="onReady($event)"></graph-nexus-timeline>
+// <graph-nexus-timeline [data]="timelineData" [markers]="timelineMarkers" [options]="options" (ready)="onReady($event)"></graph-nexus-timeline>
 ```
 
 ## Package entry points

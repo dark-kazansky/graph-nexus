@@ -28,7 +28,10 @@ await run('GraphNexus.components', () => GraphNexus.components.c && GraphNexus.c
 await run('Timeline generic/direct creation and coexistence', () => {
   const host = document.createElement('div'); host.style.cssText = 'width:200px;height:100px'; document.body.appendChild(host);
   const direct = createTimeline(host);
-  const ok = typeof timeline.set === 'function' && typeof direct.set === 'function' && direct.private.canvas.id !== timeline.private.canvas.id;
+  const directCanvas = host.querySelector('canvas');
+  const registeredCanvas = document.querySelector('#tl canvas');
+  const ok = typeof timeline.set === 'function' && typeof direct.set === 'function'
+    && directCanvas && registeredCanvas && directCanvas.id !== registeredCanvas.id;
   direct.destroy(); host.remove();
   return ok;
 });

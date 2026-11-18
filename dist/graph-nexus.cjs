@@ -1994,13 +1994,14 @@ function legacyArgs(props) {
   if ("type" in props) return [props.type];
   return [];
 }
-function createEmitter() {
+function createEmitter({ allowDuplicates = false } = {}) {
   const handlers = /* @__PURE__ */ new Map();
   const legacy = /* @__PURE__ */ new Map();
   function on(name, fn) {
     if (typeof fn !== "function") throw new TypeError(`on('${name}'): handler must be a function`);
-    if (!handlers.has(name)) handlers.set(name, /* @__PURE__ */ new Set());
-    handlers.get(name).add(fn);
+    if (!handlers.has(name)) handlers.set(name, allowDuplicates ? [] : /* @__PURE__ */ new Set());
+    if (allowDuplicates) handlers.get(name).push(fn);
+    else handlers.get(name).add(fn);
   }
   function off(name, fn) {
     if (name === void 0) {
@@ -2008,7 +2009,10 @@ function createEmitter() {
       return;
     }
     if (fn === void 0) handlers.delete(name);
-    else if (handlers.has(name)) handlers.get(name).delete(fn);
+    else if (handlers.has(name)) {
+      if (allowDuplicates) handlers.set(name, handlers.get(name).filter((handler) => handler !== fn));
+      else handlers.get(name).delete(fn);
+    }
   }
   function bind(name, fn) {
     const modern = name === "all" ? "all" : LEGACY_NAMES[name] || name;
@@ -2044,20 +2048,22 @@ function createEmitter() {
         get: () => prevented
       });
     }
-    const call = (fn, arg) => {
+    const call = (fn, arg, hasArgument = true) => {
       try {
-        fn(arg);
+        if (hasArgument) fn(arg);
+        else fn();
       } catch (err) {
         setTimeout(() => {
           throw err;
         });
       }
     };
-    [...handlers.get(name) || []].forEach((fn) => call(fn, event));
+    [...handlers.get(name) || []].forEach((fn) => call(fn, event, props !== void 0));
     [...handlers.get("all") || []].forEach((fn) => call(fn, { name, event }));
     return prevented;
   }
-  const has = (name) => (handlers.get(name)?.size || 0) + (handlers.get("all")?.size || 0) > 0;
+  const count = (collection) => allowDuplicates ? collection?.length || 0 : collection?.size || 0;
+  const has = (name) => count(handlers.get(name)) + count(handlers.get("all")) > 0;
   return { on, off, bind, unbind, emit, has, clear: () => {
     handlers.clear();
     legacy.clear();
@@ -4242,7 +4248,7 @@ var DEFAULT_OPTIONS = deepFreeze({
     heatmapValue: null,
     joinStyle: "auto",
     revealHeatmapAlpha: 1,
-    showEventFolds: false,
+    showEventFolds: true,
     showLines: "all"
   },
   focus: { backgroundColor: "#8b041b", reorder: true, showEventsOnNeighbors: false },
@@ -4260,12 +4266,12 @@ var DEFAULT_OPTIONS = deepFreeze({
     showAtTop: true,
     textColor: "#e5e8eb",
     textSize: 14,
-    twelveHourClock: false,
+    twelveHourClock: true,
     wrapping: "off",
     zoomOutLimit: "auto"
   },
   showLensHighlight: true,
-  showWarnings: false,
+  showWarnings: true,
   timeSeriesCharts: { position: "top", sizePercent: 25 }
 });
 function cloneDefaults() {
@@ -4707,6 +4713,11 @@ var RESOLUTIONS = Object.freeze({
 });
 var NS_PER_MS = 1000000n;
 var MS_PER_DAY = 864e5;
+var SAFE_INTEGER_SPAN = BigInt(Number.MAX_SAFE_INTEGER) - BigInt(Number.MIN_SAFE_INTEGER);
+var SAFE_SPAN_NANOSECONDS = Object.freeze({
+  nanosecond: SAFE_INTEGER_SPAN / 1000000n * 1000000n,
+  microsecond: SAFE_INTEGER_SPAN / 1000n * 1000000n
+});
 function utcFromComponents(year, month, day, hours, minutes, seconds, milliseconds) {
   const date = /* @__PURE__ */ new Date(0);
   date.setUTCFullYear(year, month, day);
@@ -4790,8 +4801,11 @@ function chooseResolution(times, showWarnings = false) {
   const midpoint = (minimum + maximum) / 2n;
   const resolution = candidates.find((name) => {
     const divisor2 = BigInt(RESOLUTIONS[name]);
-    const extent = maximum - minimum;
-    return extent / divisor2 <= BigInt(Number.MAX_SAFE_INTEGER);
+    const origin2 = floorDiv(midpoint, divisor2) * divisor2;
+    const encodedMinimum = (minimum - origin2) / divisor2;
+    const encodedMaximum = (maximum - origin2) / divisor2;
+    const safeSpan = SAFE_SPAN_NANOSECONDS[name];
+    return (!safeSpan || maximum - minimum < safeSpan) && encodedMinimum >= BigInt(Number.MIN_SAFE_INTEGER) && encodedMaximum <= BigInt(Number.MAX_SAFE_INTEGER);
   }) || "millisecond";
   if (resolution !== requested) {
     warn(`Timeline ${requested} precision is unsafe for this time span; using ${resolution} precision.`, showWarnings);
@@ -4819,6 +4833,23 @@ function selectInterval(startNanoseconds, endNanoseconds, pixels, minimumPixels 
   const desired = Number(end - start) * minimumPixels / pixels;
   return INTERVAL_CANDIDATES.find((interval) => interval.nanoseconds >= desired) || INTERVAL_CANDIDATES[INTERVAL_CANDIDATES.length - 1];
 }
+var AGGREGATION_INTERVALS = Object.freeze([
+  ...["nanosecond", "microsecond", "millisecond"].flatMap((unit, unitIndex) => [1, 2, 5, 10, 20, 50, 100, 200, 500].map((value) => ({ unit, value, nanoseconds: value * 1e3 ** unitIndex }))),
+  ...[1, 2, 5, 10, 15, 30].map((value) => ({ unit: "second", value, nanoseconds: value * 1e9 })),
+  ...[1, 2, 5, 10, 15, 30].map((value) => ({ unit: "minute", value, nanoseconds: value * 6e10 })),
+  ...[1, 2, 6, 12].map((value) => ({ unit: "hour", value, nanoseconds: value * 36e11 })),
+  ...[1, 2].map((value) => ({ unit: "day", value, nanoseconds: value * 864e11 })),
+  { unit: "week", value: 1, nanoseconds: 6048e11 },
+  ...[1, 3, 6].map((value) => ({ unit: "month", value, nanoseconds: value * 26298e11 })),
+  ...[1, 2, 5, 10, 20, 50, 100, 200, 500, 1e3].map((value) => ({ unit: "year", value, nanoseconds: value * 315576e11 }))
+]);
+function selectAggregationInterval(startNanoseconds, endNanoseconds, pixels) {
+  const start = typeof startNanoseconds === "bigint" ? startNanoseconds : BigInt(startNanoseconds);
+  const end = typeof endNanoseconds === "bigint" ? endNanoseconds : BigInt(endNanoseconds);
+  assertFiniteNumber(pixels, "pixels", { positive: true });
+  const desired = Number(end - start) * 8 / pixels;
+  return AGGREGATION_INTERVALS.find((interval) => interval.nanoseconds >= desired) || AGGREGATION_INTERVALS[AGGREGATION_INTERVALS.length - 1];
+}
 var FIXED_INTERVAL_MS = {
   nanosecond: 1e-6,
   microsecond: 1e-3,
@@ -4829,6 +4860,34 @@ var FIXED_INTERVAL_MS = {
   day: MS_PER_DAY,
   week: 7 * MS_PER_DAY
 };
+function addInterval(time, interval, count = 1) {
+  assertValidTime(time, "time");
+  assertFiniteNumber(count, "interval count");
+  const milliseconds = toWallMilliseconds(time);
+  if (interval.unit === "month" || interval.unit === "year") {
+    const date = new Date(milliseconds);
+    const amount = interval.value * count;
+    return interval.unit === "year" ? fromWallMilliseconds(utcFromComponents(date.getUTCFullYear() + amount, date.getUTCMonth(), date.getUTCDate(), date.getUTCHours(), date.getUTCMinutes(), date.getUTCSeconds(), date.getUTCMilliseconds())) : fromWallMilliseconds(utcFromComponents(date.getUTCFullYear(), date.getUTCMonth() + amount, date.getUTCDate(), date.getUTCHours(), date.getUTCMinutes(), date.getUTCSeconds(), date.getUTCMilliseconds()));
+  }
+  return fromWallMilliseconds(milliseconds + FIXED_INTERVAL_MS[interval.unit] * interval.value * count);
+}
+function roundToInterval(time, interval, direction = "floor") {
+  assertOneOf(direction, ["floor", "ceil"], "rounding direction");
+  assertValidTime(time, "time");
+  const milliseconds = toWallMilliseconds(time);
+  if (interval.unit === "month" || interval.unit === "year") {
+    const date = new Date(milliseconds);
+    const multiple = interval.value;
+    const field = interval.unit === "year" ? date.getUTCFullYear() : date.getUTCFullYear() * 12 + date.getUTCMonth();
+    let rounded = direction === "ceil" ? Math.ceil(field / multiple) * multiple : Math.floor(field / multiple) * multiple;
+    const isBoundary = interval.unit === "year" ? date.getUTCMonth() === 0 && date.getUTCDate() === 1 && milliseconds === utcFromComponents(date.getUTCFullYear(), 0, 1, 0, 0, 0, 0) : date.getUTCDate() === 1 && milliseconds === utcFromComponents(date.getUTCFullYear(), date.getUTCMonth(), 1, 0, 0, 0, 0);
+    if (direction === "ceil" && isBoundary) rounded = field;
+    return interval.unit === "year" ? fromWallMilliseconds(utcFromComponents(rounded, 0, 1, 0, 0, 0, 0)) : fromWallMilliseconds(utcFromComponents(Math.floor(rounded / 12), rounded % 12, 1, 0, 0, 0, 0));
+  }
+  const size = FIXED_INTERVAL_MS[interval.unit] * interval.value;
+  const operation = direction === "ceil" ? Math.ceil : Math.floor;
+  return fromWallMilliseconds(operation(milliseconds / size) * size);
+}
 function pad(value, width = 2) {
   return String(value).padStart(width, "0");
 }
@@ -4842,6 +4901,7 @@ function formatTime(time, nanoseconds = 0, format = DATE_TIME_FORMATS.dateTimeSe
   const values = {
     yyyy: pad(date.getUTCFullYear(), 4),
     yy: pad(date.getUTCFullYear() % 100, 2),
+    MMMMM: names.fullMonthNames[date.getUTCMonth()],
     MMMM: names.fullMonthNamesInDate[date.getUTCMonth()],
     MMM: names.shortMonthNames[date.getUTCMonth()],
     MM: pad(date.getUTCMonth() + 1),
@@ -4862,8 +4922,9 @@ function formatTime(time, nanoseconds = 0, format = DATE_TIME_FORMATS.dateTimeSe
     s: date.getUTCSeconds(),
     a: names.ampmNames[hour24 < 12 ? 0 : 1]
   };
-  const effective = options.twelveHourClock ? format.replace(/HH/g, "hh").replace(/\bH\b/g, "h") : format;
-  return effective.replace(/S{1,9}|yyyy|MMMM|EEEE|dddd|MMM|EEE|ddd|yy|MM|dd|HH|hh|mm|ss|M|d|H|h|m|s|a/g, (token) => {
+  let effective = options.twelveHourClock ? format.replace(/HH/g, "hh").replace(/\bH\b/g, "h") : format;
+  if (options.twelveHourClock && /(?:hh|\bh\b)/.test(effective) && !/(^|[^A-Za-z])a([^A-Za-z]|$)/.test(effective)) effective += " a";
+  return effective.replace(/S{1,9}|yyyy|MMMMM|MMMM|EEEE|dddd|MMM|EEE|ddd|yy|MM|dd|HH|hh|mm|ss|M|d|H|h|m|s|a/g, (token) => {
     if (token[0] === "S") return fraction.slice(0, token.length);
     return String(values[token]);
   });
@@ -4932,6 +4993,11 @@ function wrappedIntersects(itemRange, visibleRange, wrapping = "off") {
 }
 
 // src/engine/timeline/aggregation.js
+var DENSITY_TRANSITION_TIME = 300;
+var REVEAL_TRANSITION_TIME = 150;
+var FOLD_TRANSITION_TIME = 150;
+var MAX_REVEALED_CELL_FADE = 0.5;
+var SUMMARY_JOIN_DISTANCE = 8;
 function eventValue(event, key) {
   if (key === null) return 1;
   const value = event.input.data?.[key];
@@ -4984,28 +5050,95 @@ function visibleEvents(model, rows) {
   const rowEntities = new Set(rows.rows.flatMap((row) => row.entityIds));
   return Object.values(model.normalized.events).filter((event) => model.inRange(event.id) && event.endpoints.all.some((id) => rowEntities.has(id)));
 }
-function buildHeatmap(model, rows, events, xForTime, timelineBounds, alpha) {
+function transitionValue(transition, now, duration) {
+  if (!transition) return 0;
+  const amount = Math.max(0, Math.min(1, (now - transition.startedAt) / duration));
+  return transition.from + (transition.target - transition.from) * amount;
+}
+var AggregationState = class {
+  constructor() {
+    this.density = null;
+    this.reveals = /* @__PURE__ */ new Map();
+  }
+  reset() {
+    this.density = null;
+    this.reveals.clear();
+  }
+  densityAlpha(target, now) {
+    if (!this.density) {
+      this.density = { from: target, target, startedAt: now };
+      return target;
+    }
+    const current = transitionValue(this.density, now, DENSITY_TRANSITION_TIME);
+    if (target !== this.density.target) this.density = { from: current, target, startedAt: now };
+    const value = transitionValue(this.density, now, DENSITY_TRANSITION_TIME);
+    if (Math.abs(value - this.density.target) < 1e-9) this.density = { from: target, target, startedAt: now };
+    return value;
+  }
+  revealAlphas(ids, now) {
+    const active = new Set(ids);
+    active.forEach((id) => {
+      const prior = this.reveals.get(id);
+      if (!prior) this.reveals.set(id, { from: 0, target: 1, startedAt: now });
+      else if (prior.target !== 1) this.reveals.set(id, { from: transitionValue(prior, now, REVEAL_TRANSITION_TIME), target: 1, startedAt: now });
+    });
+    this.reveals.forEach((prior, id) => {
+      if (!active.has(id) && prior.target !== 0) {
+        this.reveals.set(id, { from: transitionValue(prior, now, REVEAL_TRANSITION_TIME), target: 0, startedAt: now });
+      }
+    });
+    const values = /* @__PURE__ */ new Map();
+    this.reveals.forEach((transition, id) => {
+      const value = transitionValue(transition, now, REVEAL_TRANSITION_TIME);
+      if (value > 0) values.set(id, value);
+      if (transition.target === 0 && value <= 0) this.reveals.delete(id);
+      else if (Math.abs(value - transition.target) < 1e-9) this.reveals.set(id, { from: transition.target, target: transition.target, startedAt: now });
+    });
+    return values;
+  }
+  isActive(now) {
+    const densityActive = this.density && Math.abs(transitionValue(this.density, now, DENSITY_TRANSITION_TIME) - this.density.target) > 1e-9;
+    const revealActive = [...this.reveals.values()].some((transition) => Math.abs(transitionValue(transition, now, REVEAL_TRANSITION_TIME) - transition.target) > 1e-9);
+    return !!densityActive || revealActive;
+  }
+};
+function fixedBucketRange(time, interval) {
+  const size = BigInt(Math.round(interval.nanoseconds));
+  let start = time.epochNanoseconds / size * size;
+  if (time.epochNanoseconds < 0n && time.epochNanoseconds % size !== 0n) start -= size;
+  return {
+    start: normalizeTime(Number(start / 1000000n), Number(start % 1000000n)),
+    end: normalizeTime(Number((start + size) / 1000000n), Number((start + size) % 1000000n))
+  };
+}
+function bucketRange(time, interval) {
+  if (interval.unit !== "month" && interval.unit !== "year") return fixedBucketRange(time, interval);
+  const start = normalizeTime(roundToInterval(time.time, interval));
+  return { start, end: normalizeTime(addInterval(start.time, interval)) };
+}
+function buildHeatmap(model, rows, events, xForTime, timelineBounds, range, alpha, revealAlphas) {
   if (alpha <= 0) return [];
   const options = model.options().events;
-  const width = Math.max(1, timelineBounds.x2 - timelineBounds.x1);
-  const bucketWidth = Math.max(4, Math.min(20, width / Math.max(1, Math.sqrt(events.length))));
+  const pixels = Math.max(1, timelineBounds.x2 - timelineBounds.x1);
+  const interval = selectAggregationInterval(range.start.epochNanoseconds, range.end.epochNanoseconds, pixels);
   const buckets = /* @__PURE__ */ new Map();
+  const eventRows = [...new Set(Object.values(rows.entityIndex))];
   events.forEach((event) => {
-    rows.rows.forEach((row) => row.entityIds.forEach((entityId) => {
+    eventRows.forEach((row) => row.entityIds.forEach((entityId) => {
       if (!contributes(event, entityId, options.heatmapDirection)) return;
       splitWrappedRange(event.range, model.options().scales.wrapping).forEach((segment) => {
-        const x1 = xForTime(segment.start);
-        const x2 = xForTime(segment.end);
-        const first = Math.floor((Math.min(x1, x2) - timelineBounds.x1) / bucketWidth);
-        const last = Math.floor((Math.max(x1, x2) - timelineBounds.x1) / bucketWidth);
-        for (let bucket = first; bucket <= last; bucket++) {
-          const key = `${row.id}|${bucket}`;
-          if (!buckets.has(key)) buckets.set(key, { row, bucket, entries: [], value: 0, start: segment.start, end: segment.end });
+        const visibleStart = segment.start.epochNanoseconds < range.start.epochNanoseconds ? range.start : segment.start;
+        const visibleEnd2 = segment.end.epochNanoseconds > range.end.epochNanoseconds ? range.end : segment.end;
+        if (visibleStart.epochNanoseconds > visibleEnd2.epochNanoseconds) return;
+        let bucket = bucketRange(visibleStart, interval);
+        while (bucket.start.epochNanoseconds <= visibleEnd2.epochNanoseconds) {
+          const key = `${row.id}|${bucket.start.epochNanoseconds}`;
+          if (!buckets.has(key)) buckets.set(key, { row, entries: [], value: 0, range: bucket });
           const item = buckets.get(key);
-          if (segment.start.epochNanoseconds < item.start.epochNanoseconds) item.start = segment.start;
-          if (segment.end.epochNanoseconds > item.end.epochNanoseconds) item.end = segment.end;
           item.entries.push({ event, entityId });
           item.value += eventValue(event, options.heatmapValue);
+          if (bucket.end.epochNanoseconds > visibleEnd2.epochNanoseconds) break;
+          bucket = bucketRange(bucket.end, interval);
         }
       });
     }));
@@ -5013,50 +5146,75 @@ function buildHeatmap(model, rows, events, xForTime, timelineBounds, alpha) {
   const values = [...buckets.values()].map((item) => item.value);
   const maximum = Math.max(1, ...values.map(Math.abs));
   return [...buckets.values()].map((item) => {
-    const padding = options.heatmapPadding ? 1 : 0;
+    const padding = options.heatmapPadding ? 0.5 : 0;
+    const x1 = xForTime(item.range.start);
+    const x2 = xForTime(item.range.end);
     const color2 = heatmapColor(options.heatmapColor, model, item.entries, item.value, values);
+    const revealAlpha = Math.max(0, ...item.entries.map(({ event }) => revealAlphas.get(event.id) || 0));
+    const cellAlpha = alpha * (1 - revealAlpha * model.options().events.revealHeatmapAlpha * MAX_REVEALED_CELL_FADE);
     return {
-      id: `_heatmap|${item.row.id}|${item.bucket}`,
+      id: `_heatmap|${item.row.id}|${item.range.start.epochNanoseconds}`,
       rowId: item.row.id,
       eventIds: [...new Set(item.entries.map((entry) => entry.event.id))],
-      x: timelineBounds.x1 + item.bucket * bucketWidth + padding,
+      x: Math.min(x1, x2) + padding,
       y: item.row.y1 + padding,
-      width: Math.max(1, bucketWidth - padding * 2),
+      width: Math.max(1, Math.abs(x2 - x1) - padding * 2),
       height: Math.max(1, item.row.height - padding * 2),
       value: item.value,
-      range: { start: item.start, end: item.end },
-      color: multiplyColorAlpha(color2, Math.min(1, Math.abs(item.value) / maximum) * alpha),
-      alpha
+      range: item.range,
+      color: multiplyColorAlpha(color2, Math.min(1, Math.abs(item.value) / maximum) * cellAlpha),
+      alpha: cellAlpha,
+      interval
     };
   });
 }
 function buildSummaries(model, rows, events, xForTime) {
-  const groups = /* @__PURE__ */ new Map();
-  events.forEach((event) => event.endpoints.all.forEach((entityId) => {
-    const row = rows.entityIndex[entityId];
-    if (!row) return;
-    const x = xForTime(event.range.start);
-    const key = `${row.id}|${Math.round(x / 8)}`;
-    if (!groups.has(key)) groups.set(key, { row, events: [], x });
-    groups.get(key).events.push(event);
-  }));
-  return [...groups.values()].filter((group) => group.events.length > 1).map((group, index) => ({
-    id: `_eventSummary|${index}`,
-    rowId: group.row.id,
-    eventIds: [...new Set(group.events.map((event) => event.id))],
-    range: {
-      start: group.events.reduce((a, event) => event.range.start.epochNanoseconds < a.epochNanoseconds ? event.range.start : a, group.events[0].range.start),
-      end: group.events.reduce((a, event) => event.range.end.epochNanoseconds > a.epochNanoseconds ? event.range.end : a, group.events[0].range.end)
-    },
-    x: group.x,
-    y: (group.row.y1 + group.row.y2) / 2,
-    y1: Math.min(...group.events.flatMap((event) => event.endpoints.all.map((id) => rows.entityIndex[id]).filter(Boolean).map((row) => (row.y1 + row.y2) / 2))),
-    y2: Math.max(...group.events.flatMap((event) => event.endpoints.all.map((id) => rows.entityIndex[id]).filter(Boolean).map((row) => (row.y1 + row.y2) / 2))),
-    color: averageColors(group.events.map((event) => resolveEventColor(model, event, group.row.entityIds[0])))
-  }));
+  const byRow = /* @__PURE__ */ new Map();
+  events.forEach((event) => {
+    const eventRows = new Set(event.endpoints.all.map((entityId) => rows.entityIndex[entityId]).filter(Boolean));
+    eventRows.forEach((row) => {
+      if (!byRow.has(row.id)) byRow.set(row.id, { row, entries: [] });
+      byRow.get(row.id).entries.push({ event, x: xForTime(event.range.start) });
+    });
+  });
+  const summaries = [];
+  byRow.forEach(({ row, entries }) => {
+    entries.sort((left, right) => left.x - right.x || left.event.id.localeCompare(right.event.id));
+    let chain = [];
+    const flush = () => {
+      if (chain.length < 2) {
+        chain = [];
+        return;
+      }
+      const chainEvents = chain.map((item) => item.event);
+      const relatedRows = chainEvents.flatMap((event) => event.endpoints.all.map((id) => rows.entityIndex[id]).filter(Boolean));
+      summaries.push({
+        id: `_eventSummary|${row.id}|${chain[0].event.id}|${chain.at(-1).event.id}`,
+        rowId: row.id,
+        eventIds: [...new Set(chainEvents.map((event) => event.id))],
+        range: {
+          start: chainEvents.reduce((a, event) => event.range.start.epochNanoseconds < a.epochNanoseconds ? event.range.start : a, chainEvents[0].range.start),
+          end: chainEvents.reduce((a, event) => event.range.end.epochNanoseconds > a.epochNanoseconds ? event.range.end : a, chainEvents[0].range.end)
+        },
+        x1: chain[0].x,
+        x2: chain.at(-1).x,
+        y: (row.y1 + row.y2) / 2,
+        y1: Math.min(...relatedRows.map((item) => (item.y1 + item.y2) / 2)),
+        y2: Math.max(...relatedRows.map((item) => (item.y1 + item.y2) / 2)),
+        color: averageColors(chainEvents.map((event) => resolveEventColor(model, event, row.entityIds[0])))
+      });
+      chain = [];
+    };
+    entries.forEach((entry) => {
+      if (chain.length && entry.x - chain.at(-1).x > SUMMARY_JOIN_DISTANCE) flush();
+      chain.push(entry);
+    });
+    flush();
+  });
+  return summaries;
 }
-function buildFolds(model, events, reveal, openFoldTime, openedAt, xForTime, now) {
-  if (!model.options().events.showEventFolds || reveal.size) return [];
+function buildFolds(model, events, revealAlphas, foldState, xForTime, now) {
+  if (!model.options().events.showEventFolds || revealAlphas.size) return [];
   const distinctX = [...new Set(events.map((event) => Math.round(xForTime(event.range.start))))].sort((a, b) => a - b);
   const minimumGap = distinctX.length < 2 ? Infinity : Math.min(...distinctX.slice(1).map((value, index) => value - distinctX[index]));
   if (minimumGap < 8) return [];
@@ -5067,60 +5225,97 @@ function buildFolds(model, events, reveal, openFoldTime, openedAt, xForTime, now
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(event);
   });
-  return [...groups.entries()].filter(([, items]) => items.length > 1).map(([time, items]) => ({
-    id: `_fold|${time}`,
-    time: BigInt(time),
-    eventIds: items.map((item) => item.id),
-    open: time === openFoldTime,
-    progress: time === openFoldTime ? Math.min(1, Math.max(0, (now - openedAt) / 180)) : 0
-  }));
+  return [...groups.entries()].filter(([, items]) => items.length > 1).map(([time, items]) => {
+    const progress = foldState.progress(time, now);
+    return {
+      id: `_fold|${time}`,
+      time: BigInt(time),
+      eventIds: items.map((item) => item.id),
+      open: foldState.openTime === time,
+      progress
+    };
+  });
 }
 var FoldState = class {
   constructor() {
     this.openTime = null;
-    this.openedAt = 0;
+    this.closingTime = null;
+    this.changedAt = 0;
   }
   toggle(time, now = Date.now()) {
     const value = time === null ? null : String(time);
-    this.openTime = this.openTime === value ? null : value;
-    this.openedAt = this.openTime ? now : 0;
+    if (this.openTime === value) {
+      this.closingTime = this.openTime;
+      this.openTime = null;
+    } else {
+      this.openTime = value;
+      this.closingTime = null;
+    }
+    this.changedAt = now;
     return this.openTime;
+  }
+  progress(time, now) {
+    const value = String(time);
+    if (this.openTime === value) return Math.min(1, Math.max(0, (now - this.changedAt) / FOLD_TRANSITION_TIME));
+    if (this.closingTime === value) {
+      const progress = 1 - Math.min(1, Math.max(0, (now - this.changedAt) / FOLD_TRANSITION_TIME));
+      if (progress <= 0) this.closingTime = null;
+      return progress;
+    }
+    return 0;
+  }
+  isActive(now) {
+    return (this.openTime !== null || this.closingTime !== null) && now - this.changedAt < FOLD_TRANSITION_TIME;
   }
   clearForReveal(revealIds) {
     if (revealIds.length) {
       this.openTime = null;
-      this.openedAt = 0;
+      this.closingTime = null;
+      this.changedAt = 0;
     }
   }
 };
 function aggregateEvents(model, rows, {
   xForTime,
   timelineBounds,
+  range,
   foldState = new FoldState(),
+  aggregationState = new AggregationState(),
   now = Date.now()
 } = {}) {
   const events = visibleEvents(model, rows);
   const reveal = new Set(model.reveal());
+  const revealAlphas = aggregationState.revealAlphas(reveal, now);
   foldState.clearForReveal([...reveal]);
   const threshold = model.options().events.heatmapThreshold;
-  const heatmapAlpha = threshold === 0 ? 1 : Math.max(0, Math.min(1, (events.length - threshold * 0.8) / Math.max(1, threshold * 0.2)));
-  const folds = heatmapAlpha < 1 ? buildFolds(model, events, reveal, foldState.openTime, foldState.openedAt, xForTime, now) : [];
+  const heatmapTarget = threshold === 0 || events.length >= threshold ? 1 : 0;
+  const heatmapAlpha = aggregationState.densityAlpha(heatmapTarget, now);
+  const detailAlpha = 1 - heatmapAlpha;
+  const folds = detailAlpha > 0 ? buildFolds(model, events, reveal, foldState, xForTime, now) : [];
   const foldEvents = new Set(folds.flatMap((fold) => fold.eventIds));
-  const summaries = heatmapAlpha < 1 ? buildSummaries(model, rows, events.filter((event) => !reveal.has(event.id) && !foldEvents.has(event.id)), xForTime) : [];
+  const summaries = detailAlpha > 0 ? buildSummaries(model, rows, events.filter((event) => !revealAlphas.has(event.id) && !foldEvents.has(event.id)), xForTime) : [];
   const summarized = new Set(summaries.flatMap((summary) => summary.eventIds));
-  const closedFoldEvents = new Set(folds.filter((fold) => !fold.open).flatMap((fold) => fold.eventIds));
-  const openFoldEvents = new Set(folds.filter((fold) => fold.open).flatMap((fold) => fold.eventIds));
-  const individual = events.filter((event) => reveal.has(event.id) || openFoldEvents.has(event.id) || !summarized.has(event.id) && !closedFoldEvents.has(event.id));
-  const heatmap = buildHeatmap(model, rows, events.filter((event) => !reveal.has(event.id)), xForTime, timelineBounds, heatmapAlpha);
+  const closedFoldEvents = new Set(folds.filter((fold) => fold.progress <= 0).flatMap((fold) => fold.eventIds));
+  const movingFoldEvents = new Set(folds.filter((fold) => fold.progress > 0).flatMap((fold) => fold.eventIds));
+  const individual = events.filter((event) => revealAlphas.has(event.id) || movingFoldEvents.has(event.id) || !summarized.has(event.id) && !closedFoldEvents.has(event.id));
+  const publicRange = model.range();
+  const visibleRange = range || {
+    start: normalizeTime(publicRange.start, publicRange.startNanoseconds),
+    end: normalizeTime(publicRange.end, publicRange.endNanoseconds)
+  };
+  const heatmap = buildHeatmap(model, rows, events, xForTime, timelineBounds, visibleRange, heatmapAlpha, revealAlphas);
   return {
     events,
     individual,
     summaries,
     folds,
     heatmap,
-    detailAlpha: 1 - heatmapAlpha,
+    detailAlpha,
     heatmapAlpha,
-    revealedEventIds: [...reveal]
+    revealAlphas,
+    revealAlpha: Math.max(0, ...revealAlphas.values()),
+    revealedEventIds: [...reveal],
+    active: aggregationState.isActive(now) || foldState.isActive(now)
   };
 }
 
@@ -5194,19 +5389,16 @@ function createTimelineInteraction({ canvas, emitter, model, getFrame, actions }
       x,
       y,
       id: hit.id ?? null,
-      targetType: hit.targetType || "background",
-      ...hit.label !== void 0 ? { label: hit.label } : {},
+      targetType: hit.targetType ?? null,
       time: pointed.time,
+      endTime: hit.range ? end.time : void 0,
+      startTime: hit.range ? start.time : void 0,
+      eventIds: hit.eventIds ? [...hit.eventIds] : void 0,
+      subItem,
+      label: hit.label,
       timeNanoseconds: pointed.timeNanoseconds,
-      ...hit.range ? {
-        startTime: start.time,
-        startNanoseconds: start.timeNanoseconds,
-        endTime: end.time,
-        endNanoseconds: end.timeNanoseconds
-      } : {},
-      ...hit.entityIds ? { entityIds: [...hit.entityIds] } : {},
-      ...hit.eventIds ? { eventIds: [...hit.eventIds] } : {},
-      ...subItem ? { subItem } : {},
+      startNanoseconds: hit.range ? start.timeNanoseconds : void 0,
+      endNanoseconds: hit.range ? end.timeNanoseconds : void 0,
       ...extra
     };
   }
@@ -5224,11 +5416,12 @@ function createTimelineInteraction({ canvas, emitter, model, getFrame, actions }
     }, model.options().hover);
   }
   function targetEntityIds(payload) {
-    if (payload.entityIds) return payload.entityIds;
+    if (["entityGroup", "entityRun"].includes(payload.targetType) && payload.id) return actions.getRowEntityIds?.(payload.id) || [];
     if (["entity", "glyph", "focus", "pin", "lensControl"].includes(payload.targetType) && payload.id && model.normalized.entities[payload.id]) return [payload.id];
     return [];
   }
   function applyPointerDefault(payload) {
+    actions.setChartHighlight?.(payload.targetType === "timeSeriesChart" ? payload.subItem?.subId || null : null);
     const ids = targetEntityIds(payload);
     const next = ids.length ? ids : [];
     if (!sameList(model.highlight(), next)) actions.highlight(next, "user");
@@ -5248,9 +5441,9 @@ function createTimelineInteraction({ canvas, emitter, model, getFrame, actions }
     }
   }
   function doubleClickDefault(payload) {
-    if (payload.targetType === "background") actions.focus([], "user");
-    else if (["entity", "group", "run", "glyph"].includes(payload.targetType) && payload.id) {
-      const ids = payload.entityIds || [payload.id];
+    if (payload.targetType === null) actions.focus([], "user");
+    else if (["entity", "entityGroup", "entityRun", "glyph"].includes(payload.targetType) && payload.id) {
+      const ids = targetEntityIds(payload);
       const focused = model.focus();
       actions.focus(ids.every((id) => focused.includes(id)) ? [] : ids, "user");
     } else if (payload.targetType === "scale" && payload.startTime && payload.endTime) {
@@ -5453,6 +5646,7 @@ function createTimelineInteraction({ canvas, emitter, model, getFrame, actions }
   listen(canvas, "pointerleave", () => {
     clearLongPress();
     actions.setGuide?.(null);
+    actions.setChartHighlight?.(null);
     actions.highlight([], "user");
   });
   listen(canvas, "contextmenu", onContextMenu);
@@ -5665,7 +5859,7 @@ function normalizeChart(value, id) {
     assertFiniteNumber(point.value, `${pointContext}.value`);
     if (own2(point, "timeNanoseconds")) assertFiniteNumber(point.timeNanoseconds, `${pointContext}.timeNanoseconds`);
     return { input: point, ...normalizeTime(point.time, point.timeNanoseconds || 0), value: point.value, originalIndex: index };
-  }).sort((a, b) => a.epochNanoseconds < b.epochNanoseconds ? -1 : a.epochNanoseconds > b.epochNanoseconds ? 1 : a.originalIndex - b.originalIndex);
+  }).sort((a, b) => a.epochNanoseconds < b.epochNanoseconds ? -1 : a.epochNanoseconds > b.epochNanoseconds ? 1 : a.originalIndex - b.originalIndex).map((point, index) => ({ ...point, id: `${id}-${index}`, index }));
   return { id, input: value, style: { ...DEFAULT_CHART, label: id, labelColor: value.color || DEFAULT_CHART.color, ...clone(value), data: void 0 }, data };
 }
 function normalizeStack(value, id, charts, assignedCharts) {
@@ -5810,6 +6004,7 @@ var TimelineModel = class {
     this._options = merge(cloneDefaults(), options);
     this._options.entities.standardRowHeight = Math.max(14, this._options.entities.standardRowHeight);
     this._model = buildCandidate({ entities: {}, events: {} }, this._options, null);
+    this._now = now;
     this._range = defaultRange(now());
     this._markers = [];
     this._focus = [];
@@ -5841,12 +6036,40 @@ var TimelineModel = class {
     this._reveal = this._reveal.filter((id) => candidate.events[id]);
     if (this._lens && !candidate.entities[this._lens]) this._lens = null;
   }
+  _dataBounds() {
+    const ranges = [this._model.bounds, ...this._markers.map((marker) => marker.range)].filter(Boolean);
+    if (!ranges.length) return null;
+    const start = ranges.reduce((minimum, range) => range.start.epochNanoseconds < minimum ? range.start.epochNanoseconds : minimum, ranges[0].start.epochNanoseconds);
+    const end = ranges.reduce((maximum, range) => range.end.epochNanoseconds > maximum ? range.end.epochNanoseconds : maximum, ranges[0].end.epochNanoseconds);
+    return { start: normalizeTime(...fromEpochInput(start)), end: normalizeTime(...fromEpochInput(end)) };
+  }
   fit() {
     const wrapping = this._options.scales.wrapping;
     if (wrapping !== "off") {
       const base2 = WRAP_BASE_RANGES[wrapping];
       this._range = normalizeTimeRange(base2);
-    } else if (this._model.bounds) this._range = this._model.bounds;
+      return this.range();
+    }
+    const bounds = this._dataBounds();
+    let start;
+    let end;
+    if (!bounds) {
+      const center = toEpochNanoseconds(this._now());
+      start = center - 43200000000000n;
+      end = center + 43200000000000n;
+    } else {
+      start = bounds.start.epochNanoseconds;
+      end = bounds.end.epochNanoseconds;
+      if (start === end) {
+        start -= 43200000000000n;
+        end += 43200000000000n;
+      }
+    }
+    const padding = (end - start) / 20n;
+    this._range = this._constrainRange({
+      start: normalizeTime(...fromEpochInput(start - padding)),
+      end: normalizeTime(...fromEpochInput(end + padding))
+    });
     return this.range();
   }
   _constrainRange(candidate) {
@@ -5875,9 +6098,10 @@ var TimelineModel = class {
     } else {
       const limit = this._options.scales.zoomOutLimit;
       let maximumWidth = null;
+      const dataBounds = this._dataBounds();
       if (limit !== "auto") maximumWidth = ZOOM_UNITS_NS[limit.unit] * BigInt(Math.round((limit.value ?? 1) * 1e6)) / 1000000n;
-      else if (this._model.bounds) {
-        const dataWidth = this._model.bounds.end.epochNanoseconds - this._model.bounds.start.epochNanoseconds;
+      else if (dataBounds) {
+        const dataWidth = dataBounds.end.epochNanoseconds - dataBounds.start.epochNanoseconds;
         if (dataWidth > 0n) maximumWidth = dataWidth * 11n / 10n;
       }
       if (maximumWidth && end - start > maximumWidth) {
@@ -5885,9 +6109,9 @@ var TimelineModel = class {
         start = center - maximumWidth / 2n;
         end = start + maximumWidth;
       }
-      if (this._options.scales.panLimit === "auto" && this._model.bounds) {
-        const minimum = this._model.bounds.start.epochNanoseconds;
-        const maximum = this._model.bounds.end.epochNanoseconds;
+      if (this._options.scales.panLimit === "auto" && dataBounds) {
+        const minimum = dataBounds.start.epochNanoseconds;
+        const maximum = dataBounds.end.epochNanoseconds;
         const width = end - start;
         if (maximum > minimum && width <= maximum - minimum) {
           if (start < minimum) {
@@ -5984,7 +6208,12 @@ var TimelineModel = class {
     });
     if (!Array.isArray(markers)) fail("markers", "markers must be an array");
     const candidate = markers.map(normalizeMarker).map((marker) => {
-      const quantize = (point) => normalizeTime(...fromEpochInput(decodeTime(encodeTime(point.epochNanoseconds, this._model.resolution), this._model.resolution)));
+      const divisor = BigInt(this._model.resolution.unitNanoseconds);
+      const quantize = (point) => {
+        const relative = point.epochNanoseconds - this._model.resolution.origin;
+        const epochNanoseconds = this._model.resolution.origin + relative / divisor * divisor;
+        return normalizeTime(...fromEpochInput(epochNanoseconds));
+      };
       return { ...marker, range: { start: quantize(marker.range.start), end: quantize(marker.range.end) } };
     });
     this._markers = candidate;
@@ -6049,6 +6278,65 @@ function eventTimes(normalized) {
   });
   return times;
 }
+function lineLength(order, normalized) {
+  const positions = new Map(order.map((entity, index) => [entity.id, index]));
+  return Object.values(normalized.events).reduce((total, event) => {
+    const indexes = event.endpoints.all.map((id) => positions.get(id)).filter((index) => index !== void 0);
+    return indexes.length < 2 ? total : total + Math.max(...indexes) - Math.min(...indexes);
+  }, 0);
+}
+function topologyOrder(entities, normalized, keyOrder) {
+  if (entities.length < 3) return entities;
+  const compareKeyOrder = (left, right) => keyOrder.get(left.id) - keyOrder.get(right.id);
+  let order = [...entities].sort(compareKeyOrder);
+  if (order.length <= 8) {
+    let best = order;
+    let bestLength = lineLength(best, normalized);
+    const source = [...order];
+    const used = /* @__PURE__ */ new Set();
+    const candidate = [];
+    const visit = () => {
+      if (candidate.length === source.length) {
+        const length = lineLength(candidate, normalized);
+        if (length < bestLength) {
+          best = [...candidate];
+          bestLength = length;
+        }
+        return;
+      }
+      source.forEach((entity) => {
+        if (used.has(entity.id)) return;
+        used.add(entity.id);
+        candidate.push(entity);
+        visit();
+        candidate.pop();
+        used.delete(entity.id);
+      });
+    };
+    visit();
+    return best;
+  }
+  let improved = true;
+  while (improved) {
+    improved = false;
+    let bestLength = lineLength(order, normalized);
+    for (let from = 0; from < order.length; from++) {
+      for (let to = 0; to < order.length; to++) {
+        if (from === to) continue;
+        const next = [...order];
+        const [entity] = next.splice(from, 1);
+        next.splice(to, 0, entity);
+        const length = lineLength(next, normalized);
+        if (length < bestLength) {
+          order = next;
+          bestLength = length;
+          improved = true;
+        }
+      }
+    }
+  }
+  return order;
+}
 function compareEntities(a, b, ordering, times, keyOrder) {
   if (ordering === "keyorder") return keyOrder.get(a.id) - keyOrder.get(b.id);
   if (ordering === "alphabetical") return compareText(a.style.label, b.style.label) || compareText(a.id, b.id);
@@ -6062,7 +6350,7 @@ function compareEntities(a, b, ordering, times, keyOrder) {
     const right = times[b.id].last ?? -(2n ** 126n);
     return left > right ? -1 : left < right ? 1 : compareText(a.id, b.id);
   }
-  return times[b.id].count - times[a.id].count || Number((times[a.id].first ?? 0n) - (times[b.id].first ?? 0n)) || compareText(a.id, b.id);
+  return keyOrder.get(a.id) - keyOrder.get(b.id);
 }
 function groupPath(entity) {
   const values = (entity.style.groupBy || []).map((key) => String(entity.input.data?.[key] ?? ""));
@@ -6104,6 +6392,7 @@ function flattenGroups(groups, output, typeState) {
         label,
         entityIds: group.entities.map((entity) => entity.id),
         depth: group.path.length - 1,
+        groupPath: [...group.path],
         style: type
       });
     }
@@ -6114,30 +6403,64 @@ function flattenGroups(groups, output, typeState) {
       label: entity.style.label,
       entityIds: [entity.id],
       entity,
-      depth: group.path.length
+      depth: group.path.length,
+      groupPath: [...group.path]
     }));
   });
 }
+function runRow(members) {
+  const first = members[0];
+  if (members.length === 1) return first;
+  return {
+    id: rowId("run", [first.id, members.at(-1).id]),
+    type: "run",
+    label: `${first.label} \u2013 ${members.at(-1).label}`,
+    entityIds: members.flatMap((row) => row.entityIds),
+    depth: Math.min(...members.map((row) => row.depth)),
+    groupPath: first.groupPath
+  };
+}
 function compressRows(rows, capacity, pinned) {
   const fixed = rows.filter((row) => row.type === "entity" && pinned.has(row.id));
-  const candidates = rows.filter((row) => row.type === "entity" && !pinned.has(row.id));
-  if (fixed.length + candidates.length <= capacity) return [...fixed, ...rows.filter((row) => !pinned.has(row.id))];
-  const slots = Math.max(1, capacity - fixed.length);
-  const chunkSize = Math.max(1, Math.ceil(candidates.length / slots));
-  const runs = [];
-  for (let index = 0; index < candidates.length; index += chunkSize) {
-    const members = candidates.slice(index, index + chunkSize);
-    const first = members[0];
-    runs.push({
-      id: rowId("run", [first.id, members.at(-1).id]),
-      type: members.length === 1 ? "entity" : "run",
-      label: members.length === 1 ? first.label : `${first.label} \u2013 ${members.at(-1).label}`,
-      entityIds: members.flatMap((row) => row.entityIds),
-      entity: members.length === 1 ? first.entity : void 0,
-      depth: Math.min(...members.map((row) => row.depth))
-    });
+  const body = rows.filter((row) => row.type !== "entity" || !pinned.has(row.id)).map((row) => row.type === "group" ? { ...row, entityIds: row.entityIds.filter((id) => !pinned.has(id)) } : row);
+  const entityCount = body.filter((row) => row.type === "entity").length;
+  if (fixed.length + body.length <= capacity) return [...fixed, ...body];
+  const groups = [];
+  body.forEach((row, index) => {
+    if (row.type !== "entity") return;
+    const key = row.groupPath.join("\0");
+    let group = groups.at(-1);
+    if (!group || group.key !== key) {
+      group = { key, indexes: [], rows: [] };
+      groups.push(group);
+    }
+    group.indexes.push(index);
+    group.rows.push(row);
+  });
+  const groupSlots = Math.max(groups.length, capacity - fixed.length - (body.length - entityCount));
+  const slots = new Map(groups.map((group) => [group.key, 1]));
+  let remaining = Math.max(0, groupSlots - groups.length);
+  while (remaining > 0) {
+    const group = groups.filter((item) => slots.get(item.key) < item.rows.length).sort((a, b) => b.rows.length / slots.get(b.key) - a.rows.length / slots.get(a.key))[0];
+    if (!group) break;
+    slots.set(group.key, slots.get(group.key) + 1);
+    remaining -= 1;
   }
-  return [...fixed, ...runs];
+  const replacements = /* @__PURE__ */ new Map();
+  groups.forEach((group) => {
+    const count = slots.get(group.key);
+    const size = Math.ceil(group.rows.length / count);
+    const compressed = [];
+    for (let index = 0; index < group.rows.length; index += size) compressed.push(runRow(group.rows.slice(index, index + size)));
+    replacements.set(group.indexes[0], { indexes: new Set(group.indexes), rows: compressed });
+  });
+  const output = [];
+  body.forEach((row, index) => {
+    const replacement = replacements.get(index);
+    if (replacement) output.push(...replacement.rows);
+    else if (row.type !== "entity" || !groups.some((group) => group.indexes.includes(index))) output.push(row);
+  });
+  return [...fixed, ...output];
 }
 function applyLens(rows, entityRows, lensId, height, standardHeight, offset = 0) {
   if (!lensId) return { rows, lens: null };
@@ -6149,25 +6472,21 @@ function applyLens(rows, entityRows, lensId, height, standardHeight, offset = 0)
   const startEntity = Math.max(0, Math.min(maximumStart, centerIndex - half + offset));
   const detail = entityRows.slice(startEntity, startEntity + detailCount);
   const detailIds = new Set(detail.map((row) => row.id));
-  let insertion = rows.findIndex((row) => row.entityIds.some((id) => detailIds.has(id)));
+  let insertion = rows.findIndex((row) => row.type !== "group" && row.entityIds.some((id) => detailIds.has(id)));
   if (insertion < 0) insertion = rows.length;
   const compact = [];
   rows.forEach((row, index) => {
     if (index === insertion) compact.push(...detail);
+    if (row.type === "group") {
+      compact.push(row);
+      return;
+    }
     const remaining = row.entityIds.filter((id) => !detailIds.has(id));
     if (!remaining.length) return;
     if (remaining.length === row.entityIds.length) compact.push(row);
     else {
-      const first = entityRows.find((item) => item.id === remaining[0]);
-      const last = entityRows.find((item) => item.id === remaining.at(-1));
-      compact.push({
-        ...row,
-        id: remaining.length === 1 ? remaining[0] : rowId("run", [remaining[0], remaining.at(-1)]),
-        type: remaining.length === 1 ? "entity" : "run",
-        label: remaining.length === 1 ? first.label : `${first.label} \u2013 ${last.label}`,
-        entityIds: remaining,
-        entity: remaining.length === 1 ? first.entity : void 0
-      });
+      const members = remaining.map((id) => entityRows.find((item) => item.id === id)).filter(Boolean);
+      compact.push(runRow(members));
     }
   });
   if (insertion === rows.length) compact.push(...detail);
@@ -6184,8 +6503,10 @@ function applyLens(rows, entityRows, lensId, height, standardHeight, offset = 0)
       entityCount: entityRows.length,
       firstEntityId: detail[0]?.id || null,
       lastEntityId: detail.at(-1)?.id || null,
-      canScrollUp: startEntity > 0,
-      canScrollDown: startEntity + detail.length < entityRows.length
+      previousEntityId: entityRows[centerIndex - 1]?.id || null,
+      nextEntityId: entityRows[centerIndex + 1]?.id || null,
+      canScrollUp: centerIndex > 0,
+      canScrollDown: centerIndex + 1 < entityRows.length
     }
   };
 }
@@ -6200,10 +6521,11 @@ function deriveRows(model, { y1 = 0, y2 = 100, lensOffset = 0 } = {}) {
     if (normalized.entities[id]) relevant.add(id);
   });
   const allEntities = Object.values(normalized.entities);
-  const entities = relevant.size ? allEntities.filter((entity) => relevant.has(entity.id)) : allEntities.filter(() => Object.keys(normalized.events).length === 0);
+  let entities = relevant.size ? allEntities.filter((entity) => relevant.has(entity.id)) : allEntities.filter(() => Object.keys(normalized.events).length === 0);
   const times = eventTimes(normalized);
   const keyOrder = new Map(Object.keys(normalized.entities).map((id, index) => [id, index]));
   entities.sort((a, b) => compareEntities(a, b, normalized.ordering, times, keyOrder));
+  if (normalized.ordering === "shorteneventlines") entities = topologyOrder(entities, normalized, keyOrder);
   if (focus.size && options.focus.reorder) entities.sort((a, b) => Number(!focus.has(a.id)) - Number(!focus.has(b.id)));
   const natural = [];
   flattenGroups(makeGroups(entities), natural, normalized.entityTypes);
@@ -6211,7 +6533,7 @@ function deriveRows(model, { y1 = 0, y2 = 100, lensOffset = 0 } = {}) {
   const standardHeight = options.entities.standardRowHeight;
   const entityRows = natural.filter((row) => row.type === "entity");
   const compressed = entityRows.length * standardHeight > height;
-  let rows = compressed ? compressRows(natural, Math.max(1, Math.floor(height / Math.max(3, standardHeight / 3))), pinned) : natural;
+  let rows = compressed || pinned.size ? compressRows(natural, compressed ? Math.max(1, Math.floor(height / Math.max(3, standardHeight / 3))) : natural.length, pinned) : natural;
   const lensed = applyLens(rows, entityRows, model.lens(), height, standardHeight, lensOffset);
   rows = lensed.rows;
   const compactHeight = compressed ? Math.max(3, Math.min(standardHeight, height / Math.max(1, rows.length))) : standardHeight;
@@ -6230,16 +6552,7 @@ function deriveRows(model, { y1 = 0, y2 = 100, lensOffset = 0 } = {}) {
   rows.forEach((row) => row.entityIds.forEach((id) => {
     entityIndex[id] = row;
   }));
-  return {
-    rows,
-    visibleRows,
-    rowIndex,
-    entityIndex,
-    compressed,
-    lens: lensed.lens,
-    bounds: { y1, y2 },
-    standardRowHeight: standardHeight
-  };
+  return { rows, visibleRows, rowIndex, entityIndex, compressed, lens: lensed.lens, bounds: { y1, y2 }, standardRowHeight: standardHeight };
 }
 function getRowEntityIds(snapshot, id) {
   const row = snapshot?.rowIndex[id];
@@ -6247,10 +6560,12 @@ function getRowEntityIds(snapshot, id) {
 }
 function lensScrollOffset(snapshot, direction) {
   if (!snapshot?.lens) return 0;
-  const delta = direction < 0 ? -1 : 1;
-  if (delta < 0 && !snapshot.lens.canScrollUp) return 0;
-  if (delta > 0 && !snapshot.lens.canScrollDown) return 0;
-  return delta;
+  if (direction < 0) return snapshot.lens.previousEntityId ? -1 : 0;
+  return snapshot.lens.nextEntityId ? 1 : 0;
+}
+function lensScrollTarget(snapshot, direction) {
+  if (!snapshot?.lens) return null;
+  return direction < 0 ? snapshot.lens.previousEntityId : snapshot.lens.nextEntityId;
 }
 
 // src/engine/timeline/render.js
@@ -6267,17 +6582,18 @@ function unionBounds(current, next) {
   };
 }
 function truncate2(ctx, label, maximumWidth, maximumCharacters) {
-  let value = label.length > maximumCharacters ? `${label.slice(0, Math.max(0, maximumCharacters - 1))}\u2026` : label;
+  let value = label.length > maximumCharacters ? `${label.slice(0, Math.max(0, maximumCharacters))}\u2026` : label;
   while (value.length && ctx.measureText(value).width > maximumWidth) value = value.length < 2 ? "" : `${value.slice(0, -2)}\u2026`;
   return value;
 }
-function eventStroke(ctx, model, event, entityId) {
+function eventStroke(ctx, model, event, entityId, x1, y1, x2, y2) {
   const mode = event.style.color;
   if (["from", "to", "entity", "inverse"].includes(mode) && event.endpoints.all.length > 1) {
-    const from = resolveEventColor(model, event, event.endpoints.from[0]);
-    const to = resolveEventColor(model, event, event.endpoints.to[0] || event.endpoints.from[0]);
+    const from = averageColors(event.endpoints.from.map((id) => model.normalized.entities[id]?.style.color || "#3ebd93"));
+    const toIds = event.endpoints.to.length ? event.endpoints.to : event.endpoints.from;
+    const to = averageColors(toIds.map((id) => model.normalized.entities[id]?.style.color || "#3ebd93"));
     if (from !== to && ctx.createLinearGradient) {
-      const gradient = ctx.createLinearGradient(0, 0, 0, 1);
+      const gradient = ctx.createLinearGradient(x1, y1, x2, y2);
       gradient.addColorStop(0, from);
       gradient.addColorStop(1, to);
       return gradient;
@@ -6294,15 +6610,15 @@ function drawGlyph2(ctx, row, x, y, options, hitRegions) {
   const entity = row.entity;
   if (!entity) return;
   const glyph = entity.style.glyph;
-  if (glyph === false) return;
+  if (!glyph) return;
   const color2 = typeof glyph === "object" && glyph.color ? glyph.color : entity.style.color;
   const icon = typeof glyph === "object" && glyph.fontIcon || entity.style.fontIcon;
-  if (icon?.text) {
+  if (icon) {
     ctx.fillStyle = icon.color || color2;
     ctx.font = `${icon.fontWeight || "normal"} ${Math.max(8, row.height * 0.55 * (icon.scale ?? 1))}px ${icon.fontFamily || options.fontFamily}`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText(icon.text, x + (icon.dx || 0), y + (icon.dy || 0));
+    ctx.fillText(icon.text || "", x + (icon.dx || 0), y + (icon.dy || 0));
   } else {
     ctx.fillStyle = color2;
     ctx.beginPath();
@@ -6311,15 +6627,17 @@ function drawGlyph2(ctx, row, x, y, options, hitRegions) {
   }
   hitRegions.push({ targetType: "glyph", id: entity.id, x1: x - 7, x2: x + 7, y1: y - 7, y2: y + 7 });
 }
-function drawRows(ctx, model, rows, geometry, hitRegions, entityPositions, xForTime) {
+function drawRows(ctx, model, rows, geometry, aggregation, hitRegions, entityPositions, xForTime) {
   const options = model.options();
   const focus = new Set(model.focus());
   const highlight = new Set(model.highlight());
-  const reveal = new Set(model.reveal());
+  const reveal = new Set(aggregation.revealAlphas.keys());
   const revealedEntities = new Set([...reveal].flatMap((id) => model.normalized.events[id]?.endpoints.all || []));
   rows.visibleRows.forEach((row) => {
     ctx.save();
-    if (reveal.size && !row.entityIds.some((id) => revealedEntities.has(id))) ctx.globalAlpha = Math.max(0.15, 1 - options.events.revealHeatmapAlpha * 0.75);
+    if (reveal.size && !row.entityIds.some((id) => revealedEntities.has(id))) {
+      ctx.globalAlpha = Math.max(0.15, 1 - aggregation.revealAlpha * options.events.revealHeatmapAlpha * 0.75);
+    }
     const centre = (row.y1 + row.y2) / 2;
     const active = row.entityIds.some((id) => focus.has(id));
     const highlighted = highlight.has(row.id) || row.entityIds.some((id) => highlight.has(id));
@@ -6337,7 +6655,7 @@ function drawRows(ctx, model, rows, geometry, hitRegions, entityPositions, xForT
     }
     const representative = row.entity || model.normalized.entities[row.entityIds[0]];
     hitRegions.push({
-      targetType: row.type,
+      targetType: row.type === "group" ? "entityGroup" : row.type === "run" ? "entityRun" : row.type,
       id: row.id,
       label: row.label,
       entityIds: [...row.entityIds],
@@ -6381,11 +6699,11 @@ function drawRows(ctx, model, rows, geometry, hitRegions, entityPositions, xForT
       const glyph = row.style.typeGlyph;
       const icon = typeof glyph === "object" ? glyph.fontIcon : null;
       ctx.fillStyle = typeof glyph === "object" && glyph.color ? glyph.color : lineColor;
-      if (icon?.text) {
+      if (icon) {
         ctx.font = `${icon.fontWeight || "normal"} ${Math.max(8, row.height * 0.55 * (icon.scale ?? 1))}px ${icon.fontFamily || options.fontFamily}`;
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
-        ctx.fillText(icon.text, glyphX + (icon.dx || 0), centre + (icon.dy || 0));
+        ctx.fillText(icon.text || "", glyphX + (icon.dx || 0), centre + (icon.dy || 0));
       } else {
         ctx.beginPath();
         ctx.arc(glyphX, centre, GLYPH_RADIUS, 0, Math.PI * 2);
@@ -6435,44 +6753,65 @@ function drawRows(ctx, model, rows, geometry, hitRegions, entityPositions, xForT
     ctx.restore();
   });
 }
-function arrow(ctx, x, y, direction, color2) {
+function arrow(ctx, x, y, fromX, fromY, color2) {
+  const dx = x - fromX;
+  const dy = y - fromY;
+  const length = Math.hypot(dx, dy) || 1;
+  const ux = dx / length;
+  const uy = dy / length;
+  const px = -uy;
+  const py = ux;
   ctx.fillStyle = color2;
   ctx.beginPath();
   ctx.moveTo(x, y);
-  ctx.lineTo(x - 5, y - 3 * direction);
-  ctx.lineTo(x + 5, y - 3 * direction);
+  ctx.lineTo(x - ux * 7 + px * 4, y - uy * 7 + py * 4);
+  ctx.lineTo(x - ux * 7 - px * 4, y - uy * 7 - py * 4);
   ctx.closePath();
   ctx.fill();
 }
 function drawIndividualEvents(ctx, model, rows, aggregation, xForTime, hitRegions, eventPositions) {
   const options = model.options();
   aggregation.individual.forEach((event) => {
+    const eventAlpha = Math.max(aggregation.detailAlpha, aggregation.revealAlphas.get(event.id) || 0);
+    if (eventAlpha <= 0) return;
+    ctx.save();
+    ctx.globalAlpha *= eventAlpha;
     const segments = splitWrappedRange(event.range, options.scales.wrapping);
     const eventBounds = [];
     segments.forEach((segment) => {
       let x1 = xForTime(segment.start);
       let x2 = xForTime(segment.end);
-      const fold = aggregation.folds.find((item) => item.open && item.eventIds.includes(event.id));
+      const fold = aggregation.folds.find((item) => item.progress > 0 && item.eventIds.includes(event.id));
       if (fold) {
         const index = fold.eventIds.indexOf(event.id) - (fold.eventIds.length - 1) / 2;
-        const offset = index * 8 * (fold.progress ?? 1);
+        const offset = index * 12 * fold.progress;
         x1 += offset;
         x2 += offset;
       }
-      const rowList = event.endpoints.all.map((id) => rows.entityIndex[id]).filter(Boolean);
-      if (!rowList.length) return;
-      const centres = rowList.map((row) => (row.y1 + row.y2) / 2);
+      const sources = event.endpoints.from.map((id) => ({ id, row: rows.entityIndex[id] })).filter((item) => item.row);
+      const targets = event.endpoints.to.map((id) => ({ id, row: rows.entityIndex[id] })).filter((item) => item.row);
+      const sourceRoles = sources.map((item) => ({ ...item, role: "from", x: x1 }));
+      const targetRoles = targets.map((item) => ({ ...item, role: "to", x: x2 }));
+      const terminalRoles = Math.abs(x2 - x1) >= 1 && !targets.length ? sources.map((item) => ({ ...item, role: "end", x: x2 })) : [];
+      const roles = [...sourceRoles, ...targetRoles, ...terminalRoles];
+      if (!roles.length) return;
+      roles.forEach((item) => {
+        item.y = (item.row.y1 + item.row.y2) / 2;
+      });
+      const centres = roles.map((item) => item.y);
       const top = Math.min(...centres);
       const bottom = Math.max(...centres);
+      const sourceCentre = sources.length ? sources.reduce((sum, item) => sum + (item.row.y1 + item.row.y2) / 2, 0) / sources.length : top;
+      const targetCentre = targets.length ? targets.reduce((sum, item) => sum + (item.row.y1 + item.row.y2) / 2, 0) / targets.length : sourceCentre;
       const lineWidth = eventLineWidth(event);
-      const color2 = eventStroke(ctx, model, event, event.endpoints.all[0]);
+      const color2 = eventStroke(ctx, model, event, event.endpoints.from[0], x1, sourceCentre, x2, targetCentre);
       ctx.strokeStyle = color2;
       ctx.fillStyle = color2;
       ctx.lineWidth = lineWidth;
       const showConnections = options.events.showLines === "all" || model.focus().includes(event.id) || event.endpoints.all.some((id) => model.focus().includes(id));
-      if (x1 === x2 || Math.abs(x2 - x1) < 1) {
-        if (showConnections && centres.length > 1) {
-          ctx.beginPath();
+      if (showConnections) {
+        ctx.beginPath();
+        if (Math.abs(x2 - x1) < 1) {
           if (options.events.joinStyle === "horizontal") {
             ctx.moveTo(x1, top);
             ctx.lineTo(x1 + 8, top);
@@ -6482,33 +6821,37 @@ function drawIndividualEvents(ctx, model, rows, aggregation, xForTime, hitRegion
             ctx.moveTo(x1, top);
             ctx.lineTo(x1, bottom);
           }
-          ctx.stroke();
-        }
-        centres.forEach((y, index) => {
-          ctx.beginPath();
-          ctx.arc(x1, y, Math.max(2.5, lineWidth + 1), 0, Math.PI * 2);
-          ctx.fill();
-          if (event.style.showArrows && index >= event.endpoints.from.length) arrow(ctx, x1, y, 1, resolveEventColor(model, event, event.endpoints.all[index]));
-          if (event.style.fontIcon?.text) {
-            const icon = event.style.fontIcon;
-            ctx.fillStyle = icon.color || resolveEventColor(model, event, event.endpoints.all[index]);
-            ctx.font = `${icon.fontWeight || "normal"} ${Math.max(8, 10 * (icon.scale ?? 1))}px ${icon.fontFamily || options.fontFamily}`;
-            ctx.textAlign = "center";
-            ctx.textBaseline = "middle";
-            ctx.fillText(icon.text, x1 + (icon.dx || 0), y + (icon.dy || 0));
-          }
-        });
-      } else {
-        centres.forEach((y) => {
-          ctx.beginPath();
+        } else if (targets.length) {
+          sources.forEach((source) => targets.forEach((target) => {
+            const sourceY = (source.row.y1 + source.row.y2) / 2;
+            const targetY = (target.row.y1 + target.row.y2) / 2;
+            ctx.moveTo(x1, sourceY);
+            ctx.lineTo(x2, targetY);
+          }));
+        } else sources.forEach((source) => {
+          const y = (source.row.y1 + source.row.y2) / 2;
           ctx.moveTo(x1, y);
           ctx.lineTo(x2, y);
-          ctx.stroke();
-          ctx.fillRect(x1 - 2, y - 2, 4, 4);
-          ctx.fillRect(x2 - 2, y - 2, 4, 4);
         });
+        ctx.stroke();
       }
-      const bounds = { x1: Math.min(x1, x2) - 4, x2: Math.max(x1, x2) + 4, y1: top - 5, y2: bottom + 5 };
+      roles.forEach((item) => {
+        const itemColor = resolveEventColor(model, event, item.id);
+        ctx.fillStyle = itemColor;
+        ctx.beginPath();
+        ctx.arc(item.x, item.y, Math.max(2.5, lineWidth + 1), 0, Math.PI * 2);
+        ctx.fill();
+        if (event.style.showArrows && item.role === "to") arrow(ctx, item.x, item.y, x1, sourceCentre, itemColor);
+        if (event.style.fontIcon) {
+          const icon = event.style.fontIcon;
+          ctx.fillStyle = icon.color || itemColor;
+          ctx.font = `${icon.fontWeight || "normal"} ${Math.max(8, 10 * (icon.scale ?? 1))}px ${icon.fontFamily || options.fontFamily}`;
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(icon.text || "", item.x + (icon.dx || 0), item.y + (icon.dy || 0));
+        }
+      });
+      const bounds = { x1: Math.min(x1, x2) - 7, x2: Math.max(x1, x2) + 7, y1: top - 7, y2: bottom + 7 };
       eventBounds.push(bounds);
       hitRegions.push({ targetType: "event", id: event.id, eventIds: [event.id], ...bounds });
     });
@@ -6516,35 +6859,44 @@ function drawIndividualEvents(ctx, model, rows, aggregation, xForTime, hitRegion
       const combined = eventBounds.reduce(unionBounds, null);
       eventPositions[event.id] = eventBounds.length > 1 ? { ...combined, wrappedSegments: eventBounds.map((item) => ({ ...item })) } : combined;
     }
+    ctx.restore();
   });
 }
 function drawSummaries(ctx, aggregation, hitRegions, eventPositions) {
+  if (aggregation.detailAlpha <= 0) return;
+  ctx.save();
+  ctx.globalAlpha *= aggregation.detailAlpha;
   aggregation.summaries.forEach((summary) => {
-    ctx.strokeStyle = multiplyColorAlpha(summary.color, 0.45);
-    ctx.lineWidth = 4;
+    ctx.strokeStyle = summary.color;
+    ctx.lineWidth = 8;
     ctx.beginPath();
-    ctx.moveTo(summary.x - 6, summary.y);
-    ctx.lineTo(summary.x + 6, summary.y);
+    ctx.moveTo(summary.x1, summary.y);
+    ctx.lineTo(summary.x2, summary.y);
     ctx.stroke();
     if (summary.y2 > summary.y1) {
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.moveTo(summary.x, summary.y1);
-      ctx.lineTo(summary.x, summary.y2);
+      ctx.moveTo(summary.x1, summary.y1);
+      ctx.lineTo(summary.x1, summary.y2);
       ctx.stroke();
     }
-    ctx.fillStyle = multiplyColorAlpha(summary.color, 0.65);
-    ctx.beginPath();
-    ctx.arc(summary.x, summary.y, 6, 0, Math.PI * 2);
-    ctx.fill();
-    const bounds = { x1: summary.x - 7, x2: summary.x + 7, y1: Math.min(summary.y - 7, summary.y1), y2: Math.max(summary.y + 7, summary.y2) };
+    const bounds = {
+      x1: Math.min(summary.x1, summary.x2) - 4,
+      x2: Math.max(summary.x1, summary.x2) + 4,
+      y1: Math.min(summary.y - 4, summary.y1),
+      y2: Math.max(summary.y + 4, summary.y2)
+    };
     hitRegions.push({ targetType: "eventSummary", id: summary.id, eventIds: [...summary.eventIds], range: summary.range, ...bounds });
     summary.eventIds.forEach((id) => {
       eventPositions[id] = bounds;
     });
   });
+  ctx.restore();
 }
 function drawFolds(ctx, model, rows, aggregation, xForTime, hitRegions, eventPositions) {
+  if (aggregation.detailAlpha <= 0) return;
+  ctx.save();
+  ctx.globalAlpha *= aggregation.detailAlpha;
   aggregation.folds.forEach((fold) => {
     const x = xForTime(normalizeTime(Number(fold.time / 1000000n), Number(fold.time % 1000000n)));
     const relatedRows = /* @__PURE__ */ new Set();
@@ -6568,6 +6920,7 @@ function drawFolds(ctx, model, rows, aggregation, xForTime, hitRegions, eventPos
       eventPositions[id] = bounds;
     });
   });
+  ctx.restore();
 }
 function drawHeatmap(ctx, aggregation, hitRegions, eventPositions) {
   aggregation.heatmap.forEach((cell) => {
@@ -6593,7 +6946,7 @@ function chartRows(model) {
   });
   return rows;
 }
-function drawCharts(ctx, model, geometry, xForTime, hitRegions) {
+function drawCharts(ctx, model, geometry, xForTime, hitRegions, highlightedPointId) {
   if (model.options().scales.wrapping !== "off" || geometry.chart.y2 <= geometry.chart.y1) return [];
   const rows = chartRows(model);
   const height = (geometry.chart.y2 - geometry.chart.y1) / Math.max(1, rows.length);
@@ -6606,12 +6959,13 @@ function drawCharts(ctx, model, geometry, xForTime, hitRegions) {
     ctx.textBaseline = "middle";
     ctx.fillText(truncate2(ctx, row.label, geometry.label.x2 - 8, 40), 8, (y1 + y2) / 2);
     hitRegions.push({ targetType: "timeSeriesChart", id: row.id, label: row.label, x1: 0, x2: geometry.label.x2, y1, y2 });
+    const values = row.charts.flatMap((chart) => chart.data.map((point) => point.value));
+    const minimum = Math.min(...values);
+    const maximum = Math.max(...values);
+    const span = maximum - minimum || 1;
+    const nearestPoints = [];
     row.charts.forEach((chart) => {
-      const values = chart.data.map((point) => point.value);
-      const minimum = Math.min(...values);
-      const maximum = Math.max(...values);
-      const span = maximum - minimum || 1;
-      const points = chart.data.map((point, index) => ({ point, index, x: xForTime(point), y: y2 - 4 - (point.value - minimum) / span * Math.max(1, height - 8) })).filter((point) => point.x >= geometry.timeline.x1 - 2 && point.x <= geometry.timeline.x2 + 2);
+      const points = chart.data.map((point) => ({ point, x: xForTime(point), y: y2 - 4 - (point.value - minimum) / span * Math.max(1, height - 8) })).filter((point) => point.x >= geometry.timeline.x1 - 2 && point.x <= geometry.timeline.x2 + 2);
       if (!points.length) return;
       ctx.save();
       ctx.strokeStyle = chart.style.color;
@@ -6635,64 +6989,100 @@ function drawCharts(ctx, model, geometry, xForTime, hitRegions) {
         ctx.fill();
       }
       ctx.restore();
-      points.forEach(({ point, index, x, y }) => hitRegions.push({
-        targetType: "timeSeriesChart",
-        id: row.id,
-        subItem: { index, subId: chart.id, time: new Date(point.time.getTime()), timeNanoseconds: point.timeNanoseconds, value: point.value, x, y },
-        x1: x - 5,
-        x2: x + 5,
-        y1: y - 5,
-        y2: y + 5
-      }));
+      points.forEach(({ point, x, y }) => {
+        const subItem = { index: point.index, subId: point.id, time: new Date(point.time.getTime()), timeNanoseconds: point.timeNanoseconds, value: point.value, x, y };
+        nearestPoints.push({ subItem, x, y });
+        if (highlightedPointId === point.id) {
+          ctx.save();
+          ctx.fillStyle = chart.style.color;
+          ctx.strokeStyle = "#ffffff";
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(x, y, 4, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          ctx.restore();
+        }
+      });
+    });
+    if (nearestPoints.length) hitRegions.push({
+      targetType: "timeSeriesChart",
+      id: row.id,
+      label: row.label,
+      nearestPoints,
+      x1: geometry.timeline.x1,
+      x2: geometry.timeline.x2,
+      y1,
+      y2
     });
   });
   return rows;
 }
-function drawMarkers(ctx, model, geometry, xForTime, hitRegions) {
-  model.normalized;
+function drawMarkers(ctx, model, geometry, xForTime) {
   const markers = model._markers || [];
-  const labels = { top: -Infinity, bottom: -Infinity };
-  markers.forEach((marker, index) => {
-    const x1 = xForTime(marker.range.start);
-    const x2 = xForTime(marker.range.end);
+  const options = model.options();
+  const labels = { top: [], bottom: [] };
+  const left = geometry.timeline.x1;
+  const right = geometry.timeline.x2;
+  [...markers].reverse().forEach((marker) => {
     const style = marker.style;
-    const color2 = style.color || "#3ebd93";
-    if (x1 !== x2) {
-      ctx.fillStyle = multiplyColorAlpha(color2, 0.2);
-      ctx.fillRect(Math.min(x1, x2), geometry.timeline.y1, Math.abs(x2 - x1), geometry.timeline.y2 - geometry.timeline.y1);
-    }
+    const color2 = style.color || options.scales.borderColor || options.scales.textColor;
+    const labelColor = style.labelColor || options.scales.textColor;
+    const segments = splitWrappedRange(marker.range, options.scales.wrapping).map((segment) => ({
+      segment,
+      x1: xForTime(segment.start),
+      x2: xForTime(segment.end)
+    }));
+    const visible = segments.filter((item) => Math.max(item.x1, item.x2) >= left && Math.min(item.x1, item.x2) <= right);
+    if (!visible.length) return;
+    visible.forEach(({ x1, x2 }) => {
+      if (Math.abs(x2 - x1) >= 1) {
+        const bandX = Math.max(left, Math.min(x1, x2));
+        const bandRight = Math.min(right, Math.max(x1, x2));
+        ctx.fillStyle = multiplyColorAlpha(color2, 0.2);
+        ctx.fillRect(bandX, geometry.timeline.y1, Math.max(0, bandRight - bandX), geometry.timeline.y2 - geometry.timeline.y1);
+      }
+    });
+    const markerX = xForTime(options.scales.wrapping === "off" ? marker.range.start : wrapTime(marker.range.start.time, marker.range.start.timeNanoseconds, options.scales.wrapping));
+    if (markerX < left || markerX > right) return;
     if (style.showLine) {
       ctx.strokeStyle = color2;
       ctx.beginPath();
-      ctx.moveTo(x1, geometry.timeline.y1);
-      ctx.lineTo(x1, geometry.timeline.y2);
+      ctx.moveTo(markerX, geometry.timeline.y1);
+      ctx.lineTo(markerX, geometry.timeline.y2);
       ctx.stroke();
     }
-    ctx.fillStyle = color2;
-    ctx.beginPath();
-    ctx.arc(x1, geometry.timeline.y1, 4, 0, Math.PI * 2);
-    ctx.fill();
-    if (style.fontIcon?.text) {
-      const icon = style.fontIcon;
-      ctx.fillStyle = icon.color || color2;
-      ctx.font = `${icon.fontWeight || "normal"} ${Math.max(8, 12 * (icon.scale ?? 1))}px ${icon.fontFamily || model.options().fontFamily}`;
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText(icon.text, x1 + (icon.dx || 0), geometry.timeline.y1 + (icon.dy || 0));
-    }
     ["top", "bottom"].forEach((position) => {
-      if (!style[`showAt${position[0].toUpperCase()}${position.slice(1)}`]) return;
-      const y = position === "top" ? geometry.timeline.y1 - 4 : geometry.timeline.y2 + 4;
-      const labelX = Math.max(x1, labels[position] + 8);
-      ctx.fillStyle = style.labelColor || color2;
+      const suffix = `${position[0].toUpperCase()}${position.slice(1)}`;
+      if (!style[`showAt${suffix}`]) return;
+      const edgeY = position === "top" ? geometry.timeline.y1 : geometry.timeline.y2;
+      const direction = position === "top" ? -1 : 1;
+      const icon = style.fontIcon;
+      if (icon) {
+        ctx.fillStyle = icon.color || color2;
+        ctx.font = `${icon.fontWeight || "normal"} ${Math.max(8, options.scales.textSize * (icon.scale ?? 1))}px ${icon.fontFamily || options.fontFamily}`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(icon.text || "", markerX + (icon.dx || 0), edgeY + direction * 4 + (icon.dy || 0));
+      } else {
+        ctx.fillStyle = color2;
+        ctx.beginPath();
+        ctx.arc(markerX, edgeY, 4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.font = `${options.scales.textSize}px ${options.fontFamily}`;
+      const text = style.label;
+      if (!text) return;
+      const labelX = markerX + 6;
+      const labelWidth = ctx.measureText(text).width;
+      const bounds = { x1: labelX, x2: labelX + labelWidth };
+      if (labels[position].some((item) => bounds.x1 <= item.x2 && bounds.x2 >= item.x1)) return;
+      ctx.fillStyle = labelColor;
       ctx.textAlign = "left";
-      ctx.textBaseline = position === "top" ? "bottom" : "top";
-      const text = truncate2(ctx, style.label, Math.max(0, geometry.width - labelX), 40);
-      ctx.fillText(text, labelX, y);
-      labels[position] = labelX + ctx.measureText(text).width;
+      ctx.textBaseline = "middle";
+      ctx.fillText(text, labelX, edgeY + direction * 6);
+      labels[position].push(bounds);
     });
-    const bounds = { x1: x1 - 4, x2: x1 + 4, y1: geometry.timeline.y1 - 6, y2: geometry.timeline.y1 + 6 };
-    hitRegions.push({ targetType: "marker", id: `_marker|${index}`, ...bounds });
   });
 }
 function scaleFormatSlot(interval, upper) {
@@ -6712,6 +7102,7 @@ function scaleFormatSlot(interval, upper) {
 }
 function defaultScaleFormat(slot, options) {
   let format = DATE_TIME_FORMATS[slot] || DATE_TIME_FORMATS.dateTimeSeconds;
+  if ((slot === "fullMonth" || slot === "fullMonthYear") && !options.dateTimeFormats?.[slot]) format = format.replace("MMMM", "MMMMM");
   if (options.dateOrder === "dmy") {
     format = format.replace(/^MMM d, yyyy/, "d MMM yyyy").replace(/^MMM d/, "d MMM");
   }
@@ -6719,9 +7110,10 @@ function defaultScaleFormat(slot, options) {
 }
 function drawScaleTier(ctx, model, geometry, position, xForTime, range, hitRegions, interval, upper, y1, y2) {
   const options = model.options();
+  const calendar = interval.unit === "month" || interval.unit === "year";
   const step = BigInt(Math.max(1, Math.round(interval.nanoseconds)));
-  let tick = range.start.epochNanoseconds - range.start.epochNanoseconds % step;
-  if (tick < range.start.epochNanoseconds) tick += step;
+  let tick = calendar ? normalizeTime(roundToInterval(range.start.time, interval, "ceil")).epochNanoseconds : range.start.epochNanoseconds - range.start.epochNanoseconds % step;
+  if (!calendar && tick < range.start.epochNanoseconds) tick += step;
   const slot = scaleFormatSlot(interval, upper);
   const format = defaultScaleFormat(slot, options.scales);
   const direction = position === "top" ? -1 : 1;
@@ -6729,8 +7121,8 @@ function drawScaleTier(ctx, model, geometry, position, xForTime, range, hitRegio
   let count = 0;
   while (tick <= range.end.epochNanoseconds && count++ < 1e3) {
     const time = normalizeTime(Number(tick / 1000000n), Number(tick % 1000000n));
-    const endTick = tick + step;
-    const intervalEnd = normalizeTime(Number(endTick / 1000000n), Number(endTick % 1000000n));
+    const intervalEnd = calendar ? normalizeTime(addInterval(time.time, interval)) : normalizeTime(Number((tick + step) / 1000000n), Number((tick + step) % 1000000n));
+    const endTick = intervalEnd.epochNanoseconds;
     const x = xForTime(time);
     const nextX = xForTime(intervalEnd);
     ctx.beginPath();
@@ -6821,7 +7213,11 @@ function drawPings(ctx, model, rows, pings, xForTime, now) {
     const elapsed = now - ping.start;
     const cycle = elapsed / ping.options.time;
     if (cycle >= ping.options.repeat) return;
-    const amount = cycle % 1;
+    const amount = Math.max(0, cycle % 1);
+    const sineOut = Math.sin(amount * Math.PI / 2);
+    const alpha = Math.cos(amount * Math.PI / 2);
+    const spread = 0.1 + (ping.options.spread - 0.1) * sineOut;
+    const strokeWidth = 0.1 + (ping.options.strokeWidth - 0.1) * sineOut;
     const points = [];
     ping.ids.forEach((id) => {
       const event = model.normalized.events[id];
@@ -6834,11 +7230,11 @@ function drawPings(ctx, model, rows, pings, xForTime, now) {
     });
     const painted = ping.options.mode === "grouped" && points.length ? [{ x: points.reduce((sum, point) => sum + point.x, 0) / points.length, y: points.reduce((sum, point) => sum + point.y, 0) / points.length }] : points;
     painted.forEach((point) => {
-      paintedPoints.push({ ...point, mode: ping.options.mode });
-      ctx.strokeStyle = multiplyColorAlpha(ping.options.color, 1 - amount);
-      ctx.lineWidth = ping.options.strokeWidth;
+      paintedPoints.push({ ...point, mode: ping.options.mode, alpha, spread, strokeWidth });
+      ctx.strokeStyle = multiplyColorAlpha(ping.options.color, alpha);
+      ctx.lineWidth = strokeWidth;
       ctx.beginPath();
-      ctx.arc(point.x, point.y, Math.max(1, ping.options.spread * amount), 0, Math.PI * 2);
+      ctx.arc(point.x, point.y, spread, 0, Math.PI * 2);
       ctx.stroke();
     });
   });
@@ -6884,15 +7280,23 @@ function renderTimeline(ctx, size, model, state = {}) {
   const hitRegions = [];
   const entityPositions = /* @__PURE__ */ Object.create(null);
   const eventPositions = /* @__PURE__ */ Object.create(null);
-  drawRows(ctx, model, rows, geometry, hitRegions, entityPositions, xForTime);
-  const aggregation = aggregateEvents(model, rows, { xForTime, timelineBounds: geometry.timeline, foldState: state.foldState, now: state.now || Date.now() });
+  const now = state.now ?? Date.now();
+  const aggregation = aggregateEvents(model, rows, {
+    xForTime,
+    timelineBounds: geometry.timeline,
+    range,
+    foldState: state.foldState,
+    aggregationState: state.aggregationState,
+    now
+  });
+  drawRows(ctx, model, rows, geometry, aggregation, hitRegions, entityPositions, xForTime);
   drawHeatmap(ctx, aggregation, hitRegions, eventPositions);
   drawSummaries(ctx, aggregation, hitRegions, eventPositions);
   drawFolds(ctx, model, rows, aggregation, xForTime, hitRegions, eventPositions);
   drawIndividualEvents(ctx, model, rows, aggregation, xForTime, hitRegions, eventPositions);
-  const charts = drawCharts(ctx, model, geometry, xForTime, hitRegions);
-  drawMarkers(ctx, model, geometry, xForTime, hitRegions);
-  const pingPoints = drawPings(ctx, model, rows, state.pings || [], xForTime, state.now || Date.now());
+  const charts = drawCharts(ctx, model, geometry, xForTime, hitRegions, state.chartHighlight || null);
+  drawMarkers(ctx, model, geometry, xForTime);
+  const pingPoints = drawPings(ctx, model, rows, state.pings || [], xForTime, now);
   drawScale(ctx, model, geometry, "top", xForTime, range, hitRegions);
   drawScale(ctx, model, geometry, "bottom", xForTime, range, hitRegions);
   const scaleGuide = drawScaleGuide(ctx, model, geometry, state, xForTime);
@@ -6970,7 +7374,7 @@ var ZOOM_UNITS_NS2 = {
 };
 function createController(container, options) {
   const model = new TimelineModel(options);
-  const emitter = createEmitter();
+  const emitter = createEmitter({ allowDuplicates: true });
   const canvas = document.createElement("canvas");
   canvas.id = `graph-nexus-timeline-${nextCanvasId++}`;
   canvas.tabIndex = 8888;
@@ -6992,13 +7396,16 @@ function createController(container, options) {
   let labelAreaMode = "auto";
   let labelAreaWidth = 125;
   let lensOffset = 0;
+  let chartHighlight = null;
   let marquee = null;
   let guide = null;
   let interaction = null;
   let rangeEventTimer = null;
   let pings = [];
   const objectUrls = /* @__PURE__ */ new Set();
+  const pendingExports = /* @__PURE__ */ new Set();
   const foldState = new FoldState();
+  const aggregationState = new AggregationState();
   function measure() {
     const rect = host?.getBoundingClientRect();
     const nextWidth = rect && rect.width > 0 ? rect.width : 100;
@@ -7022,18 +7429,20 @@ function createController(container, options) {
     context.setTransform(dpr, 0, 0, dpr, 0, 0);
     pings = pings.filter((ping) => now < ping.start + ping.options.time * ping.options.repeat);
     frame = renderTimeline(context, { width, height }, model, {
+      aggregationState,
       foldState,
       labelAreaMode,
       labelAreaWidth,
       lensOffset,
+      chartHighlight,
       marquee,
       guide,
       pings,
       now
     });
     interaction?.afterDraw();
-    emitter.emit("draw", { targetType: "background", id: null, x: 0, y: 0 });
-    if (pings.length || frame.aggregation.folds.some((fold) => fold.open && fold.progress < 1)) requestDraw();
+    emitter.emit("draw");
+    if (pings.length || frame.aggregation.active) requestDraw();
     return frame;
   }
   function requestDraw() {
@@ -7048,19 +7457,24 @@ function createController(container, options) {
     measure();
     monitorToken = raf(monitor);
   }
+  function handleWindowResize() {
+    measure();
+    requestDraw();
+  }
   if (typeof ResizeObserver === "function") {
     observer = new ResizeObserver(() => {
       measure();
       requestDraw();
     });
     observer.observe(host);
-  }
-  monitorToken = raf(monitor);
+  } else monitorToken = raf(monitor);
+  window.addEventListener("resize", handleWindowResize);
   requestDraw();
   function currentFrame() {
     return frame || drawNow();
   }
   function emitRange(why = "auto", debounced = false) {
+    if (why === "direct") return;
     const fire = () => {
       rangeEventTimer = null;
       emitter.emit("range", { ...model.range(), why });
@@ -7085,7 +7499,7 @@ function createController(container, options) {
     const result = model.focus(ids);
     if (before.join("\0") !== result.join("\0")) {
       requestDraw();
-      emitter.emit("focus", { focus: result, why });
+      if (why !== "direct") emitter.emit("focus", { focus: result, why });
     }
     return result;
   }
@@ -7096,7 +7510,7 @@ function createController(container, options) {
     const result = model.highlight(known);
     if (before.join("\0") !== result.join("\0")) {
       requestDraw();
-      emitter.emit("highlight", { highlight: result, why });
+      if (why !== "direct") emitter.emit("highlight", { highlight: result, why });
     }
     return result;
   }
@@ -7107,7 +7521,7 @@ function createController(container, options) {
     if (before.join("\0") !== result.join("\0")) {
       lensOffset = 0;
       requestDraw();
-      emitter.emit("pin", { pin: result, why });
+      if (why !== "direct") emitter.emit("pin", { pin: result, why });
     }
     return result;
   }
@@ -7117,7 +7531,7 @@ function createController(container, options) {
     if (before !== result) {
       lensOffset = 0;
       requestDraw();
-      emitter.emit("lens", { lens: result, why });
+      if (why !== "direct") emitter.emit("lens", { lens: result, why });
     }
     return result;
   }
@@ -7143,14 +7557,10 @@ function createController(container, options) {
     return setRangeNanoseconds(nextStart, nextEnd, why, debounced);
   }
   const controller = {
-    __timelineController: true,
     canvas,
     model,
     emitter,
     foldState,
-    get private() {
-      return controller;
-    },
     get frame() {
       return currentFrame();
     },
@@ -7162,6 +7572,8 @@ function createController(container, options) {
       const pin = model.getPinnedEntityIds();
       const lens = model.lens();
       model.set(data);
+      chartHighlight = null;
+      aggregationState.reset();
       requestDraw();
       if (focus.join("\0") !== model.focus().join("\0")) emitter.emit("focus", { focus: model.focus(), why: "auto" });
       if (highlight.join("\0") !== model.highlight().join("\0")) emitter.emit("highlight", { highlight: model.highlight(), why: "auto" });
@@ -7169,16 +7581,15 @@ function createController(container, options) {
       if (lens !== model.lens()) emitter.emit("lens", { lens: model.lens(), why: "auto" });
     },
     fit() {
-      const result = model.fit();
+      model.fit();
       requestDraw();
       emitRange("auto");
-      return result;
     },
     range(...args) {
       const result = model.range(...args);
       if (args.length) {
         requestDraw();
-        emitRange("auto");
+        emitRange("direct");
       }
       return result;
     },
@@ -7203,9 +7614,9 @@ function createController(container, options) {
           nextStart -= nextEnd - maximum;
           nextEnd = maximum;
         }
-        if (nextStart >= nextEnd) return model.range();
+        if (nextStart >= nextEnd) return;
       }
-      return setRangeNanoseconds(nextStart, nextEnd, "auto", false);
+      setRangeNanoseconds(nextStart, nextEnd, "auto", false);
     },
     zoom(direction) {
       assertOneOf(direction, ["in", "out"], "zoom direction");
@@ -7224,22 +7635,22 @@ function createController(container, options) {
         widthNs = widthNs > dataWidth * 11n / 10n ? dataWidth * 11n / 10n : widthNs;
       }
       if (widthNs < 2n) widthNs = 2n;
-      return setRangeNanoseconds(center - widthNs / 2n, center + widthNs / 2n, "auto", false);
+      setRangeNanoseconds(center - widthNs / 2n, center + widthNs / 2n, "auto", false);
     },
     focus(ids) {
-      return ids === void 0 ? model.focus() : setFocus(ids, "auto");
+      return ids === void 0 ? model.focus() : setFocus(ids, "direct");
     },
     highlight(ids) {
-      return ids === void 0 ? model.highlight() : setHighlight(ids, "auto");
+      return ids === void 0 ? model.highlight() : setHighlight(ids, "direct");
     },
     pin(ids, pinned = true) {
-      setPin(ids, pinned, "auto");
+      setPin(ids, pinned, "direct");
     },
     getPinnedEntityIds() {
       return model.getPinnedEntityIds();
     },
     lens(id) {
-      return id === void 0 ? model.lens() : setLens(id, "auto");
+      return id === void 0 ? model.lens() : setLens(id, "direct");
     },
     labelAreaWidth(mode, value) {
       if (mode === void 0) return { mode: labelAreaMode, width: currentFrame().geometry.label.x2 };
@@ -7283,6 +7694,9 @@ function createController(container, options) {
     setOrdering(value) {
       model.setOrdering(value);
       requestDraw();
+    },
+    getScaleInfo() {
+      return { ...model.normalized.resolution };
     },
     getEntity(id) {
       return model.getEntity(id);
@@ -7330,30 +7744,37 @@ function createController(container, options) {
       emitter.off(name, handler);
     },
     export(optionsValue) {
-      return Promise.resolve().then(() => {
-        assertAllowedProperties(optionsValue, ["type"], "export options");
-        if (!Object.prototype.hasOwnProperty.call(optionsValue, "type")) fail("export options", "export options is missing 'type'");
-        assertOneOf(optionsValue.type, ["png"], "export type");
-        drawNow();
-        return new Promise((resolve, reject) => {
-          try {
-            canvas.toBlob((blob) => {
-              if (!blob) {
-                reject(new Error("Failed to export timeline to blob."));
+      assertAllowedProperties(optionsValue, ["type"], "export options");
+      if (!Object.prototype.hasOwnProperty.call(optionsValue, "type")) fail("export options", "export options is missing 'type'");
+      assertOneOf(optionsValue.type, ["png"], "export type");
+      drawNow();
+      return new Promise((resolve, reject) => {
+        const pending = { reject };
+        pendingExports.add(pending);
+        try {
+          canvas.toBlob((blob) => {
+            if (!pendingExports.delete(pending)) return;
+            if (!blob) {
+              reject(new Error("Failed to export timeline to blob."));
+              return;
+            }
+            try {
+              const url = URL.createObjectURL(blob);
+              if (destroyed) {
+                URL.revokeObjectURL(url);
+                reject(new Error("Timeline has been destroyed."));
                 return;
               }
-              try {
-                const url = URL.createObjectURL(blob);
-                objectUrls.add(url);
-                resolve({ url });
-              } catch (error) {
-                reject(error);
-              }
-            }, "image/png");
-          } catch (error) {
-            reject(error);
-          }
-        });
+              objectUrls.add(url);
+              resolve({ url });
+            } catch (error) {
+              reject(error);
+            }
+          }, "image/png");
+        } catch (error) {
+          pendingExports.delete(pending);
+          reject(error);
+        }
       });
     },
     setContainer(value) {
@@ -7381,8 +7802,11 @@ function createController(container, options) {
       if (drawToken !== null) caf(drawToken);
       if (monitorToken !== null) caf(monitorToken);
       if (rangeEventTimer !== null) clearTimeout(rangeEventTimer);
+      window.removeEventListener("resize", handleWindowResize);
       interaction?.destroy();
       observer?.disconnect();
+      pendingExports.forEach((pending) => pending.reject(new Error("Timeline has been destroyed.")));
+      pendingExports.clear();
       if (host && host.style.overflow === "hidden") host.style.overflow = priorOverflow;
       canvas.remove();
       emitter.clear();
@@ -7390,7 +7814,12 @@ function createController(container, options) {
       objectUrls.clear();
     },
     hitTest(x, y) {
-      return [...currentFrame().hitRegions].reverse().find((hit) => x >= hit.x1 && x <= hit.x2 && y >= hit.y1 && y <= hit.y2) || { targetType: "background", id: null };
+      const hit = [...currentFrame().hitRegions].reverse().find((item) => x >= item.x1 && x <= item.x2 && y >= item.y1 && y <= item.y2);
+      if (!hit) return { targetType: null, id: null };
+      if (!hit.nearestPoints) return hit;
+      const nearest = [...hit.nearestPoints].sort((left, right) => Math.hypot(left.x - x, left.y - y) - Math.hypot(right.x - x, right.y - y))[0];
+      const { nearestPoints, ...publicHit } = hit;
+      return nearest ? { ...publicHit, subItem: nearest.subItem } : publicHit;
     }
   };
   interaction = createTimelineInteraction({
@@ -7400,6 +7829,7 @@ function createController(container, options) {
     getFrame: currentFrame,
     actions: {
       hitTest: controller.hitTest,
+      getRowEntityIds: controller.getRowEntityIds,
       focus: setFocus,
       highlight: setHighlight,
       pin: setPin,
@@ -7415,12 +7845,11 @@ function createController(container, options) {
         labelAreaMode = "fixed";
         requestDraw();
       },
-      scrollLens(direction) {
-        const delta = lensScrollOffset(currentFrame().rows, direction);
-        if (delta) {
-          lensOffset += delta;
-          requestDraw();
-        }
+      scrollLens(direction, why = "user") {
+        const snapshot = currentFrame().rows;
+        const delta = lensScrollOffset(snapshot, direction);
+        const target = lensScrollTarget(snapshot, direction);
+        if (delta && target) setLens(target, why);
       },
       toggleFold(id) {
         const fold = currentFrame().aggregation.folds.find((item) => item.id === id);
@@ -7440,6 +7869,11 @@ function createController(container, options) {
         const same = guide === value || guide && value && guide.x === value.x && guide.y === value.y && guide.time.epochNanoseconds === value.time.epochNanoseconds;
         guide = value;
         if (!same) requestDraw();
+      },
+      setChartHighlight(value) {
+        if (chartHighlight === value) return;
+        chartHighlight = value;
+        requestDraw();
       },
       setMarquee(value) {
         marquee = value;
@@ -7550,21 +7984,50 @@ function validateFacadeCall(name, args, shadow) {
     assertOneOf(args[0].type, ["png"], "export type");
   } else if (name === "setContainer" && args[0] !== null) resolveContainer(args[0]);
 }
+var timelineFacades = /* @__PURE__ */ new WeakSet();
+function isTimeline(value) {
+  return !!(value && typeof value === "object" && timelineFacades.has(value));
+}
 function publicFacade(controller) {
   if (!controller || typeof controller !== "object") fail("Timeline controller", "Timeline controller must be an object");
   const shadow = new TimelineModel();
+  let destroyed = false;
+  const destroyedError = () => new Error("Timeline has been destroyed.");
+  const assertAlive = () => {
+    if (destroyed) throw destroyedError();
+  };
   const method = (name) => (...args) => {
-    if (typeof controller[name] !== "function") throw new TypeError(`Timeline controller does not implement '${name}'`);
+    if (name === "destroy") {
+      validateFacadeCall(name, args, shadow);
+      if (destroyed) return void 0;
+      if (typeof controller.destroy !== "function") throw new TypeError("Timeline controller does not implement 'destroy'");
+      const result2 = controller.destroy();
+      destroyed = true;
+      return result2;
+    }
     if (name === "export") {
       return Promise.resolve().then(() => {
+        assertAlive();
+        if (typeof controller.export !== "function") throw new TypeError("Timeline controller does not implement 'export'");
         validateFacadeCall(name, args, shadow);
-        return controller[name](...args);
+        return controller.export(...args);
       });
     }
+    assertAlive();
+    if (typeof controller[name] !== "function") throw new TypeError(`Timeline controller does not implement '${name}'`);
     validateFacadeCall(name, args, shadow);
-    return controller[name](...args);
+    const result = controller[name](...args);
+    return ["fit", "pan", "zoom"].includes(name) ? void 0 : result;
   };
-  return {
+  const privateSurface = Object.freeze({
+    getScaleInfo() {
+      assertAlive();
+      if (typeof controller.getScaleInfo !== "function") throw new TypeError("Timeline controller does not implement 'getScaleInfo'");
+      return controller.getScaleInfo();
+    },
+    options: method("options")
+  });
+  const facade = {
     set: method("set"),
     fit: method("fit"),
     range: method("range"),
@@ -7593,9 +8056,10 @@ function publicFacade(controller) {
     export: method("export"),
     setContainer: method("setContainer"),
     destroy: method("destroy"),
-    private: controller,
-    toString: () => "[GraphNexus timeline]"
+    private: privateSurface
   };
+  timelineFacades.add(facade);
+  return facade;
 }
 function createTimelineWithController(controller) {
   return publicFacade(controller);
@@ -10434,7 +10898,7 @@ var ASYNC_METHODS = /* @__PURE__ */ new Set([
 ]);
 var FN_FIRST = /* @__PURE__ */ new Set(["filter", "foreground"]);
 var NESTED = /* @__PURE__ */ new Set(["graph", "combo", "map"]);
-var isTimeline = (target) => !!(target && target.private && target.private.__timelineController);
+var isTimelineComponent = (target) => isTimeline(target);
 function withCallbacks(target) {
   return new Proxy(target, {
     get(obj, key) {
@@ -10449,7 +10913,7 @@ function withCallbacks(target) {
           return void 0;
         };
       }
-      const isAsync = isTimeline(target) ? key === "export" : ASYNC_METHODS.has(key) || FN_FIRST.has(key);
+      const isAsync = isTimelineComponent(target) ? key === "export" : ASYNC_METHODS.has(key) || FN_FIRST.has(key);
       if (!isAsync) return value;
       return (...args) => {
         const last = args[args.length - 1];

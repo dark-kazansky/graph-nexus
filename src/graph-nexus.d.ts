@@ -359,7 +359,7 @@ export interface TimelineMarker {
   time: TimelineTime | TimelineTimeRange;
   timeNanoseconds?: number;
 }
-export type TimelineHeatmapColor = string | null | (string | { eventType: string; color: string } | { value: number; color: string })[];
+export type TimelineHeatmapColor = string | null | string[] | { eventType: string; color: string }[] | { value: number; color: string }[];
 export type TimelineDateTimeFormatSlot = 'centiseconds' | 'date' | 'dateNoYear' | 'dateNoYearTime' | 'dateNoYearTimeSeconds' | 'dateTimeSeconds' | 'dayOfMonth' | 'dayOfMonthTime' | 'dayOfMonthTimeSeconds' | 'fullDayOfWeek' | 'fullDayOfWeekTime' | 'fullDayOfWeekTimeSeconds' | 'fullMonth' | 'fullMonthYear' | 'hundredMicroseconds' | 'hundredNanoseconds' | 'microseconds' | 'milliseconds' | 'nanoseconds' | 'shortDayOfWeek' | 'shortMonth' | 'tenMicroseconds' | 'tenNanoseconds' | 'time' | 'timeSeconds' | 'timeSecondsTenths' | 'timeMilliseconds' | 'timeMicroseconds' | 'timeNanoseconds' | 'year';
 export type TimelineDateTimeFormats = Partial<Record<TimelineDateTimeFormatSlot, string>>;
 export interface TimelineDateTimeNames {
@@ -425,7 +425,7 @@ export interface ChartEvents {
   'link-aggregation': { id: string; id1: string; id2: string; links: string[]; change: 'created' | 'updated' | 'deleted'; aggregateByValue: any; aggregateByDirection?: string };
 }
 
-export type TimelineTargetType = 'background' | 'scale' | 'entity' | 'group' | 'run' | 'event' | 'eventSummary' | 'fold' | 'cell' | 'glyph' | 'focus' | 'pin' | 'marker' | 'labelAreaBorder' | 'lensControl' | 'lensScrollbar' | 'timeSeriesChart';
+export type TimelineTargetType = null | 'scale' | 'entity' | 'entityGroup' | 'entityRun' | 'event' | 'eventSummary' | 'fold' | 'cell' | 'glyph' | 'focus' | 'pin' | 'labelAreaBorder' | 'lensControl' | 'lensScrollbar' | 'timeSeriesChart';
 export type TimelineDragType = 'lensScrollbar' | 'pan' | 'marqueeRange' | 'labelAreaWidth' | null;
 export interface TimelineBounds { x1: number; x2: number; y1: number; y2: number }
 export interface TimelineEventPosition extends TimelineBounds { wrappedSegments?: TimelineBounds[] }
@@ -447,7 +447,6 @@ export interface TimelinePointerEvent {
   startNanoseconds?: number;
   endTime?: Date;
   endNanoseconds?: number;
-  entityIds?: string[];
   eventIds?: string[];
   subItem?: TimelineCellSubItem | TimelineChartSubItem | { subId?: string; x?: number; y?: number; width?: number; height?: number; value?: number };
   defaultPrevented: boolean;
@@ -474,7 +473,7 @@ export interface TimelineEvents {
   'drag-start': TimelineDragEvent;
   'drag-move': TimelineDragEvent;
   'drag-end': TimelineDragEvent;
-  draw: TimelineCancelableEvent & { targetType: 'background'; id: null; x: number; y: number };
+  draw: undefined;
   focus: TimelineStateEvent & { focus: string[] };
   highlight: TimelineStateEvent & { highlight: string[] };
   hover: TimelinePointerEvent;
@@ -617,13 +616,24 @@ export interface TimeBar {
   unbind(name?: string, handler?: Function): void;
 }
 
+export interface TimelineScaleInfo {
+  resolution: 'millisecond' | 'microsecond' | 'nanosecond';
+  unitNanoseconds: number;
+  origin: bigint;
+}
+export interface TimelinePrivate {
+  getScaleInfo(): TimelineScaleInfo;
+  options(): TimelineOptions;
+  options(value: TimelineOptions): TimelineOptions;
+}
+
 export interface Timeline {
   set(data: TimelineData): void;
-  fit(): TimelineRangeResult;
+  fit(): void;
   range(): TimelineRangeResult;
   range(start: TimelineTime, end: TimelineTime, startNanoseconds?: number, endNanoseconds?: number): TimelineRangeResult;
-  pan(direction: 'left' | 'right', amount?: number): TimelineRangeResult;
-  zoom(direction: 'in' | 'out'): TimelineRangeResult;
+  pan(direction: 'left' | 'right', amount?: number): void;
+  zoom(direction: 'in' | 'out'): void;
   focus(): string[];
   focus(ids: string | string[]): string[];
   highlight(): string[];
@@ -654,8 +664,7 @@ export interface Timeline {
   export(options: { type: 'png' }): Promise<{ url: string }>;
   setContainer(element: string | HTMLElement | null): void;
   destroy(): void;
-  readonly private: unknown;
-  toString(): '[GraphNexus timeline]';
+  readonly private: TimelinePrivate;
 }
 
 export interface TimelineComponentDefinition { container: string | HTMLElement; id?: string; type: 'timeline'; options?: TimelineOptions }

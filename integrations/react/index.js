@@ -16,13 +16,13 @@ const TIMELINE_EVENTS = [
   'hover', 'lens', 'key-down', 'key-up', 'pin', 'pointer-down', 'pointer-up', 'pointer-move', 'range', 'wheel',
 ];
 
-function useComponent(type, { data, options, on, onReady }) {
+function useComponent(type, { data, options, markers, on, onReady }) {
   const element = useRef(null);
   const component = useRef(null);
   const handlers = useRef(on);
-  const latest = useRef({ data, options, onReady });
+  const latest = useRef({ data, options, markers, onReady });
   handlers.current = on;
-  latest.current = { data, options, onReady };
+  latest.current = { data, options, markers, onReady };
 
   useEffect(() => {
     let alive = true;
@@ -38,7 +38,10 @@ function useComponent(type, { data, options, on, onReady }) {
       else made.on('all', ({ name, event }) => forward(name)(event));
       if (latest.current.options) made.options(latest.current.options);
       const ready = latest.current.data ? Promise.resolve(setData(made, type, latest.current.data)) : Promise.resolve();
-      ready.then(() => { if (alive && latest.current.onReady) latest.current.onReady(made); });
+      ready.then(() => {
+        if (type === 'timeline' && latest.current.markers !== undefined) made.markers(latest.current.markers);
+        if (alive && latest.current.onReady) latest.current.onReady(made);
+      });
     });
     return () => {
       alive = false;
@@ -50,6 +53,9 @@ function useComponent(type, { data, options, on, onReady }) {
 
   useEffect(() => { if (component.current && data) setData(component.current, type, data); }, [data, type]);
   useEffect(() => { if (component.current && options) component.current.options(options); }, [options]);
+  useEffect(() => {
+    if (type === 'timeline' && component.current && markers !== undefined) component.current.markers(markers);
+  }, [markers, type]);
   return element;
 }
 
@@ -63,8 +69,8 @@ export function TimeBar({ data, options, on, onReady, className, style }) {
   return createElement('div', { ref, className, style: { width: '100%', height: '100%', ...style } });
 }
 
-export function Timeline({ data, options, on, onReady, className, style }) {
-  const ref = useComponent('timeline', { data, options, on, onReady });
+export function Timeline({ data, options, markers, on, onReady, className, style }) {
+  const ref = useComponent('timeline', { data, options, markers, on, onReady });
   return createElement('div', { ref, className, style: { width: '100%', height: '100%', ...style } });
 }
 

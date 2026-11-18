@@ -20,7 +20,11 @@ function makeComponent(type) {
   const names = { chart: 'GraphNexusChart', timebar: 'GraphNexusTimeBar', timeline: 'GraphNexusTimeline' };
   return defineComponent({
     name: names[type],
-    props: { data: { type: Object, default: null }, options: { type: Object, default: null } },
+    props: {
+      data: { type: Object, default: null },
+      options: { type: Object, default: null },
+      ...(type === 'timeline' ? { markers: { type: Array, default: undefined } } : {}),
+    },
     emits: null, // any event name is forwarded
     // Undeclared listeners (@click) would also fall through to the root div as native DOM
     // listeners and fire a second time with a PointerEvent; pass through only class and style.
@@ -38,10 +42,14 @@ function makeComponent(type) {
         if (type === 'timeline') TIMELINE_EVENTS.forEach(name => component.on(name, forward(name)));
         else component.on('all', ({ name, event }) => forward(name)(event));
         if (props.data) await setData(component, type, props.data);
+        if (type === 'timeline' && props.markers !== undefined) component.markers(props.markers);
         emit('ready', component);
       });
       watch(() => props.data, data => { if (component && data) setData(component, type, data); });
       watch(() => props.options, options => { if (component && options) component.options(options); }, { deep: true });
+      if (type === 'timeline') watch(() => props.markers, markers => {
+        if (component && markers !== undefined) component.markers(markers);
+      }, { deep: true });
       onBeforeUnmount(() => { alive = false; if (component) component.destroy(); component = null; });
       expose({ component: () => component });
       return () => h('div', { ref: el, class: attrs.class, style: [{ width: '100%', height: '100%' }, attrs.style] });

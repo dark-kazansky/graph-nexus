@@ -101,7 +101,7 @@ export const Demo = () =&gt; {
   const exportPng = () =&gt; timeline?.export({ type: 'png' }).then(({ url }) =&gt; window.open(url));
 
   return &lt;&gt;
-    &lt;Timeline data={{ entities, events, markers }} onReady={setTimeline} /&gt;
+    &lt;Timeline data={{ entities, events }} markers={markers} onReady={setTimeline} /&gt;
     &lt;button onClick={exportPng}&gt;Export PNG&lt;/button&gt;
   &lt;/&gt;;
 };</pre>

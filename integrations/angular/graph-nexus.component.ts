@@ -10,7 +10,7 @@ import {
   AfterViewInit, Component, Directive, ElementRef, EventEmitter, Input, OnChanges, OnDestroy, Output, SimpleChanges, ViewChild,
 } from '@angular/core';
 import GraphNexus, {
-  Chart, ChartData, ChartOptions, Timeline, TimelineData, TimelineOptions, TimeBar, TimeBarOptions, TimeBarItem,
+  Chart, ChartData, ChartOptions, Timeline, TimelineData, TimelineMarker, TimelineOptions, TimeBar, TimeBarOptions, TimeBarItem,
 } from 'graph-nexus';
 
 const TIMELINE_EVENTS = [
@@ -35,6 +35,13 @@ abstract class GraphNexusBase<T extends Chart | TimeBar | Timeline> implements A
     return (component as Chart | TimeBar).load(this.data as never);
   }
 
+  protected timelineMarkers(): TimelineMarker[] | null | undefined { return undefined; }
+
+  private setMarkers(component: T): void {
+    const markers = this.timelineMarkers();
+    if (this.type === 'timeline' && markers !== undefined && markers !== null) (component as Timeline).markers(markers);
+  }
+
   // Promise chains, not async/await: zone.js cannot track native `await`, and
   // work resumed after one would escape Angular change detection.
   ngAfterViewInit(): void {
@@ -46,8 +53,11 @@ abstract class GraphNexusBase<T extends Chart | TimeBar | Timeline> implements A
         if (this.options) made.options(this.options as ChartOptions & TimeBarOptions & TimelineOptions);
         const forward = (name: string) => (event: unknown) => this.graphEvent.emit({ name, event });
         if (this.type === 'timeline') TIMELINE_EVENTS.forEach(name => (made as Timeline).on(name, forward(name) as never));
-        else made.on('all' as never, ((e: { name: string; event: unknown }) => forward(e.name)(e.event)) as never);
-        return Promise.resolve(this.data ? this.setData(made) : undefined).then(() => this.ready.emit(made));
+        else (made as Chart).on('all', ({ name, event }: { name: string; event: unknown }) => forward(name)(event));
+        return Promise.resolve(this.data ? this.setData(made) : undefined).then(() => {
+          this.setMarkers(made);
+          this.ready.emit(made);
+        });
       });
   }
 
@@ -55,6 +65,7 @@ abstract class GraphNexusBase<T extends Chart | TimeBar | Timeline> implements A
     if (!this.component) return;
     if (changes['data'] && this.data) this.setData(this.component);
     if (changes['options'] && this.options) this.component.options(this.options as ChartOptions & TimeBarOptions & TimelineOptions);
+    if (changes['markers']) this.setMarkers(this.component);
   }
 
   ngOnDestroy(): void {
@@ -95,4 +106,6 @@ export class GraphNexusTimelineComponent extends GraphNexusBase<Timeline> {
   protected type = 'timeline' as const;
   @Input() data: TimelineData | null = null;
   @Input() options: TimelineOptions | null = null;
+  @Input() markers: TimelineMarker[] | null = null;
+  protected timelineMarkers(): TimelineMarker[] | null { return this.markers; }
 }

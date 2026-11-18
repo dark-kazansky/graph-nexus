@@ -1,0 +1,33 @@
+{
+  "id": "FEAT-004",
+  "type": "feat",
+  "description": "Align Timeline declarations, framework marker updates, package exports, CJS/UMD output, README, and static API documentation with the corrected runtime while preserving existing Chart/TimeBar integrations.",
+  "status": "completed",
+  "steps": [
+    "Read context.json and this feature file first, then consume prior FEAT findings; implement G14, G15, G20, G22 and declaration/documentation consequences of all earlier gaps.",
+    "Correct root Timeline data/options/events/API/private types, add React/Vue subpath declaration files and package types conditions, and add TypeScript positive/negative consumer fixtures using a pinned ephemeral TypeScript compiler; do not modify the pre-existing untracked package-lock.json.",
+    "Add Timeline-only markers props/inputs to React, Vue, and Angular so mount and prop changes call timeline.markers independently from set(data); retain existing data/options/events/unmount behavior for all components.",
+    "Update README and only affected JS/React docs blocks for true defaults, marker usage, and availability; fix API Document/tools/make_landing.py before running the docs generator so stale text cannot return.",
+    "Regenerate CJS/UMD and docs outputs, run type/wrapper/package/API/browser/docs checks, record findings, and commit only explicit task paths locally."
+  ],
+  "acceptance_criteria": [
+    "TimelineHeatmapColor accepts fixed, palette, numeric-step, or event-type arrays and rejects mixed arrays at compile time.",
+    "Root types declare void fit/pan/zoom, undefined draw payload, null/entityGroup/entityRun target contract, unique chart-point data, and restricted private helpers.",
+    "graph-nexus/react and graph-nexus/vue resolve adjacent declarations through package export types conditions; Angular remains typed.",
+    "React, Vue, and Angular Timeline wrappers set and update markers outside TimelineData while Chart/TimeBar paths remain unchanged.",
+    "README/API docs state all three true defaults, show valid wrapper marker code, and no generated landing says Timeline is unavailable.",
+    "Generated CJS/UMD preserve approved Timeline creation and omit the controller seam where currently intended; packed output contains wrapper declarations."
+  ],
+  "verification": [
+    "npm run test:types",
+    "npm run test:wrappers",
+    "npm run build",
+    "sh \"API Document/tools/build.sh\"",
+    "npm test",
+    "Start npx serve . -l 5050; run BASE_URL=http://localhost:5050 npm run test:api and BASE_URL=http://localhost:5050 npm run test:timeline; stop the server",
+    "npm pack --dry-run",
+    "git diff --check -- README.md package.json src/graph-nexus.d.ts integrations tests/timeline-types.tsx tests/timeline-types-stubs.d.ts tests/tsconfig.timeline.json tests/timeline-wrappers.mjs tests/api.html \"API Document\" dist"
+  ],
+  "blocked_reason": null,
+  "findings": "Closed G14, G15, G20, and G22 and carried earlier runtime contracts into declarations and generated artifacts. Root types now model homogeneous heatmap modes, void fit/pan/zoom, zero-argument draw, null/entityGroup/entityRun targets without marker/entityIds extensions, unique chart-point sub-items, and the restricted getScaleInfo/options private surface. React/Vue package subpaths ship declarations through exports types conditions; Angular remains source-typed. All Timeline wrappers accept markers separately from data, apply them before ready on mount, and update markers independently while Chart/TimeBar paths remain unchanged. README and JS/React docs now state the true folds/12-hour/warnings defaults, use wrapper marker props/inputs, and generated landing/search text says Timeline is included. CJS/UMD were regenerated from FEAT-001-003 runtime changes; package dry-run includes both wrapper declarations and keeps the controller seam omitted from CJS. Verification: npm run test:types passed with TypeScript 5.7.3; npm run test:wrappers passed all wrapper/package build checks; npm run build passed; API Document/tools/build.sh generated signatures/index/landing/search and checked 97 pages with 0 broken links plus 110 documented members with 0 drift; npm test passed; served API passed 104/104 and Timeline passed 30/30; npm pack --dry-run passed with wrapper declarations present; scoped git diff --check passed. Initial type/wrapper checks exposed an incompatible Angular union call and URL-encoded esbuild entry paths; both were fixed, and the required checks then passed. Later steps can cite FEAT-001-003 direct-reference suites for behavioral parity and this feature's 30/30 Timeline, 104/104 API, type, wrapper, docs, bundle, and package evidence."
+}
