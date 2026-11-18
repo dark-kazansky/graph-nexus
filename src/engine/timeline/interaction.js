@@ -70,17 +70,16 @@ export function createTimelineInteraction({ canvas, emitter, model, getFrame, ac
       modifierKeys: modifiers(event),
       x, y,
       id: hit.id ?? null,
-      targetType: hit.targetType || 'background',
-      ...(hit.label !== undefined ? { label: hit.label } : {}),
+      targetType: hit.targetType ?? null,
       time: pointed.time,
+      endTime: hit.range ? end.time : undefined,
+      startTime: hit.range ? start.time : undefined,
+      eventIds: hit.eventIds ? [...hit.eventIds] : undefined,
+      subItem,
+      label: hit.label,
       timeNanoseconds: pointed.timeNanoseconds,
-      ...(hit.range ? {
-        startTime: start.time, startNanoseconds: start.timeNanoseconds,
-        endTime: end.time, endNanoseconds: end.timeNanoseconds,
-      } : {}),
-      ...(hit.entityIds ? { entityIds: [...hit.entityIds] } : {}),
-      ...(hit.eventIds ? { eventIds: [...hit.eventIds] } : {}),
-      ...(subItem ? { subItem } : {}),
+      startNanoseconds: hit.range ? start.timeNanoseconds : undefined,
+      endNanoseconds: hit.range ? end.timeNanoseconds : undefined,
       ...extra,
     };
   }
@@ -99,12 +98,13 @@ export function createTimelineInteraction({ canvas, emitter, model, getFrame, ac
   }
 
   function targetEntityIds(payload) {
-    if (payload.entityIds) return payload.entityIds;
+    if (['entityGroup', 'entityRun'].includes(payload.targetType) && payload.id) return actions.getRowEntityIds?.(payload.id) || [];
     if (['entity', 'glyph', 'focus', 'pin', 'lensControl'].includes(payload.targetType) && payload.id && model.normalized.entities[payload.id]) return [payload.id];
     return [];
   }
 
   function applyPointerDefault(payload) {
+    actions.setChartHighlight?.(payload.targetType === 'timeSeriesChart' ? payload.subItem?.subId || null : null);
     const ids = targetEntityIds(payload);
     const next = ids.length ? ids : [];
     if (!sameList(model.highlight(), next)) actions.highlight(next, 'user');
@@ -126,9 +126,9 @@ export function createTimelineInteraction({ canvas, emitter, model, getFrame, ac
   }
 
   function doubleClickDefault(payload) {
-    if (payload.targetType === 'background') actions.focus([], 'user');
-    else if (['entity', 'group', 'run', 'glyph'].includes(payload.targetType) && payload.id) {
-      const ids = payload.entityIds || [payload.id];
+    if (payload.targetType === null) actions.focus([], 'user');
+    else if (['entity', 'entityGroup', 'entityRun', 'glyph'].includes(payload.targetType) && payload.id) {
+      const ids = targetEntityIds(payload);
       const focused = model.focus();
       actions.focus(ids.every(id => focused.includes(id)) ? [] : ids, 'user');
     } else if (payload.targetType === 'scale' && payload.startTime && payload.endTime) {
@@ -326,7 +326,7 @@ export function createTimelineInteraction({ canvas, emitter, model, getFrame, ac
   listen(canvas, 'pointermove', onPointerMove);
   listen(canvas, 'pointerup', onPointerUp);
   listen(canvas, 'pointercancel', onPointerCancel);
-  listen(canvas, 'pointerleave', () => { clearLongPress(); actions.setGuide?.(null); actions.highlight([], 'user'); });
+  listen(canvas, 'pointerleave', () => { clearLongPress(); actions.setGuide?.(null); actions.setChartHighlight?.(null); actions.highlight([], 'user'); });
   listen(canvas, 'contextmenu', onContextMenu);
   listen(canvas, 'wheel', onWheel, { passive: false });
   listen(canvas, 'keydown', onKeyDown);

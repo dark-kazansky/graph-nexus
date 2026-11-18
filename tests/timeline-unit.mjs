@@ -9,14 +9,15 @@ import {
   validateOptions,
 } from '../src/engine/timeline/validation.js';
 import {
-  RESOLUTIONS, WRAP_BASE_RANGES, chooseResolution, decodeTime, encodeTime,
+  RESOLUTIONS, WRAP_BASE_RANGES, addInterval, chooseResolution, decodeTime, encodeTime,
   exportTimeRange, formatTime, fromEpochNanoseconds, fromWallMilliseconds,
   normalizeTime, normalizeTimeRange, roundToInterval, selectInterval,
   splitWrappedRange, toEpochNanoseconds, toWallMilliseconds, wrapTime,
 } from '../src/engine/timeline/time.js';
 import { TimelineModel } from '../src/engine/timeline/model.js';
-import { deriveRows, getRowEntityIds, lensScrollOffset } from '../src/engine/timeline/rows.js';
+import { deriveRows, getRowEntityIds, lensScrollOffset, lensScrollTarget } from '../src/engine/timeline/rows.js';
 import { aggregateEvents, FoldState, resolveEventColor } from '../src/engine/timeline/aggregation.js';
+import { renderTimeline } from '../src/engine/timeline/render.js';
 
 const checks = [];
 function check(ids, name, fn) {
@@ -193,6 +194,12 @@ check('CG-070 CG-073', 'adaptive intervals, rounding, names, and all fractional 
     assert.equal(formatTime(time, 890123, 'S'.repeat(digits)), '007890123'.slice(0, digits));
   }
   assert.equal(formatTime(time, 0, 'HH:mm a', { twelveHourClock: true, dateTimeNames: { ampmNames: ['am!', 'pm!'] } }), '01:05 pm!');
+  assert.equal(formatTime(time, 0, 'HH:mm', { twelveHourClock: true, dateTimeNames: { ampmNames: ['am!', 'pm!'] } }), '01:05 pm!');
+  assert.equal(formatTime(time, 0, 'MMMMM / MMMM', { dateTimeNames: {
+    fullMonthNames: Array(12).fill('standalone'), fullMonthNamesInDate: Array(12).fill('in-date'),
+  } }), 'standalone / in-date');
+  assert.equal(toWallMilliseconds(addInterval(new Date(2024, 1, 1), { unit: 'month', value: 1 })), utc(2024, 2, 1));
+  assert.equal(toWallMilliseconds(addInterval(new Date(2024, 0, 1), { unit: 'year', value: 1 })), utc(2025, 0, 1));
 });
 
 check('CG-074 CG-075', 'all wrapping modes and leap/year boundaries', () => {
@@ -254,6 +261,8 @@ check('CG-010 CG-040 CG-041 CG-042 CG-050 CG-051 CG-052 CG-053 CG-054 CG-055 CG-
   assert.equal(model.normalized.events.e2.range.end.epochNanoseconds, toEpochNanoseconds(3000));
   assert.equal(model.normalized.resolution.resolution, 'nanosecond');
   assert.deepEqual(model.normalized.charts.chart.data.map(point => point.value), [3, -1]);
+  assert.deepEqual(model.normalized.charts.chart.data.map(point => point.id), ['chart-0', 'chart-1']);
+  assert.deepEqual(model.normalized.charts.chart.data.map(point => point.index), [0, 1]);
   assert.equal(model.normalized.charts.chart.style.type, 'step');
   assert.deepEqual(model.normalized.stacks.stack.chartIds, ['chart', 'chart2']);
   assert.equal(model.normalized.ordering, 'alphabetical');
@@ -380,16 +389,49 @@ check('CG-043 CG-044 CG-045 CG-046 CG-047 CG-048', 'grouped, ordered, compressed
   assert.equal(rows.compressed, true);
   assert.deepEqual(new Set(rows.rows.flatMap(row => row.entityIds)), new Set(['a', 'b', 'c']));
   const run = rows.rows.find(row => row.type === 'run');
-  assert.ok(run); assert.ok(getRowEntityIds(rows, run.id).length > 1);
+  assert.ok(rows.rows.some(row => row.type === 'group'));
+  if (run) assert.ok(getRowEntityIds(rows, run.id).length > 1);
   model.pin('a'); rows = deriveRows(model, { y1: 0, y2: 20 });
   assert.equal(rows.rows[0].id, 'a');
   model.lens('b'); rows = deriveRows(model, { y1: 0, y2: 48 });
   assert.equal(rows.lens.entityId, 'b');
+  assert.ok(rows.rows.some(row => row.type === 'group'));
   assert.ok(rows.rows.slice(rows.lens.start, rows.lens.end).every(row => row.type === 'entity'));
   assert.ok(rows.rows.slice(rows.lens.start, rows.lens.end).some(row => row.id === 'b'));
   assert.ok([-1, 0, 1].includes(lensScrollOffset(rows, 1)));
+  assert.equal(lensScrollTarget(rows, 1), 'c');
   model.focus('e1'); rows = deriveRows(model, { y1: 0, y2: 200 });
   assert.deepEqual(new Set(rows.rows.filter(row => row.type === 'entity').map(row => row.id)), new Set(['a', 'b']));
+});
+
+check('G11', 'shorten-event-lines topology and group-boundary compression', () => {
+  const model = new TimelineModel();
+  model.set({
+    entities: { a: {}, b: {}, c: {}, d: {} },
+    events: {
+      x: { entityIds: ['a', 'd'], time: 0 },
+      y: { entityIds: ['a', 'b'], time: 1 },
+      z: { entityIds: ['c', 'd'], time: 2 },
+    },
+    ordering: 'shorteneventlines',
+  });
+  model.range(-1, 3);
+  let rows = deriveRows(model, { y1: 0, y2: 300 });
+  assert.deepEqual(rows.rows.filter(row => row.type === 'entity').map(row => row.id), ['b', 'a', 'd', 'c']);
+
+  const entities = {}; const events = {};
+  for (let index = 0; index < 24; index++) {
+    const id = `e${index}`;
+    entities[id] = { type: index < 12 ? 'one' : 'two' };
+    events[`x${index}`] = { entityIds: [id], time: index };
+  }
+  model.set({ entities, events, entityTypes: { one: { typeLabel: 'One' }, two: { typeLabel: 'Two' } }, ordering: 'keyorder' });
+  model.range(-1, 30);
+  rows = deriveRows(model, { y1: 0, y2: 48 });
+  assert.deepEqual(rows.rows.filter(row => row.type === 'group').map(row => row.label), ['One', 'Two']);
+  rows.rows.filter(row => row.type === 'run').forEach(row => {
+    assert.equal(new Set(row.entityIds.map(id => model.normalized.entities[id].typeName)).size, 1);
+  });
 });
 
 check('CG-055 CG-056 CG-057 CG-058 CG-060 CG-061 CG-062 CG-063', 'event detail, summaries, folds, heatmap values, colors, direction, and reveal exclusion', () => {
@@ -420,6 +462,66 @@ check('CG-055 CG-056 CG-057 CG-058 CG-060 CG-061 CG-062 CG-063', 'event detail, 
   assert.ok(result.individual.some(event => event.id === 'e1'));
   assert.ok(result.heatmap.every(cell => !cell.eventIds.includes('e1')));
   assert.equal(result.folds.length, 0); assert.equal(foldState.openTime, null);
+});
+
+check('G03 G05 G06 G07 G08 G09 G19', 'deterministic painted geometry, targets, markers, scales, and charts', () => {
+  const commands = { arcs: [], fills: [], gradients: [], text: [] };
+  const ctx = {
+    save() {}, restore() {}, beginPath() {}, closePath() {}, moveTo() {}, lineTo() {}, arcTo() {}, stroke() {}, fill() {},
+    clearRect() {}, strokeRect() {}, setLineDash() {},
+    arc(...args) { commands.arcs.push(args); },
+    fillRect(...args) { commands.fills.push(args); },
+    fillText(...args) { commands.text.push(args); },
+    measureText(text) { return { width: String(text).length * 7 }; },
+    createLinearGradient(...args) { commands.gradients.push(args); return { addColorStop() {} }; },
+  };
+  const directed = new TimelineModel({ scales: { showAtTop: false, showAtBottom: false }, timeSeriesCharts: { sizePercent: 40 } });
+  directed.set({
+    entities: { a: { color: '#ff0000' }, b: { color: '#00ff00' }, c: { color: '#0000ff' } },
+    events: { e: { entityIds: { from: ['a', 'b'], to: ['a', 'c'] }, time: { start: -500, end: 500 }, color: 'from' } },
+    timeSeriesCharts: {
+      low: { data: [{ time: -1000, value: 0 }, { time: 1000, value: 10 }] },
+      high: { data: [{ time: -1000, value: 100 }, { time: 1000, value: 110 }] },
+    },
+    timeSeriesChartStacks: { stack: { chartIds: ['low', 'high'] } },
+  });
+  directed.range(-2000, 2000);
+  let frame = renderTimeline(ctx, { width: 500, height: 300 }, directed, { foldState: new FoldState() });
+  assert.equal(frame.hitRegions.some(hit => hit.targetType === 'glyph'), false);
+  assert.equal(frame.hitRegions.some(hit => hit.targetType === 'marker'), false);
+  assert.ok(commands.gradients.some(args => args.every(Number.isFinite) && args.some(value => Math.abs(value) > 1)));
+  const chart = frame.hitRegions.find(hit => hit.nearestPoints);
+  assert.deepEqual(chart.nearestPoints.map(item => item.subItem.subId).sort(), ['high-0', 'high-1', 'low-0', 'low-1']);
+  const points = Object.fromEntries(chart.nearestPoints.map(item => [item.subItem.subId, item.subItem]));
+  assert.ok(points['low-1'].y > points['high-0'].y);
+
+  directed.set({ entities: { a: { glyph: true } }, events: { e: { entityIds: ['a'], time: 0 } } });
+  directed.range(-1, 1);
+  frame = renderTimeline(ctx, { width: 500, height: 300 }, directed, { foldState: new FoldState() });
+  assert.equal(frame.hitRegions.some(hit => hit.targetType === 'glyph'), true);
+
+  const wrapped = new TimelineModel({ scales: { wrapping: 'day', showAtTop: false, showAtBottom: false } });
+  wrapped.set({ entities: { a: {} }, events: { e: { entityIds: ['a'], time: utc(2024, 0, 1, 12) } } });
+  wrapped.markers([{ label: 'overnight', time: { start: utc(2024, 0, 1, 23), end: utc(2024, 0, 2, 1) } }]);
+  wrapped.fit();
+  commands.fills.length = 0; commands.arcs.length = 0;
+  frame = renderTimeline(ctx, { width: 500, height: 300 }, wrapped, { foldState: new FoldState() });
+  const bands = commands.fills.filter(([, y, width, height]) => y === frame.geometry.timeline.y1 && height === frame.geometry.timeline.y2 - frame.geometry.timeline.y1 && width > 0 && width < 500);
+  assert.ok(bands.length >= 2);
+  assert.ok(commands.arcs.some(([, y]) => y === frame.geometry.timeline.y1));
+  assert.ok(commands.arcs.some(([, y]) => y === frame.geometry.timeline.y2));
+  assert.equal(frame.hitRegions.some(hit => hit.targetType === 'marker'), false);
+
+  const calendar = new TimelineModel({ scales: { showAtTop: true, showAtBottom: false } });
+  calendar.set({ entities: { a: {} }, events: {
+    first: { entityIds: ['a'], time: utc(2024, 0, 1) }, last: { entityIds: ['a'], time: utc(2024, 4, 1) },
+  } });
+  calendar.range(utc(2024, 0, 1), utc(2024, 4, 1));
+  frame = renderTimeline(ctx, { width: 500, height: 300 }, calendar, { foldState: new FoldState() });
+  const monthDurations = frame.hitRegions.filter(hit => hit.targetType === 'scale' && hit.subItem.formatSlot === 'fullMonthYear')
+    .map(hit => (hit.range.end.epochNanoseconds - hit.range.start.epochNanoseconds) / 86400000000000n);
+  assert.ok(monthDurations.includes(29n));
+  assert.ok(monthDurations.includes(31n));
 });
 
 console.log(`Timeline unit checks passed: ${checks.length}`);

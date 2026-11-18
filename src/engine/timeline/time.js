@@ -152,6 +152,20 @@ const FIXED_INTERVAL_MS = {
   minute: 60000, hour: 3600000, day: MS_PER_DAY, week: 7 * MS_PER_DAY,
 };
 
+export function addInterval(time, interval, count = 1) {
+  assertValidTime(time, 'time');
+  assertFiniteNumber(count, 'interval count');
+  const milliseconds = toWallMilliseconds(time);
+  if (interval.unit === 'month' || interval.unit === 'year') {
+    const date = new Date(milliseconds);
+    const amount = interval.value * count;
+    return interval.unit === 'year'
+      ? fromWallMilliseconds(utcFromComponents(date.getUTCFullYear() + amount, date.getUTCMonth(), date.getUTCDate(), date.getUTCHours(), date.getUTCMinutes(), date.getUTCSeconds(), date.getUTCMilliseconds()))
+      : fromWallMilliseconds(utcFromComponents(date.getUTCFullYear(), date.getUTCMonth() + amount, date.getUTCDate(), date.getUTCHours(), date.getUTCMinutes(), date.getUTCSeconds(), date.getUTCMilliseconds()));
+  }
+  return fromWallMilliseconds(milliseconds + FIXED_INTERVAL_MS[interval.unit] * interval.value * count);
+}
+
 export function roundToInterval(time, interval, direction = 'floor') {
   assertOneOf(direction, ['floor', 'ceil'], 'rounding direction');
   assertValidTime(time, 'time');
@@ -185,6 +199,7 @@ export function formatTime(time, nanoseconds = 0, format = DATE_TIME_FORMATS.dat
   const fraction = `${pad(date.getUTCMilliseconds(), 3)}${pad(normalized.timeNanoseconds, 6)}`;
   const values = {
     yyyy: pad(date.getUTCFullYear(), 4), yy: pad(date.getUTCFullYear() % 100, 2),
+    MMMMM: names.fullMonthNames[date.getUTCMonth()],
     MMMM: names.fullMonthNamesInDate[date.getUTCMonth()], MMM: names.shortMonthNames[date.getUTCMonth()],
     MM: pad(date.getUTCMonth() + 1), M: date.getUTCMonth() + 1,
     EEEE: names.fullDayOfWeekNames[date.getUTCDay()], EEE: names.shortDayOfWeekNames[date.getUTCDay()],
@@ -195,10 +210,11 @@ export function formatTime(time, nanoseconds = 0, format = DATE_TIME_FORMATS.dat
     ss: pad(date.getUTCSeconds()), s: date.getUTCSeconds(),
     a: names.ampmNames[hour24 < 12 ? 0 : 1],
   };
-  const effective = options.twelveHourClock
+  let effective = options.twelveHourClock
     ? format.replace(/HH/g, 'hh').replace(/\bH\b/g, 'h')
     : format;
-  return effective.replace(/S{1,9}|yyyy|MMMM|EEEE|dddd|MMM|EEE|ddd|yy|MM|dd|HH|hh|mm|ss|M|d|H|h|m|s|a/g, token => {
+  if (options.twelveHourClock && /(?:hh|\bh\b)/.test(effective) && !/(^|[^A-Za-z])a([^A-Za-z]|$)/.test(effective)) effective += ' a';
+  return effective.replace(/S{1,9}|yyyy|MMMMM|MMMM|EEEE|dddd|MMM|EEE|ddd|yy|MM|dd|HH|hh|mm|ss|M|d|H|h|m|s|a/g, token => {
     if (token[0] === 'S') return fraction.slice(0, token.length);
     return String(values[token]);
   });

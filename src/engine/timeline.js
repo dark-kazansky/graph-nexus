@@ -3,7 +3,7 @@ import { FoldState } from './timeline/aggregation.js';
 import { createTimelineInteraction } from './timeline/interaction.js';
 import { TimelineModel } from './timeline/model.js';
 import { renderTimeline } from './timeline/render.js';
-import { getRowEntityIds, lensScrollOffset } from './timeline/rows.js';
+import { getRowEntityIds, lensScrollOffset, lensScrollTarget } from './timeline/rows.js';
 import { fromEpochNanoseconds, normalizeTime, toEpochNanoseconds } from './timeline/time.js';
 import {
   assertAllowedProperties, assertBoolean, assertFiniteNumber, assertOneOf,
@@ -68,6 +68,7 @@ function createController(container, options) {
   let labelAreaMode = 'auto';
   let labelAreaWidth = 125;
   let lensOffset = 0;
+  let chartHighlight = null;
   let marquee = null;
   let guide = null;
   let interaction = null;
@@ -98,7 +99,7 @@ function createController(container, options) {
     context.setTransform(dpr, 0, 0, dpr, 0, 0);
     pings = pings.filter(ping => now < ping.start + ping.options.time * ping.options.repeat);
     frame = renderTimeline(context, { width, height }, model, {
-      foldState, labelAreaMode, labelAreaWidth, lensOffset, marquee, guide, pings, now,
+      foldState, labelAreaMode, labelAreaWidth, lensOffset, chartHighlight, marquee, guide, pings, now,
     });
     interaction?.afterDraw();
     emitter.emit('draw');
@@ -210,7 +211,7 @@ function createController(container, options) {
     drawNow,
     set(data) {
       const focus = model.focus(); const highlight = model.highlight(); const pin = model.getPinnedEntityIds(); const lens = model.lens();
-      model.set(data); requestDraw();
+      model.set(data); chartHighlight = null; requestDraw();
       if (focus.join('\0') !== model.focus().join('\0')) emitter.emit('focus', { focus: model.focus(), why: 'auto' });
       if (highlight.join('\0') !== model.highlight().join('\0')) emitter.emit('highlight', { highlight: model.highlight(), why: 'auto' });
       if (pin.join('\0') !== model.getPinnedEntityIds().join('\0')) emitter.emit('pin', { pin: model.getPinnedEntityIds(), why: 'auto' });
@@ -350,7 +351,12 @@ function createController(container, options) {
       canvas.remove(); emitter.clear(); objectUrls.forEach(url => URL.revokeObjectURL(url)); objectUrls.clear();
     },
     hitTest(x, y) {
-      return [...currentFrame().hitRegions].reverse().find(hit => x >= hit.x1 && x <= hit.x2 && y >= hit.y1 && y <= hit.y2) || { targetType: 'background', id: null };
+      const hit = [...currentFrame().hitRegions].reverse().find(item => x >= item.x1 && x <= item.x2 && y >= item.y1 && y <= item.y2);
+      if (!hit) return { targetType: null, id: null };
+      if (!hit.nearestPoints) return hit;
+      const nearest = [...hit.nearestPoints].sort((left, right) => Math.hypot(left.x - x, left.y - y) - Math.hypot(right.x - x, right.y - y))[0];
+      const { nearestPoints, ...publicHit } = hit;
+      return nearest ? { ...publicHit, subItem: nearest.subItem } : publicHit;
     },
   };
 
@@ -358,6 +364,7 @@ function createController(container, options) {
     canvas, emitter, model, getFrame: currentFrame,
     actions: {
       hitTest: controller.hitTest,
+      getRowEntityIds: controller.getRowEntityIds,
       focus: setFocus,
       highlight: setHighlight,
       pin: setPin,
@@ -371,9 +378,11 @@ function createController(container, options) {
       setLabelAreaWidth(value) {
         labelAreaWidth = Math.max(40, Math.min(width - 40, value)); labelAreaMode = 'fixed'; requestDraw();
       },
-      scrollLens(direction) {
-        const delta = lensScrollOffset(currentFrame().rows, direction);
-        if (delta) { lensOffset += delta; requestDraw(); }
+      scrollLens(direction, why = 'user') {
+        const snapshot = currentFrame().rows;
+        const delta = lensScrollOffset(snapshot, direction);
+        const target = lensScrollTarget(snapshot, direction);
+        if (delta && target) setLens(target, why);
       },
       toggleFold(id) {
         const fold = currentFrame().aggregation.folds.find(item => item.id === id);
@@ -392,6 +401,10 @@ function createController(container, options) {
       setGuide(value) {
         const same = guide === value || (guide && value && guide.x === value.x && guide.y === value.y && guide.time.epochNanoseconds === value.time.epochNanoseconds);
         guide = value; if (!same) requestDraw();
+      },
+      setChartHighlight(value) {
+        if (chartHighlight === value) return;
+        chartHighlight = value; requestDraw();
       },
       setMarquee(value) { marquee = value; requestDraw(); },
       restoreDrag(state) {

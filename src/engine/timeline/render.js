@@ -2,9 +2,9 @@ import { DATE_TIME_FORMATS } from './defaults.js';
 import { aggregateEvents, resolveEventColor } from './aggregation.js';
 import { deriveRows } from './rows.js';
 import {
-  formatTime, normalizeTime, selectInterval, splitWrappedRange, toEpochNanoseconds, wrapTime,
+  addInterval, formatTime, normalizeTime, roundToInterval, selectInterval, splitWrappedRange, toEpochNanoseconds, wrapTime,
 } from './time.js';
-import { multiplyColorAlpha } from './validation.js';
+import { averageColors, multiplyColorAlpha } from './validation.js';
 
 const SCALE_ROWS = 3;
 const GLYPH_RADIUS = 4;
@@ -35,13 +35,14 @@ function truncate(ctx, label, maximumWidth, maximumCharacters) {
   return value;
 }
 
-function eventStroke(ctx, model, event, entityId) {
+function eventStroke(ctx, model, event, entityId, x1, y1, x2, y2) {
   const mode = event.style.color;
   if (['from', 'to', 'entity', 'inverse'].includes(mode) && event.endpoints.all.length > 1) {
-    const from = resolveEventColor(model, event, event.endpoints.from[0]);
-    const to = resolveEventColor(model, event, event.endpoints.to[0] || event.endpoints.from[0]);
+    const from = averageColors(event.endpoints.from.map(id => model.normalized.entities[id]?.style.color || '#3ebd93'));
+    const toIds = event.endpoints.to.length ? event.endpoints.to : event.endpoints.from;
+    const to = averageColors(toIds.map(id => model.normalized.entities[id]?.style.color || '#3ebd93'));
     if (from !== to && ctx.createLinearGradient) {
-      const gradient = ctx.createLinearGradient(0, 0, 0, 1);
+      const gradient = ctx.createLinearGradient(x1, y1, x2, y2);
       gradient.addColorStop(0, from);
       gradient.addColorStop(1, to);
       return gradient;
@@ -60,7 +61,7 @@ function drawGlyph(ctx, row, x, y, options, hitRegions) {
   const entity = row.entity;
   if (!entity) return;
   const glyph = entity.style.glyph;
-  if (glyph === false) return;
+  if (!glyph) return;
   const color = typeof glyph === 'object' && glyph.color ? glyph.color : entity.style.color;
   const icon = (typeof glyph === 'object' && glyph.fontIcon) || entity.style.fontIcon;
   if (icon?.text) {
@@ -95,7 +96,8 @@ function drawRows(ctx, model, rows, geometry, hitRegions, entityPositions, xForT
     }
     const representative = row.entity || model.normalized.entities[row.entityIds[0]];
     hitRegions.push({
-      targetType: row.type, id: row.id, label: row.label, entityIds: [...row.entityIds],
+      targetType: row.type === 'group' ? 'entityGroup' : row.type === 'run' ? 'entityRun' : row.type,
+      id: row.id, label: row.label, entityIds: [...row.entityIds],
       x1: 0, x2: geometry.timeline.x2, y1: row.y1, y2: row.y2,
     });
     const lineColor = representative?.style.color || '#3ebd93';
@@ -165,14 +167,22 @@ function drawRows(ctx, model, rows, geometry, hitRegions, entityPositions, xForT
   });
 }
 
-function arrow(ctx, x, y, direction, color) {
+function arrow(ctx, x, y, fromX, fromY, color) {
+  const dx = x - fromX; const dy = y - fromY;
+  const length = Math.hypot(dx, dy) || 1;
+  const ux = dx / length; const uy = dy / length;
+  const px = -uy; const py = ux;
   ctx.fillStyle = color;
   ctx.beginPath();
-  ctx.moveTo(x, y); ctx.lineTo(x - 5, y - 3 * direction); ctx.lineTo(x + 5, y - 3 * direction); ctx.closePath(); ctx.fill();
+  ctx.moveTo(x, y);
+  ctx.lineTo(x - ux * 7 + px * 4, y - uy * 7 + py * 4);
+  ctx.lineTo(x - ux * 7 - px * 4, y - uy * 7 - py * 4);
+  ctx.closePath(); ctx.fill();
 }
 
 function drawIndividualEvents(ctx, model, rows, aggregation, xForTime, hitRegions, eventPositions) {
   const options = model.options();
+  ctx.save(); ctx.globalAlpha *= aggregation.detailAlpha;
   aggregation.individual.forEach(event => {
     const segments = splitWrappedRange(event.range, options.scales.wrapping);
     const eventBounds = [];
@@ -184,41 +194,55 @@ function drawIndividualEvents(ctx, model, rows, aggregation, xForTime, hitRegion
         const offset = index * 8 * (fold.progress ?? 1);
         x1 += offset; x2 += offset;
       }
-      const rowList = event.endpoints.all.map(id => rows.entityIndex[id]).filter(Boolean);
-      if (!rowList.length) return;
-      const centres = rowList.map(row => (row.y1 + row.y2) / 2);
+      const sources = event.endpoints.from.map(id => ({ id, row: rows.entityIndex[id] })).filter(item => item.row);
+      const targets = event.endpoints.to.map(id => ({ id, row: rows.entityIndex[id] })).filter(item => item.row);
+      const sourceRoles = sources.map(item => ({ ...item, role: 'from', x: x1 }));
+      const targetRoles = targets.map(item => ({ ...item, role: 'to', x: x2 }));
+      const terminalRoles = Math.abs(x2 - x1) >= 1 && !targets.length ? sources.map(item => ({ ...item, role: 'end', x: x2 })) : [];
+      const roles = [...sourceRoles, ...targetRoles, ...terminalRoles];
+      if (!roles.length) return;
+      roles.forEach(item => { item.y = (item.row.y1 + item.row.y2) / 2; });
+      const centres = roles.map(item => item.y);
       const top = Math.min(...centres); const bottom = Math.max(...centres);
+      const sourceCentre = sources.length ? sources.reduce((sum, item) => sum + (item.row.y1 + item.row.y2) / 2, 0) / sources.length : top;
+      const targetCentre = targets.length ? targets.reduce((sum, item) => sum + (item.row.y1 + item.row.y2) / 2, 0) / targets.length : sourceCentre;
       const lineWidth = eventLineWidth(event);
-      const color = eventStroke(ctx, model, event, event.endpoints.all[0]);
+      const color = eventStroke(ctx, model, event, event.endpoints.from[0], x1, sourceCentre, x2, targetCentre);
       ctx.strokeStyle = color; ctx.fillStyle = color; ctx.lineWidth = lineWidth;
       const showConnections = options.events.showLines === 'all' || model.focus().includes(event.id)
         || event.endpoints.all.some(id => model.focus().includes(id));
-      if (x1 === x2 || Math.abs(x2 - x1) < 1) {
-        if (showConnections && centres.length > 1) {
-          ctx.beginPath();
+      if (showConnections) {
+        ctx.beginPath();
+        if (Math.abs(x2 - x1) < 1) {
           if (options.events.joinStyle === 'horizontal') {
             ctx.moveTo(x1, top); ctx.lineTo(x1 + 8, top); ctx.lineTo(x1 + 8, bottom); ctx.lineTo(x1, bottom);
           } else { ctx.moveTo(x1, top); ctx.lineTo(x1, bottom); }
-          ctx.stroke();
-        }
-        centres.forEach((y, index) => {
-          ctx.beginPath(); ctx.arc(x1, y, Math.max(2.5, lineWidth + 1), 0, Math.PI * 2); ctx.fill();
-          if (event.style.showArrows && index >= event.endpoints.from.length) arrow(ctx, x1, y, 1, resolveEventColor(model, event, event.endpoints.all[index]));
-          if (event.style.fontIcon?.text) {
-            const icon = event.style.fontIcon;
-            ctx.fillStyle = icon.color || resolveEventColor(model, event, event.endpoints.all[index]);
-            ctx.font = `${icon.fontWeight || 'normal'} ${Math.max(8, 10 * (icon.scale ?? 1))}px ${icon.fontFamily || options.fontFamily}`;
-            ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-            ctx.fillText(icon.text, x1 + (icon.dx || 0), y + (icon.dy || 0));
-          }
+        } else if (targets.length) {
+          sources.forEach(source => targets.forEach(target => {
+            const sourceY = (source.row.y1 + source.row.y2) / 2;
+            const targetY = (target.row.y1 + target.row.y2) / 2;
+            ctx.moveTo(x1, sourceY); ctx.lineTo(x2, targetY);
+          }));
+        } else sources.forEach(source => {
+          const y = (source.row.y1 + source.row.y2) / 2;
+          ctx.moveTo(x1, y); ctx.lineTo(x2, y);
         });
-      } else {
-        centres.forEach(y => {
-          ctx.beginPath(); ctx.moveTo(x1, y); ctx.lineTo(x2, y); ctx.stroke();
-          ctx.fillRect(x1 - 2, y - 2, 4, 4); ctx.fillRect(x2 - 2, y - 2, 4, 4);
-        });
+        ctx.stroke();
       }
-      const bounds = { x1: Math.min(x1, x2) - 4, x2: Math.max(x1, x2) + 4, y1: top - 5, y2: bottom + 5 };
+      roles.forEach(item => {
+        const itemColor = resolveEventColor(model, event, item.id);
+        ctx.fillStyle = itemColor;
+        ctx.beginPath(); ctx.arc(item.x, item.y, Math.max(2.5, lineWidth + 1), 0, Math.PI * 2); ctx.fill();
+        if (event.style.showArrows && item.role === 'to') arrow(ctx, item.x, item.y, x1, sourceCentre, itemColor);
+        if (event.style.fontIcon?.text) {
+          const icon = event.style.fontIcon;
+          ctx.fillStyle = icon.color || itemColor;
+          ctx.font = `${icon.fontWeight || 'normal'} ${Math.max(8, 10 * (icon.scale ?? 1))}px ${icon.fontFamily || options.fontFamily}`;
+          ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+          ctx.fillText(icon.text, item.x + (icon.dx || 0), item.y + (icon.dy || 0));
+        }
+      });
+      const bounds = { x1: Math.min(x1, x2) - 7, x2: Math.max(x1, x2) + 7, y1: top - 7, y2: bottom + 7 };
       eventBounds.push(bounds);
       hitRegions.push({ targetType: 'event', id: event.id, eventIds: [event.id], ...bounds });
     });
@@ -227,6 +251,7 @@ function drawIndividualEvents(ctx, model, rows, aggregation, xForTime, hitRegion
       eventPositions[event.id] = eventBounds.length > 1 ? { ...combined, wrappedSegments: eventBounds.map(item => ({ ...item })) } : combined;
     }
   });
+  ctx.restore();
 }
 
 function drawSummaries(ctx, aggregation, hitRegions, eventPositions) {
@@ -285,7 +310,7 @@ function chartRows(model) {
   return rows;
 }
 
-function drawCharts(ctx, model, geometry, xForTime, hitRegions) {
+function drawCharts(ctx, model, geometry, xForTime, hitRegions, highlightedPointId) {
   if (model.options().scales.wrapping !== 'off' || geometry.chart.y2 <= geometry.chart.y1) return [];
   const rows = chartRows(model);
   const height = (geometry.chart.y2 - geometry.chart.y1) / Math.max(1, rows.length);
@@ -294,10 +319,11 @@ function drawCharts(ctx, model, geometry, xForTime, hitRegions) {
     ctx.fillStyle = row.labelColor; ctx.font = `11px ${model.options().fontFamily}`; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
     ctx.fillText(truncate(ctx, row.label, geometry.label.x2 - 8, 40), 8, (y1 + y2) / 2);
     hitRegions.push({ targetType: 'timeSeriesChart', id: row.id, label: row.label, x1: 0, x2: geometry.label.x2, y1, y2 });
+    const values = row.charts.flatMap(chart => chart.data.map(point => point.value));
+    const minimum = Math.min(...values); const maximum = Math.max(...values); const span = maximum - minimum || 1;
+    const nearestPoints = [];
     row.charts.forEach(chart => {
-      const values = chart.data.map(point => point.value);
-      const minimum = Math.min(...values); const maximum = Math.max(...values); const span = maximum - minimum || 1;
-      const points = chart.data.map((point, index) => ({ point, index, x: xForTime(point), y: y2 - 4 - ((point.value - minimum) / span) * Math.max(1, height - 8) }))
+      const points = chart.data.map(point => ({ point, x: xForTime(point), y: y2 - 4 - ((point.value - minimum) / span) * Math.max(1, height - 8) }))
         .filter(point => point.x >= geometry.timeline.x1 - 2 && point.x <= geometry.timeline.x2 + 2);
       if (!points.length) return;
       ctx.save();
@@ -315,42 +341,73 @@ function drawCharts(ctx, model, geometry, xForTime, hitRegions) {
         ctx.fillStyle = multiplyColorAlpha(chart.style.color, chart.style.fillAreaAlpha); ctx.fill();
       }
       ctx.restore();
-      points.forEach(({ point, index, x, y }) => hitRegions.push({
-        targetType: 'timeSeriesChart', id: row.id,
-        subItem: { index, subId: chart.id, time: new Date(point.time.getTime()), timeNanoseconds: point.timeNanoseconds, value: point.value, x, y },
-        x1: x - 5, x2: x + 5, y1: y - 5, y2: y + 5,
-      }));
+      points.forEach(({ point, x, y }) => {
+        const subItem = { index: point.index, subId: point.id, time: new Date(point.time.getTime()), timeNanoseconds: point.timeNanoseconds, value: point.value, x, y };
+        nearestPoints.push({ subItem, x, y });
+        if (highlightedPointId === point.id) {
+          ctx.save(); ctx.fillStyle = chart.style.color; ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2;
+          ctx.beginPath(); ctx.arc(x, y, 4, 0, Math.PI * 2); ctx.fill(); ctx.stroke(); ctx.restore();
+        }
+      });
+    });
+    if (nearestPoints.length) hitRegions.push({
+      targetType: 'timeSeriesChart', id: row.id, label: row.label, nearestPoints,
+      x1: geometry.timeline.x1, x2: geometry.timeline.x2, y1, y2,
     });
   });
   return rows;
 }
 
-function drawMarkers(ctx, model, geometry, xForTime, hitRegions) {
-  model.normalized;
+function drawMarkers(ctx, model, geometry, xForTime) {
   const markers = model._markers || [];
+  const options = model.options();
   const labels = { top: -Infinity, bottom: -Infinity };
-  markers.forEach((marker, index) => {
-    const x1 = xForTime(marker.range.start); const x2 = xForTime(marker.range.end);
-    const style = marker.style; const color = style.color || '#3ebd93';
-    if (x1 !== x2) { ctx.fillStyle = multiplyColorAlpha(color, 0.2); ctx.fillRect(Math.min(x1, x2), geometry.timeline.y1, Math.abs(x2 - x1), geometry.timeline.y2 - geometry.timeline.y1); }
-    if (style.showLine) { ctx.strokeStyle = color; ctx.beginPath(); ctx.moveTo(x1, geometry.timeline.y1); ctx.lineTo(x1, geometry.timeline.y2); ctx.stroke(); }
-    ctx.fillStyle = color; ctx.beginPath(); ctx.arc(x1, geometry.timeline.y1, 4, 0, Math.PI * 2); ctx.fill();
-    if (style.fontIcon?.text) {
-      const icon = style.fontIcon;
-      ctx.fillStyle = icon.color || color;
-      ctx.font = `${icon.fontWeight || 'normal'} ${Math.max(8, 12 * (icon.scale ?? 1))}px ${icon.fontFamily || model.options().fontFamily}`;
-      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillText(icon.text, x1 + (icon.dx || 0), geometry.timeline.y1 + (icon.dy || 0));
+  const left = geometry.timeline.x1; const right = geometry.timeline.x2;
+  markers.forEach(marker => {
+    const style = marker.style;
+    const color = style.color || options.scales.borderColor || options.scales.textColor;
+    const labelColor = style.labelColor || options.scales.textColor;
+    const segments = splitWrappedRange(marker.range, options.scales.wrapping).map(segment => ({
+      segment, x1: xForTime(segment.start), x2: xForTime(segment.end),
+    }));
+    const visible = segments.filter(item => Math.max(item.x1, item.x2) >= left && Math.min(item.x1, item.x2) <= right);
+    if (!visible.length) return;
+    visible.forEach(({ x1, x2 }) => {
+      if (Math.abs(x2 - x1) >= 1) {
+        const bandX = Math.max(left, Math.min(x1, x2)); const bandRight = Math.min(right, Math.max(x1, x2));
+        ctx.fillStyle = multiplyColorAlpha(color, 0.2);
+        ctx.fillRect(bandX, geometry.timeline.y1, Math.max(0, bandRight - bandX), geometry.timeline.y2 - geometry.timeline.y1);
+      }
+    });
+    const markerX = xForTime(options.scales.wrapping === 'off' ? marker.range.start : wrapTime(marker.range.start.time, marker.range.start.timeNanoseconds, options.scales.wrapping));
+    if (markerX < left || markerX > right) return;
+    if (style.showLine) {
+      ctx.strokeStyle = color; ctx.beginPath(); ctx.moveTo(markerX, geometry.timeline.y1); ctx.lineTo(markerX, geometry.timeline.y2); ctx.stroke();
     }
     ['top', 'bottom'].forEach(position => {
-      if (!style[`showAt${position[0].toUpperCase()}${position.slice(1)}`]) return;
-      const y = position === 'top' ? geometry.timeline.y1 - 4 : geometry.timeline.y2 + 4;
-      const labelX = Math.max(x1, labels[position] + 8);
-      ctx.fillStyle = style.labelColor || color; ctx.textAlign = 'left'; ctx.textBaseline = position === 'top' ? 'bottom' : 'top';
-      const text = truncate(ctx, style.label, Math.max(0, geometry.width - labelX), 40); ctx.fillText(text, labelX, y); labels[position] = labelX + ctx.measureText(text).width;
+      const suffix = `${position[0].toUpperCase()}${position.slice(1)}`;
+      if (!style[`showAt${suffix}`]) return;
+      const edgeY = position === 'top' ? geometry.timeline.y1 : geometry.timeline.y2;
+      const direction = position === 'top' ? -1 : 1;
+      const icon = style.fontIcon;
+      if (icon?.text) {
+        ctx.fillStyle = icon.color || color;
+        ctx.font = `${icon.fontWeight || 'normal'} ${Math.max(8, options.scales.textSize * (icon.scale ?? 1))}px ${icon.fontFamily || options.fontFamily}`;
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(icon.text, markerX + (icon.dx || 0), edgeY + direction * 4 + (icon.dy || 0));
+      } else {
+        ctx.fillStyle = color; ctx.beginPath(); ctx.arc(markerX, edgeY, 4, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.font = `${options.scales.textSize}px ${options.fontFamily}`;
+      const minimumX = Math.max(left, labels[position] + 8);
+      const labelX = Math.max(minimumX, Math.min(markerX + 6, right));
+      const maximumWidth = Math.max(0, right - labelX);
+      const text = truncate(ctx, style.label, maximumWidth, 40);
+      if (!text) return;
+      ctx.fillStyle = labelColor; ctx.textAlign = 'left'; ctx.textBaseline = position === 'top' ? 'bottom' : 'top';
+      ctx.fillText(text, labelX, edgeY + direction * 6);
+      labels[position] = labelX + ctx.measureText(text).width;
     });
-    const bounds = { x1: x1 - 4, x2: x1 + 4, y1: geometry.timeline.y1 - 6, y2: geometry.timeline.y1 + 6 };
-    hitRegions.push({ targetType: 'marker', id: `_marker|${index}`, ...bounds });
   });
 }
 
@@ -372,6 +429,7 @@ function scaleFormatSlot(interval, upper) {
 
 function defaultScaleFormat(slot, options) {
   let format = DATE_TIME_FORMATS[slot] || DATE_TIME_FORMATS.dateTimeSeconds;
+  if ((slot === 'fullMonth' || slot === 'fullMonthYear') && !options.dateTimeFormats?.[slot]) format = format.replace('MMMM', 'MMMMM');
   if (options.dateOrder === 'dmy') {
     format = format.replace(/^MMM d, yyyy/, 'd MMM yyyy').replace(/^MMM d/, 'd MMM');
   }
@@ -380,9 +438,12 @@ function defaultScaleFormat(slot, options) {
 
 function drawScaleTier(ctx, model, geometry, position, xForTime, range, hitRegions, interval, upper, y1, y2) {
   const options = model.options();
+  const calendar = interval.unit === 'month' || interval.unit === 'year';
   const step = BigInt(Math.max(1, Math.round(interval.nanoseconds)));
-  let tick = range.start.epochNanoseconds - range.start.epochNanoseconds % step;
-  if (tick < range.start.epochNanoseconds) tick += step;
+  let tick = calendar
+    ? normalizeTime(roundToInterval(range.start.time, interval, 'ceil')).epochNanoseconds
+    : range.start.epochNanoseconds - range.start.epochNanoseconds % step;
+  if (!calendar && tick < range.start.epochNanoseconds) tick += step;
   const slot = scaleFormatSlot(interval, upper);
   const format = defaultScaleFormat(slot, options.scales);
   const direction = position === 'top' ? -1 : 1;
@@ -390,8 +451,8 @@ function drawScaleTier(ctx, model, geometry, position, xForTime, range, hitRegio
   let count = 0;
   while (tick <= range.end.epochNanoseconds && count++ < 1000) {
     const time = normalizeTime(Number(tick / 1000000n), Number(tick % 1000000n));
-    const endTick = tick + step;
-    const intervalEnd = normalizeTime(Number(endTick / 1000000n), Number(endTick % 1000000n));
+    const intervalEnd = calendar ? normalizeTime(addInterval(time.time, interval)) : normalizeTime(Number((tick + step) / 1000000n), Number((tick + step) % 1000000n));
+    const endTick = intervalEnd.epochNanoseconds;
     const x = xForTime(time); const nextX = xForTime(intervalEnd);
     ctx.beginPath(); ctx.moveTo(x, baseline); ctx.lineTo(x, baseline + direction * 4); ctx.stroke();
     const label = formatTime(time.time, time.timeNanoseconds, format, options.scales);
@@ -506,8 +567,8 @@ export function renderTimeline(ctx, size, model, state = {}) {
   drawSummaries(ctx, aggregation, hitRegions, eventPositions);
   drawFolds(ctx, model, rows, aggregation, xForTime, hitRegions, eventPositions);
   drawIndividualEvents(ctx, model, rows, aggregation, xForTime, hitRegions, eventPositions);
-  const charts = drawCharts(ctx, model, geometry, xForTime, hitRegions);
-  drawMarkers(ctx, model, geometry, xForTime, hitRegions);
+  const charts = drawCharts(ctx, model, geometry, xForTime, hitRegions, state.chartHighlight || null);
+  drawMarkers(ctx, model, geometry, xForTime);
   const pingPoints = drawPings(ctx, model, rows, state.pings || [], xForTime, state.now || Date.now());
   drawScale(ctx, model, geometry, 'top', xForTime, range, hitRegions); drawScale(ctx, model, geometry, 'bottom', xForTime, range, hitRegions);
   const scaleGuide = drawScaleGuide(ctx, model, geometry, state, xForTime);

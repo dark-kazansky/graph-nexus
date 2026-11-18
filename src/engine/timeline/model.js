@@ -188,7 +188,8 @@ function normalizeChart(value, id) {
     assertFiniteNumber(point.value, `${pointContext}.value`);
     if (own(point, 'timeNanoseconds')) assertFiniteNumber(point.timeNanoseconds, `${pointContext}.timeNanoseconds`);
     return { input: point, ...normalizeTime(point.time, point.timeNanoseconds || 0), value: point.value, originalIndex: index };
-  }).sort((a, b) => a.epochNanoseconds < b.epochNanoseconds ? -1 : a.epochNanoseconds > b.epochNanoseconds ? 1 : a.originalIndex - b.originalIndex);
+  }).sort((a, b) => a.epochNanoseconds < b.epochNanoseconds ? -1 : a.epochNanoseconds > b.epochNanoseconds ? 1 : a.originalIndex - b.originalIndex)
+    .map((point, index) => ({ ...point, id: `${id}-${index}`, index }));
   return { id, input: value, style: { ...DEFAULT_CHART, label: id, labelColor: value.color || DEFAULT_CHART.color, ...clone(value), data: undefined }, data };
 }
 
