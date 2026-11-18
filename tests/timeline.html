@@ -3,13 +3,17 @@
 <head>
 <meta charset="utf-8"><title>Timeline checks</title>
 <style>
-html,body{margin:0;background:#fff;font-family:sans-serif} .host{width:640px;height:360px;margin:4px}.small{width:320px;height:180px}.zero{width:0;height:0}
+html,body{margin:0;background:#fff;font-family:sans-serif} .host{width:640px;height:360px;margin:4px}.small{width:320px;height:180px}.tiny{width:200px;height:100px}.zero{width:0;height:0}
 </style>
 </head>
 <body>
 <div id="timeline" class="host"></div><div id="second" class="host small"></div><div id="fallback" class="zero"></div><div id="moved" class="host small"></div><div id="oracle" class="host small"></div>
+<div id="integrated" class="tiny"></div><div id="integrated-direct" class="tiny"></div><div id="co-chart" class="tiny"></div><div id="co-timebar" class="tiny"></div><div id="umd-timeline" class="tiny"></div>
+<script src="../dist/graph-nexus.umd.js"></script>
 <script type="module">
 import { createTimeline, createTimelineWithController, ChronoGraphValidationError } from '../src/engine/timeline.js';
+import GraphNexus, { createTimeline as createRegisteredTimeline, createTimelineWithController as rootControllerSeam } from '../src/graph-nexus.js';
+const UmdGraphNexus=window.GraphNexus;
 
 const results=[];
 const run=async(name,fn)=>{try{const value=await fn();results.push({name,ok:value!==false,detail:value===false?'returned false':undefined})}catch(error){results.push({name,ok:false,detail:String(error&&error.stack||error)})}};
@@ -36,6 +40,38 @@ const fallback=createTimeline('fallback');
 await run('CG-001 CG-004 direct synchronous creation by id and element',()=>timeline&&second&&timeline.toString()==='[GraphNexus timeline]'&&timeline.private.canvas!==second.private.canvas&&timeline.private.canvas.id!==second.private.canvas.id);
 await run('CG-001 CG-003 focusable DPR canvas and 100x100 fallback',async()=>{await waitFrames();const c=timeline.private.canvas,f=fallback.private.canvas;return c.tabIndex===8888&&c.width===Math.round(640*devicePixelRatio)&&c.height===Math.round(360*devicePixelRatio)&&f.width===Math.round(100*devicePixelRatio)&&f.height===Math.round(100*devicePixelRatio)});
 await run('CG-002 controller injection seam',()=>{let value=null;const fake={set:v=>{value=v},destroy(){},fit(){},range(){},pan(){},zoom(){},focus(){},highlight(){},pin(){},getPinnedEntityIds(){return[]},lens(){},labelAreaWidth(){},markers(){},reveal(){},ping(){},setOrdering(){},getEntity(){},getEvent(){},getEntityPosition(){},getEventPosition(){},getRowEntityIds(){},getInRangeItems(){},inRange(){},options(){},on(){},off(){},export(){},setContainer(){}};const facade=createTimelineWithController(fake);facade.set(4);return facade.private===fake&&value===4});
+
+await run('FEAT-004 named ESM and default Timeline surfaces',()=>typeof createRegisteredTimeline==='function'&&typeof rootControllerSeam==='function'&&typeof GraphNexus.createTimeline==='function'&&!('createTimelineWithController' in GraphNexus));
+await run('FEAT-004 synchronous direct creation, unique ids, and registry cleanup',()=>{
+ const before=new Set(Object.keys(GraphNexus.components));
+ const named=createRegisteredTimeline('integrated-direct');
+ const host=document.createElement('div');host.className='tiny';document.body.appendChild(host);
+ const direct=GraphNexus.createTimeline(host);
+ const added=Object.keys(GraphNexus.components).filter(id=>!before.has(id));
+ const unique=named.private.canvas.id!==direct.private.canvas.id&&added.length===2&&added.includes('integrated-direct');
+ named.destroy();direct.destroy();host.remove();
+ return unique&&added.every(id=>!GraphNexus.components[id]);
+});
+await run('FEAT-004 generic creation callbacks and three-component coexistence',async()=>{
+ const generic=await GraphNexus.create({container:'integrated',type:'timeline'});
+ const [chartComponent,timebarComponent]=await GraphNexus.create([{container:'co-chart'},{container:'co-timebar',type:'timebar'}]);
+ generic.set({entities:{a:{label:'A'}},events:{e:{entityIds:['a'],time:utc(2024,0,1)}}});
+ let synchronousCallback=false;const optionsResult=generic.options({},()=>{synchronousCallback=true});
+ const exported=await new Promise((resolve,reject)=>{try{generic.export({type:'png'},resolve)}catch(error){reject(error)}});
+ const coexist=typeof chartComponent.load==='function'&&typeof timebarComponent.load==='function'&&typeof generic.set==='function';
+ generic.destroy();chartComponent.destroy();timebarComponent.destroy();
+ return coexist&&optionsResult.backgroundColor&&!synchronousCallback&&exported.url.startsWith('blob:')&&!GraphNexus.components.integrated&&!GraphNexus.components['co-chart']&&!GraphNexus.components['co-timebar'];
+});
+await run('FEAT-004 generic create node-style callback',()=>new Promise(resolve=>{
+ const host=document.createElement('div');host.className='tiny';document.body.appendChild(host);
+ const returned=GraphNexus.create({container:host,type:'timeline'},(error,made)=>{const ok=!error&&made&&typeof made.set==='function';made?.destroy();host.remove();resolve(ok)});
+ if(returned!==undefined)resolve(false);
+}));
+await run('FEAT-004 UMD Timeline surface and lifecycle',()=>{
+ const made=UmdGraphNexus.createTimeline('umd-timeline');
+ const ok=typeof UmdGraphNexus.create==='function'&&typeof made.set==='function'&&!('createTimelineWithController' in UmdGraphNexus);
+ made.destroy();return ok;
+});
 
 await run('CG-010 CG-040 CG-050 set and defensive entity/event getters',async()=>{timeline.set(data);timeline.range(utc(2023,11,31),utc(2024,0,6));await waitFrames();const e=timeline.getEntity('a'),v=timeline.getEvent('e4');e.label='changed';return timeline.getEntity('a').label==='Alpha'&&v.time instanceof Date&&v.timeNanoseconds===1234&&timeline.getEntity('missing')===null&&timeline.getEvent('missing')===null});
 await run('CG-011 CG-012 fit and range high-resolution round trip',()=>{timeline.fit();const fitted=timeline.range();timeline.range(utc(2024,0,1),utc(2024,0,2),12,34);const r=timeline.range();return fitted.start instanceof Date&&r.startNanoseconds===12&&r.endNanoseconds===34});

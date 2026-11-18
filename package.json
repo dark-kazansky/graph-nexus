@@ -5,7 +5,7 @@
   "description": "Graph Nexus: a JavaScript SDK for network visualization and timelines.",
   "scripts": {
     "build": "npm run build:cjs && npm run build:dist-umd",
-    "build:cjs": "esbuild src/graph-nexus.js --bundle --format=cjs --outfile=dist/graph-nexus.cjs --footer:js=\"module.exports = Object.assign(module.exports.default, module.exports);\"",
+    "build:cjs": "esbuild src/graph-nexus.js --bundle --format=cjs --outfile=dist/graph-nexus.cjs --footer:js=\"const directTimeline = module.exports.default.createTimeline; module.exports = Object.assign(module.exports.default, module.exports); module.exports.createTimeline = directTimeline; delete module.exports.createTimelineWithController;\"",
     "build:dist-umd": "esbuild src/graph-nexus-umd.js --bundle --format=iife --global-name=GraphNexus --footer:js=\"GraphNexus = GraphNexus.default || GraphNexus; if (typeof window !== 'undefined') window.GraphNexus = GraphNexus;\" --outfile=dist/graph-nexus.umd.js",
     "test": "node tests/graph-engine.mjs && node tests/camera3d.mjs && node tests/layout3d.mjs",
     "test:graphengine": "node tests/graph-engine.mjs",

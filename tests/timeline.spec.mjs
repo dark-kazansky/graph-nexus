@@ -1,4 +1,13 @@
+import { createRequire } from 'node:module';
 import { chromium } from 'playwright';
+
+const require = createRequire(import.meta.url);
+const cjs = require('../dist/graph-nexus.cjs');
+const packageResults = [{
+  name: 'FEAT-004 CJS Timeline surface',
+  ok: typeof cjs.createTimeline === 'function' && typeof cjs.create === 'function' && !('createTimelineWithController' in cjs),
+  detail: `exports: ${Object.keys(cjs).sort().join(', ')}`,
+}];
 
 const BASE = process.env.BASE_URL || 'http://localhost:5050';
 const browser = await chromium.launch();
@@ -8,7 +17,7 @@ const errors = [];
 page.on('pageerror', error => errors.push(error.message));
 await page.goto(`${BASE}/tests/timeline.html`);
 await page.waitForFunction(() => window.__results, null, { timeout: 30000 }).catch(() => {});
-const results = (await page.evaluate(() => window.__results)) || [];
+const results = [...packageResults, ...((await page.evaluate(() => window.__results)) || [])];
 await browser.close();
 
 const failed = results.filter(result => !result.ok);
