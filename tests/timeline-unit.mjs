@@ -1,0 +1,308 @@
+import assert from 'node:assert/strict';
+import {
+  ALLOWED_VALUES, DATE_TIME_FORMAT_SLOTS, DEFAULT_OPTIONS, INTERVAL_CANDIDATES,
+} from '../src/engine/timeline/defaults.js';
+import {
+  ChronoGraphValidationError, ChronoGraphValidationWarning, averageColors,
+  compositeColors, interpolateColor, multiplyColorAlpha, parseColor, validateEventName,
+  validateOptions,
+} from '../src/engine/timeline/validation.js';
+import {
+  RESOLUTIONS, WRAP_BASE_RANGES, chooseResolution, decodeTime, encodeTime,
+  exportTimeRange, formatTime, fromEpochNanoseconds, fromWallMilliseconds,
+  normalizeTime, normalizeTimeRange, roundToInterval, selectInterval,
+  splitWrappedRange, toEpochNanoseconds, toWallMilliseconds, wrapTime,
+} from '../src/engine/timeline/time.js';
+import { TimelineModel } from '../src/engine/timeline/model.js';
+
+const checks = [];
+function check(ids, name, fn) {
+  try {
+    fn();
+    checks.push({ ids, name });
+  } catch (error) {
+    error.message = `${ids} ${name}: ${error.message}`;
+    throw error;
+  }
+}
+const validationError = fn => assert.throws(fn, error => error instanceof ChronoGraphValidationError && /ChronoGraph/.test(error.name));
+const utc = (year, month, day, hour = 0, minute = 0, second = 0, millisecond = 0) => Date.UTC(year, month, day, hour, minute, second, millisecond);
+
+check('CG-030 CG-058 CG-072 CG-104', 'executable defaults and documentation conflicts', () => {
+  assert.equal(DEFAULT_OPTIONS.backgroundColor, '#242c32');
+  assert.equal(DEFAULT_OPTIONS.fontFamily, 'sans-serif');
+  assert.equal(DEFAULT_OPTIONS.highlightColor, '#515f6c');
+  assert.equal(DEFAULT_OPTIONS.hover, 150);
+  assert.equal(DEFAULT_OPTIONS.showLensHighlight, true);
+  assert.equal(DEFAULT_OPTIONS.events.showEventFolds, false);
+  assert.equal(DEFAULT_OPTIONS.scales.twelveHourClock, false);
+  assert.equal(DEFAULT_OPTIONS.showWarnings, false);
+  assert.deepEqual(DEFAULT_OPTIONS.controls, { focus: { show: true }, pin: { show: true } });
+  assert.equal(DEFAULT_OPTIONS.entities.standardRowHeight, 24);
+  assert.equal(DEFAULT_OPTIONS.events.heatmapThreshold, 100);
+  assert.equal(DEFAULT_OPTIONS.scales.dateOrder, 'mdy');
+  assert.equal(DEFAULT_OPTIONS.timeSeriesCharts.sizePercent, 25);
+  assert.ok(Object.isFrozen(DEFAULT_OPTIONS));
+  assert.equal(DATE_TIME_FORMAT_SLOTS.length, 30);
+  assert.equal(new Set(DATE_TIME_FORMAT_SLOTS).size, DATE_TIME_FORMAT_SLOTS.length);
+  assert.ok(INTERVAL_CANDIDATES[0].nanoseconds < INTERVAL_CANDIDATES.at(-1).nanoseconds);
+});
+
+check('CG-100 CG-101 CG-103 CG-061 CG-062', 'strict option, event, heatmap, and CSS color validation', () => {
+  validateOptions({ scales: { wrapping: 'week', zoomOutLimit: { unit: 'microsecond', value: 2 } } });
+  validateOptions({ events: { heatmapDirection: 'from', heatmapValue: 'score', heatmapColor: ['#000', '#fff'] } });
+  validateOptions({ events: { heatmapColor: [{ value: 2, color: 'red' }, { value: 4, color: '#fff' }] } });
+  validateOptions({ events: { heatmapColor: [{ eventType: 'urgent', color: 'orange' }] } });
+  validateEventName('pointer-move');
+  validationError(() => validateEventName('load'));
+  validationError(() => validateOptions({ unknown: true }));
+  validationError(() => validateOptions({ scales: { dateTimeFormats: { nope: 'yyyy' } } }));
+  validationError(() => validateOptions({ entities: { standardRowHeight: Infinity } }));
+  validationError(() => validateOptions({ events: { revealHeatmapAlpha: 2 } }));
+  assert.deepEqual(parseColor('#0f8'), { red: 0, green: 255, blue: 136, alpha: 1 });
+  assert.deepEqual(parseColor('rebeccapurple'), { red: 102, green: 51, blue: 153, alpha: 1 });
+  assert.deepEqual(parseColor('rgba(1, 2, 3, 0.25)'), { red: 1, green: 2, blue: 3, alpha: 0.25 });
+  validationError(() => parseColor('#abcd'));
+  validationError(() => parseColor('rgb(256,0,0)'));
+  validationError(() => parseColor('hsl(0,0%,0%)'));
+  assert.equal(multiplyColorAlpha('rgba(10,20,30,0.5)', 0.5), 'rgba(10,20,30,0.25)');
+  assert.equal(compositeColors('rgba(255,0,0,0.5)', '#000000'), 'rgb(128,0,0)');
+  assert.equal(interpolateColor('#000000', '#ffffff', 0.5), 'rgb(128,128,128)');
+  assert.equal(averageColors(['#000000', '#ffffff']), 'rgb(180,180,180)');
+});
+
+check('CG-071 CG-072 CG-104', 'local Date semantics and exact high-resolution round trips', () => {
+  const local = new Date(2024, 5, 7, 8, 9, 10, 11);
+  const expectedWall = utc(2024, 5, 7, 8, 9, 10, 11);
+  assert.equal(toWallMilliseconds(local), expectedWall);
+  assert.equal(toWallMilliseconds(expectedWall), expectedWall);
+  const output = fromWallMilliseconds(expectedWall);
+  assert.deepEqual(
+    [output.getFullYear(), output.getMonth(), output.getDate(), output.getHours(), output.getMinutes(), output.getSeconds(), output.getMilliseconds()],
+    [2024, 5, 7, 8, 9, 10, 11],
+  );
+  for (const extra of [0, 1000, 999999]) {
+    const encoded = toEpochNanoseconds(local, extra);
+    const roundTrip = fromEpochNanoseconds(encoded);
+    assert.equal(toWallMilliseconds(roundTrip.time), expectedWall);
+    assert.equal(roundTrip.timeNanoseconds, extra);
+  }
+  const negative = normalizeTime(-1, 999999);
+  assert.equal(negative.epochNanoseconds, -1n);
+  assert.equal(negative.timeNanoseconds, 999999);
+  const nano = chooseResolution([{ time: 0, timeNanoseconds: 1 }, { time: 1, timeNanoseconds: 2 }]);
+  assert.equal(nano.resolution, 'nanosecond');
+  const micro = chooseResolution([{ time: 0, timeNanoseconds: 1000 }, { time: 1, timeNanoseconds: 2000 }]);
+  assert.equal(micro.resolution, 'microsecond');
+  const milli = chooseResolution([0, 1]);
+  assert.equal(milli.resolution, 'millisecond');
+  const source = toEpochNanoseconds(42, 123456);
+  assert.equal(decodeTime(encodeTime(source, nano), nano), source);
+  assert.equal(RESOLUTIONS.nanosecond, 1);
+});
+
+check('CG-071 CG-104', 'unsafe precision fallback is deterministic and warning-controlled', () => {
+  const span = BigInt(Number.MAX_SAFE_INTEGER) + 1n;
+  const messages = [];
+  const original = console.warn;
+  console.warn = warning => messages.push(warning);
+  try {
+    const hidden = chooseResolution([0n, span], false);
+    assert.equal(hidden.resolution, 'microsecond');
+    assert.equal(messages.length, 0);
+    const visible = chooseResolution([0n, span], true);
+    assert.equal(visible.resolution, 'microsecond');
+    assert.equal(messages.length, 1);
+    assert.ok(messages[0] instanceof ChronoGraphValidationWarning);
+    const huge = chooseResolution([0n, span * 1001n], true);
+    assert.equal(huge.resolution, 'millisecond');
+    assert.equal(messages.length, 2);
+  } finally { console.warn = original; }
+});
+
+check('CG-070 CG-073', 'adaptive intervals, rounding, names, and all fractional tokens', () => {
+  assert.equal(selectInterval(0n, 1000000000n, 1000, 100).unit, 'millisecond');
+  assert.equal(toWallMilliseconds(roundToInterval(utc(2024, 5, 7, 8, 9), { unit: 'hour', value: 1 })), utc(2024, 5, 7, 8));
+  assert.equal(toWallMilliseconds(roundToInterval(utc(2024, 5, 7, 8, 9), { unit: 'hour', value: 1 }, 'ceil')), utc(2024, 5, 7, 9));
+  const time = new Date(2024, 1, 29, 13, 5, 6, 7);
+  assert.equal(formatTime(time, 890123, 'yyyy yy MMMM MMM EEEE EEE MM M dd d HH H hh h mm m ss s a'), '2024 24 February Feb Thursday Thu 02 2 29 29 13 13 01 1 05 5 06 6 PM');
+  for (let digits = 1; digits <= 9; digits++) {
+    assert.equal(formatTime(time, 890123, 'S'.repeat(digits)), '007890123'.slice(0, digits));
+  }
+  assert.equal(formatTime(time, 0, 'HH:mm a', { twelveHourClock: true, dateTimeNames: { ampmNames: ['am!', 'pm!'] } }), '01:05 pm!');
+});
+
+check('CG-074 CG-075', 'all wrapping modes and leap/year boundaries', () => {
+  const source = new Date(2024, 1, 29, 12, 30);
+  assert.equal(toWallMilliseconds(wrapTime(source, 0, 'off').time), toWallMilliseconds(source));
+  assert.equal(toWallMilliseconds(wrapTime(source, 0, 'day').time), utc(2000, 0, 1, 12, 30));
+  assert.equal(toWallMilliseconds(wrapTime(new Date(2024, 0, 1, 1), 0, 'week').time), utc(2000, 0, 3, 1));
+  assert.equal(toWallMilliseconds(wrapTime(new Date(2024, 4, 31, 2), 0, 'month').time), utc(2000, 0, 31, 2));
+  assert.equal(toWallMilliseconds(wrapTime(source, 0, 'year').time), utc(2000, 1, 29, 12, 30));
+  const daySplit = splitWrappedRange({ start: utc(2024, 0, 1, 23), end: utc(2024, 0, 2, 1) }, 'day');
+  assert.equal(daySplit.length, 2);
+  assert.equal(daySplit[0].end.epochNanoseconds, toEpochNanoseconds(WRAP_BASE_RANGES.day.end));
+  const yearSplit = splitWrappedRange({ start: utc(2023, 11, 31), end: utc(2024, 0, 2) }, 'year');
+  assert.equal(yearSplit.length, 2);
+  const leapSplit = splitWrappedRange({ start: utc(2024, 1, 28), end: utc(2024, 2, 1) }, 'year');
+  assert.equal(leapSplit.length, 1);
+  assert.equal(toWallMilliseconds(leapSplit[0].end.time), utc(2000, 2, 1));
+  assert.deepEqual(Object.keys(WRAP_BASE_RANGES), ['day', 'week', 'month', 'year']);
+});
+
+const fixture = () => ({
+  entities: {
+    a: { label: 'Alpha', data: { team: 'red' }, type: 'child' },
+    b: { color: '#00ff00' },
+    c: { type: 'implicit' },
+  },
+  entityTypes: {
+    default: { color: '#111111' },
+    base: { baseType: 'default', labelColor: '#eeeeee', groupBy: ['team'] },
+    child: { baseType: 'base', lineWidth: 3 },
+  },
+  events: {
+    e1: { entityIds: ['a', 'b'], time: 1000, data: { weight: 4 }, type: 'typed' },
+    e2: { entityIds: { from: 'b', to: ['c'] }, time: { start: 3000, end: 2000 }, color: 'from' },
+    e3: { entityIds: { from: ['a'], to: [] }, time: 5000, timeNanoseconds: 1234 },
+  },
+  eventTypes: { typed: { baseType: 'default', color: '#ff0000', showArrows: false } },
+  timeSeriesCharts: {
+    chart: { label: 'Values', data: [{ time: 4000, value: -1 }, { time: 1500, timeNanoseconds: 2, value: 3 }], type: 'step', lineStyle: 'dashed' },
+    chart2: { data: [{ time: 2000, value: 5 }] },
+  },
+  timeSeriesChartStacks: { stack: { chartIds: ['chart', 'chart2'], label: 'Both' } },
+  ordering: 'alphabetical',
+});
+
+check('CG-010 CG-040 CG-041 CG-042 CG-050 CG-051 CG-052 CG-053 CG-054 CG-055 CG-071 CG-080 CG-081 CG-082', 'normalization, inheritance, endpoints, charts, and stacks', () => {
+  const data = fixture();
+  const model = new TimelineModel({}, { now: () => 10_000 });
+  model.set(data);
+  assert.equal(model.normalized.entities.a.style.color, '#111111');
+  assert.equal(model.normalized.entities.a.style.labelColor, '#eeeeee');
+  assert.equal(model.normalized.entities.a.style.lineWidth, 3);
+  assert.equal(model.normalized.entities.c.style.implicit, true);
+  assert.deepEqual(model.normalized.events.e1.endpoints, { from: ['a'], to: ['b'], all: ['a', 'b'] });
+  assert.equal(model.normalized.events.e1.style.color, '#ff0000');
+  assert.equal(model.normalized.events.e2.range.start.epochNanoseconds, toEpochNanoseconds(2000));
+  assert.equal(model.normalized.events.e2.range.end.epochNanoseconds, toEpochNanoseconds(3000));
+  assert.equal(model.normalized.resolution.resolution, 'nanosecond');
+  assert.deepEqual(model.normalized.charts.chart.data.map(point => point.value), [3, -1]);
+  assert.equal(model.normalized.charts.chart.style.type, 'step');
+  assert.deepEqual(model.normalized.stacks.stack.chartIds, ['chart', 'chart2']);
+  assert.equal(model.normalized.ordering, 'alphabetical');
+});
+
+check('CG-010 CG-024 CG-028 CG-029 CG-102', 'defensive getters and range queries', () => {
+  const data = fixture();
+  const model = new TimelineModel({}, { now: () => 10_000 });
+  model.set(data);
+  model.range(900, 2500);
+  const entity = model.getEntity('a'); entity.label = 'changed';
+  const event = model.getEvent('e1'); event.data.weight = 99;
+  assert.ok(event.time instanceof Date);
+  assert.equal(toWallMilliseconds(event.time), 1000);
+  const duration = model.getEvent('e2');
+  assert.ok(duration.time.start instanceof Date);
+  assert.equal(toWallMilliseconds(duration.time.start), 2000);
+  assert.equal(model.getEntity('a').label, 'Alpha');
+  assert.equal(model.getEvent('e1').data.weight, 4);
+  assert.equal(model.getEntity('missing'), null);
+  assert.equal(model.getEvent('missing'), null);
+  assert.equal(model.inRange('e1'), true);
+  assert.equal(model.inRange('e2'), true);
+  assert.equal(model.inRange('missing'), false);
+  assert.equal(model.inRange(7000), false);
+  assert.equal(model.inRange({ start: 2400, end: 2600 }), true);
+  assert.deepEqual(Object.keys(model.getInRangeItems().events).sort(), ['e1', 'e2']);
+  assert.deepEqual(Object.keys(model.getInRangeItems().entities).sort(), ['a', 'b', 'c']);
+  const range = model.range(); range.start.setFullYear(1900);
+  assert.equal(toWallMilliseconds(model.range().start), 900);
+});
+
+check('CG-015 CG-016 CG-017 CG-018 CG-021 CG-023', 'focus, highlight, pin, lens, reveal, and ordering state', () => {
+  const model = new TimelineModel(); model.set(fixture());
+  assert.deepEqual(model.focus(['e1', 'missing']), ['e1', 'a', 'b']);
+  assert.deepEqual(model.highlight(['a', 'missing']), ['a']);
+  model.pin(['a', 'missing']); assert.deepEqual(model.getPinnedEntityIds(), ['a']);
+  model.pin('a', false); assert.deepEqual(model.getPinnedEntityIds(), []);
+  assert.equal(model.lens('b'), 'b'); assert.equal(model.lens('missing'), null);
+  assert.deepEqual(model.reveal(['e2', 'missing']), ['e2']);
+  model.setOrdering('firstevent'); assert.equal(model.normalized.ordering, 'firstevent');
+  validationError(() => model.setOrdering('random'));
+  model.range(900, 2500);
+  assert.deepEqual(Object.keys(model.getInRangeItems({ focus: true }).events), ['e1']);
+  assert.deepEqual(Object.keys(model.getInRangeItems({ focus: false }).events).sort(), ['e1', 'e2']);
+});
+
+check('CG-020 CG-030 CG-073 CG-075 CG-077', 'atomic options, row minimum, and markers', () => {
+  const model = new TimelineModel(); model.set(fixture());
+  const options = model.options({ entities: { standardRowHeight: 2 }, scales: { wrapping: 'week' } });
+  assert.equal(options.entities.standardRowHeight, 14);
+  assert.equal(options.scales.wrapping, 'week');
+  assert.equal(toWallMilliseconds(model.range().start), WRAP_BASE_RANGES.week.start);
+  options.scales.wrapping = 'day';
+  assert.equal(model.options().scales.wrapping, 'week');
+  const before = model.options();
+  validationError(() => model.options({ events: { heatmapThreshold: NaN } }));
+  assert.deepEqual(model.options(), before);
+  const markers = model.markers([
+    { label: 'point', time: 1000, color: '#fff' },
+    { label: 'range', time: { start: 3000, end: 2000 }, showLine: false },
+  ]);
+  markers[0].label = 'changed';
+  assert.equal(model.markers()[0].label, 'point');
+  const oldMarkers = model.markers();
+  validationError(() => model.markers([{ label: 'bad', time: NaN }]));
+  assert.deepEqual(model.markers(), oldMarkers);
+});
+
+check('CG-010 CG-040 CG-042 CG-050 CG-053 CG-080 CG-082 CG-100 CG-101 CG-102', 'malformed data is rejected without partial mutation', () => {
+  const model = new TimelineModel(); const valid = fixture(); model.set(valid);
+  const beforeEntity = model.getEntity('a');
+  const invalidCases = [
+    null,
+    { entities: {} },
+    { entities: [], events: {} },
+    { entities: { x: { nope: true } }, events: {} },
+    { entities: { x: {} }, events: { x: { entityIds: ['x'], time: 0 } } },
+    { entities: { x: {} }, events: { e: { entityIds: [], time: 0 } } },
+    { entities: { x: {} }, events: { e: { entityIds: ['missing'], time: 0 } } },
+    { entities: { x: {} }, events: { e: { entityIds: ['x'], time: new Date(NaN) } } },
+    { entities: { x: { type: 'a' } }, entityTypes: { a: { baseType: 'missing' } }, events: {} },
+    { entities: { x: {} }, entityTypes: { a: { baseType: 'b' }, b: { baseType: 'a' } }, events: {} },
+    { entities: {}, events: {}, timeSeriesCharts: { x: { data: [{ time: 0, value: Infinity }] } } },
+    { entities: {}, events: {}, timeSeriesCharts: {}, timeSeriesChartStacks: { x: { chartIds: ['missing'] } } },
+  ];
+  invalidCases.forEach(candidate => {
+    validationError(() => model.set(candidate));
+    assert.deepEqual(model.getEntity('a'), beforeEntity);
+    assert.equal(model.getEvent('e1').data.weight, 4);
+  });
+});
+
+check('CG-010 CG-042 CG-053', 'unchanged source branches retain normalized identity', () => {
+  const model = new TimelineModel(); const data = fixture(); model.set(data);
+  const entities = model.normalized.entities;
+  const events = model.normalized.events;
+  const charts = model.normalized.charts;
+  model.set({ ...data, ordering: 'keyorder' });
+  assert.equal(model.normalized.entities, entities);
+  assert.equal(model.normalized.events, events);
+  assert.equal(model.normalized.charts, charts);
+});
+
+check('CG-043 CG-104', 'grouping warnings obey showWarnings', () => {
+  const data = { entities: { x: { type: 'grouped', data: { group: { nested: true } } } }, entityTypes: { grouped: { groupBy: ['group'] } }, events: {} };
+  const messages = []; const original = console.warn; console.warn = warning => messages.push(warning);
+  try {
+    new TimelineModel().set(data); assert.equal(messages.length, 0);
+    new TimelineModel({ showWarnings: true }).set(data);
+    assert.equal(messages.length, 1);
+    assert.ok(messages[0] instanceof ChronoGraphValidationWarning);
+  } finally { console.warn = original; }
+});
+
+console.log(`Timeline unit checks passed: ${checks.length}`);
+checks.forEach(({ ids, name }) => console.log(`  PASS ${ids}: ${name}`));
