@@ -89,6 +89,10 @@ function drawRows(ctx, model, rows, geometry, hitRegions, entityPositions) {
       ctx.fillRect(0, row.y1, geometry.width, Math.max(1, row.height));
     }
     const representative = row.entity || model.normalized.entities[row.entityIds[0]];
+    hitRegions.push({
+      targetType: row.type, id: row.id, label: row.label, entityIds: [...row.entityIds],
+      x1: 0, x2: geometry.timeline.x2, y1: row.y1, y2: row.y2,
+    });
     const lineColor = representative?.style.color || '#3ebd93';
     const showLine = options.entities.showLines === 'always'
       || (options.entities.showLines === 'individualEvents' && row.type === 'entity');
@@ -113,16 +117,20 @@ function drawRows(ctx, model, rows, geometry, hitRegions, entityPositions) {
       if (options.controls.pin.show) {
         ctx.strokeStyle = model.getPinnedEntityIds().includes(row.id) ? '#ffffff' : '#9aa5b1';
         ctx.strokeRect(right - CONTROL_SIZE, centre - CONTROL_SIZE / 2, CONTROL_SIZE, CONTROL_SIZE);
-        hitRegions.push({ targetType: 'pin', id: row.id, x1: right - CONTROL_SIZE, x2: right, y1: centre - CONTROL_SIZE / 2, y2: centre + CONTROL_SIZE / 2 });
+        hitRegions.push({ targetType: 'pin', id: row.id, label: row.label, x1: right - CONTROL_SIZE, x2: right, y1: centre - CONTROL_SIZE / 2, y2: centre + CONTROL_SIZE / 2 });
         right -= CONTROL_SIZE + 4;
       }
       if (options.controls.focus.show) {
         ctx.strokeStyle = focus.has(row.id) ? '#ffffff' : '#9aa5b1';
         ctx.beginPath(); ctx.arc(right - CONTROL_SIZE / 2, centre, CONTROL_SIZE / 2, 0, Math.PI * 2); ctx.stroke();
-        hitRegions.push({ targetType: 'focus', id: row.id, x1: right - CONTROL_SIZE, x2: right, y1: centre - CONTROL_SIZE / 2, y2: centre + CONTROL_SIZE / 2 });
+        hitRegions.push({ targetType: 'focus', id: row.id, label: row.label, x1: right - CONTROL_SIZE, x2: right, y1: centre - CONTROL_SIZE / 2, y2: centre + CONTROL_SIZE / 2 });
+        right -= CONTROL_SIZE + 4;
       }
+      ctx.strokeStyle = model.lens() === row.id ? '#ffffff' : '#9aa5b1';
+      ctx.beginPath(); ctx.moveTo(right - CONTROL_SIZE / 2, centre - 5); ctx.lineTo(right, centre);
+      ctx.lineTo(right - CONTROL_SIZE / 2, centre + 5); ctx.lineTo(right - CONTROL_SIZE, centre); ctx.closePath(); ctx.stroke();
+      hitRegions.push({ targetType: 'lensControl', action: 'open', id: row.id, label: row.label, x1: right - CONTROL_SIZE, x2: right, y1: centre - CONTROL_SIZE / 2, y2: centre + CONTROL_SIZE / 2 });
     }
-    hitRegions.push({ targetType: row.type, id: row.id, label: row.label, entityIds: [...row.entityIds], x1: 0, x2: geometry.timeline.x2, y1: row.y1, y2: row.y2 });
     row.entityIds.forEach(id => { entityPositions[id] = { x1: geometry.timeline.x1, x2: geometry.timeline.x2, y1: row.y1, y2: row.y2 }; });
   });
 }
@@ -202,7 +210,7 @@ function drawHeatmap(ctx, aggregation, hitRegions, eventPositions) {
   aggregation.heatmap.forEach(cell => {
     ctx.fillStyle = cell.color; ctx.fillRect(cell.x, cell.y, cell.width, cell.height);
     const bounds = { x1: cell.x, x2: cell.x + cell.width, y1: cell.y, y2: cell.y + cell.height };
-    hitRegions.push({ targetType: 'heatmap', id: cell.id, eventIds: [...cell.eventIds], subItem: { x: cell.x, y: cell.y, width: cell.width, height: cell.height, value: cell.value }, ...bounds });
+    hitRegions.push({ targetType: 'cell', id: cell.rowId, eventIds: [...cell.eventIds], range: cell.range, subItem: { subId: cell.id, x: cell.x + cell.width / 2, y: cell.y + cell.height / 2, width: cell.width, height: cell.height, value: cell.value }, ...bounds });
     cell.eventIds.forEach(id => { eventPositions[id] = unionBounds(eventPositions[id], bounds); });
   });
 }
@@ -229,6 +237,7 @@ function drawCharts(ctx, model, geometry, xForTime, hitRegions) {
     const y1 = geometry.chart.y1 + rowIndex * height; const y2 = y1 + height;
     ctx.fillStyle = row.labelColor; ctx.font = `11px ${model.options().fontFamily}`; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
     ctx.fillText(truncate(ctx, row.label, geometry.label.x2 - 8, 40), 8, (y1 + y2) / 2);
+    hitRegions.push({ targetType: 'timeSeriesChart', id: row.id, label: row.label, x1: 0, x2: geometry.label.x2, y1, y2 });
     const values = row.charts.flatMap(chart => chart.data.map(point => point.value));
     const minimum = Math.min(0, ...values); const maximum = Math.max(1, ...values); const span = maximum - minimum || 1;
     row.charts.forEach(chart => {
@@ -277,11 +286,12 @@ function drawMarkers(ctx, model, geometry, xForTime, hitRegions) {
       ctx.fillStyle = style.labelColor || color; ctx.textAlign = 'left'; ctx.textBaseline = position === 'top' ? 'bottom' : 'top';
       const text = truncate(ctx, style.label, Math.max(0, geometry.width - labelX), 40); ctx.fillText(text, labelX, y); labels[position] = labelX + ctx.measureText(text).width;
     });
-    hitRegions.push({ targetType: 'marker', id: `_marker|${index}`, x1: Math.min(x1, x2) - 4, x2: Math.max(x1, x2) + 4, y1: geometry.timeline.y1, y2: geometry.timeline.y2 });
+    const bounds = { x1: x1 - 4, x2: x1 + 4, y1: geometry.timeline.y1 - 6, y2: geometry.timeline.y1 + 6 };
+    hitRegions.push({ targetType: 'marker', id: `_marker|${index}`, ...bounds });
   });
 }
 
-function drawScale(ctx, model, geometry, position, xForTime, range) {
+function drawScale(ctx, model, geometry, position, xForTime, range, hitRegions) {
   const options = model.options();
   if (!options.scales[`showAt${position === 'top' ? 'Top' : 'Bottom'}`]) return;
   const y1 = position === 'top' ? 0 : geometry.height - geometry.scaleHeight;
@@ -293,14 +303,18 @@ function drawScale(ctx, model, geometry, position, xForTime, range) {
   if (tick < range.start.epochNanoseconds) tick += step;
   const format = interval.unit === 'year' ? 'yyyy' : interval.unit === 'month' ? 'MMM yyyy' : interval.unit === 'day' || interval.unit === 'week' ? 'MMM d' : interval.unit === 'hour' || interval.unit === 'minute' ? 'HH:mm' : 'HH:mm:ss';
   ctx.font = `${options.scales.textSize}px ${options.fontFamily}`; ctx.fillStyle = options.scales.textColor; ctx.strokeStyle = options.scales.borderColor || options.scales.textColor; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  hitRegions.push({ targetType: 'scale', id: `_scale-${position}`, range, x1: geometry.timeline.x1, x2: geometry.timeline.x2, y1, y2: y1 + geometry.scaleHeight });
   let count = 0;
   while (tick <= range.end.epochNanoseconds && count++ < 1000) {
     const time = normalizeTime(Number(tick / 1000000n), Number(tick % 1000000n));
-    const x = xForTime(time);
+    const endTick = tick + step;
+    const intervalEnd = normalizeTime(Number(endTick / 1000000n), Number(endTick % 1000000n));
+    const x = xForTime(time); const nextX = xForTime(intervalEnd);
     const baseY = position === 'top' ? geometry.scaleHeight - 1 : y1 + 1;
     ctx.beginPath(); ctx.moveTo(x, baseY); ctx.lineTo(x, baseY + (position === 'top' ? -5 : 5)); ctx.stroke();
     ctx.fillText(formatTime(time.time, time.timeNanoseconds, format, options.scales), x, baseY + (position === 'top' ? -12 : 12));
-    tick += step;
+    hitRegions.push({ targetType: 'scale', id: `_scale-${position}-${tick}-${endTick}`, range: { start: time, end: intervalEnd }, x1: Math.max(geometry.timeline.x1, x), x2: Math.min(geometry.timeline.x2, nextX), y1, y2: y1 + geometry.scaleHeight });
+    tick = endTick;
   }
 }
 
@@ -361,12 +375,23 @@ export function renderTimeline(ctx, size, model, state = {}) {
   const charts = drawCharts(ctx, model, geometry, xForTime, hitRegions);
   drawMarkers(ctx, model, geometry, xForTime, hitRegions);
   drawPings(ctx, model, rows, state.pings || [], xForTime, state.now || Date.now());
-  drawScale(ctx, model, geometry, 'top', xForTime, range); drawScale(ctx, model, geometry, 'bottom', xForTime, range);
+  drawScale(ctx, model, geometry, 'top', xForTime, range, hitRegions); drawScale(ctx, model, geometry, 'bottom', xForTime, range, hitRegions);
   ctx.strokeStyle = '#9aa5b1'; ctx.beginPath(); ctx.moveTo(labelWidth + 0.5, top); ctx.lineTo(labelWidth + 0.5, height - bottom); ctx.stroke();
   hitRegions.push({ targetType: 'labelAreaBorder', id: '_labelAreaBorder', x1: labelWidth - 4, x2: labelWidth + 4, y1: top, y2: height - bottom });
   if (rows.lens) {
-    ctx.strokeStyle = options.showLensHighlight ? '#ffffff' : '#9aa5b1'; ctx.strokeRect(1, rows.rows[rows.lens.start]?.y1 || events.y1, width - 2, Math.max(1, (rows.rows[rows.lens.end - 1]?.y2 || events.y2) - (rows.rows[rows.lens.start]?.y1 || events.y1)));
-    hitRegions.push({ targetType: 'lensControl', id: '_lensClose', x1: 2, x2: 18, y1: events.y1 + 2, y2: events.y1 + 18 });
+    const lensY1 = rows.rows[rows.lens.start]?.y1 || events.y1;
+    const lensY2 = rows.rows[rows.lens.end - 1]?.y2 || events.y2;
+    ctx.strokeStyle = options.showLensHighlight ? '#ffffff' : '#9aa5b1'; ctx.strokeRect(1, lensY1, width - 2, Math.max(1, lensY2 - lensY1));
+    ctx.strokeRect(2, events.y1 + 2, 16, 16); ctx.beginPath(); ctx.moveTo(6, events.y1 + 6); ctx.lineTo(14, events.y1 + 14); ctx.moveTo(14, events.y1 + 6); ctx.lineTo(6, events.y1 + 14); ctx.stroke();
+    hitRegions.push({ targetType: 'lensControl', action: 'close', id: '_lensClose', x1: 2, x2: 18, y1: events.y1 + 2, y2: events.y1 + 18 });
+    const track = { x1: 20, x2: 28, y1: events.y1 + 2, y2: events.y2 - 2 };
+    ctx.strokeRect(track.x1, track.y1, track.x2 - track.x1, Math.max(1, track.y2 - track.y1));
+    const rowCount = Math.max(1, rows.rows.length); const visibleCount = Math.max(1, rows.lens.end - rows.lens.start);
+    const thumbHeight = Math.max(10, (track.y2 - track.y1) * visibleCount / rowCount);
+    const travel = Math.max(0, track.y2 - track.y1 - thumbHeight);
+    const thumbY = track.y1 + travel * rows.lens.start / Math.max(1, rowCount - visibleCount);
+    ctx.fillStyle = '#9aa5b1'; ctx.fillRect(track.x1 + 1, thumbY, track.x2 - track.x1 - 2, thumbHeight);
+    hitRegions.push({ targetType: 'lensScrollbar', id: '_lensScrollbar', subItem: { x: track.x1, y: thumbY, width: track.x2 - track.x1, height: thumbHeight }, ...track });
   }
   if (state.marquee) { ctx.fillStyle = 'rgba(229,232,235,0.2)'; ctx.fillRect(state.marquee.x1, events.y1, state.marquee.x2 - state.marquee.x1, events.y2 - events.y1); }
   return { geometry, rows, aggregation, charts, hitRegions, entityPositions, eventPositions, xForTime, range };

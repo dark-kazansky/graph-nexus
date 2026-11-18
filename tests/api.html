@@ -1,0 +1,654 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>API check</title>
+<style>#c,#c2{width:600px;height:400px}#tb{width:600px;height:90px}</style></head>
+<body>
+<div id="c"></div><div id="c2"></div><div id="tb"></div><div id="f" style="width:600px;height:400px"></div>
+<script type="module">
+import GraphNexus from '../src/graph-nexus.js';
+
+const results = [];
+const check = (name, ok, detail) => results.push({ name, ok: !!ok, detail });
+const run = async (name, fn) => {
+  console.log(`start: ${name}`);
+  try { const r = await fn(); check(name, r !== false, r === false ? 'returned false' : undefined); }
+  catch (e) { check(name, false, String(e && e.stack || e)); }
+};
+
+const items = [];
+for (let i = 0; i < 12; i++) items.push({ type: 'node', id: `n${i}`, t: `Node ${i}`, d: { lvl: i % 3 } });
+for (let i = 1; i < 12; i++) items.push({ type: 'link', id: `l${i}`, id1: `n${Math.floor((i - 1) / 2)}`, id2: `n${i}`, a2: true });
+items.push({ type: 'node', id: 'iso', t: 'Isolated' });
+
+const [chart, tb] = await GraphNexus.create([{ container: 'c', options: { navigation: { shown: false }, overview: { icon: false } } }, { container: 'tb', type: 'timebar' }]);
+const chart2 = await GraphNexus.create('c2');
+
+await run('GraphNexus.components', () => GraphNexus.components.c && GraphNexus.components.tb && GraphNexus.components.c2);
+await run('GraphNexus.info/mode/paths', () => GraphNexus.info().version && GraphNexus.mode() === 'auto' && GraphNexus.paths({ images: 'img/' }).images === 'img/');
+await run('GraphNexus.support probes', () => typeof GraphNexus.webGLSupport() === 'boolean' && GraphNexus.dashedLineSupport() === true && typeof GraphNexus.fullScreenCapable() === 'boolean');
+await run('GraphNexus.getGraphEngine', () => { const g = GraphNexus.getGraphEngine(); g.load({ items }); return g.degrees().n0 === 2; });
+await run('GraphNexus.coords', () => { const r = GraphNexus.coords({ clientX: 10, clientY: 20, target: document.body }); return typeof r.x === 'number'; });
+await run('GraphNexus.setSize', () => { GraphNexus.setSize('c2', 300, 200); return document.getElementById('c2').style.width === '300px'; });
+await run('GraphNexus.callbacks', () => typeof GraphNexus.callbacks().create === 'function');
+await run('GraphNexus.getFontIcon', () => typeof GraphNexus.getFontIcon('x') === 'number');
+GraphNexus.corsAdapter(u => u);
+
+await chart.load({ type: 'LinkChart', items });
+await run('getItem/each', () => { let n = 0; chart.each({ type: 'node' }, () => n++); return chart.getItem('n1').t === 'Node 1' && n === 13 && chart.getItem(['n1', 'zz'])[1] === null; });
+for (const name of ['standard', 'organic', 'hierarchy', 'sequential', 'lens', 'radial', 'structural', 'tweak']) {
+  await run(`layout ${name}`, async () => {
+    await chart.layout(name, { animate: false, top: 'n0' });
+    const xs = new Set(Object.values(items).filter(i => i.type === 'node').map(i => `${Math.round(chart.getItem(i.id).x)},${Math.round(chart.getItem(i.id).y)}`));
+    return xs.size === 13; // every node at a distinct position
+  });
+}
+await run('layout hierarchy levels top->down', async () => {
+  await chart.layout('hierarchy', { animate: false, top: 'n0' });
+  return chart.getItem('n0').y < chart.getItem('n1').y && chart.getItem('n1').y < chart.getItem('n3').y;
+});
+await run('layout unknown rejects', () => chart.layout('nope').then(() => false, () => true));
+await run('layout animated resolves', () => chart.layout('organic', { time: 100 }).then(() => true));
+await run('arrange grid/circle/radial', async () => {
+  await chart.arrange('grid', ['n1', 'n2', 'n3', 'n4'], { animate: false });
+  await chart.arrange('circle', ['n1', 'n2', 'n3'], { animate: false, position: 'absolute', x: 0, y: 0 });
+  const r1 = Math.hypot(chart.getItem('n1').x, chart.getItem('n1').y);
+  const r2 = Math.hypot(chart.getItem('n2').x, chart.getItem('n2').y);
+  await chart.arrange('radial', ['n0', 'n1', 'n2'], { animate: false });
+  return Math.abs(r1 - r2) < 1e-6;
+});
+await run('zoom in/out/one/fit/height/selection', async () => {
+  const z0 = chart.viewOptions().zoom;
+  await chart.zoom('in'); const z1 = chart.viewOptions().zoom;
+  await chart.zoom('out'); await chart.zoom('one');
+  const one = chart.viewOptions().zoom === 1;
+  await chart.zoom('fit', { animate: true, time: 50 }); await chart.zoom('height');
+  chart.selection(['n1']); await chart.zoom('selection');
+  return z1 > z0 && one;
+});
+await run('pan directions', async () => {
+  const a = chart.viewOptions().offsetX;
+  await chart.pan('left'); const b = chart.viewOptions().offsetX;
+  await chart.pan('up'); await chart.pan('selection');
+  return b !== a;
+});
+await run('viewOptions set/get', async () => {
+  await chart.viewOptions({ zoom: 2, offsetX: 10, offsetY: -10 });
+  const v = chart.viewOptions();
+  return Math.abs(v.zoom - 2) < 1e-9 && Math.abs(v.offsetX - 10) < 1e-9 && v.width > 0;
+});
+await run('view/world coordinates round trip', () => {
+  const p = chart.viewCoordinates(12, 34);
+  const w = chart.worldCoordinates(p.x, p.y);
+  return Math.abs(w.x - 12) < 1e-9 && Math.abs(w.y - 34) < 1e-9;
+});
+await run('getItemInfoAt + contains + labelPosition', async () => {
+  await chart.zoom('fit', { animate: false });
+  const n = chart.getItem('n5');
+  const p = chart.viewCoordinates(n.x, n.y);
+  const info = chart.getItemInfoAt(p.x, p.y);
+  const inside = chart.contains({ x: n.x, y: n.y, w: 2, h: 2 });
+  const lp = chart.labelPosition('n5');
+  return info && info.id === 'n5' && inside.includes('n5') && lp && lp.x2 > lp.x1;
+});
+await run('selection set/get', () => chart.selection(['n1', 'l1', 'zz']).length === 2);
+await run('setProperties + regex', async () => {
+  await chart.setProperties({ id: 'n1', c: 'red' });
+  await chart.setProperties({ id: '^n1\\d$', c: 'blue' }, true);
+  return chart.getItem('n1').c === 'red' && chart.getItem('n10').c === 'blue' && chart.getItem('n2').c !== 'blue';
+});
+await run('animateProperties', async () => { await chart.animateProperties({ id: 'n2', e: 2 }, { time: 50 }); return chart.getItem('n2').e === 2; });
+await run('hide/show', async () => {
+  await chart.hide('n3'); const hidden = chart.getItem('n3').hi === true;
+  await chart.show('n3', true); return hidden && !chart.getItem('n3').hi;
+});
+await run('filter + hideSingletons', async () => {
+  const r = await chart.filter(n => n.id !== 'n1', { type: 'node', hideSingletons: true });
+  const ok = r.hidden.nodes.includes('n1') && r.hidden.nodes.includes('iso') && r.hidden.links.includes('l1');
+  await chart.filter(() => true);
+  return ok;
+});
+await run('foreground', async () => {
+  const r = await chart.foreground(n => n.id === 'n0' || n.id === 'n1');
+  const ok = r.foreground.links.includes('l1') && r.background.nodes.includes('n5');
+  await chart.foreground(() => true);
+  return ok;
+});
+await run('ping', () => chart.ping('n0', { time: 60, repeat: 2 }).then(() => true));
+await run('lock', () => chart.lock(true) === true && chart.lock(false) === false);
+await run('aggregateLinks + getAggregateInfo', async () => {
+  await chart.merge([{ type: 'link', id: 'dup', id1: 'n0', id2: 'n1' }]);
+  await chart.options({ aggregateLinks: true });
+  const child = chart.getAggregateInfo('dup');
+  const agg = child && chart.getAggregateInfo(child.parentAggregate);
+  await chart.options({ aggregateLinks: false });
+  chart.removeItem('dup');
+  return agg && agg.isAggregate && agg.aggregateChildren.includes('l1');
+});
+await run('graph incl kCores', () => { const g = chart.graph(); return g.kCores().maximumK === 1 && g.neighbours('n0').nodes.length === 2; });
+await run('setItem/removeItem', async () => {
+  await chart.setItem({ type: 'node', id: 'tmp', t: 'tmp', x: 5, y: 5 });
+  await chart.setItem({ type: 'link', id: 'tl', id1: 'tmp', id2: 'n0' });
+  const had = !!chart.getItem('tl');
+  chart.removeItem('tmp');
+  return had && !chart.getItem('tmp') && !chart.getItem('tl');
+});
+await run('setItem bad link rejects', () => chart.setItem({ type: 'link', id: 'x', id1: 'nope', id2: 'n0' }).then(() => false, () => true));
+await run('expand', async () => {
+  await chart.expand([{ type: 'node', id: 'e1', t: 'new' }, { type: 'link', id: 'le1', id1: 'n0', id2: 'e1' }], { layout: { name: 'organic' }, animate: false });
+  return !!chart.getItem('e1') && Number.isFinite(chart.getItem('e1').x);
+});
+await run('serialize', () => { const s = chart.serialize(); return s.type === 'LinkChart' && s.items.some(i => i.id === 'e1'); });
+await run('options get/set', async () => { await chart.options({ handMode: true }); return chart.options().handMode === true; });
+await run('events on/off/bind/unbind', async () => {
+  let modern = 0; let legacy = 0; let all = 0;
+  const h = () => modern++;
+  const lh = () => legacy++;
+  chart.on('view-change', h); chart.bind('viewchange', lh); chart.on('all', () => all++);
+  await chart.zoom('in');
+  chart.off('view-change', h); chart.unbind('viewchange', lh); chart.off('all');
+  await chart.zoom('out');
+  return modern === 1 && legacy === 1 && all >= 1;
+});
+await run('events live defaultPrevented and removal-safe dispatch', async () => {
+  const chartCalls = []; let chartEvent;
+  const chartSecond = () => chartCalls.push('second');
+  const chartFirst = event => { chartEvent = event; chartCalls.push(event.defaultPrevented); event.preventDefault(); chartCalls.push(event.defaultPrevented); chart.off('view-change', chartSecond); };
+  const chartCanvas = document.querySelector('#c canvas'); const chartRect = chartCanvas.getBoundingClientRect();
+  chart.on('pointer-down', chartFirst); chart.on('pointer-down', chartSecond); chartCanvas.dispatchEvent(new PointerEvent('pointerdown', { clientX: chartRect.left + 2, clientY: chartRect.top + 2, pointerId: 91, bubbles: true })); chart.off('pointer-down', chartFirst); chart.off('pointer-down', chartSecond);
+  const timebarCalls = []; let timebarEvent;
+  const timebarSecond = () => timebarCalls.push('second');
+  const timebarFirst = event => { timebarEvent = event; timebarCalls.push(event.defaultPrevented); event.preventDefault(); timebarCalls.push(event.defaultPrevented); tb.off('pointer-down', timebarSecond); };
+  const timebarCanvas = document.querySelector('#tb canvas'); const timebarRect = timebarCanvas.getBoundingClientRect();
+  tb.on('pointer-down', timebarFirst); tb.on('pointer-down', timebarSecond); timebarCanvas.dispatchEvent(new PointerEvent('pointerdown', { clientX: timebarRect.left + 2, clientY: timebarRect.top + 2, pointerId: 92, bubbles: true })); tb.off('pointer-down', timebarFirst); tb.off('pointer-down', timebarSecond);
+  return chartCalls.join()==='false,true,second'&&timebarCalls.join()==='false,true,second'&&chartEvent.defaultPrevented&&timebarEvent.defaultPrevented;
+});
+
+// Combos
+const combo = chart.combo();
+let comboId;
+await run('combo combine/isCombo/find/info', async () => {
+  [comboId] = await combo.combine({ ids: ['n7', 'n8', 'n9'], label: 'C' });
+  return combo.isCombo(comboId) && !combo.isCombo('n7') && combo.find('n7') === comboId && combo.info(comboId).nodes.length === 3;
+});
+await run('combo open/close/isOpen', async () => {
+  await combo.open(comboId); const o = combo.isOpen(comboId);
+  await combo.close(comboId); return o && !combo.isOpen(comboId);
+});
+await run('combo nested find parent first/top', async () => {
+  const [outer] = await combo.combine({ ids: [comboId, 'n10'] });
+  const ok = combo.find('n7', { parent: 'first' }) === comboId && combo.find('n7') === outer;
+  await combo.uncombine(outer);
+  return ok && combo.find('n7') === comboId;
+});
+await run('combo transfer/arrange/reveal', async () => {
+  await combo.transfer('n11', comboId);
+  const inside = combo.find('n11') === comboId;
+  await combo.arrange(comboId, { name: 'grid' });
+  const rev = combo.reveal(['l7']);
+  await combo.transfer('n11', null);
+  return inside && combo.find('n11') === null && rev[0] === 'l7' && combo.reveal([]).length === 0;
+});
+await run('combo uncombine', async () => { await combo.uncombine(comboId); return !chart.getItem(comboId) && !combo.find('n7'); });
+await run('layout with combos present', async () => {
+  const [c] = await combo.combine({ ids: ['n3', 'n4'] });
+  await chart.layout('organic', { animate: false });
+  await combo.uncombine(c, { full: true });
+  return true;
+});
+
+// Map (no Leaflet on this page: must reject cleanly)
+await run('map loads the bundled Leaflet when none is supplied', async () => {
+  await chart.map().options({ tiles: null, animate: false });
+  await chart.setProperties({ id: 'n0', pos: { lat: 51.5, lng: -0.12 } });
+  await chart.map().show();
+  const lm = chart.map().leafletMap();
+  const real = !!lm && typeof lm.getZoom === 'function' && !!document.querySelector('link[data-graph-nexus-leaflet]') && !!document.querySelector('#c .leaflet-container');
+  const v = chart.map().viewCoordinates(51.5, -0.12);
+  const ll = chart.map().mapCoordinates(v.x, v.y);
+  await chart.map().hide();
+  await chart.map().options({ tiles: { url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png' } });
+  return real && Math.abs(ll.lat - 51.5) < 1e-3 && !chart.map().isShown();
+});
+await run('map isShown/options', () => chart.map().isShown() === false && chart.map().options().padding === 20);
+await run('map show/coords/hide with stub Leaflet', async () => {
+  // Equirectangular stub: 1 degree = 2px, origin at the container centre.
+  const fakeMap = {
+    zoom: 3, on() {}, remove() {}, fitBounds() {}, setView() {}, panBy() {}, getZoom() { return this.zoom; },
+    setZoom(z) { this.zoom = z; }, setZoomAround(p, z) { this.zoom = z; },
+    latLngToContainerPoint([lat, lng]) { return { x: 300 + lng * 2, y: 200 - lat * 2 }; },
+    containerPointToLatLng([x, y]) { return { lat: (200 - y) / 2, lng: (x - 300) / 2 }; },
+  };
+  const L = { map: () => fakeMap, tileLayer: () => ({ addTo() {} }) };
+  await chart.setProperties({ id: 'n0', pos: { lat: 10, lng: 20 } });
+  const seen = [];
+  chart.on('map', e => seen.push(e.type));
+  await chart.map().options({ leaflet: L });
+  await chart.map().show();
+  const v = chart.map().viewCoordinates(10, 20);
+  const ll = chart.map().mapCoordinates(v.x, v.y);
+  const hit = chart.getItemInfoAt(v.x, v.y);
+  await chart.zoom('in');
+  const ok = chart.map().isShown() && chart.map().leafletMap() === fakeMap && ll.lat === 10 && hit && hit.id === 'n0' && fakeMap.zoom === 4;
+  await chart.map().hide();
+  return ok && !chart.map().isShown() && seen.join() === 'showstart,showend,hidestart,hideend';
+});
+
+// Export
+await run('toDataURL', async () => (await chart.toDataURL(200, 100)).startsWith('data:image/png'));
+for (const type of ['png', 'jpeg', 'svg', 'pdf']) {
+  await run(`export ${type}`, async () => {
+    const r = await chart.export({ type, extents: 'chart', fitTo: { width: 300 } });
+    const head = new Uint8Array(await r.blob.slice(0, 8).arrayBuffer());
+    const sig = { png: [0x89, 0x50], jpeg: [0xff, 0xd8], svg: [0x3c, 0x73], pdf: [0x25, 0x50] }[type];
+    return r.url.startsWith('blob:') && head[0] === sig[0] && head[1] === sig[1];
+  });
+}
+
+// createLink via real pointer events
+await run('createLink by drag', async () => {
+  await chart.zoom('fit', { animate: false });
+  const canvas = document.querySelector('#c canvas');
+  const rect = canvas.getBoundingClientRect();
+  const a = chart.viewCoordinates(chart.getItem('n5').x, chart.getItem('n5').y);
+  const b = chart.viewCoordinates(chart.getItem('n6').x, chart.getItem('n6').y);
+  const p = chart.createLink('n5', 'newlink', { style: { c: 'green' } });
+  const fire = (type, pt) => canvas.dispatchEvent(new PointerEvent(type, { clientX: rect.left + pt.x, clientY: rect.top + pt.y, pointerId: 1, bubbles: true }));
+  fire('pointerdown', a); fire('pointermove', { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }); fire('pointerup', b);
+  const target = await p;
+  return target === 'n6' && chart.getItem('newlink').id2 === 'n6';
+});
+await run('drag node moves it + events', async () => {
+  const canvas = document.querySelector('#c canvas');
+  const rect = canvas.getBoundingClientRect();
+  const n = chart.getItem('n2');
+  const a = chart.viewCoordinates(n.x, n.y);
+  const x0 = n.x;
+  const seen = [];
+  ['drag-start', 'drag-move', 'drag-end', 'pointer-down', 'pointer-up'].forEach(e => chart.on(e, () => seen.push(e)));
+  const fire = (type, pt) => canvas.dispatchEvent(new PointerEvent(type, { clientX: rect.left + pt.x, clientY: rect.top + pt.y, pointerId: 1, bubbles: true }));
+  fire('pointerdown', a); fire('pointermove', { x: a.x + 30, y: a.y }); fire('pointerup', { x: a.x + 30, y: a.y });
+  return chart.getItem('n2').x > x0 && ['drag-start', 'drag-move', 'drag-end', 'pointer-down', 'pointer-up'].every(e => seen.includes(e));
+});
+await run('preventDefault on drag-start blocks drag', async () => {
+  const canvas = document.querySelector('#c canvas');
+  const rect = canvas.getBoundingClientRect();
+  const n = chart.getItem('n4');
+  const a = chart.viewCoordinates(n.x, n.y);
+  const x0 = n.x;
+  const stop = e => e.preventDefault();
+  chart.on('drag-start', stop);
+  const fire = (type, pt) => canvas.dispatchEvent(new PointerEvent(type, { clientX: rect.left + pt.x, clientY: rect.top + pt.y, pointerId: 1, bubbles: true }));
+  fire('pointerdown', a); fire('pointermove', { x: a.x + 30, y: a.y }); fire('pointerup', { x: a.x + 30, y: a.y });
+  chart.off('drag-start', stop);
+  return chart.getItem('n4').x === x0;
+});
+await run('marquee select', async () => {
+  await chart.options({ handMode: false });
+  const canvas = document.querySelector('#c canvas');
+  const rect = canvas.getBoundingClientRect();
+  const fire = (type, x, y) => canvas.dispatchEvent(new PointerEvent(type, { clientX: rect.left + x, clientY: rect.top + y, pointerId: 1, bubbles: true }));
+  fire('pointerdown', 1, 1); fire('pointermove', 300, 200); fire('pointermove', rect.width - 1, rect.height - 1); fire('pointerup', rect.width - 1, rect.height - 1);
+  return chart.selection().length > 5;
+});
+await run('wheel zooms', async () => {
+  const canvas = document.querySelector('#c canvas');
+  const z0 = chart.viewOptions().zoom;
+  canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: -200, clientX: 300, clientY: 200, bubbles: true, cancelable: true }));
+  return chart.viewOptions().zoom > z0;
+});
+
+// Time bar
+const day = 86400000;
+const t0 = Date.UTC(2024, 0, 1);
+await tb.load({ items: [
+  { id: 'a', dt: t0, v: 2 }, { id: 'b', dt: [t0 + day, t0 + 2 * day] }, { id: 'c', dt: { dt1: t0 + 5 * day, dt2: t0 + 6 * day } },
+  { id: 'd', dt: new Date(t0 + 10 * day) },
+] });
+await run('timebar range fit', () => { const r = tb.range(); return r.dt1.getTime() === t0 && r.dt2.getTime() === t0 + 10 * day; });
+await run('timebar range set + inRange + getIds', async () => {
+  let changes = 0; tb.on('change', () => changes++);
+  await tb.range(t0, t0 + 3 * day);
+  return tb.inRange('a') && !tb.inRange('d') && tb.getIds(t0 + 4 * day, t0 + 7 * day).join() === 'c' && changes >= 1;
+});
+await run('timebar zoom/pan', async () => {
+  await tb.zoom('in'); const w1 = tb.range().dt2 - tb.range().dt1;
+  await tb.zoom('out'); const w2 = tb.range().dt2 - tb.range().dt1;
+  const s = tb.range().dt1.getTime(); await tb.pan('forward'); await tb.pan('back', { animate: true, time: 30 });
+  await tb.zoom('fit', { id: 'c' });
+  return w2 > w1 && tb.range().dt1.getTime() === t0 + 5 * day && Number.isFinite(s);
+});
+await run('timebar mark/selection/options', async () => {
+  tb.mark([{ dt1: t0, dt2: t0 + day }]);
+  const sel = tb.selection([{ id: ['a', 'b'], c: 'red' }]);
+  await tb.options({ type: 'area' });
+  return tb.mark().length === 1 && sel[0].join() === 'a,b' && sel[1] === null && tb.options().type === 'area';
+});
+await run('timebar merge/removeItem', async () => {
+  await tb.merge([{ id: 'e', dt: t0 + 3 * day }]);
+  tb.removeItem('a');
+  return tb.getIds(t0, t0 + 3 * day).join() === 'b,e';
+});
+await run('timebar play/pause/end', async () => {
+  await tb.zoom('fit'); await tb.range(t0, t0 + 2 * day);
+  await new Promise(resolve => { tb.on('end', resolve); tb.on('play', () => {}); tb.options({ playSpeed: 2 }); tb.play(); });
+  return tb.range().dt2.getTime() >= t0 + 10 * day;
+});
+
+
+// ---- Rendering features (drawn on a separate chart `f`) ----
+const fc = await GraphNexus.create({ container: 'f' });
+const fcanvas = () => document.querySelector('#f canvas:last-of-type');
+const pixel = (x, y) => { const c = fcanvas(); const d = c.getContext('2d').getImageData(x * (c.width / 600), y * (c.height / 400), 1, 1).data; return [d[0], d[1], d[2], d[3]]; };
+const near = (a, b, tol = 40) => a.slice(0, 3).every((v, i) => Math.abs(v - b[i]) <= tol);
+await fc.load({ items: [
+  { type: 'node', id: 'a', x: -150, y: 0, c: '#ff0000', donut: { v: [1, 1], c: ['#00ff00', '#0000ff'], w: 10 } },
+  { type: 'node', id: 'b', x: 150, y: 0, c: '#00aa00', sh: 'box', w: 80, h: 40, borderRadius: 8, t: [{ t: 'Top', position: 'n', fc: '#000' }, { t: 'In', fs: 12 }] },
+  { type: 'node', id: 'c', x: 0, y: 120, c: '#0000ff', bu: { t: 'Bubble' }, g: [{ c: '#ff00ff', t: '9', p: 90 }, { c: '#00ffff', w: true, t: 'wide glyph', p: 'sw' }] },
+  { type: 'link', id: 'ab', id1: 'a', id2: 'b', c: '#ff0000', c2: '#0000ff', w: 6, t1: 'from', t2: { t: 'to', fc: '#333' }, b1: 0.1, b2: 0.1, a2: true },
+  { type: 'link', id: 'bc', id1: 'b', id2: 'c', flow: { velocity: 3 }, c: '#888888', w: 3 },
+] });
+await fc.zoom('one', { animate: false });
+await fc.viewOptions({ zoom: 1, offsetX: 0, offsetY: 0 });
+await run('render: donut ring around circle node', () => {
+  // Node a at screen (150, 200); r = 27, donut gap 2 + width 10 -> ring at ~34 px.
+  // Segments start at 12 o'clock; sample mid-segment (3 and 9 o'clock), not on a separator.
+  return near(pixel(150 + 34, 200), [0, 255, 0]) && near(pixel(150 - 34, 200), [0, 0, 255]);
+});
+await run('render: rounded box node with w/h', () => near(pixel(450 - 28, 200), [0, 170, 0]) && near(pixel(450 + 38, 200 - 18), [255, 255, 255], 60));
+await run('render: gradient link colour changes along its length', () => {
+  const left = pixel(230, 200); const right = pixel(370, 200);
+  return left[0] > left[2] && right[2] > right[0];
+});
+await run('render: flowing link animates', async () => {
+  const before = fcanvas().toDataURL();
+  await new Promise(r => setTimeout(r, 120));
+  return fcanvas().toDataURL() !== before;
+});
+await run('options: bands, gradient, watermark, logo-less draw', async () => {
+  await fc.options({ bands: { bands: [{ x: 0, w: 200, c: '#ffeeee', t: 'Band' }] }, watermark: { t: 'DRAFT', fc: 'rgba(0,0,0,0.3)' } });
+  const band = pixel(300, 380);
+  await fc.options({ bands: null, watermark: null, gradient: { stops: [{ r: 0, c: '#000000' }, { r: 1, c: '#ffffff' }] } });
+  const top = pixel(300, 2); const bottom = pixel(300, 397);
+  await fc.options({ gradient: null });
+  return near(band, [255, 238, 238], 12) && top[0] < 40 && bottom[0] > 215;
+});
+await run('options: backgroundAlpha + bg nodes', async () => {
+  await fc.setProperties({ id: 'c', bg: true });
+  await fc.options({ backgroundAlpha: 0.1 });
+  const p = pixel(300, 320);
+  await fc.setProperties({ id: 'c', bg: null });
+  return p[2] > 200 && p[0] > 200; // mostly white: blue node drawn at 10%
+});
+await run('options: selectionColour fallback when selectedNode unset', async () => {
+  // Node c (no donut, so it gets the selection border) is at screen (300, 320).
+  fc.selection(['c']);
+  await fc.options({ selectionColour: '#ff8800' });
+  const p = pixel(300 - 29, 320);
+  fc.selection([]);
+  return near(p, [255, 136, 0]);
+});
+await run('options: minZoom and maxItemZoom', async () => {
+  await fc.options({ minZoom: 0.5, maxItemZoom: 1 });
+  await fc.viewOptions({ zoom: 0.1 });
+  const z = fc.viewOptions().zoom;
+  await fc.viewOptions({ zoom: 3, offsetX: 0, offsetY: 0 });
+  const p = pixel(300 - 150 * 3 + 0, 200); // node a centre at zoom 3 is off-screen-left; just check no throw
+  await fc.options({ minZoom: 0.05, maxItemZoom: 4 });
+  await fc.viewOptions({ zoom: 1, offsetX: 0, offsetY: 0 });
+  return z === 0.5 && Array.isArray(p);
+});
+await run('navigation controls zoom on click', async () => {
+  const canvas = fcanvas();
+  const rect = canvas.getBoundingClientRect();
+  const z0 = fc.viewOptions().zoom;
+  // Default position nw: the "+" button is the 5th button, at (10+26, 10+3*26+8).
+  const x = 10 + 26 + 13; const y = 10 + 3 * 26 + 8 + 13;
+  canvas.dispatchEvent(new PointerEvent('pointerdown', { clientX: rect.left + x, clientY: rect.top + y, pointerId: 1, bubbles: true }));
+  await new Promise(r => setTimeout(r, 300));
+  return fc.viewOptions().zoom > z0;
+});
+await run('overview icon expands on click', async () => {
+  const canvas = fcanvas();
+  const rect = canvas.getBoundingClientRect();
+  const before = canvas.toDataURL();
+  canvas.dispatchEvent(new PointerEvent('pointerdown', { clientX: rect.left + 600 - 10 - 11, clientY: rect.top + 400 - 10 - 11, pointerId: 1, bubbles: true }));
+  await new Promise(r => setTimeout(r, 50));
+  return canvas.toDataURL() !== before;
+});
+await run('events: prechange and link-aggregation', async () => {
+  const pre = []; const agg = [];
+  fc.on('prechange', e => pre.push(e.type));
+  fc.on('link-aggregation', e => agg.push(e.change));
+  await fc.merge([{ type: 'link', id: 'ab2', id1: 'b', id2: 'a', d: { k: 1 } }]);
+  await fc.options({ aggregateLinks: { aggregateByDirection: true } });
+  await fc.options({ aggregateLinks: false });
+  fc.off('prechange'); fc.off('link-aggregation');
+  return pre.includes('merge') && agg.includes('created') && agg.includes('deleted');
+});
+await run('export: vector PDF has text and paths, SVG embeds structure', async () => {
+  const pdf = await fc.export({ type: 'pdf' });
+  const text = new TextDecoder('latin1').decode(new Uint8Array(await pdf.blob.arrayBuffer()));
+  const svg = await (await fc.export({ type: 'svg' })).blob.text();
+  return text.includes('/Helvetica') && /\(from\) Tj/.test(text) && / c\n/.test(text) && svg.includes('<linearGradient');
+});
+await run('layout options: orderBy/spacing/stacking/stretch/flatten/linkShape/packing', async () => {
+  const items = [{ type: 'node', id: 'r', d: { o: 0 } }];
+  for (let i = 0; i < 6; i++) { items.push({ type: 'node', id: `k${i}`, d: { o: i } }); items.push({ type: 'link', id: `rk${i}`, id1: 'r', id2: `k${i}`, a2: true }); }
+  items.push({ type: 'node', id: 'solo' });
+  await fc.load({ items });
+  await fc.layout('sequential', { animate: false, orderBy: { property: 'o', sortBy: 'ascending' }, linkShape: 'curved', stretch: 2 });
+  const ordered = [0, 1, 2, 3, 4].every(i => fc.getItem(`k${i}`).x < fc.getItem(`k${i + 1}`).x);
+  const gap1 = fc.getItem('k0').y - fc.getItem('r').y;
+  await fc.layout('sequential', { animate: false, stretch: 1, stacking: { arrange: 'grid' } });
+  const rows = new Set([0, 1, 2, 3, 4, 5].map(i => Math.round(fc.getItem(`k${i}`).y))).size;
+  const gap2 = fc.getItem('k0').y - fc.getItem('r').y;
+  await fc.layout('hierarchy', { animate: false, top: 'r', flatten: true, spacing: 'equal', packing: 'rectangle' });
+  await fc.layout('organic', { animate: false, packing: 'rectangle' });
+  return ordered && rows > 1 && gap1 > gap2 && fc.getItem('rk0')._path === undefined;
+});
+await run('combos: glyph, arrangement names, gridShape', async () => {
+  const [cid] = await fc.combo().combine({ ids: ['k0', 'k1', 'k2', 'k3'], glyph: { c: '#000', t: 'X' } }, { arrange: { name: 'grid', gridShape: { columns: 4 } } });
+  await fc.combo().open(cid);
+  const ys = new Set(['k0', 'k1', 'k2', 'k3'].map(id => Math.round(fc.getItem(id).y))).size;
+  await fc.combo().arrange(cid, { name: 'concentric' });
+  await fc.combo().arrange(cid, { name: 'sequential' });
+  await fc.combo().arrange(cid, { name: 'lens' });
+  await fc.combo().uncombine(cid);
+  return ys === 1;
+});
+await run('expand fix modes', async () => {
+  const x0 = fc.getItem('r').x;
+  await fc.expand([{ type: 'node', id: 'new1' }, { type: 'link', id: 'rn', id1: 'r', id2: 'new1' }], { layout: { name: 'organic', fix: 'all' }, animate: false });
+  return Math.abs(fc.getItem('r').x - x0) < 1e-6 && Number.isFinite(fc.getItem('new1').x);
+});
+await run('webgl mode: halos sit under links', async () => {
+  if (!GraphNexus.webGLSupport()) return true;
+  await fc.load({ items: [
+    { type: 'node', id: 'h1', x: -100, y: 0, c: '#ffffff', ha0: { c: '#ff0000', r: 60, w: 20 } },
+    { type: 'node', id: 'h2', x: 100, y: 0, c: '#ffffff' },
+    { type: 'link', id: 'hl', id1: 'h1', id2: 'h2', c: '#0000ff', w: 8 },
+  ] });
+  await fc.viewOptions({ zoom: 1, offsetX: 0, offsetY: 0 });
+  GraphNexus.mode('webgl');
+  const glc = document.querySelectorAll('#f canvas')[0];
+  const glctx = glc.getContext('webgl');
+  const read = (x, y) => { const px = new Uint8Array(4); const k = glc.width / 600; glctx.readPixels(Math.round(x * k), Math.round(glc.height - y * k), 1, 1, glctx.RGBA, glctx.UNSIGNED_BYTE, px); return px; };
+  // Halo ring of h1 (screen centre 200,200, radius 60) crossed by the link at x = 260.
+  const onLink = read(260, 200);
+  const haloOnly = read(200, 140);
+  GraphNexus.mode('auto');
+  return onLink[2] > 200 && onLink[0] < 80 && haloOnly[0] > 200 && haloOnly[2] < 80;
+});
+await run('assets: flag and icon images render as node images', async () => {
+  GraphNexus.paths({ images: '../assets/' });
+  await fc.load({ items: [{ type: 'node', id: 'flag', x: -60, y: 0, u: 'flags/4x3/jp.svg', tc: true }, { type: 'node', id: 'ico', x: 60, y: 0, u: 'icons/star.svg', c: '#ffffff', tc: true }] });
+  await fc.viewOptions({ zoom: 1, offsetX: 0, offsetY: 0 });
+  await new Promise(r => setTimeout(r, 400));
+  await fc.setProperties({ id: 'flag', d: 1 });
+  const flagCentre = pixel(240, 200); // Japan: red disc in the middle
+  const star = pixel(360, 200); // star icon fill #37474f
+  GraphNexus.paths({ images: 'img/' });
+  return flagCentre[0] > 150 && flagCentre[1] < 80 && star[0] < 90 && star[2] < 110;
+});
+await run('assets: bundled Font Awesome resolves icons', async () => {
+  const link = document.createElement('link');
+  link.rel = 'stylesheet';
+  link.href = '../assets/fonts/fontawesome/css/all.min.css';
+  document.head.appendChild(link);
+  await new Promise(r => { link.onload = r; link.onerror = r; });
+  const code = GraphNexus.getFontIcon('fa-solid fa-user');
+  await document.fonts.load('900 20px "Font Awesome 6 Free"');
+  return code === 0xf007 && document.fonts.check('900 20px "Font Awesome 6 Free"');
+});
+await run('webgl mode renders node bodies on a GL layer', async () => {
+  if (!GraphNexus.webGLSupport()) return true;
+  await fc.load({ items: [{ type: 'node', id: 'g1', x: 0, y: 0, c: '#ff0000', b: '#000000' }] });
+  await fc.viewOptions({ zoom: 1, offsetX: 0, offsetY: 0 });
+  GraphNexus.mode('webgl');
+  const canvases = document.querySelectorAll('#f canvas');
+  const glc = canvases[0];
+  const glctx = glc.getContext('webgl');
+  const px = new Uint8Array(4);
+  glctx.readPixels(Math.round(glc.width / 2), Math.round(glc.height / 2), 1, 1, glctx.RGBA, glctx.UNSIGNED_BYTE, px);
+  GraphNexus.mode('auto');
+  const after = document.querySelectorAll('#f canvas').length;
+  return canvases.length === 2 && px[0] > 200 && px[1] < 60 && after === 1;
+});
+await run('time bar: control bar, locale, maxRange, minScale', async () => {
+  const day = 86400000; const t0 = Date.UTC(2024, 0, 1);
+  await tb.load({ items: [{ id: 'p', dt: t0 }, { id: 'q', dt: t0 + 20 * day }] });
+  await tb.options({ maxRange: { value: 5, units: 'day' }, minScale: { value: 1, units: 'day' }, locale: { shortMonths: ['J1','F2','M3','A4','M5','J6','J7','A8','S9','O10','N11','D12'], order: 'mdy' } });
+  await tb.range(t0, t0 + 20 * day);
+  const capped = tb.range().dt2 - tb.range().dt1 === 5 * day;
+  await tb.range(t0, t0 + 1000);
+  const floored = tb.range().dt2 - tb.range().dt1 === day;
+  // Control bar: the play button sits just left of centre on the bottom strip.
+  const canvas = document.querySelector('#tb canvas');
+  const rect = canvas.getBoundingClientRect();
+  let played = false; tb.on('play', () => { played = true; });
+  const s = 22; const centreCount = 4; const x = rect.width / 2 - (centreCount * (s + 4)) / 2 + (s + 4) + s / 2;
+  canvas.dispatchEvent(new PointerEvent('pointerdown', { clientX: rect.left + x, clientY: rect.top + rect.height - 13, pointerId: 1, bubbles: true }));
+  tb.pause();
+  await tb.options({ maxRange: null, minScale: null, locale: null });
+  return capped && floored && played;
+});
+await run('graph: progress events for betweenness', async () => {
+  const seen = [];
+  chart.on('progress', e => seen.push(e));
+  await chart.load({ items: [{ type: 'node', id: 'x1' }, { type: 'node', id: 'x2' }, { type: 'node', id: 'x3' }, { type: 'link', id: 'y1', id1: 'x1', id2: 'x2' }, { type: 'link', id: 'y2', id1: 'x2', id2: 'x3' }] });
+  await chart.graph().betweenness();
+  chart.off('progress');
+  return seen.some(e => e.task === 'betweenness' && e.progress === 1);
+});
+
+// ---- Regression checks for review findings ----
+await run('review: parentId pointing at a plain node does not crash rendering', async () => {
+  await fc.load({ items: [{ type: 'node', id: 'p' }, { type: 'node', id: 'kid', parentId: 'p', x: 50 }] });
+  await fc.setProperties({ id: 'kid', c: 'red' });
+  return fc.getItem('kid').c === 'red';
+});
+await run('review: replacing a combo with setItem keeps it a combo', async () => {
+  await fc.load({ items: [{ type: 'node', id: 'm1' }, { type: 'node', id: 'm2', x: 60 }] });
+  const [cid] = await fc.combo().combine({ ids: ['m1', 'm2'] });
+  await fc.setItem({ type: 'node', id: cid, c: 'pink' });
+  await fc.setProperties({ id: 'm1', c: 'red' });
+  return fc.combo().isCombo(cid) && fc.combo().find('m1') === cid;
+});
+await run('review: adaptive layouts place nodes that have no position', async () => {
+  await fc.load({ items: [{ type: 'node', id: 'u1' }, { type: 'node', id: 'u2' }, { type: 'node', id: 'lone' }, { type: 'link', id: 'ul', id1: 'u1', id2: 'u2' }] });
+  await fc.layout('tweak', { animate: false });
+  await fc.layout('organic', { animate: false, mode: 'adaptive' });
+  return ['u1', 'u2', 'lone'].every(id => Number.isFinite(fc.getItem(id).x) && Number.isFinite(fc.getItem(id).y));
+});
+await run('review: whitespace-only label draws nothing', async () => {
+  await fc.load({ items: [{ type: 'node', id: 'w', t: '   ', c: '#ffffff' }] });
+  await fc.viewOptions({ zoom: 1, offsetX: 0, offsetY: 0 });
+  const p = pixel(300, 200);
+  return p[0] > 240 && p[1] > 240 && p[2] > 240;
+});
+await run('review: binding the same handler twice fires once', async () => {
+  let n = 0; const h = () => n++;
+  fc.bind('viewchange', h); fc.bind('viewchange', h);
+  await fc.zoom('in');
+  fc.unbind('viewchange', h);
+  await fc.zoom('out');
+  return n === 1;
+});
+await run('review: a throwing handler does not stop other handlers', async () => {
+  let reached = false;
+  const onErr = e => { if (String(e.message).includes('boom')) e.preventDefault(); };
+  window.addEventListener('error', onErr);
+  const bad = () => { throw new Error('boom'); };
+  const good = () => { reached = true; };
+  fc.on('view-change', bad); fc.on('view-change', good);
+  await fc.zoom('in');
+  fc.off('view-change', bad); fc.off('view-change', good);
+  await new Promise(r => setTimeout(r, 20));
+  window.removeEventListener('error', onErr);
+  return reached;
+});
+await run('review: PDF keeps Latin-1 text and upright rotated text', async () => {
+  await fc.load({ items: [{ type: 'node', id: 'cafe', t: [{ t: 'café', position: 's', fc: '#000' }], c: '#ccc' }] });
+  const pdf = await fc.export({ type: 'pdf' });
+  const bytes = new Uint8Array(await pdf.blob.arrayBuffer());
+  const text = new TextDecoder('latin1').decode(bytes);
+  return text.includes('(café) Tj') && !text.includes('cafÃ©');
+});
+await run('review: export waits for images and warns about ones that fail', async () => {
+  await fc.load({ items: [{ type: 'node', id: 'img1', u: '/assets/icons/person.svg' }, { type: 'node', id: 'img2', x: 80, u: '/assets/icons/does-not-exist.svg' }] });
+  const r = await fc.export({ type: 'png' });
+  return r.warnings.length === 1 && r.warnings[0].message.includes('does-not-exist');
+});
+await run('review: setContainer in webgl mode moves the GL layer too', async () => {
+  if (!GraphNexus.webGLSupport()) return true;
+  const other = document.createElement('div');
+  other.style.cssText = 'width:300px;height:200px';
+  document.body.appendChild(other);
+  await fc.load({ items: [{ type: 'node', id: 'g', c: '#ff0000' }] });
+  GraphNexus.mode('webgl');
+  fc.setContainer(other);
+  const moved = other.querySelectorAll('canvas').length === 2 && document.querySelectorAll('#f canvas').length === 0;
+  GraphNexus.mode('auto');
+  fc.setContainer(document.getElementById('f'));
+  other.remove();
+  return moved && document.querySelectorAll('#f canvas').length === 1;
+});
+await run('review: destroy settles pending promises and can be called twice', async () => {
+  const d = document.createElement('div'); d.style.cssText = 'width:200px;height:200px'; document.body.appendChild(d);
+  const c = await GraphNexus.create({ container: d, options: { navigation: { shown: false } } });
+  await c.load({ items: [{ type: 'node', id: 'a' }, { type: 'node', id: 'b', x: 80 }] });
+  const ping = c.ping('a', { time: 5000 });
+  const link = c.createLink('a', 'nl');
+  c.destroy();
+  c.destroy();
+  const [pr, lr] = await Promise.all([ping, link]);
+  d.remove();
+  return pr === undefined && lr === null;
+});
+await run('review: time bar play right after load actually plays', async () => {
+  const day = 86400000; const t0 = Date.UTC(2024, 0, 1);
+  await tb.load({ items: Array.from({ length: 30 }, (_, i) => ({ id: `e${i}`, dt: t0 + i * day })) });
+  let ended = false; tb.on('end', () => { ended = true; });
+  tb.play();
+  await new Promise(r => setTimeout(r, 200));
+  const moving = tb.range().dt1.getTime() > t0;
+  tb.pause();
+  tb.off('end');
+  return moving && !ended;
+});
+fc.destroy();
+
+// Lifecycle
+await run('setContainer + destroy', () => {
+  chart2.setContainer(document.getElementById('c2'));
+  chart2.destroy();
+  let threw = false;
+  try { chart2.load({ items: [] }); } catch { threw = true; }
+  return threw && !GraphNexus.components.c2;
+});
+await run('clear', () => { chart.clear(); let n = 0; chart.each({}, () => n++); return n === 0; });
+
+window.__results = results;
+</script>
+</body>
+</html>

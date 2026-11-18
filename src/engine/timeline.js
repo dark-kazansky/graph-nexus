@@ -1,8 +1,9 @@
 import { createEmitter } from './events.js';
 import { FoldState } from './timeline/aggregation.js';
+import { createTimelineInteraction } from './timeline/interaction.js';
 import { TimelineModel } from './timeline/model.js';
 import { renderTimeline } from './timeline/render.js';
-import { getRowEntityIds } from './timeline/rows.js';
+import { getRowEntityIds, lensScrollOffset } from './timeline/rows.js';
 import { fromEpochNanoseconds, normalizeTime, toEpochNanoseconds } from './timeline/time.js';
 import {
   assertAllowedProperties, assertBoolean, assertFiniteNumber, assertOneOf,
@@ -66,6 +67,9 @@ function createController(container, options) {
   let labelAreaMode = 'auto';
   let labelAreaWidth = 125;
   let lensOffset = 0;
+  let marquee = null;
+  let interaction = null;
+  let rangeEventTimer = null;
   let pings = [];
   const objectUrls = new Set();
   const foldState = new FoldState();
@@ -91,9 +95,10 @@ function createController(container, options) {
     context.setTransform(dpr, 0, 0, dpr, 0, 0);
     pings = pings.filter(ping => now < ping.start + ping.options.time * ping.options.repeat);
     frame = renderTimeline(context, { width, height }, model, {
-      foldState, labelAreaMode, labelAreaWidth, lensOffset, pings, now,
+      foldState, labelAreaMode, labelAreaWidth, lensOffset, marquee, pings, now,
     });
-    emitter.emit('draw', { targetType: 'background', x: 0, y: 0 });
+    interaction?.afterDraw();
+    emitter.emit('draw', { targetType: 'background', id: null, x: 0, y: 0 });
     if (pings.length) requestDraw();
     return frame;
   }
@@ -118,6 +123,59 @@ function createController(container, options) {
 
   function currentFrame() { return frame || drawNow(); }
 
+  function emitRange(why = 'auto', debounced = false) {
+    const fire = () => { rangeEventTimer = null; emitter.emit('range', { ...model.range(), why }); };
+    if (!debounced) { if (rangeEventTimer !== null) clearTimeout(rangeEventTimer); fire(); return; }
+    if (rangeEventTimer !== null) clearTimeout(rangeEventTimer);
+    rangeEventTimer = setTimeout(fire, 40);
+  }
+
+  function setRangeNanoseconds(start, end, why = 'auto', debounced = false) {
+    if (start >= end) return model.range();
+    model.range(...toRangeArguments(start, end)); requestDraw(); emitRange(why, debounced); return model.range();
+  }
+
+  function setFocus(ids, why = 'auto') {
+    const before = model.focus(); const result = model.focus(ids);
+    if (before.join('\0') !== result.join('\0')) { requestDraw(); emitter.emit('focus', { focus: result, why }); }
+    return result;
+  }
+
+  function setHighlight(ids, why = 'auto') {
+    const before = model.highlight(); const result = model.highlight(ids);
+    if (before.join('\0') !== result.join('\0')) { requestDraw(); emitter.emit('highlight', { highlight: result, why }); }
+    return result;
+  }
+
+  function setPin(ids, pinned = true, why = 'auto') {
+    const before = model.getPinnedEntityIds(); model.pin(ids, pinned); const result = model.getPinnedEntityIds();
+    if (before.join('\0') !== result.join('\0')) { lensOffset = 0; requestDraw(); emitter.emit('pin', { pin: result, why }); }
+    return result;
+  }
+
+  function setLens(id, why = 'auto') {
+    const before = model.lens(); const result = model.lens(id);
+    if (before !== result) { lensOffset = 0; requestDraw(); emitter.emit('lens', { lens: result, why }); }
+    return result;
+  }
+
+  function panByPixels(delta, why = 'user', debounced = true) {
+    const value = model.range(); const start = toEpochNanoseconds(value.start, value.startNanoseconds); const end = toEpochNanoseconds(value.end, value.endNanoseconds);
+    const pixels = Math.max(1, currentFrame().geometry.timeline.x2 - currentFrame().geometry.timeline.x1);
+    const shift = BigInt(Math.round(Number(end - start) * -delta / pixels));
+    return setRangeNanoseconds(start + shift, end + shift, why, debounced);
+  }
+
+  function zoomAt(x, direction, why = 'user', debounced = true) {
+    const value = model.range(); const start = toEpochNanoseconds(value.start, value.startNanoseconds); const end = toEpochNanoseconds(value.end, value.endNanoseconds);
+    const bounds = currentFrame().geometry.timeline; const amount = Math.max(0, Math.min(1, (x - bounds.x1) / Math.max(1, bounds.x2 - bounds.x1)));
+    const anchor = start + BigInt(Math.round(Number(end - start) * amount));
+    const numerator = direction === 'in' ? 5n : 6n; const denominator = direction === 'in' ? 6n : 5n;
+    const nextStart = anchor - (anchor - start) * numerator / denominator;
+    const nextEnd = anchor + (end - anchor) * numerator / denominator;
+    return setRangeNanoseconds(nextStart, nextEnd, why, debounced);
+  }
+
   const controller = {
     __timelineController: true,
     canvas,
@@ -128,9 +186,16 @@ function createController(container, options) {
     get frame() { return currentFrame(); },
     requestDraw,
     drawNow,
-    set(data) { model.set(data); requestDraw(); },
-    fit() { const result = model.fit(); requestDraw(); return result; },
-    range(...args) { const result = model.range(...args); if (args.length) requestDraw(); return result; },
+    set(data) {
+      const focus = model.focus(); const highlight = model.highlight(); const pin = model.getPinnedEntityIds(); const lens = model.lens();
+      model.set(data); requestDraw();
+      if (focus.join('\0') !== model.focus().join('\0')) emitter.emit('focus', { focus: model.focus(), why: 'auto' });
+      if (highlight.join('\0') !== model.highlight().join('\0')) emitter.emit('highlight', { highlight: model.highlight(), why: 'auto' });
+      if (pin.join('\0') !== model.getPinnedEntityIds().join('\0')) emitter.emit('pin', { pin: model.getPinnedEntityIds(), why: 'auto' });
+      if (lens !== model.lens()) emitter.emit('lens', { lens: model.lens(), why: 'auto' });
+    },
+    fit() { const result = model.fit(); requestDraw(); emitRange('auto'); return result; },
+    range(...args) { const result = model.range(...args); if (args.length) { requestDraw(); emitRange('auto'); } return result; },
     pan(direction, amount = 0.3) {
       assertOneOf(direction, ['left', 'right'], 'pan direction');
       assertFiniteNumber(amount, 'pan amount', { min: 0 });
@@ -147,7 +212,7 @@ function createController(container, options) {
         if (nextEnd > maximum) { nextStart -= nextEnd - maximum; nextEnd = maximum; }
         if (nextStart >= nextEnd) return model.range();
       }
-      model.range(...toRangeArguments(nextStart, nextEnd)); requestDraw(); return model.range();
+      return setRangeNanoseconds(nextStart, nextEnd, 'auto', false);
     },
     zoom(direction) {
       assertOneOf(direction, ['in', 'out'], 'zoom direction');
@@ -166,13 +231,13 @@ function createController(container, options) {
         widthNs = widthNs > dataWidth * 11n / 10n ? dataWidth * 11n / 10n : widthNs;
       }
       if (widthNs < 2n) widthNs = 2n;
-      model.range(...toRangeArguments(center - widthNs / 2n, center + widthNs / 2n)); requestDraw(); return model.range();
+      return setRangeNanoseconds(center - widthNs / 2n, center + widthNs / 2n, 'auto', false);
     },
-    focus(ids) { const result = model.focus(ids); if (ids !== undefined) requestDraw(); return result; },
-    highlight(ids) { const result = model.highlight(ids); if (ids !== undefined) requestDraw(); return result; },
-    pin(ids, pinned = true) { const result = model.pin(ids, pinned); lensOffset = 0; requestDraw(); return result; },
+    focus(ids) { return ids === undefined ? model.focus() : setFocus(ids, 'auto'); },
+    highlight(ids) { return ids === undefined ? model.highlight() : setHighlight(ids, 'auto'); },
+    pin(ids, pinned = true) { setPin(ids, pinned, 'auto'); },
     getPinnedEntityIds() { return model.getPinnedEntityIds(); },
-    lens(id) { const result = model.lens(id); if (id !== undefined) { lensOffset = 0; requestDraw(); } return result; },
+    lens(id) { return id === undefined ? model.lens() : setLens(id, 'auto'); },
     labelAreaWidth(mode, value) {
       if (mode === undefined) return { mode: labelAreaMode, width: currentFrame().geometry.label.x2 };
       assertOneOf(mode, ['auto', 'fixed'], 'label area width mode');
@@ -249,6 +314,8 @@ function createController(container, options) {
       destroyed = true;
       if (drawToken !== null) caf(drawToken);
       if (monitorToken !== null) caf(monitorToken);
+      if (rangeEventTimer !== null) clearTimeout(rangeEventTimer);
+      interaction?.destroy();
       observer?.disconnect();
       if (host && host.style.overflow === 'hidden') host.style.overflow = priorOverflow;
       canvas.remove(); emitter.clear(); objectUrls.forEach(url => URL.revokeObjectURL(url)); objectUrls.clear();
@@ -257,6 +324,43 @@ function createController(container, options) {
       return [...currentFrame().hitRegions].reverse().find(hit => x >= hit.x1 && x <= hit.x2 && y >= hit.y1 && y <= hit.y2) || { targetType: 'background', id: null };
     },
   };
+
+  interaction = createTimelineInteraction({
+    canvas, emitter, model, getFrame: currentFrame,
+    actions: {
+      hitTest: controller.hitTest,
+      focus: setFocus,
+      highlight: setHighlight,
+      pin: setPin,
+      lens: setLens,
+      range: setRangeNanoseconds,
+      panPixels: panByPixels,
+      zoomAt,
+      labelAreaMode: () => labelAreaMode,
+      labelAreaWidth: () => ({ mode: labelAreaMode, width: labelAreaWidth }),
+      lensOffset: () => lensOffset,
+      setLabelAreaWidth(value) {
+        labelAreaWidth = Math.max(40, Math.min(width - 40, value)); labelAreaMode = 'fixed'; requestDraw();
+      },
+      scrollLens(direction) {
+        const delta = lensScrollOffset(currentFrame().rows, direction);
+        if (delta) { lensOffset += delta; requestDraw(); }
+      },
+      toggleFold(id) {
+        const fold = currentFrame().aggregation.folds.find(item => item.id === id);
+        if (fold) { foldState.toggle(fold.time); requestDraw(); }
+      },
+      setMarquee(value) { marquee = value; requestDraw(); },
+      restoreDrag(state) {
+        if (state.startRange) {
+          model.range(state.startRange.start, state.startRange.end, state.startRange.startNanoseconds, state.startRange.endNanoseconds);
+          emitRange('user');
+        }
+        labelAreaMode = state.startLabel.mode; labelAreaWidth = state.startLabel.width;
+        lensOffset = state.startLensOffset; requestDraw();
+      },
+    },
+  });
   return controller;
 }
 

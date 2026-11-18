@@ -77,8 +77,10 @@ function buildHeatmap(model, rows, events, xForTime, timelineBounds, alpha) {
         const last = Math.floor((Math.max(x1, x2) - timelineBounds.x1) / bucketWidth);
         for (let bucket = first; bucket <= last; bucket++) {
           const key = `${row.id}|${bucket}`;
-          if (!buckets.has(key)) buckets.set(key, { row, bucket, entries: [], value: 0 });
+          if (!buckets.has(key)) buckets.set(key, { row, bucket, entries: [], value: 0, start: segment.start, end: segment.end });
           const item = buckets.get(key);
+          if (segment.start.epochNanoseconds < item.start.epochNanoseconds) item.start = segment.start;
+          if (segment.end.epochNanoseconds > item.end.epochNanoseconds) item.end = segment.end;
           item.entries.push({ event, entityId });
           item.value += eventValue(event, options.heatmapValue);
         }
@@ -99,6 +101,7 @@ function buildHeatmap(model, rows, events, xForTime, timelineBounds, alpha) {
       width: Math.max(1, bucketWidth - padding * 2),
       height: Math.max(1, item.row.height - padding * 2),
       value: item.value,
+      range: { start: item.start, end: item.end },
       color: multiplyColorAlpha(color, Math.min(1, Math.abs(item.value) / maximum) * alpha),
       alpha,
     };

@@ -54,10 +54,82 @@ await run('CG-032 PNG export decodes and validates failure paths',async()=>{cons
 await run('CG-041 CG-046 CG-047 CG-048 entity pixels, glyphs, controls and lines',async()=>{timeline.options({scales:{showAtTop:true},entities:{showLines:'always'}});await waitFrames();const frame=timeline.private.frame,c=timeline.private.canvas,ctx=c.getContext('2d'),p=timeline.getEntityPosition('a'),d=devicePixelRatio;const pixel=ctx.getImageData(Math.round((frame.geometry.timeline.x1+20)*d),Math.round(((p.y1+p.y2)/2)*d),1,1).data;return frame.hitRegions.some(hit=>hit.targetType==='glyph')&&frame.hitRegions.some(hit=>hit.targetType==='focus')&&pixel[3]>0});
 await run('CG-044 CG-045 compression and lens preserve membership',async()=>{document.getElementById('timeline').style.height='80px';timeline.lens('b');await waitFrames(3);const frame=timeline.private.frame;const all=new Set(frame.rows.rows.flatMap(row=>row.entityIds));document.getElementById('timeline').style.height='360px';return frame.rows.compressed&&frame.rows.lens&&['a','b','c','d'].every(id=>all.has(id))});
 await run('CG-051 CG-054 CG-055 CG-056 CG-057 event ranges, joins, colors and summaries',async()=>{timeline.options({events:{heatmapThreshold:1000,showEventFolds:false}});timeline.lens(null);await waitFrames(3);const frame=timeline.private.frame;return timeline.getEventPosition('e2')&&frame.aggregation.summaries.some(summary=>summary.eventIds.includes('e1')&&summary.eventIds.includes('e3'))});
-await run('CG-060 CG-061 CG-062 CG-063 heatmap threshold, values, colors and cells',async()=>{timeline.options({events:{heatmapThreshold:2,heatmapValue:'weight',heatmapDirection:'from',heatmapColor:['#000','#fff']}});await waitFrames();const frame=timeline.private.frame;const values=frame.aggregation.heatmap.map(cell=>cell.value),hits=frame.hitRegions.filter(hit=>hit.targetType==='heatmap').length;if(!(frame.aggregation.heatmapAlpha>0&&frame.aggregation.heatmapAlpha<=1&&values.some(value=>value>=10)&&hits>=1))throw new Error(JSON.stringify({alpha:frame.aggregation.heatmapAlpha,values,hits}));return true});
+await run('CG-060 CG-061 CG-062 CG-063 heatmap threshold, values, colors and cells',async()=>{timeline.options({events:{heatmapThreshold:2,heatmapValue:'weight',heatmapDirection:'from',heatmapColor:['#000','#fff']}});await waitFrames();const frame=timeline.private.frame;const values=frame.aggregation.heatmap.map(cell=>cell.value),hits=frame.hitRegions.filter(hit=>hit.targetType==='cell').length;if(!(frame.aggregation.heatmapAlpha>0&&frame.aggregation.heatmapAlpha<=1&&values.some(value=>value>=10)&&hits>=1))throw new Error(JSON.stringify({alpha:frame.aggregation.heatmapAlpha,values,hits}));return true});
 await run('CG-070 CG-073 CG-074 dual scales localization and chart suppression when wrapped',async()=>{timeline.options({scales:{showAtTop:true,showAtBottom:true,dateOrder:'dmy',twelveHourClock:true,wrapping:'year'}});await waitFrames();const wrapped=timeline.private.frame.charts.length===0;timeline.options({scales:{wrapping:'off'}});timeline.range(utc(2023,11,31),utc(2024,0,6));await waitFrames();return wrapped&&timeline.private.frame.geometry.scaleHeight>0});
 await run('CG-075 zoom limit and pan limit',()=>{timeline.options({scales:{zoomOutLimit:{unit:'day',value:2},panLimit:'auto'}});timeline.range(utc(2024,0,1),utc(2024,0,2));timeline.zoom('out');timeline.zoom('out');timeline.zoom('out');const r=timeline.range();return +r.end-+r.start<=2*86400000});
-await run('CG-080 CG-081 CG-082 CG-083 charts, stack, style and nearest-point hit data',async()=>{timeline.options({timeSeriesCharts:{position:'bottom',sizePercent:30}});await waitFrames();const frame=timeline.private.frame,hit=frame.hitRegions.find(item=>item.targetType==='timeSeriesChart');return frame.charts.length===1&&frame.charts[0].id==='stack'&&hit&&hit.subItem.subId&&hit.subItem.time instanceof Date&&Number.isFinite(hit.subItem.x)});
+await run('CG-080 CG-081 CG-082 CG-083 charts, stack, style and nearest-point hit data',async()=>{timeline.options({timeSeriesCharts:{position:'bottom',sizePercent:30}});await waitFrames();const frame=timeline.private.frame,hit=frame.hitRegions.find(item=>item.targetType==='timeSeriesChart'&&item.subItem);return frame.charts.length===1&&frame.charts[0].id==='stack'&&hit&&hit.subItem.subId&&hit.subItem.time instanceof Date&&Number.isFinite(hit.subItem.x)});
+
+const pointer=(type,x,y,extra={})=>{const canvas=timeline.private.canvas,rect=canvas.getBoundingClientRect();canvas.dispatchEvent(new PointerEvent(type,{clientX:rect.left+x,clientY:rect.top+y,pointerId:extra.pointerId??71,pointerType:extra.pointerType||'mouse',button:extra.button??0,buttons:extra.buttons??(type==='pointerup'?0:1),bubbles:true,cancelable:true,shiftKey:!!extra.shiftKey,ctrlKey:!!extra.ctrlKey,metaKey:!!extra.metaKey,altKey:!!extra.altKey}))};
+const hitCentre=hit=>({x:(hit.x1+hit.x2)/2,y:(hit.y1+hit.y2)/2});
+
+await run('CG-090 painted geometry exposes every pointer target form',async()=>{
+ const found=new Set(['background']);
+ const collect=()=>timeline.private.frame.hitRegions.forEach(hit=>{const point=hitCentre(hit);if(['entity','group','run'].includes(hit.targetType))point.x=Math.min(hit.x2-1,40);const actual=timeline.private.hitTest(point.x,point.y);if(actual.targetType===hit.targetType)found.add(hit.targetType)});
+ timeline.focus([]);timeline.lens(null);timeline.range(utc(2023,11,31),utc(2024,0,6));timeline.options({events:{heatmapThreshold:1000,showEventFolds:true},scales:{showAtTop:true,showAtBottom:true}});timeline.reveal([]);await waitFrames();collect();
+ timeline.options({events:{showEventFolds:false}});await waitFrames();collect();
+ timeline.reveal('e1');await waitFrames();collect();
+ timeline.reveal([]);timeline.options({events:{heatmapThreshold:2}});await waitFrames();collect();
+ timeline.lens('b');await waitFrames();collect();
+ const host=document.getElementById('timeline');timeline.options({scales:{showAtTop:false,showAtBottom:false},entities:{standardRowHeight:100}});host.style.height='40px';await waitFrames(3);collect();host.style.height='360px';timeline.options({scales:{showAtTop:true,showAtBottom:true},entities:{standardRowHeight:24}});timeline.lens(null);timeline.options({events:{heatmapThreshold:1000,showEventFolds:false}});await waitFrames(3);
+ const required=['scale','entity','group','run','event','eventSummary','cell','glyph','focus','pin','labelAreaBorder','lensControl','lensScrollbar','timeSeriesChart'];
+ if(!required.every(type=>found.has(type)))throw new Error(JSON.stringify({missing:required.filter(type=>!found.has(type)),found:[...found]}));return true
+});
+
+await run('CG-091 CG-092 pointer payload and complete event surface',async()=>{
+ const names=['click','context-menu','double-click','drag-start','drag-move','drag-end','draw','focus','highlight','hover','lens','key-down','key-up','pin','pointer-down','pointer-up','pointer-move','range','wheel'];
+ const seen=new Map(names.map(name=>[name,[]]));const handlers=new Map(names.map(name=>[name,event=>seen.get(name).push(event)]));handlers.forEach((handler,name)=>timeline.on(name,handler));
+ const eventHit=timeline.private.frame.hitRegions.find(hit=>hit.targetType==='event');if(!eventHit)throw new Error('event target unavailable');const ep=hitCentre(eventHit);
+ pointer('pointermove',ep.x,ep.y);pointer('pointerdown',ep.x,ep.y);pointer('pointerup',ep.x,ep.y);pointer('pointerdown',ep.x,ep.y);pointer('pointerup',ep.x,ep.y);
+ timeline.private.canvas.dispatchEvent(new MouseEvent('contextmenu',{clientX:timeline.private.canvas.getBoundingClientRect().left+ep.x,clientY:timeline.private.canvas.getBoundingClientRect().top+ep.y,bubbles:true,cancelable:true}));
+ pointer('pointerdown',ep.x+30,ep.y);pointer('pointermove',ep.x+50,ep.y);pointer('pointermove',ep.x+80,ep.y);pointer('pointerup',ep.x+80,ep.y);
+ timeline.private.canvas.dispatchEvent(new WheelEvent('wheel',{clientX:timeline.private.canvas.getBoundingClientRect().left+ep.x,clientY:timeline.private.canvas.getBoundingClientRect().top+ep.y,deltaY:-30,bubbles:true,cancelable:true}));
+ timeline.private.canvas.dispatchEvent(new KeyboardEvent('keydown',{key:'Shift',keyCode:16,bubbles:true}));timeline.private.canvas.dispatchEvent(new KeyboardEvent('keyup',{key:'Shift',keyCode:16,bubbles:true}));
+ timeline.focus('a');timeline.highlight('b');timeline.pin('a');timeline.lens('b');timeline.range(utc(2023,11,31),utc(2024,0,6));timeline.options({backgroundColor:'#252d33'});await new Promise(r=>setTimeout(r,220));await waitFrames();
+ handlers.forEach((handler,name)=>timeline.off(name,handler));
+ const payload=seen.get('pointer-move')[0],state=['focus','highlight','pin','lens','range'].every(name=>seen.get(name).some(event=>['auto','user'].includes(event.why)));
+ const fields=payload&&payload.time instanceof Date&&Number.isFinite(payload.timeNanoseconds)&&payload.eventIds?.length&&payload.modifierKeys&&payload.pointerType==='mouse'&&Number.isFinite(payload.x)&&Number.isFinite(payload.y)&&payload.defaultPrevented===false&&typeof payload.preventDefault==='function';
+ if(!(names.every(name=>seen.get(name).length)&&fields&&state))throw new Error(JSON.stringify({missing:names.filter(name=>!seen.get(name).length),fields,state,payload}));return true
+});
+
+await run('CG-093 cancelable defaults and removal during dispatch',async()=>{
+ timeline.focus([]);await waitFrames();const hit=timeline.private.frame.hitRegions.find(item=>item.targetType==='focus'&&item.id==='a');const p=hitCentre(hit);const order=[];
+ const second=()=>order.push('second');const first=event=>{order.push(`first:${event.defaultPrevented}`);event.preventDefault();order.push(`prevented:${event.defaultPrevented}`);timeline.off('click',second)};
+ timeline.on('click',first);timeline.on('click',second);pointer('pointerdown',p.x,p.y);pointer('pointerup',p.x,p.y);timeline.off('click',first);timeline.off('click',second);
+ const wheelStop=event=>event.preventDefault();timeline.on('wheel',wheelStop);const before=timeline.range();timeline.private.canvas.dispatchEvent(new WheelEvent('wheel',{clientX:p.x,clientY:p.y,deltaY:-100,bubbles:true,cancelable:true}));timeline.off('wheel',wheelStop);const after=timeline.range();
+ return order.join()==='first:false,prevented:true,second'&&timeline.focus().length===0&&+before.start===+after.start&&+before.end===+after.end
+});
+
+await run('CG-094 drag override, Shift marquee, and Escape cancellation',async()=>{
+ timeline.range(utc(2023,11,31),utc(2024,0,6));await waitFrames();const frame=timeline.private.frame,y=(frame.geometry.events.y1+frame.geometry.events.y2)/2,x=frame.geometry.timeline.x1+80;
+ const override=event=>event.setDragOptions({type:'marqueeRange'});timeline.on('drag-start',override);pointer('pointerdown',x,y);pointer('pointermove',x+10,y);pointer('pointermove',x+120,y);pointer('pointerup',x+120,y);timeline.off('drag-start',override);const narrowed=timeline.range();
+ const before=timeline.range();pointer('pointerdown',x,y);pointer('pointermove',x+10,y);pointer('pointermove',x+80,y);timeline.private.canvas.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',keyCode:27,bubbles:true}));pointer('pointerup',x+80,y);const restored=timeline.range();
+ timeline.range(utc(2023,11,31),utc(2024,0,6));await waitFrames();pointer('pointerdown',x,y,{shiftKey:true});pointer('pointermove',x+10,y,{shiftKey:true});pointer('pointermove',x+100,y,{shiftKey:true});pointer('pointerup',x+100,y,{shiftKey:true});const shifted=timeline.range();
+ return +narrowed.end-+narrowed.start<6*86400000&&+before.start===+restored.start&&+before.end===+restored.end&&+shifted.end-+shifted.start<6*86400000
+});
+
+await run('CG-095 wheel pan, zoom, and lens scrolling',async()=>{
+ timeline.lens(null);timeline.range(utc(2023,11,31),utc(2024,0,6));await waitFrames();const canvas=timeline.private.canvas,rect=canvas.getBoundingClientRect(),frame=timeline.private.frame,x=frame.geometry.timeline.x1+100,y=(frame.geometry.events.y1+frame.geometry.events.y2)/2;
+ const start=timeline.range();canvas.dispatchEvent(new WheelEvent('wheel',{clientX:rect.left+x,clientY:rect.top+y,deltaX:80,deltaY:1,bubbles:true,cancelable:true}));const panned=timeline.range();canvas.dispatchEvent(new WheelEvent('wheel',{clientX:rect.left+x,clientY:rect.top+y,deltaY:-80,bubbles:true,cancelable:true}));const zoomed=timeline.range();
+ timeline.lens('b');await waitFrames();const scroll=timeline.private.frame.hitRegions.find(hit=>hit.targetType==='lensScrollbar'),sp=hitCentre(scroll),first=timeline.private.frame.rows.lens.start;canvas.dispatchEvent(new WheelEvent('wheel',{clientX:rect.left+sp.x,clientY:rect.top+sp.y,deltaY:80,bubbles:true,cancelable:true}));await waitFrames();const last=timeline.private.frame.rows.lens.start;
+ return +panned.start!==+start.start&&(+zoomed.end-+zoomed.start)<(+panned.end-+panned.start)&&last>=first
+});
+
+await run('CG-096 controls, double tap, context menu, and long press',async()=>{
+ timeline.lens(null);timeline.focus([]);timeline.pin('a',false);timeline.range(utc(2023,11,31),utc(2024,0,6));await waitFrames();let frame=timeline.private.frame;let hit=frame.hitRegions.find(item=>item.targetType==='focus'&&item.id==='a'),p=hitCentre(hit);pointer('pointerdown',p.x,p.y);pointer('pointerup',p.x,p.y);const focused=timeline.focus().includes('a');
+ hit=timeline.private.frame.hitRegions.find(item=>item.targetType==='pin'&&item.id==='a');p=hitCentre(hit);pointer('pointerdown',p.x,p.y);pointer('pointerup',p.x,p.y);const pinned=timeline.getPinnedEntityIds().includes('a');
+ let contexts=0;const contextHandler=()=>contexts++;timeline.on('context-menu',contextHandler);pointer('pointerdown',p.x,p.y,{pointerType:'touch',pointerId:82});await new Promise(r=>setTimeout(r,520));pointer('pointerup',p.x,p.y,{pointerType:'touch',pointerId:82});
+ const bg={x:-2,y:-2};pointer('pointerdown',bg.x,bg.y,{pointerType:'touch',pointerId:83});pointer('pointerup',bg.x,bg.y,{pointerType:'touch',pointerId:83});pointer('pointerdown',bg.x,bg.y,{pointerType:'touch',pointerId:83});pointer('pointerup',bg.x,bg.y,{pointerType:'touch',pointerId:83});timeline.off('context-menu',contextHandler);
+ return focused&&pinned&&contexts===1&&timeline.focus().length===0
+});
+
+await run('CG-097 delayed hover and synthetic stationary movement',async()=>{
+ timeline.options({hover:20});timeline.lens(null);await waitFrames();const frame=timeline.private.frame,hit=frame.hitRegions.find(item=>item.targetType==='entity'),p=hitCentre(hit);let hover=0,synthetic=0;const hh=()=>hover++,mh=event=>{if(event.synthetic)synthetic++};timeline.on('hover',hh);timeline.on('pointer-move',mh);pointer('pointermove',p.x,p.y);await new Promise(r=>setTimeout(r,35));timeline.pan('right',.02);await waitFrames(3);timeline.off('hover',hh);timeline.off('pointer-move',mh);return hover>=1&&synthetic>=1
+});
+
+await run('CG-098 user state events and debounced range during motion',async()=>{
+ const why=new Map(['focus','highlight','lens','pin'].map(name=>[name,[]]));let ranges=0;for(const name of ['focus','highlight','lens','pin'])timeline.on(name,event=>why.get(name).push(event.why));const rh=()=>ranges++;timeline.on('range',rh);timeline.focus('d');timeline.highlight('c');timeline.lens('a');timeline.pin('b',false);timeline.pin('b');await waitFrames();const canvas=timeline.private.canvas,rect=canvas.getBoundingClientRect();for(let i=0;i<4;i++)canvas.dispatchEvent(new WheelEvent('wheel',{clientX:rect.left+400,clientY:rect.top+180,deltaY:-20,bubbles:true,cancelable:true}));await new Promise(r=>setTimeout(r,70));timeline.off('range',rh);return [...why.values()].every(values=>values.includes('auto'))&&ranges===1
+});
+
 await run('CG-003 parent resize redraws in CSS pixels',async()=>{const host=document.getElementById('second');host.style.width='400px';host.style.height='220px';await waitFrames(4);const c=second.private.canvas;return c.width===Math.round(400*devicePixelRatio)&&c.height===Math.round(220*devicePixelRatio)&&second.private.frame.geometry.width===400});
 await run('CG-005 detach reattach and destroy lifecycle',async()=>{second.setContainer(null);const detached=!second.private.canvas.isConnected;second.setContainer('moved');await waitFrames();const moved=document.querySelector('#moved canvas')===second.private.canvas;second.destroy();return detached&&moved&&!second.private.canvas.isConnected});
 
