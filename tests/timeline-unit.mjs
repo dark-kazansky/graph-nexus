@@ -11,12 +11,12 @@ import {
 import {
   RESOLUTIONS, WRAP_BASE_RANGES, addInterval, chooseResolution, decodeTime, encodeTime,
   exportTimeRange, formatTime, fromEpochNanoseconds, fromWallMilliseconds,
-  normalizeTime, normalizeTimeRange, roundToInterval, selectInterval,
+  normalizeTime, normalizeTimeRange, roundToInterval, selectAggregationInterval, selectInterval,
   splitWrappedRange, toEpochNanoseconds, toWallMilliseconds, wrapTime,
 } from '../src/engine/timeline/time.js';
 import { TimelineModel } from '../src/engine/timeline/model.js';
 import { deriveRows, getRowEntityIds, lensScrollOffset, lensScrollTarget } from '../src/engine/timeline/rows.js';
-import { aggregateEvents, FoldState, resolveEventColor } from '../src/engine/timeline/aggregation.js';
+import { aggregateEvents, AggregationState, FoldState, resolveEventColor } from '../src/engine/timeline/aggregation.js';
 import { renderTimeline } from '../src/engine/timeline/render.js';
 
 const checks = [];
@@ -434,7 +434,7 @@ check('G11', 'shorten-event-lines topology and group-boundary compression', () =
   });
 });
 
-check('CG-055 CG-056 CG-057 CG-058 CG-060 CG-061 CG-062 CG-063', 'event detail, summaries, folds, heatmap values, colors, direction, and reveal exclusion', () => {
+check('CG-055 CG-056 CG-057 CG-058 CG-060 CG-061 CG-062 CG-063', 'event detail, summaries, folds, heatmap values, colors, direction, and reveal state', () => {
   const model = new TimelineModel({ events: { heatmapThreshold: 100, showEventFolds: false } });
   const data = fixture();
   data.events.e4 = { entityIds: ['a', 'b'], time: 1000, data: { weight: 6 }, type: 'typed' };
@@ -442,26 +442,94 @@ check('CG-055 CG-056 CG-057 CG-058 CG-060 CG-061 CG-062 CG-063', 'event detail, 
   const rows = deriveRows(model, { y1: 0, y2: 240 });
   const xForTime = time => Number(time.epochNanoseconds / 1000000n) / 10;
   const foldState = new FoldState();
-  let result = aggregateEvents(model, rows, { xForTime, timelineBounds: { x1: 0, x2: 600 }, foldState });
+  let result = aggregateEvents(model, rows, { xForTime, timelineBounds: { x1: 0, x2: 600 }, foldState, now: 0 });
   assert.ok(result.summaries.some(summary => summary.eventIds.includes('e1') && summary.eventIds.includes('e4')));
   assert.equal(resolveEventColor(model, model.normalized.events.e1, 'a'), '#ff0000');
   model.options({ events: { showEventFolds: true } });
-  result = aggregateEvents(model, rows, { xForTime, timelineBounds: { x1: 0, x2: 600 }, foldState });
+  result = aggregateEvents(model, rows, { xForTime, timelineBounds: { x1: 0, x2: 600 }, foldState, now: 0 });
   assert.equal(result.folds.length, 1);
-  foldState.toggle(result.folds[0].time);
-  result = aggregateEvents(model, rows, { xForTime, timelineBounds: { x1: 0, x2: 600 }, foldState });
-  assert.equal(result.folds.filter(fold => fold.open).length, 1);
+  foldState.toggle(result.folds[0].time, 0);
+  result = aggregateEvents(model, rows, { xForTime, timelineBounds: { x1: 0, x2: 600 }, foldState, now: 150 });
+  assert.equal(result.folds.filter(fold => fold.open && fold.progress === 1).length, 1);
   assert.ok(result.individual.some(event => event.id === 'e1'));
   model.options({ events: { heatmapThreshold: 2, heatmapValue: 'weight', heatmapDirection: 'from', heatmapColor: [{ value: 4, color: '#000000' }, { value: 10, color: '#ffffff' }] } });
-  result = aggregateEvents(model, rows, { xForTime, timelineBounds: { x1: 0, x2: 600 }, foldState });
+  const aggregationState = new AggregationState();
+  result = aggregateEvents(model, rows, { xForTime, timelineBounds: { x1: 0, x2: 600 }, foldState, aggregationState, now: 0 });
   assert.equal(result.heatmapAlpha, 1);
   assert.ok(result.heatmap.some(cell => cell.value >= 10 && cell.eventIds.includes('e1')));
   assert.ok(result.heatmap.every(cell => parseColor(cell.color)));
-  model.reveal('e1'); foldState.toggle(toEpochNanoseconds(1000));
-  result = aggregateEvents(model, rows, { xForTime, timelineBounds: { x1: 0, x2: 600 }, foldState });
+  model.reveal('e1'); foldState.toggle(toEpochNanoseconds(1000), 0);
+  aggregateEvents(model, rows, { xForTime, timelineBounds: { x1: 0, x2: 600 }, foldState, aggregationState, now: 0 });
+  result = aggregateEvents(model, rows, { xForTime, timelineBounds: { x1: 0, x2: 600 }, foldState, aggregationState, now: 150 });
   assert.ok(result.individual.some(event => event.id === 'e1'));
-  assert.ok(result.heatmap.every(cell => !cell.eventIds.includes('e1')));
+  assert.ok(result.heatmap.some(cell => cell.eventIds.includes('e1') && cell.alpha < 1));
   assert.equal(result.folds.length, 0); assert.equal(foldState.openTime, null);
+});
+
+check('G10 W01', 'scale-aligned density, reveal, fold, ping, icon, and label phases', () => {
+  assert.deepEqual(selectAggregationInterval(0n, 10000000000n, 508), { unit: 'millisecond', value: 200, nanoseconds: 200000000 });
+  assert.deepEqual(selectAggregationInterval(0n, 1000000000000n, 508), { unit: 'second', value: 30, nanoseconds: 30000000000 });
+
+  const model = new TimelineModel({ events: { heatmapThreshold: 81, showEventFolds: false }, scales: { showAtTop: false, showAtBottom: false } });
+  const events = {};
+  for (let index = 0; index < 80; index++) events[`e${index}`] = { entityIds: ['a'], time: index * 100 };
+  model.set({ entities: { a: {} }, events }); model.range(-1000, 9000);
+  const rows = deriveRows(model, { y1: 0, y2: 24 });
+  const range = { start: normalizeTime(-1000), end: normalizeTime(9000) };
+  const xForTime = time => 92 + Number(time.epochNanoseconds - range.start.epochNanoseconds) / Number(range.end.epochNanoseconds - range.start.epochNanoseconds) * 508;
+  const aggregationState = new AggregationState();
+  const args = { xForTime, timelineBounds: { x1: 92, x2: 600 }, range, aggregationState, now: 0 };
+  let result = aggregateEvents(model, rows, args);
+  assert.equal(result.heatmapAlpha, 0); assert.equal(result.detailAlpha, 1); assert.equal(result.active, false);
+  model.options({ events: { heatmapThreshold: 80 } });
+  result = aggregateEvents(model, rows, args);
+  assert.equal(result.active, true); assert.equal(result.heatmapAlpha, 0);
+  result = aggregateEvents(model, rows, { ...args, now: 150 });
+  assert.equal(result.heatmapAlpha, 0.5); assert.equal(result.detailAlpha, 0.5);
+  result = aggregateEvents(model, rows, { ...args, now: 300 });
+  assert.equal(result.heatmapAlpha, 1); assert.equal(result.detailAlpha, 0); assert.equal(result.active, false);
+  assert.equal(result.heatmap.length, 40);
+  assert.ok(result.heatmap.every(cell => cell.interval.unit === 'millisecond' && cell.interval.value === 200));
+  assert.ok(result.heatmap.every(cell => cell.range.end.epochNanoseconds - cell.range.start.epochNanoseconds === 200000000n));
+
+  model.reveal('e0');
+  aggregateEvents(model, rows, { ...args, now: 300 });
+  result = aggregateEvents(model, rows, { ...args, now: 375 });
+  assert.equal(result.revealAlphas.get('e0'), 0.5);
+  assert.equal(result.heatmap.find(cell => cell.eventIds.includes('e0')).alpha, 0.75);
+  assert.ok(result.individual.some(event => event.id === 'e0'));
+  result = aggregateEvents(model, rows, { ...args, now: 450 });
+  assert.equal(result.revealAlphas.get('e0'), 1);
+  assert.equal(result.heatmap.find(cell => cell.eventIds.includes('e0')).alpha, 0.5);
+  model.reveal([]); aggregateEvents(model, rows, { ...args, now: 450 });
+  result = aggregateEvents(model, rows, { ...args, now: 600 });
+  assert.equal(result.revealAlphas.has('e0'), false); assert.equal(result.active, false);
+
+  const fold = new FoldState();
+  fold.toggle(1000n, 0); assert.equal(fold.progress(1000n, 75), 0.5); assert.equal(fold.isActive(75), true);
+  assert.equal(fold.progress(1000n, 150), 1); assert.equal(fold.isActive(150), false);
+  fold.toggle(1000n, 150); assert.equal(fold.progress(1000n, 225), 0.5);
+  assert.equal(fold.progress(1000n, 300), 0); assert.equal(fold.isActive(300), false);
+
+  const text = [];
+  const ctx = {
+    globalAlpha: 1, save() {}, restore() {}, beginPath() {}, closePath() {}, moveTo() {}, lineTo() {}, arcTo() {}, stroke() {}, fill() {},
+    clearRect() {}, strokeRect() {}, setLineDash() {}, arc() {}, fillRect() {}, fillText(value) { text.push(value); },
+    measureText(value) { return { width: String(value).length * 7 }; },
+    createLinearGradient() { return { addColorStop() {} }; },
+  };
+  const painted = new TimelineModel({ entities: { truncateLabelsAt: 5 }, scales: { showAtTop: false, showAtBottom: false } });
+  painted.set({ entities: { a: { label: 'ABCDEFGHIJK', glyph: { fontIcon: {} } } }, events: { e: { entityIds: ['a'], time: 0 } } });
+  painted.range(-1, 1);
+  let frame = renderTimeline(ctx, { width: 220, height: 120 }, painted, {
+    aggregationState: new AggregationState(), foldState: new FoldState(),
+    pings: [{ ids: ['e'], options: { color: '#909090', mode: 'individual', repeat: 1, spread: 42, strokeWidth: 12, time: 800 }, start: 0 }], now: 400,
+  });
+  assert.ok(text.includes('ABCDE…')); assert.ok(text.includes(''));
+  assert.equal(frame.pingPoints.length, 1);
+  assert.ok(Math.abs(frame.pingPoints[0].alpha - Math.SQRT1_2) < 1e-9);
+  assert.ok(Math.abs(frame.pingPoints[0].spread - (0.1 + 41.9 * Math.SQRT1_2)) < 1e-9);
+  assert.ok(Math.abs(frame.pingPoints[0].strokeWidth - (0.1 + 11.9 * Math.SQRT1_2)) < 1e-9);
 });
 
 check('G03 G05 G06 G07 G08 G09 G19', 'deterministic painted geometry, targets, markers, scales, and charts', () => {

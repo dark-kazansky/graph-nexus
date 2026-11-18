@@ -1,5 +1,5 @@
 import { createEmitter } from './events.js';
-import { FoldState } from './timeline/aggregation.js';
+import { AggregationState, FoldState } from './timeline/aggregation.js';
 import { createTimelineInteraction } from './timeline/interaction.js';
 import { TimelineModel } from './timeline/model.js';
 import { renderTimeline } from './timeline/render.js';
@@ -77,6 +77,7 @@ function createController(container, options) {
   const objectUrls = new Set();
   const pendingExports = new Set();
   const foldState = new FoldState();
+  const aggregationState = new AggregationState();
 
   function measure() {
     const rect = host?.getBoundingClientRect();
@@ -99,11 +100,11 @@ function createController(container, options) {
     context.setTransform(dpr, 0, 0, dpr, 0, 0);
     pings = pings.filter(ping => now < ping.start + ping.options.time * ping.options.repeat);
     frame = renderTimeline(context, { width, height }, model, {
-      foldState, labelAreaMode, labelAreaWidth, lensOffset, chartHighlight, marquee, guide, pings, now,
+      aggregationState, foldState, labelAreaMode, labelAreaWidth, lensOffset, chartHighlight, marquee, guide, pings, now,
     });
     interaction?.afterDraw();
     emitter.emit('draw');
-    if (pings.length || frame.aggregation.folds.some(fold => fold.open && fold.progress < 1)) requestDraw();
+    if (pings.length || frame.aggregation.active) requestDraw();
     return frame;
   }
 
@@ -211,7 +212,7 @@ function createController(container, options) {
     drawNow,
     set(data) {
       const focus = model.focus(); const highlight = model.highlight(); const pin = model.getPinnedEntityIds(); const lens = model.lens();
-      model.set(data); chartHighlight = null; requestDraw();
+      model.set(data); chartHighlight = null; aggregationState.reset(); requestDraw();
       if (focus.join('\0') !== model.focus().join('\0')) emitter.emit('focus', { focus: model.focus(), why: 'auto' });
       if (highlight.join('\0') !== model.highlight().join('\0')) emitter.emit('highlight', { highlight: model.highlight(), why: 'auto' });
       if (pin.join('\0') !== model.getPinnedEntityIds().join('\0')) emitter.emit('pin', { pin: model.getPinnedEntityIds(), why: 'auto' });

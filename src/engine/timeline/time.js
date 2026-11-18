@@ -147,6 +147,27 @@ export function selectInterval(startNanoseconds, endNanoseconds, pixels, minimum
     || INTERVAL_CANDIDATES[INTERVAL_CANDIDATES.length - 1];
 }
 
+const AGGREGATION_INTERVALS = Object.freeze([
+  ...['nanosecond', 'microsecond', 'millisecond'].flatMap((unit, unitIndex) => [1, 2, 5, 10, 20, 50, 100, 200, 500]
+    .map(value => ({ unit, value, nanoseconds: value * (1000 ** unitIndex) }))),
+  ...[1, 2, 5, 10, 15, 30].map(value => ({ unit: 'second', value, nanoseconds: value * 1e9 })),
+  ...[1, 2, 5, 10, 15, 30].map(value => ({ unit: 'minute', value, nanoseconds: value * 60e9 })),
+  ...[1, 2, 6, 12].map(value => ({ unit: 'hour', value, nanoseconds: value * 3600e9 })),
+  ...[1, 2].map(value => ({ unit: 'day', value, nanoseconds: value * 86400e9 })),
+  { unit: 'week', value: 1, nanoseconds: 604800e9 },
+  ...[1, 3, 6].map(value => ({ unit: 'month', value, nanoseconds: value * 2629800e9 })),
+  ...[1, 2, 5, 10, 20, 50, 100, 200, 500, 1000].map(value => ({ unit: 'year', value, nanoseconds: value * 31557600e9 })),
+]);
+
+export function selectAggregationInterval(startNanoseconds, endNanoseconds, pixels) {
+  const start = typeof startNanoseconds === 'bigint' ? startNanoseconds : BigInt(startNanoseconds);
+  const end = typeof endNanoseconds === 'bigint' ? endNanoseconds : BigInt(endNanoseconds);
+  assertFiniteNumber(pixels, 'pixels', { positive: true });
+  const desired = Number(end - start) * 8 / pixels;
+  return AGGREGATION_INTERVALS.find(interval => interval.nanoseconds >= desired)
+    || AGGREGATION_INTERVALS[AGGREGATION_INTERVALS.length - 1];
+}
+
 const FIXED_INTERVAL_MS = {
   nanosecond: 1e-6, microsecond: 1e-3, millisecond: 1, second: 1000,
   minute: 60000, hour: 3600000, day: MS_PER_DAY, week: 7 * MS_PER_DAY,
