@@ -1,0 +1,27 @@
+{
+  "id": "FEAT-002",
+  "type": "feat",
+  "description": "Build deterministic rows, aggregation, Canvas rendering, responsive lifecycle, full synchronous facade, queries, and PNG export for CG-001 through CG-083 on top of FEAT-001. The direct ESM factory is usable and testable before Graph Nexus registry integration.",
+  "status": "completed",
+  "steps": [
+    "Create src/engine/timeline/rows.js for nested group trees, firstevent/lastevent/keyorder/alphabetical/shorteneventlines ordering, focus visibility, pinned rows, run compression, row-id membership, lens expansion/scrolling, and one shared row snapshot.",
+    "Create src/engine/timeline/aggregation.js for detail-level selection, packed summaries, heatmap buckets/values/directions/colors/alpha, reveal fading, and same-time folds with one-open-fold and reveal exclusion invariants.",
+    "Create src/engine/timeline/render.js with stable Canvas draw order for background, scales/guides, rows/labels/glyphs/controls/lines, events/summaries/folds/heatmap, charts/stacks, markers, pings, marquee, and lens overlays; derive hit regions and position bounds from painted CSS-pixel geometry.",
+    "Create src/engine/timeline.js with synchronous createTimeline and createTimelineWithController, mounted host resolution, focusable unique high-DPI canvas, 100x100 fallback, ResizeObserver plus resize/frame fallback, coalesced frames, complete public facade/private controller seam, destroy/setContainer, and asynchronous PNG Blob URL export.",
+    "Extend tests/timeline-unit.mjs for rows/aggregation and create tests/timeline.html plus tests/timeline.spec.mjs for direct API/render/differential checks. Load chronograph.js only in the fixture as a fixed-clock test oracle, never from production code.",
+    "Add package.json test:timeline script pointing to tests/timeline.spec.mjs."
+  ],
+  "acceptance_criteria": [
+    "Direct creation by id and HTMLElement returns synchronously, creates unique focusable canvases, handles DPR/parent resize/fallback size, supports detach/reattach/destroy, and multiple timelines coexist.",
+    "Every public method CG-010 through CG-032 has getter/setter, valid, invalid, unknown-id, wrapped-time, and defensive-output checks as applicable.",
+    "Entity rows, grouping/compression/lens, events/summaries/folds, heatmaps/reveal, scales/guides/wrapping, markers, charts/stacks, pings, and positions produce state/geometry/pixels within approved tolerances.",
+    "PNG export returns a decodable Blob URL and rejects validation or null/throwing canvas encoding without breaking the component.",
+    "Differential checks compare source-observable defaults, state, positions, time values, and selected pixels while recording approved divergences only."
+  ],
+  "verification": [
+    "node tests/timeline-unit.mjs",
+    "Start npx serve . -l 5050, run BASE_URL=http://localhost:5050 npm run test:timeline, then stop the server"
+  ],
+  "blocked_reason": null,
+  "findings": "Implemented deterministic grouped/ordered/compressed/lens row snapshots, event detail/summaries/folds/heatmaps, Canvas rendering and hit/position geometry, charts/stacks/markers/pings/scales, the synchronous direct Timeline facade and controller seam, DPR/resize/detach/destroy lifecycle, and PNG Blob URL export. Browser differential coverage uses chronograph.js only as a fixed-clock fixture oracle. That oracle's public options() returned showEventFolds:true and twelveHourClock:true in the fixture even though the approved inventory and bundle constants require false; the differential explicitly records these two approved Graph Nexus divergences while state/range/geometry and background defaults match. Verification passed: node tests/timeline-unit.mjs reported 15 CG-labelled groups; served BASE_URL=http://localhost:5050 npm run test:timeline reported 27/27 API, state, geometry, pixel, lifecycle, export, and differential checks. No server was left running."
+}

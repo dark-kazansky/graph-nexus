@@ -222,7 +222,7 @@ function normalizeMarker(value, index) {
   ['showAtBottom', 'showAtTop', 'showLine'].forEach(key => { if (own(value, key)) assertBoolean(value[key], `${context}.${key}`); });
   if (own(value, 'fontIcon')) validateFontIcon(value.fontIcon, `${context}.fontIcon`);
   const range = isRange ? normalizeTimeRange(value.time) : (() => { const point = normalizeTime(value.time, value.timeNanoseconds || 0); return { start: point, end: point }; })();
-  return { input: value, style: { ...DEFAULT_MARKER, ...clone(value) }, range };
+  return { input: clone(value), style: { ...DEFAULT_MARKER, ...clone(value) }, range };
 }
 
 function buildCandidate(data, options, previous) {
@@ -327,9 +327,10 @@ export class TimelineModel {
     const candidateOptions = merge(this._options, patch);
     candidateOptions.entities.standardRowHeight = Math.max(14, candidateOptions.entities.standardRowHeight);
     const candidateModel = buildCandidate(this._model.input, candidateOptions, this._model);
+    const wrappingChanged = candidateOptions.scales.wrapping !== this._options.scales.wrapping;
     this._options = candidateOptions;
     this._model = candidateModel;
-    if (candidateOptions.scales.wrapping !== 'off') this.fit();
+    if (wrappingChanged) this.fit();
     return clone(this._options);
   }
 

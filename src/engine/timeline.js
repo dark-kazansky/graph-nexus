@@ -1,0 +1,291 @@
+import { createEmitter } from './events.js';
+import { FoldState } from './timeline/aggregation.js';
+import { TimelineModel } from './timeline/model.js';
+import { renderTimeline } from './timeline/render.js';
+import { getRowEntityIds } from './timeline/rows.js';
+import { fromEpochNanoseconds, normalizeTime, toEpochNanoseconds } from './timeline/time.js';
+import {
+  assertAllowedProperties, assertBoolean, assertFiniteNumber, assertOneOf,
+  assertPlainObject, assertString, ChronoGraphValidationError, fail, parseColor,
+  validateEventName,
+} from './timeline/validation.js';
+
+let nextCanvasId = 1;
+const raf = callback => (typeof requestAnimationFrame === 'function' ? requestAnimationFrame(callback) : setTimeout(() => callback(Date.now()), 16));
+const caf = token => (typeof cancelAnimationFrame === 'function' ? cancelAnimationFrame(token) : clearTimeout(token));
+
+function resolveContainer(value, context = 'Timeline container') {
+  if (value === null) return null;
+  const element = typeof value === 'string' ? document.getElementById(value) : value;
+  const isElement = typeof HTMLElement !== 'undefined' && element instanceof HTMLElement;
+  if (!isElement) fail(context, typeof value === 'string' ? `Could not find an element in the DOM with the id '${value}'` : `${context} must be an HTMLElement or element id`);
+  if (!element.isConnected) fail(context, 'The container element is not mounted in the document');
+  return element;
+}
+
+function parseDefinition(definition) {
+  if (typeof definition === 'string') return { container: resolveContainer(definition), options: {} };
+  assertAllowedProperties(definition, ['container', 'options'], 'Timeline component definition');
+  if (!Object.prototype.hasOwnProperty.call(definition, 'container')) fail('Timeline component definition', "Timeline component definition is missing 'container'");
+  return { container: resolveContainer(definition.container), options: definition.options || {} };
+}
+
+function toRangeArguments(start, end) {
+  const first = fromEpochNanoseconds(start);
+  const last = fromEpochNanoseconds(end);
+  return [first.time, last.time, first.timeNanoseconds, last.timeNanoseconds];
+}
+
+const ZOOM_UNITS_NS = {
+  nanosecond: 1n, microsecond: 1000n, millisecond: 1000000n, second: 1000000000n,
+  minute: 60000000000n, hour: 3600000000000n, day: 86400000000000n,
+  week: 604800000000000n, month: 2629800000000000n, year: 31557600000000000n,
+};
+
+function createController(container, options) {
+  const model = new TimelineModel(options);
+  const emitter = createEmitter();
+  const canvas = document.createElement('canvas');
+  canvas.id = `graph-nexus-timeline-${nextCanvasId++}`;
+  canvas.tabIndex = 8888;
+  Object.assign(canvas.style, { width: '100%', height: '100%', display: 'block', outline: 'none', touchAction: 'none' });
+  const context = canvas.getContext('2d');
+  if (!context) throw new Error('Timeline requires a Canvas 2D rendering context.');
+  let host = container;
+  let priorOverflow = host.style.overflow;
+  host.style.overflow = 'hidden';
+  host.appendChild(canvas);
+  let destroyed = false;
+  let drawToken = null;
+  let monitorToken = null;
+  let observer = null;
+  let frame = null;
+  let width = 100;
+  let height = 100;
+  let dpr = 1;
+  let labelAreaMode = 'auto';
+  let labelAreaWidth = 125;
+  let lensOffset = 0;
+  let pings = [];
+  const objectUrls = new Set();
+  const foldState = new FoldState();
+
+  function measure() {
+    const rect = host?.getBoundingClientRect();
+    const nextWidth = rect && rect.width > 0 ? rect.width : 100;
+    const nextHeight = rect && rect.height > 0 ? rect.height : 100;
+    const nextDpr = window.devicePixelRatio || 1;
+    const changed = nextWidth !== width || nextHeight !== height || nextDpr !== dpr;
+    width = nextWidth; height = nextHeight; dpr = nextDpr;
+    if (changed) requestDraw();
+  }
+
+  function drawNow(now = Date.now()) {
+    if (destroyed) return frame;
+    measure();
+    const backingWidth = Math.max(1, Math.round(width * dpr));
+    const backingHeight = Math.max(1, Math.round(height * dpr));
+    if (canvas.width !== backingWidth) canvas.width = backingWidth;
+    if (canvas.height !== backingHeight) canvas.height = backingHeight;
+    canvas.style.width = `${width}px`; canvas.style.height = `${height}px`;
+    context.setTransform(dpr, 0, 0, dpr, 0, 0);
+    pings = pings.filter(ping => now < ping.start + ping.options.time * ping.options.repeat);
+    frame = renderTimeline(context, { width, height }, model, {
+      foldState, labelAreaMode, labelAreaWidth, lensOffset, pings, now,
+    });
+    emitter.emit('draw', { targetType: 'background', x: 0, y: 0 });
+    if (pings.length) requestDraw();
+    return frame;
+  }
+
+  function requestDraw() {
+    if (destroyed || drawToken !== null) return;
+    drawToken = raf(() => { drawToken = null; drawNow(Date.now()); });
+  }
+
+  function monitor() {
+    if (destroyed) return;
+    measure();
+    monitorToken = raf(monitor);
+  }
+
+  if (typeof ResizeObserver === 'function') {
+    observer = new ResizeObserver(() => { measure(); requestDraw(); });
+    observer.observe(host);
+  }
+  monitorToken = raf(monitor);
+  requestDraw();
+
+  function currentFrame() { return frame || drawNow(); }
+
+  const controller = {
+    __timelineController: true,
+    canvas,
+    model,
+    emitter,
+    foldState,
+    get private() { return controller; },
+    get frame() { return currentFrame(); },
+    requestDraw,
+    drawNow,
+    set(data) { model.set(data); requestDraw(); },
+    fit() { const result = model.fit(); requestDraw(); return result; },
+    range(...args) { const result = model.range(...args); if (args.length) requestDraw(); return result; },
+    pan(direction, amount = 0.3) {
+      assertOneOf(direction, ['left', 'right'], 'pan direction');
+      assertFiniteNumber(amount, 'pan amount', { min: 0 });
+      const value = model.range();
+      const start = toEpochNanoseconds(value.start, value.startNanoseconds);
+      const end = toEpochNanoseconds(value.end, value.endNanoseconds);
+      const widthNs = end - start;
+      let shift = BigInt(Math.round(Number(widthNs) * amount)) * (direction === 'left' ? -1n : 1n);
+      let nextStart = start + shift; let nextEnd = end + shift;
+      if (model.options().scales.panLimit === 'auto' && model.normalized.bounds) {
+        const minimum = model.normalized.bounds.start.epochNanoseconds;
+        const maximum = model.normalized.bounds.end.epochNanoseconds;
+        if (nextStart < minimum) { nextEnd += minimum - nextStart; nextStart = minimum; }
+        if (nextEnd > maximum) { nextStart -= nextEnd - maximum; nextEnd = maximum; }
+        if (nextStart >= nextEnd) return model.range();
+      }
+      model.range(...toRangeArguments(nextStart, nextEnd)); requestDraw(); return model.range();
+    },
+    zoom(direction) {
+      assertOneOf(direction, ['in', 'out'], 'zoom direction');
+      const value = model.range();
+      const start = toEpochNanoseconds(value.start, value.startNanoseconds);
+      const end = toEpochNanoseconds(value.end, value.endNanoseconds);
+      const center = (start + end) / 2n;
+      let widthNs = end - start;
+      widthNs = direction === 'in' ? widthNs * 5n / 6n : widthNs * 6n / 5n;
+      const zoomLimit = model.options().scales.zoomOutLimit;
+      if (zoomLimit !== 'auto') {
+        const maximum = ZOOM_UNITS_NS[zoomLimit.unit] * BigInt(Math.round((zoomLimit.value ?? 1) * 1000000)) / 1000000n;
+        if (widthNs > maximum) widthNs = maximum;
+      } else if (model.normalized.bounds && direction === 'out') {
+        const dataWidth = model.normalized.bounds.end.epochNanoseconds - model.normalized.bounds.start.epochNanoseconds;
+        widthNs = widthNs > dataWidth * 11n / 10n ? dataWidth * 11n / 10n : widthNs;
+      }
+      if (widthNs < 2n) widthNs = 2n;
+      model.range(...toRangeArguments(center - widthNs / 2n, center + widthNs / 2n)); requestDraw(); return model.range();
+    },
+    focus(ids) { const result = model.focus(ids); if (ids !== undefined) requestDraw(); return result; },
+    highlight(ids) { const result = model.highlight(ids); if (ids !== undefined) requestDraw(); return result; },
+    pin(ids, pinned = true) { const result = model.pin(ids, pinned); lensOffset = 0; requestDraw(); return result; },
+    getPinnedEntityIds() { return model.getPinnedEntityIds(); },
+    lens(id) { const result = model.lens(id); if (id !== undefined) { lensOffset = 0; requestDraw(); } return result; },
+    labelAreaWidth(mode, value) {
+      if (mode === undefined) return { mode: labelAreaMode, width: currentFrame().geometry.label.x2 };
+      assertOneOf(mode, ['auto', 'fixed'], 'label area width mode');
+      if (mode === 'fixed') {
+        if (value === undefined) value = currentFrame().geometry.label.x2;
+        assertFiniteNumber(value, 'label area width', { positive: true });
+        labelAreaWidth = Math.max(40, Math.min(width - 40, value));
+      }
+      labelAreaMode = mode; requestDraw();
+      return { mode: labelAreaMode, width: labelAreaMode === 'fixed' ? labelAreaWidth : currentFrame().geometry.label.x2 };
+    },
+    markers(value) { const result = model.markers(value); if (value !== undefined) requestDraw(); return result; },
+    reveal(ids) { const result = model.reveal(ids); if (ids !== undefined) { foldState.clearForReveal(result); requestDraw(); } return result; },
+    ping(ids, pingOptions = {}) {
+      const list = Array.isArray(ids) ? ids : [ids];
+      if (list.some(id => typeof id !== 'string') || new Set(list).size !== list.length) fail('ping ids', 'ping ids must be unique strings');
+      assertAllowedProperties(pingOptions, ['color', 'mode', 'repeat', 'spread', 'strokeWidth', 'time'], 'ping options');
+      const next = { color: '#909090', mode: 'individual', repeat: 1, spread: 42, strokeWidth: 12, time: 800, ...pingOptions };
+      parseColor(next.color); assertOneOf(next.mode, ['individual', 'grouped'], 'ping mode');
+      ['repeat', 'spread', 'strokeWidth', 'time'].forEach(key => assertFiniteNumber(next[key], `ping ${key}`, { positive: true }));
+      const known = list.filter(id => model.normalized.events[id]);
+      if (known.length) { pings.push({ ids: known, options: next, start: Date.now() }); requestDraw(); }
+    },
+    setOrdering(value) { model.setOrdering(value); requestDraw(); },
+    getEntity(id) { return model.getEntity(id); },
+    getEvent(id) { return model.getEvent(id); },
+    getEntityPosition(id) { assertString(id, 'entity id'); return currentFrame().entityPositions[id] ? { ...currentFrame().entityPositions[id] } : null; },
+    getEventPosition(id) {
+      assertString(id, 'event id'); const result = currentFrame().eventPositions[id];
+      return result ? { ...result, ...(result.wrappedSegments ? { wrappedSegments: result.wrappedSegments.map(item => ({ ...item })) } : {}) } : null;
+    },
+    getRowEntityIds(id) { assertString(id, 'row id'); return getRowEntityIds(currentFrame().rows, id); },
+    getInRangeItems(optionsValue) {
+      if (optionsValue !== undefined) {
+        assertAllowedProperties(optionsValue, ['focus'], 'getInRangeItems options');
+        if (Object.prototype.hasOwnProperty.call(optionsValue, 'focus')) assertBoolean(optionsValue.focus, 'getInRangeItems focus');
+      }
+      return model.getInRangeItems(optionsValue);
+    },
+    inRange(item, nanoseconds) {
+      if (nanoseconds !== undefined) assertFiniteNumber(nanoseconds, 'nanoseconds');
+      return model.inRange(item, nanoseconds);
+    },
+    options(value) { const result = model.options(value); if (value !== undefined) requestDraw(); return result; },
+    on(name, handler) { validateEventName(name); if (typeof handler !== 'function') fail('Timeline event handler', 'Timeline event handler must be a function'); emitter.on(name, handler); },
+    off(name, handler) { validateEventName(name); if (typeof handler !== 'function') fail('Timeline event handler', 'Timeline event handler must be a function'); emitter.off(name, handler); },
+    export(optionsValue) {
+      return Promise.resolve().then(() => {
+        assertAllowedProperties(optionsValue, ['type'], 'export options');
+        if (!Object.prototype.hasOwnProperty.call(optionsValue, 'type')) fail('export options', "export options is missing 'type'");
+        assertOneOf(optionsValue.type, ['png'], 'export type');
+        drawNow();
+        return new Promise((resolve, reject) => {
+          try {
+            canvas.toBlob(blob => {
+              if (!blob) { reject(new Error('Failed to export timeline to blob.')); return; }
+              try {
+                const url = URL.createObjectURL(blob); objectUrls.add(url); resolve({ url });
+              } catch (error) { reject(error); }
+            }, 'image/png');
+          } catch (error) { reject(error); }
+        });
+      });
+    },
+    setContainer(value) {
+      const target = value === null ? null : resolveContainer(value);
+      if (host) { if (host.style.overflow === 'hidden') host.style.overflow = priorOverflow; }
+      canvas.remove(); host = target;
+      if (host) { priorOverflow = host.style.overflow; host.style.overflow = 'hidden'; host.appendChild(canvas); if (observer) { observer.disconnect(); observer.observe(host); } measure(); requestDraw(); }
+      else if (observer) observer.disconnect();
+    },
+    destroy() {
+      if (destroyed) return;
+      destroyed = true;
+      if (drawToken !== null) caf(drawToken);
+      if (monitorToken !== null) caf(monitorToken);
+      observer?.disconnect();
+      if (host && host.style.overflow === 'hidden') host.style.overflow = priorOverflow;
+      canvas.remove(); emitter.clear(); objectUrls.forEach(url => URL.revokeObjectURL(url)); objectUrls.clear();
+    },
+    hitTest(x, y) {
+      return [...currentFrame().hitRegions].reverse().find(hit => x >= hit.x1 && x <= hit.x2 && y >= hit.y1 && y <= hit.y2) || { targetType: 'background', id: null };
+    },
+  };
+  return controller;
+}
+
+function publicFacade(controller) {
+  if (!controller || typeof controller !== 'object') fail('Timeline controller', 'Timeline controller must be an object');
+  const method = name => (...args) => {
+    if (typeof controller[name] !== 'function') throw new TypeError(`Timeline controller does not implement '${name}'`);
+    return controller[name](...args);
+  };
+  return {
+    set: method('set'), fit: method('fit'), range: method('range'), pan: method('pan'), zoom: method('zoom'),
+    focus: method('focus'), highlight: method('highlight'), pin: method('pin'), getPinnedEntityIds: method('getPinnedEntityIds'),
+    lens: method('lens'), labelAreaWidth: method('labelAreaWidth'), markers: method('markers'), reveal: method('reveal'),
+    ping: method('ping'), setOrdering: method('setOrdering'), getEntity: method('getEntity'), getEvent: method('getEvent'),
+    getEntityPosition: method('getEntityPosition'), getEventPosition: method('getEventPosition'), getRowEntityIds: method('getRowEntityIds'),
+    getInRangeItems: method('getInRangeItems'), inRange: method('inRange'), options: method('options'),
+    on: method('on'), off: method('off'), export: method('export'), setContainer: method('setContainer'), destroy: method('destroy'),
+    private: controller,
+    toString: () => '[GraphNexus timeline]',
+  };
+}
+
+export function createTimelineWithController(controller) {
+  return publicFacade(controller);
+}
+
+export function createTimeline(definition) {
+  const { container, options } = parseDefinition(definition);
+  return createTimelineWithController(createController(container, options));
+}
+
+export { ChronoGraphValidationError };

@@ -14,6 +14,8 @@ import {
   splitWrappedRange, toEpochNanoseconds, toWallMilliseconds, wrapTime,
 } from '../src/engine/timeline/time.js';
 import { TimelineModel } from '../src/engine/timeline/model.js';
+import { deriveRows, getRowEntityIds, lensScrollOffset } from '../src/engine/timeline/rows.js';
+import { aggregateEvents, FoldState, resolveEventColor } from '../src/engine/timeline/aggregation.js';
 
 const checks = [];
 function check(ids, name, fn) {
@@ -302,6 +304,57 @@ check('CG-043 CG-104', 'grouping warnings obey showWarnings', () => {
     assert.equal(messages.length, 1);
     assert.ok(messages[0] instanceof ChronoGraphValidationWarning);
   } finally { console.warn = original; }
+});
+
+check('CG-043 CG-044 CG-045 CG-046 CG-047 CG-048', 'grouped, ordered, compressed, pinned, focused, and lens row snapshots', () => {
+  const model = new TimelineModel(); model.set(fixture()); model.range(0, 6000);
+  let rows = deriveRows(model, { y1: 10, y2: 300 });
+  assert.ok(rows.rows.some(row => row.type === 'group'));
+  assert.deepEqual(rows.rows.filter(row => row.type === 'entity').map(row => row.id), ['a', 'b', 'c']);
+  assert.deepEqual(getRowEntityIds(rows, 'a'), ['a']);
+  model.setOrdering('keyorder');
+  rows = deriveRows(model, { y1: 0, y2: 20 });
+  assert.equal(rows.compressed, true);
+  assert.deepEqual(new Set(rows.rows.flatMap(row => row.entityIds)), new Set(['a', 'b', 'c']));
+  const run = rows.rows.find(row => row.type === 'run');
+  assert.ok(run); assert.ok(getRowEntityIds(rows, run.id).length > 1);
+  model.pin('a'); rows = deriveRows(model, { y1: 0, y2: 20 });
+  assert.equal(rows.rows[0].id, 'a');
+  model.lens('b'); rows = deriveRows(model, { y1: 0, y2: 48 });
+  assert.equal(rows.lens.entityId, 'b');
+  assert.ok([-1, 0, 1].includes(lensScrollOffset(rows, 1)));
+  model.focus('e1'); rows = deriveRows(model, { y1: 0, y2: 200 });
+  assert.deepEqual(new Set(rows.rows.filter(row => row.type === 'entity').map(row => row.id)), new Set(['a', 'b']));
+});
+
+check('CG-055 CG-056 CG-057 CG-058 CG-060 CG-061 CG-062 CG-063', 'event detail, summaries, folds, heatmap values, colors, direction, and reveal exclusion', () => {
+  const model = new TimelineModel({ events: { heatmapThreshold: 100, showEventFolds: false } });
+  const data = fixture();
+  data.events.e4 = { entityIds: ['a', 'b'], time: 1000, data: { weight: 6 }, type: 'typed' };
+  model.set(data); model.range(0, 6000);
+  const rows = deriveRows(model, { y1: 0, y2: 240 });
+  const xForTime = time => Number(time.epochNanoseconds / 1000000n) / 10;
+  const foldState = new FoldState();
+  let result = aggregateEvents(model, rows, { xForTime, timelineBounds: { x1: 0, x2: 600 }, foldState });
+  assert.ok(result.summaries.some(summary => summary.eventIds.includes('e1') && summary.eventIds.includes('e4')));
+  assert.equal(resolveEventColor(model, model.normalized.events.e1, 'a'), '#ff0000');
+  model.options({ events: { showEventFolds: true } });
+  result = aggregateEvents(model, rows, { xForTime, timelineBounds: { x1: 0, x2: 600 }, foldState });
+  assert.equal(result.folds.length, 1);
+  foldState.toggle(result.folds[0].time);
+  result = aggregateEvents(model, rows, { xForTime, timelineBounds: { x1: 0, x2: 600 }, foldState });
+  assert.equal(result.folds.filter(fold => fold.open).length, 1);
+  assert.ok(result.individual.some(event => event.id === 'e1'));
+  model.options({ events: { heatmapThreshold: 2, heatmapValue: 'weight', heatmapDirection: 'from', heatmapColor: [{ value: 4, color: '#000000' }, { value: 10, color: '#ffffff' }] } });
+  result = aggregateEvents(model, rows, { xForTime, timelineBounds: { x1: 0, x2: 600 }, foldState });
+  assert.equal(result.heatmapAlpha, 1);
+  assert.ok(result.heatmap.some(cell => cell.value >= 10 && cell.eventIds.includes('e1')));
+  assert.ok(result.heatmap.every(cell => parseColor(cell.color)));
+  model.reveal('e1'); foldState.toggle(toEpochNanoseconds(1000));
+  result = aggregateEvents(model, rows, { xForTime, timelineBounds: { x1: 0, x2: 600 }, foldState });
+  assert.ok(result.individual.some(event => event.id === 'e1'));
+  assert.ok(result.heatmap.every(cell => !cell.eventIds.includes('e1')));
+  assert.equal(result.folds.length, 0); assert.equal(foldState.openTime, null);
 });
 
 console.log(`Timeline unit checks passed: ${checks.length}`);
