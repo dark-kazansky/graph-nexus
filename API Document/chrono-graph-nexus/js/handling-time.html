@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Handling Time — Chrono Nexus Documentation (Plain JS) | MSB</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="There are a number of formats to represent time, which means that each dataset you load into Chrono Nexus may need to be handled differently. You will need">
+<link rel="icon" href="../../assets/msb-mark.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="../../assets/doc.css">
+</head>
+<body data-root="../../">
+<a class="skip-link" href="#content">Skip to content</a>
+<header class="site">
+  <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="doc-nav">
+    <span aria-hidden="true">☰</span> Docs
+  </button>
+  <div class="logo">
+    <a href="../../site/index.html">
+      <img src="../../assets/msb-logo.svg" alt="MSB" width="97" height="23">
+      <span class="product">Chrono Nexus</span>
+    </a>
+  </div>
+  <nav aria-label="Documentation">
+    <a href="../../site/index.html">Home</a>
+    <a href="../../graph-nexus/index.html">Nexus Docs</a>
+    <a href="../../chrono-graph-nexus/js/docs.html" class="current">Chrono Docs</a>
+  </nav>
+</header>
+<div class="doc-layout">
+<nav class="doc-nav" id="doc-nav" aria-label="Chrono Nexus documentation">
+<div class="doc-search">
+  <label class="sr-only" for="doc-search-input">Search documentation</label>
+  <input id="doc-search-input" type="search" placeholder="Search docs  /" autocomplete="off">
+  <ul class="search-results" role="listbox" aria-label="Search results"></ul>
+</div>
+<details class="doc-nav-group">
+<summary>Overview</summary><ul>
+<li><a href="../../chrono-graph-nexus/js/docs.html">Documentation Home</a></li>
+<li><a href="../../chrono-graph-nexus/js/api.html">API Reference</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Getting Started</summary><ul>
+<li><a href="../../chrono-graph-nexus/js/getting-started.html">Getting Started</a></li>
+<li><a href="../../chrono-graph-nexus/js/updating.html">Updating</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Timeline</summary><ul>
+<li><a href="../../chrono-graph-nexus/js/timeline-basics.html">Timeline Essentials</a></li>
+<li><a href="../../chrono-graph-nexus/js/scales.html">Scales</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Items</summary><ul>
+<li><a href="../../chrono-graph-nexus/js/entities.html">Entities</a></li>
+<li><a href="../../chrono-graph-nexus/js/events.html">Events</a></li>
+<li><a href="../../chrono-graph-nexus/js/markers.html">Markers</a></li>
+<li><a href="../../chrono-graph-nexus/js/time-series-charts.html">Time Series Charts</a></li>
+<li><a href="../../chrono-graph-nexus/js/heatmap.html">Heatmap</a></li>
+<li><a href="../../chrono-graph-nexus/js/font-icons.html">Font Icons</a></li>
+</ul></details>
+<details class="doc-nav-group" open>
+<summary>Data and Time</summary><ul>
+<li><a href="../../chrono-graph-nexus/js/handling-data.html">Handling Data</a></li>
+<li><a href="../../chrono-graph-nexus/js/updating-data.html">Updating Data</a></li>
+<li><a href="../../chrono-graph-nexus/js/handling-time.html" class="current" aria-current="page">Handling Time</a></li>
+<li><a href="../../chrono-graph-nexus/js/time-zones.html">Time Zones</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Interaction</summary><ul>
+<li><a href="../../chrono-graph-nexus/js/handling-events.html">Handling Events</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Integration</summary><ul>
+<li><a href="../../chrono-graph-nexus/js/graph-nexus-integration.html">Nexus Integration</a></li>
+<li><a href="../../chrono-graph-nexus/js/export.html">Export</a></li>
+<li><a href="../../chrono-graph-nexus/js/migration.html">Migration</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>About</summary><ul>
+<li><a href="../../chrono-graph-nexus/js/architecture.html">Architecture</a></li>
+<li><a href="../../chrono-graph-nexus/js/accessibility.html">Accessibility</a></li>
+<li><a href="../../chrono-graph-nexus/js/obfuscation-requirements.html">Obfuscation Requirements</a></li>
+<li><a href="../../chrono-graph-nexus/js/alpha-beta-features.html">Alpha, Beta and Deprecated Features</a></li>
+</ul></details>
+</nav>
+<main class="doc-content" id="content">
+<div class="variant-toggle" role="group" aria-label="Code variant"><a href="../../chrono-graph-nexus/js/handling-time.html" class="current" aria-current="true">Plain JS</a><a href="../../chrono-graph-nexus/react/handling-time.html">React</a></div>
+<h1>Handling Time</h1>
+<h2 id="handling-time">Handling Time<a class="heading-anchor" href="#handling-time" aria-label="Link to this section">#</a></h2>
+<p>There are a number of formats to represent time, which means that each dataset you load into Chrono Nexus may need to be handled differently. You will need to convert your time into a Date object or a millisecond number. Standard JavaScript handles time down to millisecond resolution, which is one thousandth of a second.</p>
+<pre>const date1 = new Date(2022, 11, 14); // year, month, day
+const date2 = Date.UTC(2022, 11, 14); // 1670976000000 milliseconds</pre>
+<p>Chrono Nexus will always return dates as Date objects. You can then convert them into the format that suits you best.</p>
+<pre>const isoDate1 = date1.toISOString(); // 2022-12-14T00:00:00.000Z</pre>
+<h2 id="higher-resolution-time">Higher Resolution Time<a class="heading-anchor" href="#higher-resolution-time" aria-label="Link to this section">#</a></h2>
+<p>For the majority of applications, milliseconds show sufficient time resolution to display your data. However, in some cases, milliseconds just aren't granular enough.</p>
+<p>Chrono Nexus allows for the use of nanoseconds (1/1,000,000,000 of a second, or 10<sup>-9</sup> seconds) by accepting and returning an extra value in addition to standard date values to account for these smaller fractions of seconds.</p>
+<p>Depending on how time is recorded in your data, it is possible to break date strings into a Date object and a number of nanoseconds, shown in the following example:</p>
+<pre>const str = "Sep 24, 2019 17:56:40.563420880";
+
+// split the date string at the decimal point into a date and a fraction of a second
+const [dateText, fractionText] = str.split(".");
+
+// convert "Sep 24, 2019 17:56:40" to a Date object
+const time = new Date(dateText);
+
+// pad the fraction to 9 digits by adding zeros if needed
+const nanosecondsText = fractionText.padEnd(9, "0");
+
+// convert the nanoseconds text string to a number
+const timeNanoseconds = Number(nanosecondsText);</pre>
+<p>See the MDN docs for more information about manipulating strings.</p>
+<p>You can then assign the values to the appropriate time properties, in this case to <code class="black">time</code> and <code class="black">timeNanoseconds</code>. Depending on the Scale Localization options you are using, the timeline could appear as below:</p>
+<pre>const timelineData = {
+  entities: {
+    ent1: { label: 'Entity 1' },
+    ent2: { label: 'Entity 2' },
+  },
+  events: {
+    evt1: {
+      entityIds: ['ent1', 'ent2'],
+      time: new Date('Sep 24, 2019 17:56:40'),
+      timeNanoseconds: 563420880,
+      color: '#FF8838',
+    },
+  },
+};</pre>
+<p>Take a look at the Higher Resolution Time story for an example.</p>
+<h2 id="range-limits">Range Limits<a class="heading-anchor" href="#range-limits" aria-label="Link to this section">#</a></h2>
+<p>If you use a <code class="black">timeNanoseconds</code> value, Chrono Nexus will select a resolution to display the data depending on the values supplied. There are three levels of resolution available:</p>
+<ul>
+  <li>Milliseconds (10<sup>-3</sup> seconds)</li>
+  <li>Microseconds (10<sup>-6</sup> seconds)</li>
+  <li>Nanoseconds (10<sup>-9</sup> seconds)</li>
+</ul>
+<p>Chrono Nexus will use the resolution required, so long as the time range of your data does not exceed the range limits for that resolution. The range limits are as follows:</p>
+<div class="table-scroll"><table>
+<thead><tr><th>Resolution</th><th>Range limits</th><th>~ Range</th></tr></thead>
+<tbody>
+<tr><td>Milliseconds</td><td>00:00 1 January 1970 UTC ± 100,000,000 days</td><td>547,945 years</td></tr>
+<tr><td>Microseconds</td><td>A chosen midway point in the data ± 2<sup>53</sup> microseconds</td><td>570 years</td></tr>
+<tr><td>Nanoseconds</td><td>A chosen midway point in the data ± 2<sup>53</sup> nanoseconds</td><td>208 days</td></tr>
+</tbody>
+</table></div>
+<p>If the time range exceeds these limits, Chrono Nexus will use the next best resolution. A warning message will appear in the developer console unless the <code class="black">showWarnings</code> option is set to <code class="black">false</code>.</p>
+<nav class="page-nav" aria-label="Previous and next page">
+<a class="prev" href="../../chrono-graph-nexus/js/updating-data.html"><span class="dir">Previous</span><span class="label">Updating Data</span></a>
+<a class="next" href="../../chrono-graph-nexus/js/time-zones.html"><span class="dir">Next</span><span class="label">Time Zones</span></a>
+</nav>
+</main>
+<aside class="doc-toc" aria-label="On this page">
+<h2>On this page</h2>
+<ul>
+<li class="lvl-2"><a href="#handling-time">Handling Time</a></li>
+<li class="lvl-2"><a href="#higher-resolution-time">Higher Resolution Time</a></li>
+<li class="lvl-2"><a href="#range-limits">Range Limits</a></li>
+</ul>
+</aside>
+</div>
+<footer class="site">
+  <img class="footer-mark" src="../../assets/msb-mark.svg" alt="" width="40" height="23">
+  <p>Vietnam Maritime Commercial Joint Stock Bank (MSB)</p>
+  <p class="legal">© 2011–2026 MSB. All rights reserved.</p>
+</footer>
+<script src="../../assets/search-index.js"></script>
+<script src="../../assets/docs.js"></script>
+</body>
+</html>

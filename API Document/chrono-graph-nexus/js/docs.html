@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Chrono Nexus Documentation (Plain JS) | MSB</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Chrono Nexus is a JavaScript SDK for timeline visualization. These guides cover installation, entities and events, time handling, styling and integration w">
+<link rel="icon" href="../../assets/msb-mark.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="../../assets/doc.css">
+</head>
+<body data-root="../../">
+<a class="skip-link" href="#content">Skip to content</a>
+<header class="site">
+  <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="doc-nav">
+    <span aria-hidden="true">☰</span> Docs
+  </button>
+  <div class="logo">
+    <a href="../../site/index.html">
+      <img src="../../assets/msb-logo.svg" alt="MSB" width="97" height="23">
+      <span class="product">Chrono Nexus</span>
+    </a>
+  </div>
+  <nav aria-label="Documentation">
+    <a href="../../site/index.html">Home</a>
+    <a href="../../graph-nexus/index.html">Nexus Docs</a>
+    <a href="../../chrono-graph-nexus/js/docs.html" class="current">Chrono Docs</a>
+  </nav>
+</header>
+<div class="doc-layout">
+<nav class="doc-nav" id="doc-nav" aria-label="Chrono Nexus documentation">
+<div class="doc-search">
+  <label class="sr-only" for="doc-search-input">Search documentation</label>
+  <input id="doc-search-input" type="search" placeholder="Search docs  /" autocomplete="off">
+  <ul class="search-results" role="listbox" aria-label="Search results"></ul>
+</div>
+<details class="doc-nav-group" open>
+<summary>Overview</summary><ul>
+<li><a href="../../chrono-graph-nexus/js/docs.html" class="current" aria-current="page">Documentation Home</a></li>
+<li><a href="../../chrono-graph-nexus/js/api.html">API Reference</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Getting Started</summary><ul>
+<li><a href="../../chrono-graph-nexus/js/getting-started.html">Getting Started</a></li>
+<li><a href="../../chrono-graph-nexus/js/updating.html">Updating</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Timeline</summary><ul>
+<li><a href="../../chrono-graph-nexus/js/timeline-basics.html">Timeline Essentials</a></li>
+<li><a href="../../chrono-graph-nexus/js/scales.html">Scales</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Items</summary><ul>
+<li><a href="../../chrono-graph-nexus/js/entities.html">Entities</a></li>
+<li><a href="../../chrono-graph-nexus/js/events.html">Events</a></li>
+<li><a href="../../chrono-graph-nexus/js/markers.html">Markers</a></li>
+<li><a href="../../chrono-graph-nexus/js/time-series-charts.html">Time Series Charts</a></li>
+<li><a href="../../chrono-graph-nexus/js/heatmap.html">Heatmap</a></li>
+<li><a href="../../chrono-graph-nexus/js/font-icons.html">Font Icons</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Data and Time</summary><ul>
+<li><a href="../../chrono-graph-nexus/js/handling-data.html">Handling Data</a></li>
+<li><a href="../../chrono-graph-nexus/js/updating-data.html">Updating Data</a></li>
+<li><a href="../../chrono-graph-nexus/js/handling-time.html">Handling Time</a></li>
+<li><a href="../../chrono-graph-nexus/js/time-zones.html">Time Zones</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Interaction</summary><ul>
+<li><a href="../../chrono-graph-nexus/js/handling-events.html">Handling Events</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Integration</summary><ul>
+<li><a href="../../chrono-graph-nexus/js/graph-nexus-integration.html">Nexus Integration</a></li>
+<li><a href="../../chrono-graph-nexus/js/export.html">Export</a></li>
+<li><a href="../../chrono-graph-nexus/js/migration.html">Migration</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>About</summary><ul>
+<li><a href="../../chrono-graph-nexus/js/architecture.html">Architecture</a></li>
+<li><a href="../../chrono-graph-nexus/js/accessibility.html">Accessibility</a></li>
+<li><a href="../../chrono-graph-nexus/js/obfuscation-requirements.html">Obfuscation Requirements</a></li>
+<li><a href="../../chrono-graph-nexus/js/alpha-beta-features.html">Alpha, Beta and Deprecated Features</a></li>
+</ul></details>
+</nav>
+<main class="doc-content" id="content">
+<div class="variant-toggle" role="group" aria-label="Code variant"><a href="../../chrono-graph-nexus/js/docs.html" class="current" aria-current="true">Plain JS</a><a href="../../chrono-graph-nexus/react/docs.html">React</a></div>
+<h1>Chrono Nexus Documentation (Plain JS)</h1>
+<p class="lede">Chrono Nexus Timeline ships with <code>graph-nexus</code>. These guides cover installation, entities and events, time handling, styling and integration with Graph Nexus.</p>
+<h2 id="overview">Overview<a class="heading-anchor" href="#overview" aria-label="Link to this section">#</a></h2>
+<div class="doc-cards">
+<a class="doc-card" href="api.html"><span class="doc-card-title">API Reference</span></a>
+</div>
+<h2 id="getting-started">Getting Started<a class="heading-anchor" href="#getting-started" aria-label="Link to this section">#</a></h2>
+<div class="doc-cards">
+<a class="doc-card" href="getting-started.html"><span class="doc-card-title">Getting Started</span></a>
+<a class="doc-card" href="updating.html"><span class="doc-card-title">Updating</span></a>
+</div>
+<h2 id="timeline">Timeline<a class="heading-anchor" href="#timeline" aria-label="Link to this section">#</a></h2>
+<div class="doc-cards">
+<a class="doc-card" href="timeline-basics.html"><span class="doc-card-title">Timeline Essentials</span></a>
+<a class="doc-card" href="scales.html"><span class="doc-card-title">Scales</span></a>
+</div>
+<h2 id="items">Items<a class="heading-anchor" href="#items" aria-label="Link to this section">#</a></h2>
+<div class="doc-cards">
+<a class="doc-card" href="entities.html"><span class="doc-card-title">Entities</span></a>
+<a class="doc-card" href="events.html"><span class="doc-card-title">Events</span></a>
+<a class="doc-card" href="markers.html"><span class="doc-card-title">Markers</span></a>
+<a class="doc-card" href="time-series-charts.html"><span class="doc-card-title">Time Series Charts</span></a>
+<a class="doc-card" href="heatmap.html"><span class="doc-card-title">Heatmap</span></a>
+<a class="doc-card" href="font-icons.html"><span class="doc-card-title">Font Icons</span></a>
+</div>
+<h2 id="data-and-time">Data and Time<a class="heading-anchor" href="#data-and-time" aria-label="Link to this section">#</a></h2>
+<div class="doc-cards">
+<a class="doc-card" href="handling-data.html"><span class="doc-card-title">Handling Data</span></a>
+<a class="doc-card" href="updating-data.html"><span class="doc-card-title">Updating Data</span></a>
+<a class="doc-card" href="handling-time.html"><span class="doc-card-title">Handling Time</span></a>
+<a class="doc-card" href="time-zones.html"><span class="doc-card-title">Time Zones</span></a>
+</div>
+<h2 id="interaction">Interaction<a class="heading-anchor" href="#interaction" aria-label="Link to this section">#</a></h2>
+<div class="doc-cards">
+<a class="doc-card" href="handling-events.html"><span class="doc-card-title">Handling Events</span></a>
+</div>
+<h2 id="integration">Integration<a class="heading-anchor" href="#integration" aria-label="Link to this section">#</a></h2>
+<div class="doc-cards">
+<a class="doc-card" href="graph-nexus-integration.html"><span class="doc-card-title">Nexus Integration</span></a>
+<a class="doc-card" href="export.html"><span class="doc-card-title">Export</span></a>
+<a class="doc-card" href="migration.html"><span class="doc-card-title">Migration</span></a>
+</div>
+<h2 id="about">About<a class="heading-anchor" href="#about" aria-label="Link to this section">#</a></h2>
+<div class="doc-cards">
+<a class="doc-card" href="architecture.html"><span class="doc-card-title">Architecture</span></a>
+<a class="doc-card" href="accessibility.html"><span class="doc-card-title">Accessibility</span></a>
+<a class="doc-card" href="obfuscation-requirements.html"><span class="doc-card-title">Obfuscation Requirements</span></a>
+<a class="doc-card" href="alpha-beta-features.html"><span class="doc-card-title">Alpha, Beta and Deprecated Features</span></a>
+</div>
+<nav class="page-nav" aria-label="Previous and next page">
+<a class="next" href="../../chrono-graph-nexus/js/api.html"><span class="dir">Next</span><span class="label">API Reference</span></a>
+</nav>
+</main>
+<aside class="doc-toc" aria-label="On this page">
+<h2>On this page</h2>
+<ul>
+<li class="lvl-2"><a href="#overview">Overview</a></li>
+<li class="lvl-2"><a href="#getting-started">Getting Started</a></li>
+<li class="lvl-2"><a href="#timeline">Timeline</a></li>
+<li class="lvl-2"><a href="#items">Items</a></li>
+<li class="lvl-2"><a href="#data-and-time">Data and Time</a></li>
+<li class="lvl-2"><a href="#interaction">Interaction</a></li>
+<li class="lvl-2"><a href="#integration">Integration</a></li>
+<li class="lvl-2"><a href="#about">About</a></li>
+</ul>
+</aside>
+</div>
+<footer class="site">
+  <img class="footer-mark" src="../../assets/msb-mark.svg" alt="" width="40" height="23">
+  <p>Vietnam Maritime Commercial Joint Stock Bank (MSB)</p>
+  <p class="legal">© 2011–2026 MSB. All rights reserved.</p>
+</footer>
+<script src="../../assets/search-index.js"></script>
+<script src="../../assets/docs.js"></script>
+</body>
+</html>

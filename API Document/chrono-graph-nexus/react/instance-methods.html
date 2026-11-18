@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Instance Methods — Chrono Nexus Documentation (React) | MSB</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Additional methods are available on timeline objects when you have a reference to an instance of a timeline. Refs provide a way to access React elements cr">
+<link rel="icon" href="../../assets/msb-mark.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="../../assets/doc.css">
+</head>
+<body data-root="../../">
+<a class="skip-link" href="#content">Skip to content</a>
+<header class="site">
+  <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="doc-nav">
+    <span aria-hidden="true">☰</span> Docs
+  </button>
+  <div class="logo">
+    <a href="../../site/index.html">
+      <img src="../../assets/msb-logo.svg" alt="MSB" width="97" height="23">
+      <span class="product">Chrono Nexus</span>
+    </a>
+  </div>
+  <nav aria-label="Documentation">
+    <a href="../../site/index.html">Home</a>
+    <a href="../../graph-nexus/index.html">Nexus Docs</a>
+    <a href="../../chrono-graph-nexus/js/docs.html" class="current">Chrono Docs</a>
+  </nav>
+</header>
+<div class="doc-layout">
+<nav class="doc-nav" id="doc-nav" aria-label="Chrono Nexus documentation">
+<div class="doc-search">
+  <label class="sr-only" for="doc-search-input">Search documentation</label>
+  <input id="doc-search-input" type="search" placeholder="Search docs  /" autocomplete="off">
+  <ul class="search-results" role="listbox" aria-label="Search results"></ul>
+</div>
+<details class="doc-nav-group">
+<summary>Overview</summary><ul>
+<li><a href="../../chrono-graph-nexus/react/docs.html">Documentation Home</a></li>
+<li><a href="../../chrono-graph-nexus/react/api.html">API Reference</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Getting Started</summary><ul>
+<li><a href="../../chrono-graph-nexus/react/getting-started.html">Getting Started</a></li>
+<li><a href="../../chrono-graph-nexus/js/updating.html">Updating</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Timeline</summary><ul>
+<li><a href="../../chrono-graph-nexus/react/timeline-basics.html">Timeline Essentials</a></li>
+<li><a href="../../chrono-graph-nexus/react/scales.html">Scales</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Items</summary><ul>
+<li><a href="../../chrono-graph-nexus/react/entities.html">Entities</a></li>
+<li><a href="../../chrono-graph-nexus/react/events.html">Events</a></li>
+<li><a href="../../chrono-graph-nexus/react/markers.html">Markers</a></li>
+<li><a href="../../chrono-graph-nexus/react/time-series-charts.html">Time Series Charts</a></li>
+<li><a href="../../chrono-graph-nexus/react/heatmap.html">Heatmap</a></li>
+<li><a href="../../chrono-graph-nexus/react/font-icons.html">Font Icons</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Data and Time</summary><ul>
+<li><a href="../../chrono-graph-nexus/js/handling-data.html">Handling Data</a></li>
+<li><a href="../../chrono-graph-nexus/js/updating-data.html">Updating Data</a></li>
+<li><a href="../../chrono-graph-nexus/react/handling-time.html">Handling Time</a></li>
+<li><a href="../../chrono-graph-nexus/react/time-zones.html">Time Zones</a></li>
+</ul></details>
+<details class="doc-nav-group" open>
+<summary>Interaction</summary><ul>
+<li><a href="../../chrono-graph-nexus/react/handling-events.html">Handling Events</a></li>
+<li><a href="../../chrono-graph-nexus/react/state-management.html">State Management</a></li>
+<li><a href="../../chrono-graph-nexus/react/instance-methods.html" class="current" aria-current="page">Instance Methods</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Integration</summary><ul>
+<li><a href="../../chrono-graph-nexus/react/graph-nexus-integration.html">Nexus Integration</a></li>
+<li><a href="../../chrono-graph-nexus/react/export.html">Export</a></li>
+<li><a href="../../chrono-graph-nexus/react/migration.html">Migration</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>About</summary><ul>
+<li><a href="../../chrono-graph-nexus/react/architecture.html">Architecture</a></li>
+<li><a href="../../chrono-graph-nexus/react/accessibility.html">Accessibility</a></li>
+<li><a href="../../chrono-graph-nexus/js/obfuscation-requirements.html">Obfuscation Requirements</a></li>
+<li><a href="../../chrono-graph-nexus/js/alpha-beta-features.html">Alpha, Beta and Deprecated Features</a></li>
+</ul></details>
+</nav>
+<main class="doc-content" id="content">
+<h1>Instance Methods</h1>
+<span id="instance-methods"></span>
+<p>Use <code class="black">onReady</code> to receive the Timeline instance and call methods such as <code class="black">fit()</code>.</p>
+<h2 id="using-onready">Using onReady<a class="heading-anchor" href="#using-onready" aria-label="Link to this section">#</a></h2>
+<pre>const MyTimeline = ({ data }) =&gt; {
+  const [timeline, setTimeline] = React.useState(null);
+
+  return (
+    &lt;&gt;
+      &lt;Timeline data={data} onReady={setTimeline} /&gt;
+      &lt;button onClick={() =&gt; timeline?.fit()}&gt;Show all items&lt;/button&gt;
+    &lt;/&gt;
+  );
+};</pre>
+<nav class="page-nav" aria-label="Previous and next page">
+<a class="prev" href="../../chrono-graph-nexus/react/state-management.html"><span class="dir">Previous</span><span class="label">State Management</span></a>
+<a class="next" href="../../chrono-graph-nexus/react/graph-nexus-integration.html"><span class="dir">Next</span><span class="label">Nexus Integration</span></a>
+</nav>
+</main>
+<aside class="doc-toc" aria-label="On this page">
+<h2>On this page</h2>
+<ul>
+<li class="lvl-2"><a href="#using-onready">Using onReady</a></li>
+</ul>
+</aside>
+</div>
+<footer class="site">
+  <img class="footer-mark" src="../../assets/msb-mark.svg" alt="" width="40" height="23">
+  <p>Vietnam Maritime Commercial Joint Stock Bank (MSB)</p>
+  <p class="legal">© 2011–2026 MSB. All rights reserved.</p>
+</footer>
+<script src="../../assets/search-index.js"></script>
+<script src="../../assets/docs.js"></script>
+</body>
+</html>

@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Handling Events — Chrono Nexus Documentation (Plain JS) | MSB</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Chrono Nexus lets you respond to different kinds of events fired by the timeline:">
+<link rel="icon" href="../../assets/msb-mark.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="../../assets/doc.css">
+</head>
+<body data-root="../../">
+<a class="skip-link" href="#content">Skip to content</a>
+<header class="site">
+  <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="doc-nav">
+    <span aria-hidden="true">☰</span> Docs
+  </button>
+  <div class="logo">
+    <a href="../../site/index.html">
+      <img src="../../assets/msb-logo.svg" alt="MSB" width="97" height="23">
+      <span class="product">Chrono Nexus</span>
+    </a>
+  </div>
+  <nav aria-label="Documentation">
+    <a href="../../site/index.html">Home</a>
+    <a href="../../graph-nexus/index.html">Nexus Docs</a>
+    <a href="../../chrono-graph-nexus/js/docs.html" class="current">Chrono Docs</a>
+  </nav>
+</header>
+<div class="doc-layout">
+<nav class="doc-nav" id="doc-nav" aria-label="Chrono Nexus documentation">
+<div class="doc-search">
+  <label class="sr-only" for="doc-search-input">Search documentation</label>
+  <input id="doc-search-input" type="search" placeholder="Search docs  /" autocomplete="off">
+  <ul class="search-results" role="listbox" aria-label="Search results"></ul>
+</div>
+<details class="doc-nav-group">
+<summary>Overview</summary><ul>
+<li><a href="../../chrono-graph-nexus/js/docs.html">Documentation Home</a></li>
+<li><a href="../../chrono-graph-nexus/js/api.html">API Reference</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Getting Started</summary><ul>
+<li><a href="../../chrono-graph-nexus/js/getting-started.html">Getting Started</a></li>
+<li><a href="../../chrono-graph-nexus/js/updating.html">Updating</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Timeline</summary><ul>
+<li><a href="../../chrono-graph-nexus/js/timeline-basics.html">Timeline Essentials</a></li>
+<li><a href="../../chrono-graph-nexus/js/scales.html">Scales</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Items</summary><ul>
+<li><a href="../../chrono-graph-nexus/js/entities.html">Entities</a></li>
+<li><a href="../../chrono-graph-nexus/js/events.html">Events</a></li>
+<li><a href="../../chrono-graph-nexus/js/markers.html">Markers</a></li>
+<li><a href="../../chrono-graph-nexus/js/time-series-charts.html">Time Series Charts</a></li>
+<li><a href="../../chrono-graph-nexus/js/heatmap.html">Heatmap</a></li>
+<li><a href="../../chrono-graph-nexus/js/font-icons.html">Font Icons</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Data and Time</summary><ul>
+<li><a href="../../chrono-graph-nexus/js/handling-data.html">Handling Data</a></li>
+<li><a href="../../chrono-graph-nexus/js/updating-data.html">Updating Data</a></li>
+<li><a href="../../chrono-graph-nexus/js/handling-time.html">Handling Time</a></li>
+<li><a href="../../chrono-graph-nexus/js/time-zones.html">Time Zones</a></li>
+</ul></details>
+<details class="doc-nav-group" open>
+<summary>Interaction</summary><ul>
+<li><a href="../../chrono-graph-nexus/js/handling-events.html" class="current" aria-current="page">Handling Events</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Integration</summary><ul>
+<li><a href="../../chrono-graph-nexus/js/graph-nexus-integration.html">Nexus Integration</a></li>
+<li><a href="../../chrono-graph-nexus/js/export.html">Export</a></li>
+<li><a href="../../chrono-graph-nexus/js/migration.html">Migration</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>About</summary><ul>
+<li><a href="../../chrono-graph-nexus/js/architecture.html">Architecture</a></li>
+<li><a href="../../chrono-graph-nexus/js/accessibility.html">Accessibility</a></li>
+<li><a href="../../chrono-graph-nexus/js/obfuscation-requirements.html">Obfuscation Requirements</a></li>
+<li><a href="../../chrono-graph-nexus/js/alpha-beta-features.html">Alpha, Beta and Deprecated Features</a></li>
+</ul></details>
+</nav>
+<main class="doc-content" id="content">
+<div class="variant-toggle" role="group" aria-label="Code variant"><a href="../../chrono-graph-nexus/js/handling-events.html" class="current" aria-current="true">Plain JS</a><a href="../../chrono-graph-nexus/react/handling-events.html">React</a></div>
+<h1>Handling Events</h1>
+<h2 id="handling-events">Handling Events<a class="heading-anchor" href="#handling-events" aria-label="Link to this section">#</a></h2>
+<p>Chrono Nexus lets you respond to different kinds of events fired by the timeline:</p>
+<ul>
+  <li>user interactions - e.g. when the user double-clicks on a group</li>
+  <li>changing items in the timeline - e.g. when an entity is highlighted</li>
+</ul>
+<p>To attach an event handler to an event, use the <code class="black">timeline.on()</code> function. To detach it, use <code class="black">timeline.off()</code>.</p>
+<p>When an event fires, any attached event handler functions are passed a single object containing all the details of the event, for example which buttons or EventModifierKeys were active during the event. Use destructuring to extract only the properties you need:</p>
+<pre>function clickHandler({ id, button }) {
+  // the user clicked the left mouse button or tapped on screen
+  if (button === 0) {
+    console.log(id);
+  }
+}
+timeline.on('click', clickHandler);</pre>
+<p>To prevent default behavior of an event, call the <code class="black">preventDefault()</code> function in the event handler:</p>
+<pre>function eventHandler({ preventDefault }) {
+  // handler code
+  preventDefault();
+}</pre>
+<p>Some events, such as pointer-move or drag-move, fire continuously as the pointer moves. You can add a debouncing or throttling function to control this:</p>
+<pre>let timer;
+function throttle(func, delay) {
+  if (timer) return;
+  timer = setTimeout(() => {
+    func();
+    timer = undefined;
+  }, delay);
+}
+// throttle eventHandlerFunction to only run once every 100ms
+timeline.on('pointer-move',() => {
+  throttle(eventHandlerFunction, 100);
+});</pre>
+<p>Check out the Events story to see events in action.</p>
+<h2 id="sub-items">Sub-items<a class="heading-anchor" href="#sub-items" aria-label="Link to this section">#</a></h2>
+<p>When a user interacts with some types of items on the timeline, an event will return a <code class="black">subItem</code> object in its handler that contains more information about the sub-item.</p>
+<pre>if (targetType === 'timeSeriesChart' && subItem) {
+  const { x, y, value, time } = subItem;
+  console.log(x, y, value, time);
+}</pre>
+<p>Chrono Nexus returns a sub-item object for Heatmap Cells and Data Points.</p>
+<nav class="page-nav" aria-label="Previous and next page">
+<a class="prev" href="../../chrono-graph-nexus/js/time-zones.html"><span class="dir">Previous</span><span class="label">Time Zones</span></a>
+<a class="next" href="../../chrono-graph-nexus/js/graph-nexus-integration.html"><span class="dir">Next</span><span class="label">Nexus Integration</span></a>
+</nav>
+</main>
+<aside class="doc-toc" aria-label="On this page">
+<h2>On this page</h2>
+<ul>
+<li class="lvl-2"><a href="#handling-events">Handling Events</a></li>
+<li class="lvl-2"><a href="#sub-items">Sub-items</a></li>
+</ul>
+</aside>
+</div>
+<footer class="site">
+  <img class="footer-mark" src="../../assets/msb-mark.svg" alt="" width="40" height="23">
+  <p>Vietnam Maritime Commercial Joint Stock Bank (MSB)</p>
+  <p class="legal">© 2011–2026 MSB. All rights reserved.</p>
+</footer>
+<script src="../../assets/search-index.js"></script>
+<script src="../../assets/docs.js"></script>
+</body>
+</html>

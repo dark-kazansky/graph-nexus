@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Time Zones — Chrono Nexus Documentation (React) | MSB</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Every geographical region has its own standard time zone. Each zone has a UTC offset, which is the difference in hours and minutes from Universal Coordinat">
+<link rel="icon" href="../../assets/msb-mark.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="../../assets/doc.css">
+</head>
+<body data-root="../../">
+<a class="skip-link" href="#content">Skip to content</a>
+<header class="site">
+  <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="doc-nav">
+    <span aria-hidden="true">☰</span> Docs
+  </button>
+  <div class="logo">
+    <a href="../../site/index.html">
+      <img src="../../assets/msb-logo.svg" alt="MSB" width="97" height="23">
+      <span class="product">Chrono Nexus</span>
+    </a>
+  </div>
+  <nav aria-label="Documentation">
+    <a href="../../site/index.html">Home</a>
+    <a href="../../graph-nexus/index.html">Nexus Docs</a>
+    <a href="../../chrono-graph-nexus/js/docs.html" class="current">Chrono Docs</a>
+  </nav>
+</header>
+<div class="doc-layout">
+<nav class="doc-nav" id="doc-nav" aria-label="Chrono Nexus documentation">
+<div class="doc-search">
+  <label class="sr-only" for="doc-search-input">Search documentation</label>
+  <input id="doc-search-input" type="search" placeholder="Search docs  /" autocomplete="off">
+  <ul class="search-results" role="listbox" aria-label="Search results"></ul>
+</div>
+<details class="doc-nav-group">
+<summary>Overview</summary><ul>
+<li><a href="../../chrono-graph-nexus/react/docs.html">Documentation Home</a></li>
+<li><a href="../../chrono-graph-nexus/react/api.html">API Reference</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Getting Started</summary><ul>
+<li><a href="../../chrono-graph-nexus/react/getting-started.html">Getting Started</a></li>
+<li><a href="../../chrono-graph-nexus/js/updating.html">Updating</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Timeline</summary><ul>
+<li><a href="../../chrono-graph-nexus/react/timeline-basics.html">Timeline Essentials</a></li>
+<li><a href="../../chrono-graph-nexus/react/scales.html">Scales</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Items</summary><ul>
+<li><a href="../../chrono-graph-nexus/react/entities.html">Entities</a></li>
+<li><a href="../../chrono-graph-nexus/react/events.html">Events</a></li>
+<li><a href="../../chrono-graph-nexus/react/markers.html">Markers</a></li>
+<li><a href="../../chrono-graph-nexus/react/time-series-charts.html">Time Series Charts</a></li>
+<li><a href="../../chrono-graph-nexus/react/heatmap.html">Heatmap</a></li>
+<li><a href="../../chrono-graph-nexus/react/font-icons.html">Font Icons</a></li>
+</ul></details>
+<details class="doc-nav-group" open>
+<summary>Data and Time</summary><ul>
+<li><a href="../../chrono-graph-nexus/js/handling-data.html">Handling Data</a></li>
+<li><a href="../../chrono-graph-nexus/js/updating-data.html">Updating Data</a></li>
+<li><a href="../../chrono-graph-nexus/react/handling-time.html">Handling Time</a></li>
+<li><a href="../../chrono-graph-nexus/react/time-zones.html" class="current" aria-current="page">Time Zones</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Interaction</summary><ul>
+<li><a href="../../chrono-graph-nexus/react/handling-events.html">Handling Events</a></li>
+<li><a href="../../chrono-graph-nexus/react/state-management.html">State Management</a></li>
+<li><a href="../../chrono-graph-nexus/react/instance-methods.html">Instance Methods</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Integration</summary><ul>
+<li><a href="../../chrono-graph-nexus/react/graph-nexus-integration.html">Nexus Integration</a></li>
+<li><a href="../../chrono-graph-nexus/react/export.html">Export</a></li>
+<li><a href="../../chrono-graph-nexus/react/migration.html">Migration</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>About</summary><ul>
+<li><a href="../../chrono-graph-nexus/react/architecture.html">Architecture</a></li>
+<li><a href="../../chrono-graph-nexus/react/accessibility.html">Accessibility</a></li>
+<li><a href="../../chrono-graph-nexus/js/obfuscation-requirements.html">Obfuscation Requirements</a></li>
+<li><a href="../../chrono-graph-nexus/js/alpha-beta-features.html">Alpha, Beta and Deprecated Features</a></li>
+</ul></details>
+</nav>
+<main class="doc-content" id="content">
+<div class="variant-toggle" role="group" aria-label="Code variant"><a href="../../chrono-graph-nexus/js/time-zones.html">Plain JS</a><a href="../../chrono-graph-nexus/react/time-zones.html" class="current" aria-current="true">React</a></div>
+<h1>Time Zones</h1>
+<h2 id="time-zones">Time Zones<a class="heading-anchor" href="#time-zones" aria-label="Link to this section">#</a></h2>
+<p>Every geographical region has its own standard time zone. Each zone has a UTC offset, which is the difference in hours and minutes from Universal Coordinated Time (UTC). Many regions observe Daylight Saving Time (DST), where the offset changes during the seasons. Offset rules may also change for unpredictable political reasons.</p>
+<p>JavaScript has no built-in functionality to manage multiple time zones, but it does have functionality to map between UTC and the user's local time zone, defined by the operating system.</p>
+<p>The JavaScript Date constructor treats most input formats as local time. The exceptions are single dateStrings with a declared time zone and millisecond numbers, which use UTC. See the MDN Docs for more details.</p>
+<p>If you are using <code class="black">timeNanoseconds</code>, the value will remain the same regardless of the time zone.</p>
+<h2 id="time-zones-in-chrono-nexusgraph">Time Zones in Chrono Nexus<a class="heading-anchor" href="#time-zones-in-chrono-nexusgraph" aria-label="Link to this section">#</a></h2>
+<p>Chrono Nexus also has no built-in functionality to manage time zones, and will display dates exactly as they're passed in.</p>
+<p>You will need to decide which time zone to use for Chrono Nexus events. The most common choices are either the user's time zone or UTC.</p>
+<h2 id="user-time-conversions">User Time Conversions<a class="heading-anchor" href="#user-time-conversions" aria-label="Link to this section">#</a></h2>
+<p>Sometimes users want to see dates in their local time zone. If your server stores dates with time zones, simply pass the dates directly to the client:</p>
+<pre>// serverside
+const storedDate = '2016-05-22T15:58:33.592Z';
+// send storedDate directly to client</pre>
+<p>Then create a JavaScript Date object:</p>
+<pre>// clientside
+const dateToUse = new Date(storedDate);
+
+&lt;Timeline
+  data={{ entities, events, markers: [{ label: 'dateInLocalTime', time: dateToUse }] }}
+/&gt;</pre>
+<p>Chrono Nexus will then display the date in the user's time zone.</p>
+<p>If your dates don't have time zones, when JavaScript creates the date object it will assume the date is in local time already:</p>
+<pre>// clientside
+// date string without a time zone
+const zonelessDateString = 'Mon, 11 May 2015 15:00:00';
+// date will be shown in the user's time zone.
+const dateInLocalTime = new Date(zonelessDateString);</pre>
+<p>Chrono Nexus will then display the date as 3pm in the user's time zone.</p>
+<h2 id="server-side-conversions">Server-side Conversions<a class="heading-anchor" href="#server-side-conversions" aria-label="Link to this section">#</a></h2>
+<p>If users are used to seeing dates in UTC or another time zone, you may want to convert the date to that time zone.</p>
+<p>If users want dates in a specific time zone, it's best to convert on the server before sending the data.</p>
+<p>We recommend using a library such as Moment.js to assist with managing time zone conversions.</p>
+<p>For a date on the server:</p>
+<pre>// serverside
+const storedDate = '2016-05-22T07:58:33.592Z';</pre>
+<p>Convert this to local time on the server:</p>
+<pre>// serverside
+const convertedDate = myCustomDateConverter(storedDate);
+// send convertedDate to client</pre>
+<p>The data arrives in local time:</p>
+<pre>// clientside
+// this assumes convertedDate is a string
+const dateToUse = new Date(convertedDate.time);
+
+&lt;Timeline
+  data={{ entities, events, markers: [{ label: 'dateInConvertedTime', time: dateToUse }] }}
+/&gt;</pre>
+<p>Passing this value to Chrono Nexus will display dates in the converted time.</p>
+<h2 id="millisecond-conversions">Millisecond Conversions<a class="heading-anchor" href="#millisecond-conversions" aria-label="Link to this section">#</a></h2>
+<p>Chrono Nexus interprets numbers as time in milliseconds since January 1, 1970, 00:00:00 UTC, and displays them in UTC. This means they are shown as the same time for users in all time zones.</p>
+<p>If you construct a date object with a millisecond number JavaScript will convert this to local time and you will get a different date than if you use the millisecond value itself:</p>
+<pre>// ms number is UTC
+const milliseconds = 1431356400000;
+const event1time = milliseconds;
+// Date object is local time
+const event2time = new Date(milliseconds);</pre>
+<p>Dates returned by the timeline API are in local time. You can convert these back to milliseconds:</p>
+<pre>const returnedDate = new Date(2023, 0, 1, 14, 30); // local time
+
+// convert to UTC milliseconds
+const ms = Date.UTC(
+  returnedDate.getFullYear(),
+  returnedDate.getMonth(),
+  returnedDate.getDate(),
+  returnedDate.getHours(),
+  returnedDate.getMinutes(),
+  returnedDate.getSeconds(),
+  returnedDate.getMilliseconds(),
+);
+// 1672583400000</pre>
+<nav class="page-nav" aria-label="Previous and next page">
+<a class="prev" href="../../chrono-graph-nexus/react/handling-time.html"><span class="dir">Previous</span><span class="label">Handling Time</span></a>
+<a class="next" href="../../chrono-graph-nexus/react/handling-events.html"><span class="dir">Next</span><span class="label">Handling Events</span></a>
+</nav>
+</main>
+<aside class="doc-toc" aria-label="On this page">
+<h2>On this page</h2>
+<ul>
+<li class="lvl-2"><a href="#time-zones">Time Zones</a></li>
+<li class="lvl-2"><a href="#time-zones-in-chrono-nexusgraph">Time Zones in Chrono Nexus</a></li>
+<li class="lvl-2"><a href="#user-time-conversions">User Time Conversions</a></li>
+<li class="lvl-2"><a href="#server-side-conversions">Server-side Conversions</a></li>
+<li class="lvl-2"><a href="#millisecond-conversions">Millisecond Conversions</a></li>
+</ul>
+</aside>
+</div>
+<footer class="site">
+  <img class="footer-mark" src="../../assets/msb-mark.svg" alt="" width="40" height="23">
+  <p>Vietnam Maritime Commercial Joint Stock Bank (MSB)</p>
+  <p class="legal">© 2011–2026 MSB. All rights reserved.</p>
+</footer>
+<script src="../../assets/search-index.js"></script>
+<script src="../../assets/docs.js"></script>
+</body>
+</html>

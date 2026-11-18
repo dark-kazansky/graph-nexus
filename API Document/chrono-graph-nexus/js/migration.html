@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Migration — Chrono Nexus Documentation (Plain JS) | MSB</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Chrono Nexus 2.0 changes the way data is displayed and how users interact with it. This guide gives an overview of these changes to help you upgrade and ma">
+<link rel="icon" href="../../assets/msb-mark.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="../../assets/doc.css">
+</head>
+<body data-root="../../">
+<a class="skip-link" href="#content">Skip to content</a>
+<header class="site">
+  <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="doc-nav">
+    <span aria-hidden="true">☰</span> Docs
+  </button>
+  <div class="logo">
+    <a href="../../site/index.html">
+      <img src="../../assets/msb-logo.svg" alt="MSB" width="97" height="23">
+      <span class="product">Chrono Nexus</span>
+    </a>
+  </div>
+  <nav aria-label="Documentation">
+    <a href="../../site/index.html">Home</a>
+    <a href="../../graph-nexus/index.html">Nexus Docs</a>
+    <a href="../../chrono-graph-nexus/js/docs.html" class="current">Chrono Docs</a>
+  </nav>
+</header>
+<div class="doc-layout">
+<nav class="doc-nav" id="doc-nav" aria-label="Chrono Nexus documentation">
+<div class="doc-search">
+  <label class="sr-only" for="doc-search-input">Search documentation</label>
+  <input id="doc-search-input" type="search" placeholder="Search docs  /" autocomplete="off">
+  <ul class="search-results" role="listbox" aria-label="Search results"></ul>
+</div>
+<details class="doc-nav-group">
+<summary>Overview</summary><ul>
+<li><a href="../../chrono-graph-nexus/js/docs.html">Documentation Home</a></li>
+<li><a href="../../chrono-graph-nexus/js/api.html">API Reference</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Getting Started</summary><ul>
+<li><a href="../../chrono-graph-nexus/js/getting-started.html">Getting Started</a></li>
+<li><a href="../../chrono-graph-nexus/js/updating.html">Updating</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Timeline</summary><ul>
+<li><a href="../../chrono-graph-nexus/js/timeline-basics.html">Timeline Essentials</a></li>
+<li><a href="../../chrono-graph-nexus/js/scales.html">Scales</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Items</summary><ul>
+<li><a href="../../chrono-graph-nexus/js/entities.html">Entities</a></li>
+<li><a href="../../chrono-graph-nexus/js/events.html">Events</a></li>
+<li><a href="../../chrono-graph-nexus/js/markers.html">Markers</a></li>
+<li><a href="../../chrono-graph-nexus/js/time-series-charts.html">Time Series Charts</a></li>
+<li><a href="../../chrono-graph-nexus/js/heatmap.html">Heatmap</a></li>
+<li><a href="../../chrono-graph-nexus/js/font-icons.html">Font Icons</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Data and Time</summary><ul>
+<li><a href="../../chrono-graph-nexus/js/handling-data.html">Handling Data</a></li>
+<li><a href="../../chrono-graph-nexus/js/updating-data.html">Updating Data</a></li>
+<li><a href="../../chrono-graph-nexus/js/handling-time.html">Handling Time</a></li>
+<li><a href="../../chrono-graph-nexus/js/time-zones.html">Time Zones</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Interaction</summary><ul>
+<li><a href="../../chrono-graph-nexus/js/handling-events.html">Handling Events</a></li>
+</ul></details>
+<details class="doc-nav-group" open>
+<summary>Integration</summary><ul>
+<li><a href="../../chrono-graph-nexus/js/graph-nexus-integration.html">Nexus Integration</a></li>
+<li><a href="../../chrono-graph-nexus/js/export.html">Export</a></li>
+<li><a href="../../chrono-graph-nexus/js/migration.html" class="current" aria-current="page">Migration</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>About</summary><ul>
+<li><a href="../../chrono-graph-nexus/js/architecture.html">Architecture</a></li>
+<li><a href="../../chrono-graph-nexus/js/accessibility.html">Accessibility</a></li>
+<li><a href="../../chrono-graph-nexus/js/obfuscation-requirements.html">Obfuscation Requirements</a></li>
+<li><a href="../../chrono-graph-nexus/js/alpha-beta-features.html">Alpha, Beta and Deprecated Features</a></li>
+</ul></details>
+</nav>
+<main class="doc-content" id="content">
+<div class="variant-toggle" role="group" aria-label="Code variant"><a href="../../chrono-graph-nexus/js/migration.html" class="current" aria-current="true">Plain JS</a><a href="../../chrono-graph-nexus/react/migration.html">React</a></div>
+<h1>Migration</h1>
+<span id="migration"></span>
+<p>Chrono Nexus 2.0 changes the way data is displayed and how users interact with it. This guide gives an overview of these changes to help you upgrade and make the most of the new features.</p>
+<p>The key changes are:</p>
+<ul>
+  <li>Chrono Nexus uses a new lens to visualize and examine large datasets.</li>
+  <li>The concept of closed groups and any related API are removed.</li>
+</ul>
+<p>You should be able to load your data into Chrono Nexus 2.0 without issues. However, your data may look very different, especially if you have more entities than can fit on the screen at one time. You may want to think about how to communicate this to your end users.</p>
+<h2 id="introducing-lens">Introducing lens<a class="heading-anchor" href="#introducing-lens" aria-label="Link to this section">#</a></h2>
+<p>In earlier versions, when the timeline contained more entities than could fit on the screen, Chrono Nexus collapsed entities into 'runs', or, if you've defined types or groups in your data, 'closed groups'. Both were opened using the expand control.</p>
+<p>Our users suggested that closed groups could sometimes open and close unpredictably when navigating the timeline, and that the design of narrow bands of data with lots of white space above and below could be improved.</p>
+<p>Chrono Nexus 2.0 draws all entities and their events, even if there isn't enough space to display each entity label. This results in an immediate visual impact from a dataset, with heatmaps that convey all your data from the first glance.</p>
+<p>If there are too many rows to label, instead of groups users can now open and close the lens. The lens enlarges a small set of entities in the timeline center and lets you scroll up and down through the whole dataset.</p>
+<h2 id="migration-tips">Migration tips<a class="heading-anchor" href="#migration-tips" aria-label="Link to this section">#</a></h2>
+<p>For any help implementing the changes, please contact support.</p>
+<p>Below is a list of suggestions to help you migrate:</p>
+<ul>
+  <li>If you don't have types or groups defined in your data, consider adding them to visually split up large datasets and to label the split data when there isn't enough space to label individual entities.</li>
+  <li>New <code class="black">lens</code> event returns the id of the entity at the center of the lens. Use the event to track the data that is currently in view.</li>
+  <li>New 'lensScrollbar' and 'lensControl' <code class="black">targetType</code> values are returned from pointer events when the user interacts with the lens scroll bar or the lens control. Check your event handler code to ensure the behavior is as you expect during the user interaction.</li>
+  <li>New 'lensScrollBar' <code class="black">dragType</code> is returned from pointer events when the user interacts with the lens scroll bar. Check your event handler code to ensure the behavior is as you expect during the user interaction.</li>
+  <li>A new <code class="black">label</code> property is added to the object passed to pointer event handlers which helps you determine if an entity is drawn large enough for labels and interactions, or if it's too small to be shown fully. For example, if you're adding tooltips or annotations, you may want to only display them against entities that have label.</li>
+  <li>Although we strongly recommend using the new lens feature, you can still recreate 'closed groups' of entities by manipulating your data.</li>
+</ul>
+<h2 id="removed-apis">Removed APIs<a class="heading-anchor" href="#removed-apis" aria-label="Link to this section">#</a></h2>
+<p>All APIs referencing open and closed groups have been removed. If you have any code which references them, you'll need to remove or modify it:</p>
+<ul>
+  <li><code class="black">expand</code> event</li>
+  <li><code class="black">expandedRowId</code></li>
+  <li><code class="black">expand</code> option of <code class="black">controls</code></li>
+  <li><code class="black">targetType</code> values: 'collapse', 'expand', 'entityGroupMore', 'entityGroupRun'</li>
+</ul>
+<p>In addition, the <code class="black">priority</code> option of <code class="black">entityType</code> remains in the API for file format compatibility but it doesn't have any effect.</p>
+<h2 id="other-api-changes">Other API changes<a class="heading-anchor" href="#other-api-changes" aria-label="Link to this section">#</a></h2>
+<p>We've removed support for the <code class="black">focus</code> action on groups, based on feedback that users were unsure what focusing a group meant or how to undo it. We recommend using filtering instead - if you want the user to see only the events associated with a certain group, filter other events out of your data. You can also programmatically focus all the entities in a group using the <code class="black">focus</code> API.</p>
+<p>The <code class="black">pointer-move</code> event now fires when the timeline moves beneath the pointer, as well as when the pointer moves over the timeline. This synchronizes your tooltips and annotations with moving timeline. No migration is required, but you can check that your tooltips and annotations behave as expected.</p>
+<p>We've changed some default settings to reduce visual clutter and make our event folds feature for simultaneous events more discoverable:</p>
+<div class="table-scroll"><table>
+<thead><tr><th>API</th><th>Default before 2.0</th><th>Chrono Nexus 2.0 default</th></tr></thead>
+<tbody>
+<tr><td><code class="black">color</code></td><td>'inverse'</td><td>'entity'</td></tr>
+<tr><td><code class="black">heatmapPadding</code></td><td>false</td><td>true</td></tr>
+<tr><td><code class="black">heatmapThreshold</code></td><td>250</td><td>100</td></tr>
+<tr><td><code class="black">showCircles</code></td><td>true</td><td>false</td></tr>
+<tr><td><code class="black">showEventFolds</code></td><td>false</td><td>true</td></tr>
+<tr><td><code class="black">showLines</code></td><td>'always'</td><td>'individualEvents'</td></tr>
+<tr><td><code class="black">standardRowHeight</code></td><td>18</td><td>24</td></tr>
+</tbody>
+</table></div>
+<nav class="page-nav" aria-label="Previous and next page">
+<a class="prev" href="../../chrono-graph-nexus/js/export.html"><span class="dir">Previous</span><span class="label">Export</span></a>
+<a class="next" href="../../chrono-graph-nexus/js/architecture.html"><span class="dir">Next</span><span class="label">Architecture</span></a>
+</nav>
+</main>
+<aside class="doc-toc" aria-label="On this page">
+<h2>On this page</h2>
+<ul>
+<li class="lvl-2"><a href="#introducing-lens">Introducing lens</a></li>
+<li class="lvl-2"><a href="#migration-tips">Migration tips</a></li>
+<li class="lvl-2"><a href="#removed-apis">Removed APIs</a></li>
+<li class="lvl-2"><a href="#other-api-changes">Other API changes</a></li>
+</ul>
+</aside>
+</div>
+<footer class="site">
+  <img class="footer-mark" src="../../assets/msb-mark.svg" alt="" width="40" height="23">
+  <p>Vietnam Maritime Commercial Joint Stock Bank (MSB)</p>
+  <p class="legal">© 2011–2026 MSB. All rights reserved.</p>
+</footer>
+<script src="../../assets/search-index.js"></script>
+<script src="../../assets/docs.js"></script>
+</body>
+</html>

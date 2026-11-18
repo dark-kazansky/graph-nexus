@@ -1,0 +1,125 @@
+# Graph Nexus
+
+JavaScript SDK for interactive network (graph) visualization and timelines.
+No runtime dependencies. Ships ES modules, CommonJS, a UMD bundle, TypeScript
+typings and React / Vue / Angular wrappers.
+
+## Install
+
+From a packed tarball (build it here with `npm run build && npm pack`):
+
+    npm i ./graph-nexus-1.0.0.tgz
+
+or straight from git:
+
+    npm i git+ssh://git@github.com/<org>/graph-nexus.git
+
+## Quick start
+
+    <div id="chart" style="width: 800px; height: 600px"></div>
+
+```js
+import GraphNexus from 'graph-nexus';          // CJS: require('graph-nexus')
+
+const chart = await GraphNexus.create('chart');
+await chart.load({
+  type: 'LinkChart',
+  items: [
+    { type: 'node', id: 'a', t: 'Alice' },
+    { type: 'node', id: 'b', t: 'Bob' },
+    { type: 'link', id: 'ab', id1: 'a', id2: 'b' },
+  ],
+});
+await chart.layout('organic');
+chart.on('click', ({ id }) => console.log('clicked', id));
+```
+
+### Timeline
+
+Use `Timeline` for entity/event chronology. `TimeBar` remains the compact histogram and range-filter component.
+
+```js
+import GraphNexus, { createTimeline } from 'graph-nexus';
+
+const timelineData = {
+  entities: { alice: { label: 'Alice' }, bob: { label: 'Bob' } },
+  events: {
+    call: { entityIds: ['alice', 'bob'], time: new Date(2025, 0, 15, 9, 30) },
+  },
+};
+
+// Direct synchronous factory.
+const timeline = createTimeline({ container: 'timeline', options: {} });
+timeline.set(timelineData);
+timeline.fit();
+
+// Generic asynchronous factory with registry and callback support.
+const registeredTimeline = await GraphNexus.create({ container: 'timeline-2', type: 'timeline' });
+registeredTimeline.set(timelineData);
+```
+
+### No build step
+
+Copy `dist/graph-nexus.umd.js` into your app:
+
+    <script src="graph-nexus.umd.js"></script>
+    <script>GraphNexus.create('chart').then(chart => chart.load({ type: 'LinkChart', items: [] }));</script>
+
+## Frameworks
+
+```jsx
+// React
+import { Chart, TimeBar, Timeline } from 'graph-nexus/react';
+<Chart data={graphData} options={{ handMode: true }} on={{ click: e => {} }}
+       onReady={chart => chart.layout()} style={{ height: 600 }} />
+<Timeline data={timelineData} options={{}} on={{ click: e => {} }}
+          onReady={timeline => timeline.fit()} style={{ height: 400 }} />
+```
+
+```js
+// Vue 3
+import { GraphNexusChart, GraphNexusTimeBar, GraphNexusTimeline } from 'graph-nexus/vue';
+// <GraphNexusTimeline :data="timelineData" :options="options" @ready="timeline => timeline.fit()" @click="onClick" />
+```
+
+```ts
+// Angular: import the standalone components from the TypeScript source
+import { GraphNexusChartComponent, GraphNexusTimeBarComponent, GraphNexusTimelineComponent } from 'graph-nexus/angular';
+// <graph-nexus-timeline [data]="timelineData" [options]="options" (ready)="onReady($event)"></graph-nexus-timeline>
+```
+
+## Package entry points
+
+| Specifier | File |
+|---|---|
+| `graph-nexus` (import) | `src/graph-nexus.js` + `src/graph-nexus.d.ts` |
+| `graph-nexus` (require) | `dist/graph-nexus.cjs` |
+| `graph-nexus/umd` | `dist/graph-nexus.umd.js` (global `GraphNexus`) |
+| `graph-nexus/react`, `/vue`, `/angular` | `integrations/*` |
+| `graph-nexus/assets/*` | icons, flags, fonts, Leaflet, see `assets/README.md` |
+
+## Notes
+
+- Map mode loads the bundled Leaflet automatically. With `dist/` builds tell it
+  where the assets are: `GraphNexus.paths({ assets: '/path/to/assets/' })`.
+- `chart.graph().betweenness()` / `closeness()` run in a web worker on graphs
+  over 600 items when the bundler emits `new URL(..., import.meta.url)` workers
+  (Vite, webpack 5, native ESM). Otherwise they run on the main thread.
+- Full guides and API reference: `API Document/site/index.html`.
+
+## Develop
+
+    npm run build        # dist/ (CJS + UMD)
+    npm test             # graph engine unit checks
+    npx serve . -l 5050 & BASE_URL=http://localhost:5050 npm run test:api
+    npx serve . -l 5050 & BASE_URL=http://localhost:5050 npm run test:timeline
+
+## Examples
+
+`Examples/Centrality` is a standalone app that depends on this repo
+(`"graph-nexus": "file:../.."`) and imports it as `'graph-nexus'`:
+
+    cd Examples/Centrality
+    npm install
+    ./run.sh            # serve and open the demo
+    ./run.sh test       # browser interaction spec
