@@ -95,6 +95,22 @@ export function parseColour(css) {
   return out;
 }
 
+/** A growable float buffer: `a` holds the data, `n` how many floats are in use. */
+const stream = () => ({ a: new Float32Array(4096), n: 0 });
+/** Ensures room for `k` more floats; returns the (possibly new) backing array. */
+function reserve(s, k) {
+  if (s.n + k > s.a.length) {
+    const next = new Float32Array(Math.max(s.a.length * 2, s.n + k));
+    next.set(s.a.subarray(0, s.n));
+    s.a = next;
+  }
+  return s.a;
+}
+const used = s => s.a.subarray(0, s.n);
+const QUAD_X = [-1, 1, 1, -1, 1, -1];
+const QUAD_Y = [-1, -1, 1, -1, 1, 1];
+const NO_FILL = [0, 0, 0, 0];
+
 /**
  * @returns {object|null} { canvas, begin(size, background), disc(..), line(..), flush(), destroy() }
  *   or null when WebGL is unavailable.
@@ -118,15 +134,33 @@ export function createGLLayer(container, overlay) {
 
   const buffer = gl.createBuffer();
   const lineBuffer = gl.createBuffer();
-  let rings = []; // halos: drawn first, under links
-  let discs = [];
-  let lines = [];
+  // Vertex streams: grow-only Float32Arrays reused across frames (no per-frame garbage).
+  const rings = stream(); // halos: drawn first, under links
+  const discs = stream();
+  const lines = stream();
   let size = { w: 1, h: 1 };
   let ordered = false;
   let shade = 0;
   let runs = []; // ordered mode: [{ kind: 'disc' | 'line', start, count }] in vertices
   const DISC_STRIDE = 17;
   const LINE_STRIDE = 6;
+  const uniform = {
+    discSize: gl.getUniformLocation(disc, 'u_size'),
+    discShade: gl.getUniformLocation(disc, 'u_shade'),
+    lineSize: gl.getUniformLocation(line, 'u_size'),
+  };
+  /** Six corners of a quad, each a full disc vertex (corner, centre, half, fill, border, extra). */
+  function quad(out, x, y, hw, hh, f, b, bw, box, alpha) {
+    const a = reserve(out, 6 * DISC_STRIDE);
+    let i = out.n;
+    for (let k = 0; k < 6; k++) {
+      a[i++] = QUAD_X[k]; a[i++] = QUAD_Y[k]; a[i++] = x; a[i++] = y; a[i++] = hw; a[i++] = hh;
+      a[i++] = f[0]; a[i++] = f[1]; a[i++] = f[2]; a[i++] = f[3];
+      a[i++] = b[0]; a[i++] = b[1]; a[i++] = b[2]; a[i++] = b[3];
+      a[i++] = bw; a[i++] = box; a[i++] = alpha;
+    }
+    out.n = i;
+  }
   function mark(kind, start) {
     if (!ordered) return;
     const last = runs[runs.length - 1];
@@ -164,17 +198,16 @@ export function createGLLayer(container, overlay) {
       const bg = parseColour(background || '#ffffff');
       gl.clearColor(bg[0], bg[1], bg[2], bg[3]);
       gl.clear(gl.COLOR_BUFFER_BIT);
-      rings = [];
-      discs = [];
-      lines = [];
+      rings.n = 0;
+      discs.n = 0;
+      lines.n = 0;
     },
     /** A node body: centre, half extents (px), box?, fill, border colour, border width (px), alpha. */
     disc(x, y, hw, hh, box, fill, border, bw, alpha = 1) {
       const f = parseColour(fill);
       const b = parseColour(border || fill);
-      const corners = [[-1, -1], [1, -1], [1, 1], [-1, -1], [1, 1], [-1, 1]];
-      mark('disc', discs.length / DISC_STRIDE);
-      corners.forEach(([cx, cy]) => discs.push(cx, cy, x, y, hw + bw, hh + bw, ...f, ...b, bw, box ? 1 : 0, alpha));
+      mark('disc', discs.n / DISC_STRIDE);
+      quad(discs, x, y, hw + bw, hh + bw, f, b, bw, box ? 1 : 0, alpha);
     },
     /** A halo ring centred at (x, y): radius to the ring's centre line, width w (px). */
     ring(x, y, radius, w, colour, alpha = 1) {
@@ -182,8 +215,8 @@ export function createGLLayer(container, overlay) {
       const half = radius + w / 2;
       // Ordered mode keeps halos in the disc stream (same program) so they stay in sequence.
       const out = ordered ? discs : rings;
-      mark('disc', discs.length / DISC_STRIDE);
-      [[-1, -1], [1, -1], [1, 1], [-1, -1], [1, 1], [-1, 1]].forEach(([cx, cy]) => out.push(cx, cy, x, y, half, half, 0, 0, 0, 0, ...c, w, 0, alpha));
+      mark('disc', discs.n / DISC_STRIDE);
+      quad(out, x, y, half, half, NO_FILL, c, w, 0, alpha);
     },
     /** A straight segment of width `w` px, colour c1 at the start fading to c2 at the end. */
     line(x1, y1, x2, y2, w, c1, c2, alpha = 1) {
@@ -194,33 +227,33 @@ export function createGLLayer(container, overlay) {
       const ny = (dx / len) * (w / 2);
       const a = parseColour(c1);
       const b = parseColour(c2 || c1);
-      const ca = [a[0], a[1], a[2], a[3] * alpha];
-      const cb = [b[0], b[1], b[2], b[3] * alpha];
-      mark('line', lines.length / LINE_STRIDE);
-      lines.push(
-        x1 + nx, y1 + ny, ...ca, x1 - nx, y1 - ny, ...ca, x2 - nx, y2 - ny, ...cb,
-        x1 + nx, y1 + ny, ...ca, x2 - nx, y2 - ny, ...cb, x2 + nx, y2 + ny, ...cb,
-      );
+      mark('line', lines.n / LINE_STRIDE);
+      const out = reserve(lines, 6 * LINE_STRIDE);
+      let i = lines.n;
+      const vert = (px, py, c) => { out[i++] = px; out[i++] = py; out[i++] = c[0]; out[i++] = c[1]; out[i++] = c[2]; out[i++] = c[3] * alpha; };
+      vert(x1 + nx, y1 + ny, a); vert(x1 - nx, y1 - ny, a); vert(x2 - nx, y2 - ny, b);
+      vert(x1 + nx, y1 + ny, a); vert(x2 - nx, y2 - ny, b); vert(x2 + nx, y2 + ny, b);
+      lines.n = i;
     },
     flush() {
       gl.useProgram(disc);
-      gl.uniform1f(gl.getUniformLocation(disc, 'u_shade'), shade);
+      gl.uniform1f(uniform.discShade, shade);
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
       gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
       const drawDiscs = data => {
         gl.useProgram(disc);
-        gl.uniform2f(gl.getUniformLocation(disc, 'u_size'), size.w, size.h);
-        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(data), gl.STREAM_DRAW);
+        gl.uniform2f(uniform.discSize, size.w, size.h);
+        gl.bufferData(gl.ARRAY_BUFFER, used(data), gl.STREAM_DRAW);
         bindAttrs(disc, [['a_corner', 2], ['a_center', 2], ['a_half', 2], ['a_fill', 4], ['a_border', 4], ['a_extra', 3]], 17);
-        gl.drawArrays(gl.TRIANGLES, 0, data.length / 17);
+        gl.drawArrays(gl.TRIANGLES, 0, data.n / 17);
       };
       if (ordered) {
-        const discLoc = gl.getUniformLocation(disc, 'u_size');
-        const lineLoc = gl.getUniformLocation(line, 'u_size');
-        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(discs), gl.STREAM_DRAW);
+        const discLoc = uniform.discSize;
+        const lineLoc = uniform.lineSize;
+        gl.bufferData(gl.ARRAY_BUFFER, used(discs), gl.STREAM_DRAW);
         gl.bindBuffer(gl.ARRAY_BUFFER, lineBuffer);
-        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(lines), gl.STREAM_DRAW);
+        gl.bufferData(gl.ARRAY_BUFFER, used(lines), gl.STREAM_DRAW);
         // ponytail: one draw call per run; a far-to-near scene alternates often, so
         // big 3D charts make thousands of calls. Depth-buffered discs are the upgrade.
         runs.forEach(run => {
@@ -239,18 +272,18 @@ export function createGLLayer(container, overlay) {
         });
         return;
       }
-      if (rings.length) drawDiscs(rings);
-      if (lines.length) {
+      if (rings.n) drawDiscs(rings);
+      if (lines.n) {
         gl.useProgram(line);
-        gl.uniform2f(gl.getUniformLocation(line, 'u_size'), size.w, size.h);
-        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(lines), gl.STREAM_DRAW);
+        gl.uniform2f(uniform.lineSize, size.w, size.h);
+        gl.bufferData(gl.ARRAY_BUFFER, used(lines), gl.STREAM_DRAW);
         bindAttrs(line, [['a_pos', 2], ['a_color', 4]], 6);
-        gl.drawArrays(gl.TRIANGLES, 0, lines.length / 6);
+        gl.drawArrays(gl.TRIANGLES, 0, lines.n / 6);
       }
-      if (discs.length) drawDiscs(discs);
+      if (discs.n) drawDiscs(discs);
     },
     /** Counts from the last frame, for tests. */
-    stats: () => ({ rings: rings.length / (6 * 17), discs: discs.length / (6 * 17), segments: lines.length / (6 * 6) }),
+    stats: () => ({ rings: rings.n / (6 * 17), discs: discs.n / (6 * 17), segments: lines.n / (6 * 6) }),
     destroyed: false,
     destroy() {
       this.destroyed = true;

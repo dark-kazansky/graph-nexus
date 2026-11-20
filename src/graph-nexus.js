@@ -392,6 +392,21 @@ function createChart(container, initialOptions, onDestroy) {
   function toWorld(sx, sy, v = view, size = viewSize()) {
     return { x: (sx - size.w / 2) / v.zoom - v.panX, y: (sy - size.h / 2) / v.zoom - v.panY };
   }
+  /**
+   * True when a placed node (or a link between placed ends a and b, bowed by `pad` px)
+   * lies wholly outside the frame plus a margin, so drawing it cannot touch a pixel.
+   * Used by drawScene only; placeNode and hit testing are unaffected.
+   * ponytail: fixed margin (half the larger side, plus 4x the node extent) covers labels,
+   * glyphs and halos; a label wider than that on an off-frame node would clip.
+   */
+  function offFrame(size, a, b = a, pad = 0) {
+    const m = Math.max(size.w, size.h) / 2 + pad;
+    const ra = 4 * Math.max(a.r || 0, a.hw || 0, a.hh || 0);
+    const rb = 4 * Math.max(b.r || 0, b.hw || 0, b.hh || 0);
+    return Math.max(a.x + ra, b.x + rb) < -m || Math.min(a.x - ra, b.x - rb) > size.w + m
+      || Math.max(a.y + ra, b.y + rb) < -m || Math.min(a.y - ra, b.y - rb) > size.h + m;
+  }
+
   /** Screen position and radius of a node, or null when not placed (map mode, no pos). */
   function placeNode(node, v = view, size = viewSize()) {
     const half = worldHalf(node);
@@ -426,8 +441,10 @@ function createChart(container, initialOptions, onDestroy) {
     if (!is3D()) return ids;
     const depth = new Map(ids.map(id => [id, placeNode(nodes[id], v, size)?.depth ?? 0]));
     if (depth.size) {
-      const all = [...depth.values()];
-      fogRange = { min: Math.min(...all), max: Math.max(...all) };
+      // A loop, not Math.min(...all): spreading 100k+ values overflows the call stack.
+      let min = Infinity; let max = -Infinity;
+      depth.forEach(d => { if (d < min) min = d; if (d > max) max = d; });
+      fogRange = { min, max };
     }
     return [...ids].sort((a, b) => depth.get(b) - depth.get(a));
   }
@@ -618,7 +635,7 @@ function createChart(container, initialOptions, onDestroy) {
       const node = nodes[id];
       if (shapes.has(id) || (isComboNode(node) && node._combo.open)) return;
       const p = place(node);
-      if (p) drawHalos(g, styledNode(node, sel.has(id)), p, v);
+      if (p && !offFrame(size, p)) drawHalos(g, styledNode(node, sel.has(id)), p, v);
     });
 
     const nodeDraws = [];
@@ -626,7 +643,7 @@ function createChart(container, initialOptions, onDestroy) {
       const node = nodes[id];
       if (shapes.has(id) || (isComboNode(node) && node._combo.open)) return;
       const p = place(node);
-      if (!p) return;
+      if (!p || offFrame(size, p)) return;
       nodeDraws.push({
         // 3D: sorted as if the disc sat on the node's camera side (one radius nearer), as in
         // the ECP engine, so a node covers the ends and arrowheads of its own links.
@@ -820,7 +837,7 @@ function createChart(container, initialOptions, onDestroy) {
     aggregates.forEach((a, id) => {
       const first = a.members[0];
       list.push({
-        link: { ...first.link, id, t: undefined, w: Math.max(...a.members.map(m => m.link.w || 1)) + Math.log2(a.members.length), ...aggStyles.get(id) },
+        link: { ...first.link, id, t: undefined, w: a.members.reduce((w, m) => Math.max(w, m.link.w || 1), -Infinity) + Math.log2(a.members.length), ...aggStyles.get(id) },
         e1: first.e1,
         e2: first.e2,
         rerouted: first.rerouted,
@@ -845,6 +862,7 @@ function createChart(container, initialOptions, onDestroy) {
       pairSeen.set(key, idx + 1);
       if (!a || !b) return;
       const bend = (idx - (k - 1) / 2) * (k === 2 ? 80 : 40) * (e1 < e2 ? 1 : -1);
+      if (offFrame(size, a, b, Math.abs(link.off ?? bend) * v.zoom)) return;
       const selected = sel.has(link.id) || (aggregateOf && aggregateOf.some(id => sel.has(id)));
       const draw = () => strokeLink(g, link, a, b, bend, v, selected, nodes[e1], nodes[e2], env, rerouted);
       if (collect) queue.push({ depth: (a.depth + b.depth) / 2, draw });

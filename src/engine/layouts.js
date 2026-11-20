@@ -490,68 +490,88 @@ function forceComponent(nodes, ids, edges, opts) {
 function barnesHut3D(nodes, ids, radius, gap, disp, random) {
   const n = ids.length;
   const xs = new Float64Array(n); const ys = new Float64Array(n); const zs = new Float64Array(n); const rad = new Float64Array(n);
-  const lo = [Infinity, Infinity, Infinity]; const hi = [-Infinity, -Infinity, -Infinity];
+  let loX = Infinity; let loY = Infinity; let loZ = Infinity; let hiX = -Infinity; let hiY = -Infinity; let hiZ = -Infinity;
   for (let i = 0; i < n; i++) {
     const v = nodes[ids[i]];
     xs[i] = v.x; ys[i] = v.y; zs[i] = v.z; rad[i] = radius(ids[i]);
-    [v.x, v.y, v.z].forEach((c, a) => { if (c < lo[a]) lo[a] = c; if (c > hi[a]) hi[a] = c; });
+    if (v.x < loX) loX = v.x; if (v.x > hiX) hiX = v.x;
+    if (v.y < loY) loY = v.y; if (v.y > hiY) hiY = v.y;
+    if (v.z < loZ) loZ = v.z; if (v.z > hiZ) hiZ = v.z;
   }
-  // Cells: origin (ox, oy, oz), size, count, mean position, radius sum, first child, leaf node.
-  const cells = [];
-  const cell = (ox, oy, oz, size) => {
-    cells.push({ ox, oy, oz, size, cnt: 0, mx: 0, my: 0, mz: 0, rs: 0, kid: -1, leaf: -1 });
-    return cells.length - 1;
+  // Cells in flat typed arrays (struct of arrays), grown by doubling: origin (ox, oy, oz),
+  // size, count, mean position, radius sum, first child, leaf node.
+  let cap = 0; let used = 0;
+  let ox; let oy; let oz; let cs; let cnt; let mx; let my; let mz; let rs; let kid; let leaf;
+  const grow = need => {
+    const next = Math.max(need, cap * 2, 64);
+    const f = old => { const a = new Float64Array(next); if (old) a.set(old); return a; };
+    const k = old => { const a = new Int32Array(next); if (old) a.set(old); return a; };
+    ox = f(ox); oy = f(oy); oz = f(oz); cs = f(cs); cnt = f(cnt); mx = f(mx); my = f(my); mz = f(mz); rs = f(rs);
+    kid = k(kid); leaf = k(leaf);
+    cap = next;
   };
-  cell(lo[0], lo[1], lo[2], Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2], 1) * 1.0001);
+  grow(8 * n + 8);
+  const cell = (x, y, z, size) => {
+    if (used >= cap) grow(used + 1);
+    const c = used++;
+    ox[c] = x; oy[c] = y; oz[c] = z; cs[c] = size;
+    cnt[c] = 0; mx[c] = 0; my[c] = 0; mz[c] = 0; rs[c] = 0; kid[c] = -1; leaf[c] = -1;
+    return c;
+  };
+  cell(loX, loY, loZ, Math.max(hiX - loX, hiY - loY, hiZ - loZ, 1) * 1.0001);
   const childFor = (c, i) => {
-    const C = cells[c]; const h = C.size / 2;
-    return C.kid + (xs[i] >= C.ox + h ? 1 : 0) + (ys[i] >= C.oy + h ? 2 : 0) + (zs[i] >= C.oz + h ? 4 : 0);
+    const h = cs[c] / 2;
+    return kid[c] + (xs[i] >= ox[c] + h ? 1 : 0) + (ys[i] >= oy[c] + h ? 2 : 0) + (zs[i] >= oz[c] + h ? 4 : 0);
   };
   const split = c => {
-    const C = cells[c]; const h = C.size / 2;
-    C.kid = cells.length;
-    for (let q = 0; q < 8; q++) cell(C.ox + (q & 1) * h, C.oy + ((q >> 1) & 1) * h, C.oz + (q >> 2) * h, h);
+    const h = cs[c] / 2;
+    const x = ox[c]; const y = oy[c]; const z = oz[c];
+    kid[c] = used;
+    for (let q = 0; q < 8; q++) cell(x + (q & 1) * h, y + ((q >> 1) & 1) * h, z + (q >> 2) * h, h);
   };
   for (let i = 0; i < n; i++) {
     let c = 0;
     for (let depth = 0; ; depth++) {
-      const C = cells[c];
-      C.mx = (C.mx * C.cnt + xs[i]) / (C.cnt + 1);
-      C.my = (C.my * C.cnt + ys[i]) / (C.cnt + 1);
-      C.mz = (C.mz * C.cnt + zs[i]) / (C.cnt + 1);
-      C.rs += rad[i];
-      C.cnt++;
-      if (C.cnt === 1) { C.leaf = i; break; }
+      const k = cnt[c];
+      mx[c] = (mx[c] * k + xs[i]) / (k + 1);
+      my[c] = (my[c] * k + ys[i]) / (k + 1);
+      mz[c] = (mz[c] * k + zs[i]) / (k + 1);
+      rs[c] += rad[i];
+      cnt[c] = k + 1;
+      if (k + 1 === 1) { leaf[c] = i; break; }
       if (depth > 40) break; // coincident points stay lumped in one leaf
-      if (C.kid < 0) {
+      if (kid[c] < 0) {
         split(c);
-        const old = C.leaf;
+        const old = leaf[c];
         if (old >= 0) {
-          C.leaf = -1;
-          const K = cells[childFor(c, old)];
-          Object.assign(K, { mx: xs[old], my: ys[old], mz: zs[old], rs: rad[old], cnt: 1, leaf: old });
+          leaf[c] = -1;
+          const K = childFor(c, old);
+          mx[K] = xs[old]; my[K] = ys[old]; mz[K] = zs[old]; rs[K] = rad[old]; cnt[K] = 1; leaf[K] = old;
         }
       }
       c = childFor(c, i);
     }
   }
   const theta2 = BH_THETA * BH_THETA;
+  let stack = new Int32Array(64);
   for (let i = 0; i < n; i++) {
     let fx = 0; let fy = 0; let fz = 0;
-    const stack = [0];
-    while (stack.length) {
-      const C = cells[stack.pop()];
-      if (C.cnt === 0 || (C.cnt === 1 && C.leaf === i)) continue;
-      let dx = xs[i] - C.mx; let dy = ys[i] - C.my; let dz = zs[i] - C.mz;
+    let top = 0;
+    stack[top++] = 0;
+    while (top) {
+      const c = stack[--top];
+      if (cnt[c] === 0 || (cnt[c] === 1 && leaf[c] === i)) continue;
+      let dx = xs[i] - mx[c]; let dy = ys[i] - my[c]; let dz = zs[i] - mz[c];
       let distSq = dx * dx + dy * dy + dz * dz;
-      if (C.kid >= 0 && C.size * C.size > theta2 * distSq) {
-        for (let q = 0; q < 8; q++) stack.push(C.kid + q);
+      if (kid[c] >= 0 && cs[c] * cs[c] > theta2 * distSq) {
+        if (top + 8 > stack.length) { const next = new Int32Array(stack.length * 2); next.set(stack); stack = next; }
+        for (let q = 0; q < 8; q++) stack[top++] = kid[c] + q;
         continue;
       }
       if (distSq < 0.01) { dx = random() - 0.5; dy = random() - 0.5; dz = random() - 0.5; distSq = 0.01; }
       const dist = Math.sqrt(distSq);
-      const kk = rad[i] + C.rs / C.cnt + gap;
-      const force = ((kk * kk) / dist) * C.cnt;
+      const kk = rad[i] + rs[c] / cnt[c] + gap;
+      const force = ((kk * kk) / dist) * cnt[c];
       fx += (dx / dist) * force; fy += (dy / dist) * force; fz += (dz / dist) * force;
     }
     const d = disp[ids[i]];

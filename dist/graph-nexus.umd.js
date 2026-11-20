@@ -693,6 +693,15 @@ var GraphNexus = (() => {
   var DEFAULT_NODE_RADIUS = 27;
   var DEFAULT_BORDER_WIDTH = 4;
   var radiusOf = (node) => (node.e || 1) * (DEFAULT_NODE_RADIUS + (node.b ? node.bw ?? DEFAULT_BORDER_WIDTH : 0));
+  var footprintOf = (node) => {
+    const r = radiusOf(node);
+    const labels = [].concat(node.t || []).map((l) => typeof l === "string" ? { t: l } : l).filter((l) => l && l.t != null && typeof l.position === "string");
+    if (!labels.length) return r;
+    const size = (l) => l.fs > 0 ? l.fs : node.fs > 0 ? node.fs : 14;
+    const wide = Math.max(...labels.map((l) => String(l.t).length * size(l) * 0.56 + 8));
+    const tall = labels.reduce((sum, l) => sum + size(l) * 1.4, 0);
+    return Math.max(r + tall, wide / 2);
+  };
   function seededRandom(seed = 1) {
     let a = seed >>> 0;
     return () => {
@@ -1211,77 +1220,146 @@ var GraphNexus = (() => {
     const ys = new Float64Array(n);
     const zs = new Float64Array(n);
     const rad = new Float64Array(n);
-    const lo = [Infinity, Infinity, Infinity];
-    const hi = [-Infinity, -Infinity, -Infinity];
+    let loX = Infinity;
+    let loY = Infinity;
+    let loZ = Infinity;
+    let hiX = -Infinity;
+    let hiY = -Infinity;
+    let hiZ = -Infinity;
     for (let i = 0; i < n; i++) {
       const v = nodes[ids[i]];
       xs[i] = v.x;
       ys[i] = v.y;
       zs[i] = v.z;
       rad[i] = radius(ids[i]);
-      [v.x, v.y, v.z].forEach((c, a) => {
-        if (c < lo[a]) lo[a] = c;
-        if (c > hi[a]) hi[a] = c;
-      });
+      if (v.x < loX) loX = v.x;
+      if (v.x > hiX) hiX = v.x;
+      if (v.y < loY) loY = v.y;
+      if (v.y > hiY) hiY = v.y;
+      if (v.z < loZ) loZ = v.z;
+      if (v.z > hiZ) hiZ = v.z;
     }
-    const cells = [];
-    const cell = (ox, oy, oz, size) => {
-      cells.push({ ox, oy, oz, size, cnt: 0, mx: 0, my: 0, mz: 0, rs: 0, kid: -1, leaf: -1 });
-      return cells.length - 1;
+    let cap = 0;
+    let used2 = 0;
+    let ox;
+    let oy;
+    let oz;
+    let cs;
+    let cnt;
+    let mx;
+    let my;
+    let mz;
+    let rs;
+    let kid;
+    let leaf;
+    const grow = (need) => {
+      const next = Math.max(need, cap * 2, 64);
+      const f = (old) => {
+        const a = new Float64Array(next);
+        if (old) a.set(old);
+        return a;
+      };
+      const k = (old) => {
+        const a = new Int32Array(next);
+        if (old) a.set(old);
+        return a;
+      };
+      ox = f(ox);
+      oy = f(oy);
+      oz = f(oz);
+      cs = f(cs);
+      cnt = f(cnt);
+      mx = f(mx);
+      my = f(my);
+      mz = f(mz);
+      rs = f(rs);
+      kid = k(kid);
+      leaf = k(leaf);
+      cap = next;
     };
-    cell(lo[0], lo[1], lo[2], Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2], 1) * 1.0001);
+    grow(8 * n + 8);
+    const cell = (x, y, z, size) => {
+      if (used2 >= cap) grow(used2 + 1);
+      const c = used2++;
+      ox[c] = x;
+      oy[c] = y;
+      oz[c] = z;
+      cs[c] = size;
+      cnt[c] = 0;
+      mx[c] = 0;
+      my[c] = 0;
+      mz[c] = 0;
+      rs[c] = 0;
+      kid[c] = -1;
+      leaf[c] = -1;
+      return c;
+    };
+    cell(loX, loY, loZ, Math.max(hiX - loX, hiY - loY, hiZ - loZ, 1) * 1.0001);
     const childFor = (c, i) => {
-      const C = cells[c];
-      const h = C.size / 2;
-      return C.kid + (xs[i] >= C.ox + h ? 1 : 0) + (ys[i] >= C.oy + h ? 2 : 0) + (zs[i] >= C.oz + h ? 4 : 0);
+      const h = cs[c] / 2;
+      return kid[c] + (xs[i] >= ox[c] + h ? 1 : 0) + (ys[i] >= oy[c] + h ? 2 : 0) + (zs[i] >= oz[c] + h ? 4 : 0);
     };
     const split = (c) => {
-      const C = cells[c];
-      const h = C.size / 2;
-      C.kid = cells.length;
-      for (let q = 0; q < 8; q++) cell(C.ox + (q & 1) * h, C.oy + (q >> 1 & 1) * h, C.oz + (q >> 2) * h, h);
+      const h = cs[c] / 2;
+      const x = ox[c];
+      const y = oy[c];
+      const z = oz[c];
+      kid[c] = used2;
+      for (let q = 0; q < 8; q++) cell(x + (q & 1) * h, y + (q >> 1 & 1) * h, z + (q >> 2) * h, h);
     };
     for (let i = 0; i < n; i++) {
       let c = 0;
       for (let depth = 0; ; depth++) {
-        const C = cells[c];
-        C.mx = (C.mx * C.cnt + xs[i]) / (C.cnt + 1);
-        C.my = (C.my * C.cnt + ys[i]) / (C.cnt + 1);
-        C.mz = (C.mz * C.cnt + zs[i]) / (C.cnt + 1);
-        C.rs += rad[i];
-        C.cnt++;
-        if (C.cnt === 1) {
-          C.leaf = i;
+        const k = cnt[c];
+        mx[c] = (mx[c] * k + xs[i]) / (k + 1);
+        my[c] = (my[c] * k + ys[i]) / (k + 1);
+        mz[c] = (mz[c] * k + zs[i]) / (k + 1);
+        rs[c] += rad[i];
+        cnt[c] = k + 1;
+        if (k + 1 === 1) {
+          leaf[c] = i;
           break;
         }
         if (depth > 40) break;
-        if (C.kid < 0) {
+        if (kid[c] < 0) {
           split(c);
-          const old = C.leaf;
+          const old = leaf[c];
           if (old >= 0) {
-            C.leaf = -1;
-            const K = cells[childFor(c, old)];
-            Object.assign(K, { mx: xs[old], my: ys[old], mz: zs[old], rs: rad[old], cnt: 1, leaf: old });
+            leaf[c] = -1;
+            const K = childFor(c, old);
+            mx[K] = xs[old];
+            my[K] = ys[old];
+            mz[K] = zs[old];
+            rs[K] = rad[old];
+            cnt[K] = 1;
+            leaf[K] = old;
           }
         }
         c = childFor(c, i);
       }
     }
     const theta2 = BH_THETA * BH_THETA;
+    let stack = new Int32Array(64);
     for (let i = 0; i < n; i++) {
       let fx = 0;
       let fy = 0;
       let fz = 0;
-      const stack = [0];
-      while (stack.length) {
-        const C = cells[stack.pop()];
-        if (C.cnt === 0 || C.cnt === 1 && C.leaf === i) continue;
-        let dx = xs[i] - C.mx;
-        let dy = ys[i] - C.my;
-        let dz = zs[i] - C.mz;
+      let top = 0;
+      stack[top++] = 0;
+      while (top) {
+        const c = stack[--top];
+        if (cnt[c] === 0 || cnt[c] === 1 && leaf[c] === i) continue;
+        let dx = xs[i] - mx[c];
+        let dy = ys[i] - my[c];
+        let dz = zs[i] - mz[c];
         let distSq = dx * dx + dy * dy + dz * dz;
-        if (C.kid >= 0 && C.size * C.size > theta2 * distSq) {
-          for (let q = 0; q < 8; q++) stack.push(C.kid + q);
+        if (kid[c] >= 0 && cs[c] * cs[c] > theta2 * distSq) {
+          if (top + 8 > stack.length) {
+            const next = new Int32Array(stack.length * 2);
+            next.set(stack);
+            stack = next;
+          }
+          for (let q = 0; q < 8; q++) stack[top++] = kid[c] + q;
           continue;
         }
         if (distSq < 0.01) {
@@ -1291,8 +1369,8 @@ var GraphNexus = (() => {
           distSq = 0.01;
         }
         const dist = Math.sqrt(distSq);
-        const kk = rad[i] + C.rs / C.cnt + gap;
-        const force = kk * kk / dist * C.cnt;
+        const kk = rad[i] + rs[c] / cnt[c] + gap;
+        const force = kk * kk / dist * cnt[c];
         fx += dx / dist * force;
         fy += dy / dist * force;
         fz += dz / dist * force;
@@ -1590,6 +1668,11 @@ var GraphNexus = (() => {
         if (indeg.get(n) === 0) queue.push(n);
       });
     }
+    comp.forEach((id) => {
+      const targets = dag.get(id);
+      if (!targets.length || [...dag.values()].some((t) => t.includes(id))) return;
+      level.set(id, Math.min(...targets.map((t) => level.get(t))) - 1);
+    });
     return level;
   }
   function pickRoots(comp, adj, top) {
@@ -1616,6 +1699,78 @@ var GraphNexus = (() => {
       sweep(layers.length - 2, -1, -1);
     }
   }
+  function settleLayer(slots, want) {
+    if (!slots.length) return;
+    const left = [];
+    slots.forEach((slot, i) => {
+      const min = i ? left[i - 1] + slots[i - 1].w / 2 + slot.w / 2 : -Infinity;
+      left.push(Math.max(want[i], min));
+    });
+    const right = [];
+    for (let i = slots.length - 1; i >= 0; i--) {
+      const max = i < slots.length - 1 ? right[i + 1] - slots[i + 1].w / 2 - slots[i].w / 2 : Infinity;
+      right[i] = Math.min(want[i], max);
+    }
+    slots.forEach((slot, i) => {
+      slot.c = (left[i] + right[i]) / 2;
+    });
+    for (let i = 1; i < slots.length; i++) {
+      const min = slots[i - 1].c + slots[i - 1].w / 2 + slots[i].w / 2;
+      if (slots[i].c < min) slots[i].c = min;
+    }
+  }
+  function alignMedians(slotLayers, nbrs) {
+    const median = (list) => {
+      const xs = list.map((t) => t.c).sort((a, b) => a - b);
+      const m = Math.floor(xs.length / 2);
+      return xs.length % 2 ? xs[m] : (xs[m - 1] + xs[m]) / 2;
+    };
+    for (let pass = 0; pass < 6; pass++) {
+      const down = pass % 2 === 0;
+      const order = down ? slotLayers.map((_, l) => l) : slotLayers.map((_, l) => slotLayers.length - 1 - l);
+      order.forEach((l) => {
+        const slots = slotLayers[l];
+        const side = l + (down ? -1 : 1);
+        const want = slots.map((slot) => {
+          const near = nbrs(slot).filter((t) => t.l === side);
+          return near.length ? median(near) : slot.c;
+        });
+        settleLayer(slots, want);
+      });
+    }
+  }
+  function tidyTree(slotLayers, nbrs) {
+    const all = slotLayers.flat();
+    const parent = /* @__PURE__ */ new Map();
+    const kids = new Map(all.map((slot) => [slot, []]));
+    all.forEach((slot) => {
+      const up = nbrs(slot).filter((t) => t.l < slot.l).sort((a, b) => b.l - a.l || a.c - b.c)[0];
+      if (up) {
+        parent.set(slot, up);
+        kids.get(up).push(slot);
+      }
+    });
+    kids.forEach((list) => list.sort((a, b) => a.c - b.c));
+    const edge = /* @__PURE__ */ new Map();
+    const place = (slot) => {
+      const children = kids.get(slot);
+      if (children.length) {
+        children.forEach(place);
+        slot.c = (children[0].c + children[children.length - 1].c) / 2;
+        const min = (edge.get(slot.l) ?? -Infinity) + slot.w / 2;
+        if (slot.c < min) shift(slot, min - slot.c);
+      } else {
+        slot.c = (edge.get(slot.l) ?? -Infinity) === -Infinity ? slot.w / 2 : edge.get(slot.l) + slot.w / 2;
+      }
+      edge.set(slot.l, Math.max(edge.get(slot.l) ?? -Infinity, slot.c + slot.w / 2));
+    };
+    const shift = (slot, dx) => {
+      slot.c += dx;
+      edge.set(slot.l, Math.max(edge.get(slot.l) ?? -Infinity, slot.c + slot.w / 2));
+      kids.get(slot).forEach((k) => shift(k, dx));
+    };
+    slotLayers.flat().filter((slot) => !parent.has(slot)).sort((a, b) => a.l - b.l || a.c - b.c).forEach(place);
+  }
   function layeredLayout(nodes, links, opts = {}) {
     const { ids, edges, adj } = visibleGraph(nodes, links);
     if (ids.length === 0) return;
@@ -1637,6 +1792,12 @@ var GraphNexus = (() => {
         level = new Map(comp.map((id) => [id, Number.isFinite(read(id)) ? read(id) : 0]));
       } else if (opts.directed) {
         level = directedLevels(comp, edges);
+        if (top.size) {
+          const min = Math.min(...comp.map((id) => level.get(id)));
+          comp.forEach((id) => {
+            if (top.has(id)) level.set(id, min - 1);
+          });
+        }
       } else {
         level = bfsLevels(comp, adj, pickRoots(comp, adj, top)).level;
       }
@@ -1644,7 +1805,40 @@ var GraphNexus = (() => {
       const rank = new Map(distinct.map((v, i) => [v, i]));
       const layers = distinct.map(() => []);
       comp.forEach((id) => layers[rank.get(level.get(id) ?? 0)].push(id));
-      orderLayers(layers, adj);
+      let order2 = adj;
+      const dummy = /* @__PURE__ */ new Set();
+      if (opts.directed) {
+        order2 = new Map([...adj].map(([k, v]) => [k, new Set(v)]));
+        const compSet = new Set(comp);
+        const seenPair = /* @__PURE__ */ new Set();
+        edges.forEach(([a0, b0]) => {
+          if (!compSet.has(a0) || !compSet.has(b0)) return;
+          let ra = rank.get(level.get(a0) ?? 0);
+          let rb = rank.get(level.get(b0) ?? 0);
+          let [u, v] = [a0, b0];
+          if (ra > rb) {
+            [u, v] = [b0, a0];
+            [ra, rb] = [rb, ra];
+          }
+          const key = `${u}\0${v}`;
+          if (rb - ra < 2 || seenPair.has(key)) return;
+          seenPair.add(key);
+          order2.get(u).delete(v);
+          order2.get(v).delete(u);
+          let prev = u;
+          for (let r = ra + 1; r < rb; r++) {
+            const d = `\0d${dummy.size}`;
+            dummy.add(d);
+            order2.set(d, /* @__PURE__ */ new Set([prev]));
+            order2.get(prev).add(d);
+            layers[r].push(d);
+            prev = d;
+          }
+          order2.get(prev).add(v);
+          order2.get(v).add(prev);
+        });
+      }
+      orderLayers(layers, order2);
       if (order && order.property) {
         const dir = order.sortBy === "ascending" ? 1 : -1;
         const key = (id) => (nodes[id].d || {})[order.property];
@@ -1658,9 +1852,10 @@ var GraphNexus = (() => {
         }));
       }
       const slotsOf = (layer) => {
-        if (!stackGrid) return layer.map((id) => ({ ids: [id] }));
+        if (!stackGrid) return layer.map((id) => ({ ids: [id], dummy: dummy.has(id) }));
         const groups = /* @__PURE__ */ new Map();
         layer.forEach((id) => {
+          if (dummy.has(id)) return;
           const key = [...adj.get(id)].sort().join("\0") + (order && order.property ? `|${(nodes[id].d || {})[order.property]}` : "");
           if (!groups.has(key)) groups.set(key, []);
           groups.get(key).push(id);
@@ -1669,6 +1864,11 @@ var GraphNexus = (() => {
         const slots = [];
         layer.forEach((id) => {
           if (seen.has(id)) return;
+          if (dummy.has(id)) {
+            seen.add(id);
+            slots.push({ ids: [id], dummy: true });
+            return;
+          }
           const key = [...groups.entries()].find(([, members]) => members.includes(id))[1];
           if (key.length >= 4) {
             key.forEach((m) => seen.add(m));
@@ -1681,7 +1881,8 @@ var GraphNexus = (() => {
         return slots;
       };
       const maxSize = Math.max(...comp.map((id) => radiusOf(nodes[id]) * 2));
-      const nodeStep = (id) => (spacing === "equal" ? maxSize : radiusOf(nodes[id]) * 2) + across - DEFAULT_NODE_RADIUS * 2;
+      const nodeStep = (id) => dummy.has(id) ? across * 0.5 : (spacing === "equal" ? maxSize : radiusOf(nodes[id]) * 2) + across - DEFAULT_NODE_RADIUS * 2;
+      const sizeOf = (id) => dummy.has(id) ? 0 : radiusOf(nodes[id]) * 2;
       const slotLayers = layers.map(slotsOf);
       slotLayers.forEach((slots) => slots.forEach((slot) => {
         const cols = Math.ceil(Math.sqrt(slot.ids.length));
@@ -1694,7 +1895,7 @@ var GraphNexus = (() => {
       }));
       const layerWidth = (slots) => slots.reduce((sum, slot) => sum + slot.w, 0);
       const width = Math.max(...slotLayers.map(layerWidth));
-      const depthOf = (slots) => Math.max(...slots.map((slot) => (slot.rows - 1) * slot.cell + Math.max(...slot.ids.map((id) => radiusOf(nodes[id]) * 2))));
+      const depthOf = (slots) => Math.max(...slots.map((slot) => (slot.rows - 1) * slot.cell + Math.max(...slot.ids.map(sizeOf))));
       const levelPos = [];
       let pos = 0;
       slotLayers.forEach((slots, l) => {
@@ -1706,13 +1907,40 @@ var GraphNexus = (() => {
           pos += gap;
         }
         levelPos.push(pos);
-        pos += depthOf(slots) - Math.max(...slots.map((slot) => Math.max(...slot.ids.map((id) => radiusOf(nodes[id]) * 2))));
+        pos += depthOf(slots) - Math.max(...slots.map((slot) => Math.max(...slot.ids.map(sizeOf))));
       });
-      slotLayers.forEach((slots, l) => {
+      slotLayers.forEach((slots) => {
         const w = layerWidth(slots);
         const stretchGap = spacing === "stretched" && slots.length > 1 ? (width - w) / (slots.length - 1) : 0;
-        let cursor = offset + (spacing === "stretched" && slots.length > 1 ? 0 : (width - w) / 2);
+        let cursor = spacing === "stretched" && slots.length > 1 ? 0 : (width - w) / 2;
         slots.forEach((slot) => {
+          slot.c = cursor + slot.w / 2;
+          cursor += slot.w + stretchGap;
+        });
+      });
+      if (spacing !== "stretched") {
+        const slotOf = /* @__PURE__ */ new Map();
+        slotLayers.forEach((slots, l) => slots.forEach((slot) => {
+          slot.l = l;
+          slot.ids.forEach((id) => slotOf.set(id, slot));
+        }));
+        const nbrs = (slot) => {
+          const out = /* @__PURE__ */ new Set();
+          slot.ids.forEach((id) => order2.get(id).forEach((n) => {
+            const t = slotOf.get(n);
+            if (t && t !== slot) out.add(t);
+          }));
+          return [...out];
+        };
+        if (opts.directed) alignMedians(slotLayers, nbrs);
+        else tidyTree(slotLayers, nbrs);
+      }
+      const minC = Math.min(...slotLayers.flat().map((slot) => slot.c - slot.w / 2));
+      const usedW = Math.max(...slotLayers.flat().map((slot) => slot.c + slot.w / 2)) - minC;
+      slotLayers.forEach((slots, l) => {
+        slots.forEach((slot) => {
+          if (slot.dummy) return;
+          const cursor = offset + slot.c - slot.w / 2 - minC;
           slot.ids.forEach((id, i) => {
             const a = cursor + (i % slot.cols + 0.5) * slot.cell;
             const b = levelPos[l] + Math.floor(i / slot.cols) * slot.cell;
@@ -1731,22 +1959,28 @@ var GraphNexus = (() => {
               node.y = a;
             }
           });
-          cursor += slot.w + stretchGap;
         });
       });
-      offset += width + across;
+      offset += usedW + across;
     });
     if (opts.packing && opts.packing !== "aligned") {
       comps.forEach((comp) => recentre(nodes, comp));
       packComponents(nodes, comps, centre, opts.packing);
     }
   }
+  var ringAngle = (r, gap, radius) => 2 * Math.asin(Math.min(1, (r + gap / 2) / radius));
+  function ringRadiusFor(rs, gap, from) {
+    let radius = Math.max(from, 1);
+    const need = (rad) => rs.reduce((sum, r) => sum + ringAngle(r, gap, rad), 0);
+    while (rs.length > 1 && need(radius) > Math.PI * 2) radius *= 1.04;
+    return radius;
+  }
   function radialLayout(nodes, links, opts = {}) {
     const { ids, adj } = visibleGraph(nodes, links);
     if (ids.length === 0) return;
     const top = new Set([].concat(opts.top || []));
     const tight = Math.min(10, Math.max(0, opts.tightness ?? 5));
-    const ringGap = DEFAULT_NODE_RADIUS * (3 + (10 - tight) * 0.4);
+    const gap = DEFAULT_NODE_RADIUS * (0.8 + (10 - tight) * 0.12);
     const comps = components(ids, adj);
     comps.forEach((comp) => {
       const roots = pickRoots(comp, adj, top).slice(0, 1);
@@ -1764,19 +1998,56 @@ var GraphNexus = (() => {
         leaves.set(id, v);
         return v;
       };
-      const place = (id, a0, a1) => {
-        const l = level.get(id);
-        const mid = (a0 + a1) / 2;
-        nodes[id].x = l === 0 ? 0 : Math.cos(mid) * l * ringGap;
-        nodes[id].y = l === 0 ? 0 : Math.sin(mid) * l * ringGap;
+      const angle = /* @__PURE__ */ new Map();
+      const spread = (id, a0, a1) => {
+        angle.set(id, (a0 + a1) / 2);
         let a = a0;
         children.get(id).forEach((c) => {
           const span = (a1 - a0) * count(c) / count(id);
-          place(c, a, a + span);
+          spread(c, a, a + span);
           a += span;
         });
       };
-      place(roots[0], 0, Math.PI * 2);
+      spread(roots[0], 0, Math.PI * 2);
+      const byLevel = [];
+      comp.forEach((id) => {
+        const l = level.get(id);
+        (byLevel[l] = byLevel[l] || []).push(id);
+      });
+      nodes[roots[0]].x = 0;
+      nodes[roots[0]].y = 0;
+      let outer = footprintOf(nodes[roots[0]]);
+      for (let l = 1; l < byLevel.length; l++) {
+        const ring = (byLevel[l] || []).slice().sort((a, b) => angle.get(a) - angle.get(b));
+        if (!ring.length) continue;
+        const rs = ring.map((id) => footprintOf(nodes[id]));
+        const radius = ringRadiusFor(rs, gap, outer + gap + Math.max(...rs));
+        const want = ring.map((id) => angle.get(id));
+        const got = want.slice();
+        for (let k = 1; k < ring.length; k++) {
+          const min = got[k - 1] + (ringAngle(rs[k - 1], gap, radius) + ringAngle(rs[k], gap, radius)) / 2;
+          if (got[k] < min) got[k] = min;
+        }
+        const n = ring.length;
+        const half = (k) => ringAngle(rs[k], gap, radius) / 2;
+        if (n > 1 && got[n - 1] - got[0] + half(n - 1) + half(0) > Math.PI * 2) {
+          const total = rs.reduce((sum, r) => sum + ringAngle(r, gap, radius), 0);
+          const spare = (Math.PI * 2 - total) / n;
+          let a = want[0] - half(0);
+          for (let k = 0; k < n; k++) {
+            a += half(k);
+            got[k] = a;
+            a += half(k) + spare;
+          }
+        }
+        const drift = got.reduce((sum, a, k) => sum + (a - want[k]), 0) / ring.length;
+        ring.forEach((id, k) => {
+          const a = got[k] - drift;
+          nodes[id].x = Math.cos(a) * radius;
+          nodes[id].y = Math.sin(a) * radius;
+        });
+        outer = radius + Math.max(...rs);
+      }
     });
     packOnArc(nodes, comps);
   }
@@ -1784,22 +2055,38 @@ var GraphNexus = (() => {
     const { ids, adj } = visibleGraph(nodes, links);
     if (ids.length === 0) return;
     const tight = Math.min(10, Math.max(0, opts.tightness ?? 5));
-    const spacing = DEFAULT_NODE_RADIUS * (2.4 + (10 - tight) * 0.15);
+    const gap = DEFAULT_NODE_RADIUS * (0.6 + (10 - tight) * 0.1);
     const comps = components(ids, adj);
     comps.forEach((comp) => {
       const sorted = comp.slice().sort((p, q) => adj.get(q).size - adj.get(p).size);
-      let ring = 0;
-      let i = 0;
+      const first = sorted[0];
+      nodes[first].x = 0;
+      nodes[first].y = 0;
+      let outer = footprintOf(nodes[first]);
+      let i = 1;
+      let ring = 1;
       while (i < sorted.length) {
-        const radius = ring * spacing * 1.2;
-        const capacity = ring === 0 ? 1 : Math.max(1, Math.floor(2 * Math.PI * radius / spacing));
-        const members = sorted.slice(i, i + capacity);
-        members.forEach((id, j) => {
-          const a = j / members.length * Math.PI * 2 + ring * 0.5;
+        const start = outer + gap + footprintOf(nodes[sorted[i]]);
+        const members = [];
+        let used2 = 0;
+        while (i < sorted.length) {
+          const a2 = ringAngle(footprintOf(nodes[sorted[i]]), gap, start);
+          if (members.length && used2 + a2 > Math.PI * 2) break;
+          members.push(sorted[i++]);
+          used2 += a2;
+        }
+        const rs = members.map((id) => footprintOf(nodes[id]));
+        const radius = ringRadiusFor(rs, gap, start);
+        const angles = rs.map((r) => ringAngle(r, gap, radius));
+        const spare = (Math.PI * 2 - angles.reduce((a2, b) => a2 + b, 0)) / members.length;
+        let a = ring * 0.5;
+        members.forEach((id, k) => {
+          a += angles[k] / 2;
           nodes[id].x = Math.cos(a) * radius;
           nodes[id].y = Math.sin(a) * radius;
+          a += angles[k] / 2 + spare;
         });
-        i += capacity;
+        outer = radius + Math.max(...rs);
         ring++;
       }
     });
@@ -1833,17 +2120,109 @@ var GraphNexus = (() => {
       s.members.forEach((id, i) => {
         nodes[id].x = s.x + (i % cols - (cols - 1) / 2) * step;
         nodes[id].y = s.y + (Math.floor(i / cols) - (Math.ceil(s.members.length / cols) - 1) / 2) * step;
+        if (opts.dimensions === 3) nodes[id].z = s.z || 0;
       });
     });
   }
-  function runLayout(name = "standard", nodes, links, opts = {}) {
+  function spherePoints(n) {
+    const pts = [];
+    const golden = Math.PI * (3 - Math.sqrt(5));
+    for (let i = 0; i < n; i++) {
+      const y = n === 1 ? 0 : 1 - 2 * (i + 0.5) / n;
+      const r = Math.sqrt(1 - y * y);
+      pts.push({ x: Math.cos(golden * i) * r, y, z: Math.sin(golden * i) * r });
+    }
+    return pts;
+  }
+  function liftRings(nodes, links) {
+    const { ids, adj } = visibleGraph(nodes, links);
+    components(ids, adj).forEach((comp) => {
+      const xs = comp.map((id) => nodes[id].x);
+      const ys = comp.map((id) => nodes[id].y);
+      const bx = (Math.min(...xs) + Math.max(...xs)) / 2;
+      const by = (Math.min(...ys) + Math.max(...ys)) / 2;
+      const root = comp.reduce((best, id) => Math.hypot(nodes[id].x - bx, nodes[id].y - by) < Math.hypot(nodes[best].x - bx, nodes[best].y - by) ? id : best, comp[0]);
+      const cx = nodes[root].x;
+      const cy = nodes[root].y;
+      const shells = /* @__PURE__ */ new Map();
+      comp.forEach((id) => {
+        const n = nodes[id];
+        const key = Math.round(Math.hypot(n.x - cx, n.y - cy) / 4) * 4;
+        if (!shells.has(key)) shells.set(key, []);
+        shells.get(key).push(id);
+      });
+      shells.forEach((members, radius) => {
+        if (radius === 0) {
+          members.forEach((id) => {
+            nodes[id].x = cx;
+            nodes[id].y = cy;
+            nodes[id].z = 0;
+          });
+          return;
+        }
+        const byAngle = members.slice().sort((a, b) => Math.atan2(nodes[a].y - cy, nodes[a].x - cx) - Math.atan2(nodes[b].y - cy, nodes[b].x - cx));
+        const pts = spherePoints(byAngle.length).sort((a, b) => Math.atan2(a.z, a.x) - Math.atan2(b.z, b.x));
+        byAngle.forEach((id, i) => {
+          nodes[id].x = cx + pts[i].x * radius;
+          nodes[id].y = cy + pts[i].y * radius;
+          nodes[id].z = pts[i].z * radius;
+        });
+      });
+    });
+  }
+  function liftLayers(nodes, links, orientation = "down") {
+    const { ids, adj } = visibleGraph(nodes, links);
+    const vertical = orientation === "down" || orientation === "up";
+    const lev = (id) => vertical ? nodes[id].y : nodes[id].x;
+    const across = (id, v) => {
+      if (v === void 0) return vertical ? nodes[id].x : nodes[id].y;
+      if (vertical) nodes[id].x = v;
+      else nodes[id].y = v;
+    };
+    components(ids, adj).forEach((comp) => {
+      const values = comp.map((id) => across(id));
+      const axis = (Math.min(...values) + Math.max(...values)) / 2;
+      const rows = /* @__PURE__ */ new Map();
+      comp.forEach((id) => {
+        const key = Math.round(lev(id));
+        if (!rows.has(key)) rows.set(key, []);
+        rows.get(key).push(id);
+      });
+      rows.forEach((row) => {
+        if (row.length === 1) {
+          across(row[0], axis);
+          nodes[row[0]].z = 0;
+          return;
+        }
+        row.sort((a, b) => across(a) - across(b));
+        const steps = row.slice(1).map((id, i) => across(id) - across(row[i]));
+        const step = Math.max(...steps, DEFAULT_NODE_RADIUS * 2);
+        const width = across(row[row.length - 1]) - across(row[0]) + step;
+        const radius = width / (2 * Math.PI);
+        const first = across(row[0]);
+        row.forEach((id) => {
+          const a = 2 * Math.PI * (across(id) - first + step / 2) / width;
+          across(id, axis + Math.cos(a) * radius);
+          nodes[id].z = Math.sin(a) * radius;
+        });
+      });
+    });
+  }
+  function runLayout(name = "organic", nodes, links, opts = {}) {
     const random = opts.consistent ? seededRandom(1) : Math.random;
     const common = { tightness: opts.tightness, random, fixed: opts.fixed, top: opts.top, packing: opts.packing };
-    const force3D = opts.dimensions === 3 && ["standard", "organic", "tweak"].includes(name);
+    const d3 = opts.dimensions === 3;
+    const force3D = d3 && ["organic", "tweak", "structural"].includes(name);
     if (!force3D) Object.values(nodes).forEach((n) => {
       if (!n.hi && n.z) n.z = 0;
     });
     if (force3D) common.dimensions = 3;
+    const result = runFlat(name, nodes, links, opts, common);
+    if (d3 && (name === "radial" || name === "lens")) liftRings(nodes, links);
+    if (d3 && (name === "hierarchy" || name === "sequential") && opts.mode !== "adaptive") liftLayers(nodes, links, opts.orientation);
+    return result;
+  }
+  function runFlat(name, nodes, links, opts, common) {
     const layered = {
       level: opts.level,
       orientation: opts.orientation,
@@ -1854,8 +2233,7 @@ var GraphNexus = (() => {
       stretchType: opts.stretchType
     };
     switch (name) {
-      case "organic":
-      case "standard": {
+      case "organic": {
         const adaptive = opts.mode === "adaptive" || opts.packing === "adaptive" || opts.packing === "none";
         return forceLayout(nodes, links, { ...common, packing: opts.packing === "adaptive" ? void 0 : opts.packing, adaptive, iterations: adaptive ? 120 : 300 });
       }
@@ -1865,7 +2243,7 @@ var GraphNexus = (() => {
         return layeredLayout(nodes, links, { ...common, ...layered, flatten: opts.flatten });
       case "sequential":
         if (opts.mode === "adaptive") return forceLayout(nodes, links, { ...common, adaptive: true, iterations: 60 });
-        return layeredLayout(nodes, links, { ...common, ...layered, directed: !opts.top && !opts.level });
+        return layeredLayout(nodes, links, { ...common, ...layered, directed: !opts.level });
       case "radial":
         return radialLayout(nodes, links, common);
       case "lens":
@@ -3198,7 +3576,7 @@ ${offset}
     const h = rows.reduce((sum, row) => sum + rowHeight(row, 1), 0);
     return { w: Math.max(node.minWidth ?? 56, w + 8), h: Math.max(node.minHeight ?? 56, h + 8) };
   }
-  function drawLabelObjects(g, node, p, half, scale, env) {
+  function drawLabelObjects(g, node, p, half, scale, env, edgePad = 0) {
     const nodeW = half.w * 2 / scale;
     const nodeH = half.h * 2 / scale;
     const measured = asList3(node.t).map((label, index) => ({ label, index })).filter(({ label }) => label && typeof label === "object").map((e) => ({ ...e, m: measureLabel(g, e.label, node, scale, env, nodeW, nodeH) }));
@@ -3222,8 +3600,8 @@ ${offset}
       const extra = offsets[key] || 0;
       const gapX = dir[0] * (m.margin.left + m.margin.right) * scale;
       const gapY = dir[1] * (m.margin.top + m.margin.bottom) * scale;
-      let x = p.x + dir[0] * half.w + gapX - m.w / 2 + dir[0] * m.w / 2;
-      let y = p.y + dir[1] * half.h + gapY - m.h / 2 + dir[1] * m.h / 2;
+      let x = p.x + dir[0] * (half.w + edgePad) + gapX - m.w / 2 + dir[0] * m.w / 2;
+      let y = p.y + dir[1] * (half.h + edgePad) + gapY - m.h / 2 + dir[1] * m.h / 2;
       if (dir[0] === 0) y += dir[1] * extra;
       else x += dir[0] * extra;
       draw(e, x, y);
@@ -4820,14 +5198,6 @@ ${offset}
     if (!Number.isSafeInteger(value)) fail("time", "encoded time must be a safe integer");
     return resolution.origin + BigInt(value) * BigInt(resolution.unitNanoseconds);
   }
-  function selectInterval(startNanoseconds, endNanoseconds, pixels, minimumPixels = 80) {
-    const start = typeof startNanoseconds === "bigint" ? startNanoseconds : BigInt(startNanoseconds);
-    const end = typeof endNanoseconds === "bigint" ? endNanoseconds : BigInt(endNanoseconds);
-    assertFiniteNumber(pixels, "pixels", { positive: true });
-    assertFiniteNumber(minimumPixels, "minimumPixels", { positive: true });
-    const desired = Number(end - start) * minimumPixels / pixels;
-    return INTERVAL_CANDIDATES.find((interval) => interval.nanoseconds >= desired) || INTERVAL_CANDIDATES[INTERVAL_CANDIDATES.length - 1];
-  }
   var AGGREGATION_INTERVALS = Object.freeze([
     ...["nanosecond", "microsecond", "millisecond"].flatMap((unit, unitIndex) => [1, 2, 5, 10, 20, 50, 100, 200, 500].map((value) => ({ unit, value, nanoseconds: value * 1e3 ** unitIndex }))),
     ...[1, 2, 5, 10, 15, 30].map((value) => ({ unit: "second", value, nanoseconds: value * 1e9 })),
@@ -6080,32 +6450,35 @@ ${offset}
       const padding = (end - start) / 20n;
       start -= padding;
       end += padding;
-      if (bounds) {
-        const width = end - start;
-        let innerStart = start + width / 20n;
-        let innerEnd = start + width * 19n / 20n;
-        const times = [
-          ...Object.values(this._model.events).flatMap((event) => [event.range.start.epochNanoseconds, event.range.end.epochNanoseconds]),
-          ...Object.values(this._model.charts).flatMap((chart) => chart.data.map((point) => point.epochNanoseconds)),
-          ...this._markers.flatMap((marker) => [marker.range.start.epochNanoseconds, marker.range.end.epochNanoseconds])
-        ].sort((left, right) => left < right ? -1 : left > right ? 1 : 0);
-        if (!times.some((time) => time >= innerStart && time <= innerEnd)) {
-          const before = [...times].reverse().find((time) => time <= innerStart);
-          const after = times.find((time) => time >= innerEnd);
-          if (before !== void 0 || after !== void 0) {
-            if (after === void 0 || before !== void 0 && after - innerEnd > innerStart - before) innerStart = before;
-            else innerEnd = after;
-            const fittedWidth = (innerEnd - innerStart) * 10n / 9n;
-            start = innerStart - fittedWidth / 20n;
-            end = start + fittedWidth;
-          }
-        }
-      }
+      if (bounds) ({ start, end } = this._includeNearestItem(start, end));
       this._range = this._constrainRange({
         start: normalizeTime(...fromEpochInput(start)),
         end: normalizeTime(...fromEpochInput(end))
       });
       return this.range();
+    }
+    /** Chronograph keeps time items inside the central 90% of a view; an empty view grows to the closer item. */
+    _includeNearestItem(start, end) {
+      const width = end - start;
+      let innerStart = start + width / 20n;
+      let innerEnd = start + width * 19n / 20n;
+      const times = [
+        ...Object.values(this._model.events).flatMap((event) => [event.range.start.epochNanoseconds, event.range.end.epochNanoseconds]),
+        ...Object.values(this._model.charts).flatMap((chart) => chart.data.map((point) => point.epochNanoseconds)),
+        ...this._markers.flatMap((marker) => [marker.range.start.epochNanoseconds, marker.range.end.epochNanoseconds])
+      ].sort((left, right) => left < right ? -1 : left > right ? 1 : 0);
+      if (times.length && !times.some((time) => time >= innerStart && time <= innerEnd)) {
+        const before = [...times].reverse().find((time) => time <= innerStart);
+        const after = times.find((time) => time >= innerEnd);
+        if (before !== void 0 || after !== void 0) {
+          if (after === void 0 || before !== void 0 && after - innerEnd > innerStart - before) innerStart = before;
+          else innerEnd = after;
+          const fittedWidth = (innerEnd - innerStart) * 10n / 9n;
+          start = innerStart - fittedWidth / 20n;
+          end = start + fittedWidth;
+        }
+      }
+      return { start, end };
     }
     _constrainRange(candidate) {
       const wrapping = this._options.scales.wrapping;
@@ -6140,23 +6513,16 @@ ${offset}
           if (dataWidth > 0n) maximumWidth = dataWidth * 20n / 9n;
         }
         if (maximumWidth && end - start > maximumWidth) {
-          const center = (start + end) / 2n;
-          start = center - maximumWidth / 2n;
           end = start + maximumWidth;
         }
         if (this._options.scales.panLimit === "auto" && dataBounds) {
           const minimum = dataBounds.start.epochNanoseconds;
           const maximum = dataBounds.end.epochNanoseconds;
-          const width = end - start;
-          if (maximum > minimum && width <= maximum - minimum) {
-            if (start < minimum) {
-              end += minimum - start;
-              start = minimum;
-            }
-            if (end > maximum) {
-              start -= end - maximum;
-              end = maximum;
-            }
+          if (maximum > minimum) {
+            const centre = (start + end) / 2n;
+            const shift = (centre < minimum ? minimum : centre > maximum ? maximum : centre) - centre;
+            start += shift;
+            end += shift;
           }
         }
       }
@@ -6168,8 +6534,10 @@ ${offset}
       assertValidTime(end, "range end");
       assertFiniteNumber(startNanoseconds, "range startNanoseconds");
       assertFiniteNumber(endNanoseconds, "range endNanoseconds");
-      const candidate = { start: normalizeTime(start, startNanoseconds), end: normalizeTime(end, endNanoseconds) };
+      let candidate = { start: normalizeTime(start, startNanoseconds), end: normalizeTime(end, endNanoseconds) };
       if (candidate.start.epochNanoseconds >= candidate.end.epochNanoseconds) fail("range", "range start must be before range end");
+      const grown = this._includeNearestItem(candidate.start.epochNanoseconds, candidate.end.epochNanoseconds);
+      candidate = { start: normalizeTime(...fromEpochInput(grown.start)), end: normalizeTime(...fromEpochInput(grown.end)) };
       this._range = this._constrainRange(candidate);
       return this.range();
     }
@@ -6313,80 +6681,6 @@ ${offset}
     });
     return times;
   }
-  function topologyCost(order, weights, outside = /* @__PURE__ */ new Map()) {
-    const positions = new Map(order.map((item, index) => [item, index]));
-    let total = 0;
-    weights.forEach((weight, key) => {
-      const [left, right] = key;
-      total += weight * Math.abs(positions.get(left) - positions.get(right));
-    });
-    order.forEach((item, index) => {
-      const pull = outside.get(item);
-      if (pull) total += pull.left * index + pull.right * (order.length - 1 - index);
-    });
-    return total;
-  }
-  function optimizeTopology(items, weights, outside, keyOrder) {
-    if (items.length < 2) return items;
-    const source = [...items].sort((left, right) => keyOrder(left) - keyOrder(right));
-    let best = source;
-    let bestCost = topologyCost(best, weights, outside);
-    if (source.length <= 8) {
-      const used = /* @__PURE__ */ new Set();
-      const candidate = [];
-      const visit = () => {
-        if (candidate.length === source.length) {
-          const cost = topologyCost(candidate, weights, outside);
-          if (cost < bestCost) {
-            best = [...candidate];
-            bestCost = cost;
-          }
-          return;
-        }
-        source.forEach((item) => {
-          if (used.has(item)) return;
-          used.add(item);
-          candidate.push(item);
-          visit();
-          candidate.pop();
-          used.delete(item);
-        });
-      };
-      visit();
-      return best;
-    }
-    const degrees = new Map(source.map((item) => [item, 0]));
-    weights.forEach((weight, [left, right]) => {
-      degrees.set(left, degrees.get(left) + weight);
-      degrees.set(right, degrees.get(right) + weight);
-    });
-    const remaining = [...source].sort((left, right) => degrees.get(right) - degrees.get(left) || keyOrder(left) - keyOrder(right));
-    best = [remaining.shift()];
-    remaining.forEach((item) => {
-      let nextBest = null;
-      let nextCost = Infinity;
-      for (let index = 0; index <= best.length; index++) {
-        const candidate = [...best.slice(0, index), item, ...best.slice(index)];
-        const cost = topologyCost(candidate, weights, outside);
-        if (cost < nextCost) {
-          nextBest = candidate;
-          nextCost = cost;
-        }
-      }
-      best = nextBest;
-    });
-    return best;
-  }
-  function topologyPairs(normalized) {
-    const pairs = [];
-    Object.values(normalized.events).forEach((event) => {
-      const ids = event.endpoints.all;
-      for (let left = 0; left < ids.length; left++) {
-        for (let right = left + 1; right < ids.length; right++) pairs.push([ids[left], ids[right]]);
-      }
-    });
-    return pairs;
-  }
   function compareEntities(a, b, ordering, times, keyOrder) {
     if (ordering === "keyorder") return keyOrder.get(a.id) - keyOrder.get(b.id);
     if (ordering === "alphabetical") return compareText(a.style.label, b.style.label) || compareText(a.id, b.id);
@@ -6423,72 +6717,294 @@ ${offset}
     });
     return roots;
   }
-  function orderTopologyGroups(roots, normalized, keyOrder) {
-    const pairs = topologyPairs(normalized);
-    const entityById = normalized.entities;
-    const firstOrder = (item) => Math.min(...item.entities.map((entity) => keyOrder.get(entity.id)));
-    const contains = (item, id) => item.entities.some((entity) => entity.id === id);
-    const orderLevel = (groups, parent = null, parentSiblings = [], inheritedSides = /* @__PURE__ */ new Map()) => {
-      if (!parent && !groups.size) return;
-      let items = parent && !groups.size ? [...parent.entities] : [...groups.values()];
-      const members = (item) => item.id ? [item.id] : item.entities.map((entity) => entity.id);
-      const itemFor = (id) => items.find((item) => members(item).includes(id));
-      const weights = /* @__PURE__ */ new Map();
-      const outside = new Map(items.map((item) => [item, { left: 0, right: 0 }]));
-      pairs.forEach(([leftId, rightId]) => {
-        const left = itemFor(leftId);
-        const right = itemFor(rightId);
-        if (left && right && left !== right) weights.set([left, right], 1);
-        else if (left || right) {
-          const inside = left || right;
-          const externalId = left ? rightId : leftId;
-          let side = inheritedSides.get(externalId);
-          if (!side && parentSiblings.length) {
-            const parentIndex = parentSiblings.indexOf(parent);
-            const siblingIndex = parentSiblings.findIndex((sibling) => contains(sibling, externalId));
-            if (siblingIndex >= 0) side = siblingIndex < parentIndex ? "left" : "right";
+  var SelectionList = class {
+    constructor(info, nodes) {
+      this.info = info;
+      this.lists = /* @__PURE__ */ new Map();
+      this.minimum = Infinity;
+      this.set = new Set(nodes);
+      this.set.forEach((node) => {
+        const factor = info.factors.get(node);
+        if (factor < this.minimum) this.minimum = factor;
+        this.nodesAt(factor).add(node);
+      });
+    }
+    nodesAt(factor) {
+      let list = this.lists.get(factor);
+      if (!list) {
+        list = /* @__PURE__ */ new Set();
+        this.lists.set(factor, list);
+      }
+      return list;
+    }
+    remove(node, factor, list) {
+      if (!this.set.has(node)) return;
+      this.set.delete(node);
+      list.delete(node);
+      if (factor !== this.minimum) return;
+      if (this.set.size === 0) {
+        this.minimum = Infinity;
+        return;
+      }
+      let current = this.nodesAt(factor);
+      while (current.size === 0) {
+        this.minimum++;
+        current = this.nodesAt(this.minimum);
+      }
+    }
+    update(node, from, to) {
+      this.nodesAt(from).delete(node);
+      this.nodesAt(to).add(node);
+      this.minimum = Math.min(this.minimum, to);
+    }
+  };
+  var SelectionClass = class {
+    constructor(nodes, info) {
+      this.info = info;
+      this.front = new SelectionList(info, []);
+      this.all = new SelectionList(info, nodes);
+    }
+    initial() {
+      const factor = this.all.minimum;
+      return [this.all.nodesAt(factor).values().next().value, factor];
+    }
+    remove(node, factor, list) {
+      const at = factor ?? this.info.factors.get(node);
+      this.all.remove(node, at, this.all.nodesAt(at));
+      this.front.remove(node, at, list || this.front.nodesAt(at));
+    }
+    update(node, from, to) {
+      this.front.update(node, from, to);
+      this.all.update(node, from, to);
+    }
+  };
+  function orderTopologyGroups(roots, normalized, keyOrder, allEntities) {
+    const present = /* @__PURE__ */ new Map();
+    const root = { key: "", children: roots, entities: [], parent: null };
+    const parentOf = /* @__PURE__ */ new Map();
+    const visit = (group) => {
+      if (group.children.size) group.children.forEach((child) => {
+        parentOf.set(child, group);
+        visit(child);
+      });
+      else group.entities.forEach((entity) => {
+        parentOf.set(entity, group);
+        present.set(entity.id, entity);
+      });
+    };
+    visit(root);
+    const chain = (node) => {
+      const list = [node];
+      while (parentOf.get(list.at(-1))) list.push(parentOf.get(list.at(-1)));
+      return list;
+    };
+    const states = /* @__PURE__ */ new Map();
+    const stateOf = (group) => {
+      let state = states.get(group);
+      if (!state) {
+        state = { internal: /* @__PURE__ */ new Map(), external: /* @__PURE__ */ new Map(), factors: /* @__PURE__ */ new Map(), weighted: /* @__PURE__ */ new Map(), degree: 0, internalDegree: /* @__PURE__ */ new Map(), pullup: /* @__PURE__ */ new Map(), ordered: [] };
+        states.set(group, state);
+      }
+      return state;
+    };
+    const bump = (map, key, amount) => map.set(key, (map.get(key) || 0) + amount);
+    const nested = (map, key) => {
+      let inner = map.get(key);
+      if (!inner) {
+        inner = /* @__PURE__ */ new Map();
+        map.set(key, inner);
+      }
+      return inner;
+    };
+    const links = /* @__PURE__ */ new Map();
+    const link = (left, right) => {
+      if (left !== right) {
+        bump(nested(links, left), right, 1);
+        bump(nested(links, right), left, 1);
+      }
+    };
+    Object.values(normalized.events).forEach((event) => {
+      const from = event.endpoints.from.map((id) => present.get(id)).filter(Boolean);
+      const to = event.endpoints.to.map((id) => present.get(id)).filter(Boolean);
+      if (!from.length || !to.length) return;
+      if (from.length === 1) to.forEach((target) => link(from[0], target));
+      else if (to.length === 1) from.forEach((source) => link(source, to[0]));
+      else {
+        const all = from.concat(to);
+        all.forEach((node, index) => link(node, index === 0 ? all.at(-1) : all[index - 1]));
+      }
+    });
+    const addInternal = (node, other, reference, weight, state) => {
+      const inner = nested(state.internal, other);
+      const previous = inner.get(reference) || 0;
+      if (previous === 0) {
+        bump(state.internalDegree, node, 1);
+        state.degree += 1;
+      }
+      inner.set(reference, previous + weight);
+    };
+    const addExternal = (node, other, reference, weight, group) => {
+      const state = stateOf(group);
+      const inner = nested(state.external, node);
+      const previous = inner.get(other);
+      inner.set(other, previous ? { weight: previous.weight + weight, reference } : { weight, reference });
+    };
+    const walk = (path, near, far, weight, state) => {
+      for (let index = 0; index < path.length - 1; index++) {
+        const node = path[index];
+        if (node === near) {
+          addInternal(node, far, near, weight, state);
+          return;
+        }
+        addExternal(node, far, near, weight, parentOf.get(node));
+      }
+    };
+    const seen = /* @__PURE__ */ new Set();
+    [...present.values()].forEach((entity) => {
+      const neighbours = links.get(entity);
+      if (neighbours) neighbours.forEach((weight, other) => {
+        if (!seen.has(other)) return;
+        const left = chain(entity);
+        const right = chain(other);
+        let li = 0;
+        let ri = 0;
+        const gap = left.length - right.length;
+        if (gap > 0) li = gap;
+        else ri = -gap;
+        while (left[li] !== right[ri]) {
+          li++;
+          ri++;
+        }
+        const common = left[li];
+        const nearA = left[li - 1];
+        const nearB = right[ri - 1];
+        const state = stateOf(common);
+        bump(state.weighted, nearA, weight);
+        bump(state.weighted, nearB, weight);
+        walk(left, nearA, nearB, weight, state);
+        walk(right, nearB, nearA, weight, state);
+      });
+      seen.add(entity);
+    });
+    const created = /* @__PURE__ */ new Map();
+    allEntities.forEach((entity, index) => {
+      const path = groupPath(entity);
+      path.forEach((_, depth) => {
+        const id = path.slice(0, depth + 1).join("\0");
+        if (!created.has(id)) created.set(id, index);
+      });
+    });
+    const createdAt = (group) => created.get(group.path.join("\0")) ?? Infinity;
+    const childrenOf = (group) => group.children.size ? [...group.children.values()].sort((a, b) => createdAt(a) - createdAt(b)) : [...group.entities];
+    const typeOrder = (group) => normalized.entityTypes.resolved[group.key]?.order ?? 0;
+    const orderChildren = (group, classes2) => {
+      const info = stateOf(group);
+      const children = classes2.flat();
+      if (children.length < 2) return children;
+      children.forEach((child) => {
+        let adjustment = 0;
+        const outside = info.external.get(child);
+        if (outside) outside.forEach(({ weight, reference }, node) => {
+          const siblings = stateOf(parentOf.get(node)).ordered;
+          adjustment += siblings.indexOf(node) > siblings.indexOf(reference) ? -weight : weight;
+        });
+        info.factors.set(child, (info.weighted.get(child) || 0) - adjustment);
+      });
+      const lists = classes2.map((nodes) => new SelectionClass(nodes, info));
+      let pivot = null;
+      const output = [];
+      const neighbours = (node) => new Set((info.internal.get(node) || /* @__PURE__ */ new Map()).keys());
+      const pull = (node, other, list) => {
+        const factor = info.factors.get(other);
+        const next = factor - 2 * info.internal.get(node).get(other);
+        info.factors.set(other, next);
+        if (list) {
+          list.update(other, factor, next);
+          if (!list.front.set.has(other)) list.front.set.add(other);
+        }
+        bump(info.pullup, other, 1);
+      };
+      const scan = (node) => {
+        const around = neighbours(node);
+        if (pivot && around.has(pivot)) pull(node, pivot);
+        lists.forEach((list) => {
+          const [small, large] = around.size < list.all.set.size ? [around, list.all.set] : [list.all.set, around];
+          [...small].filter((other) => large.has(other)).forEach((other) => pull(node, other, list));
+        });
+      };
+      const release = (list) => {
+        if (pivot && (list.front.set.size === 0 || info.factors.get(pivot) <= 0)) {
+          output.push(pivot);
+          pivot = null;
+        }
+      };
+      const shouldPivot = (node, list) => {
+        const degree = info.internalDegree.get(node) || 0;
+        const hub = degree > Math.ceil(info.degree / children.length);
+        const pulled = info.pullup.get(node) || 0;
+        return list.front.minimum > 0 && hub && degree - pulled > 1 && (!pivot || list.front.minimum >= info.factors.get(pivot));
+      };
+      lists.forEach((list) => {
+        while (list.all.set.size) {
+          const [start, factor] = list.initial();
+          output.push(start);
+          list.remove(start, factor, void 0);
+          let current = start;
+          for (; ; ) {
+            scan(current);
+            release(list);
+            if (list.front.set.size === 0) break;
+            const minimum = list.front.minimum;
+            const bucket = list.front.nodesAt(minimum);
+            current = bucket.values().next().value;
+            if (shouldPivot(current, list)) {
+              if (pivot) output.push(pivot);
+              pivot = current;
+              list.remove(current, minimum, bucket);
+            } else {
+              output.push(current);
+              list.remove(current, minimum, bucket);
+            }
           }
-          if (side) outside.get(inside)[side] += 1;
         }
       });
-      const orderKey = (item) => item.id ? keyOrder.get(item.id) : firstOrder(item);
-      if (!parent) {
-        items.sort((left, right) => {
-          const leftOrder = normalized.entityTypes.resolved[left.key]?.order ?? 0;
-          const rightOrder = normalized.entityTypes.resolved[right.key]?.order ?? 0;
-          return leftOrder - rightOrder || orderKey(left) - orderKey(right);
-        });
-        const ordered = [];
-        for (let index = 0; index < items.length; ) {
-          const order = normalized.entityTypes.resolved[items[index].key]?.order ?? 0;
-          let end = index + 1;
-          while (end < items.length && (normalized.entityTypes.resolved[items[end].key]?.order ?? 0) === order) end++;
-          ordered.push(...optimizeTopology(items.slice(index, end), weights, outside, orderKey));
-          index = end;
-        }
-        items = ordered;
-      } else items = optimizeTopology(items, weights, outside, orderKey);
-      if (groups.size) {
-        groups.clear();
-        items.forEach((item) => groups.set(item.key, item));
-        items.forEach((item) => {
-          const sides = new Map(inheritedSides);
-          items.forEach((sibling, index) => {
-            if (sibling === item) return;
-            sibling.entities.forEach((entity) => sides.set(entity.id, index < items.indexOf(item) ? "left" : "right"));
-          });
-          orderLevel(item.children, item, items, sides);
-        });
-      } else parent.entities = items;
+      return output;
     };
-    orderLevel(roots);
+    const place = (group, ordered) => {
+      stateOf(group).ordered = ordered;
+      if (group.children.size) {
+        group.children.clear();
+        ordered.forEach((child) => group.children.set(child.key, child));
+        ordered.forEach((child) => place(child, orderChildren(child, [childrenOf(child)])));
+      } else group.entities = ordered;
+    };
+    const topLevel = [...roots.values()].sort((left, right) => typeOrder(left) - typeOrder(right) || createdAt(left) - createdAt(right));
+    const classes = [];
+    topLevel.forEach((group, index) => {
+      if (index === 0 || typeOrder(group) !== typeOrder(topLevel[index - 1])) classes.push([]);
+      classes.at(-1).push(group);
+    });
+    const rootOrdered = classes.length ? orderChildren(root, classes) : [];
+    stateOf(root).ordered = rootOrdered;
+    roots.clear();
+    rootOrdered.forEach((group) => roots.set(group.key, group));
+    rootOrdered.forEach((group) => place(group, orderChildren(group, [childrenOf(group)])));
+  }
+  function pruneGroups(groups, keep) {
+    [...groups].forEach(([key, group]) => {
+      if (group.children.size) pruneGroups(group.children, keep);
+      else group.entities = group.entities.filter((entity) => keep.has(entity.id));
+      group.entities = group.entities.filter((entity) => keep.has(entity.id));
+      if (!group.entities.length) groups.delete(key);
+    });
   }
   function flattenGroups(groups, output, typeState) {
     [...groups.values()].forEach((group) => {
       const type = typeState.resolved[group.path[0]] || typeState.resolved.default;
       const isType = group.path.length === 1;
       const label = isType ? type.typeLabel === false ? "" : type.typeLabel || group.key : group.key;
-      if (label || group.children.size) {
+      const implicit = isType && group.key === "default" && type.typeLabel === void 0;
+      if (!implicit && (label || group.children.size)) {
         output.push({
           id: rowId("group", group.path),
           type: "group",
@@ -6506,7 +7022,7 @@ ${offset}
         label: entity.style.label,
         entityIds: [entity.id],
         entity,
-        depth: group.path.length,
+        depth: group.path.length - (implicit ? 1 : 0),
         groupPath: [...group.path]
       }));
     });
@@ -6630,8 +7146,13 @@ ${offset}
     entities.sort((a, b) => compareEntities(a, b, normalized.ordering, times, keyOrder));
     if (focus.size && options.focus.reorder) entities.sort((a, b) => Number(!focus.has(a.id)) - Number(!focus.has(b.id)));
     const natural = [];
-    const groups = makeGroups(entities);
-    if (normalized.ordering === "shorteneventlines") orderTopologyGroups(groups, normalized, keyOrder);
+    let groups;
+    if (normalized.ordering === "shorteneventlines") {
+      const everyone = [...allEntities].sort((a, b) => keyOrder.get(a.id) - keyOrder.get(b.id));
+      groups = makeGroups(everyone);
+      orderTopologyGroups(groups, normalized, keyOrder, everyone);
+      pruneGroups(groups, new Set(entities.map((entity) => entity.id)));
+    } else groups = makeGroups(entities);
     flattenGroups(groups, natural, normalized.entityTypes);
     const height = Math.max(0, y2 - y1);
     const standardHeight = options.entities.standardRowHeight;
@@ -6641,10 +7162,22 @@ ${offset}
     const lensed = applyLens(rows, entityRows, model.lens(), height, standardHeight, lensOffset);
     rows = lensed.rows;
     const compactHeight = compressed ? Math.max(3, Math.min(standardHeight, height / Math.max(1, rows.length))) : standardHeight;
-    let cursor = y1;
+    const spaced = !compressed && !lensed.lens && rows.length > 0;
+    const slotFor = (row) => (row.type === "group" ? 1.5 : 2) * standardHeight;
+    const total = spaced ? rows.reduce((sum, row) => sum + slotFor(row), 0) : 0;
+    const fit = spaced ? Math.min(1, (height - 10) / total) : 1;
+    let cursor = spaced ? y1 + Math.max(0, (height - total * fit) / 2) : y1;
     rows.forEach((row, index) => {
       let rowHeight2 = compactHeight;
       if (lensed.lens && index >= lensed.lens.start && index < lensed.lens.end) rowHeight2 = standardHeight;
+      if (spaced) {
+        const slot = Math.max(standardHeight, slotFor(row) * fit);
+        row.y1 = cursor + (slot - standardHeight) / 2;
+        row.y2 = row.y1 + standardHeight;
+        row.height = standardHeight;
+        cursor += slot;
+        return;
+      }
       row.y1 = cursor;
       row.y2 = Math.min(y2, cursor + rowHeight2);
       row.height = row.y2 - row.y1;
@@ -6674,6 +7207,8 @@ ${offset}
 
   // src/engine/timeline/render.js
   var SCALE_ROWS = 3;
+  var LABEL_X = 35;
+  var LABEL_PAD = 48;
   var GLYPH_RADIUS = 4;
   var CONTROL_SIZE = 12;
   function unionBounds(current, next) {
@@ -6771,7 +7306,7 @@ ${offset}
       const lineColor = representative?.style.color || "#3ebd93";
       const showLine = options.entities.showLines === "always" || options.entities.showLines === "individualEvents" && row.type === "entity";
       if (showLine) {
-        ctx.strokeStyle = lineColor;
+        ctx.strokeStyle = multiplyColorAlpha(lineColor, 0.3);
         ctx.lineWidth = Math.max(0.5, representative?.style.lineWidth || 1);
         const drawLine = (x1, x2, alpha = 1) => {
           ctx.save();
@@ -6815,17 +7350,19 @@ ${offset}
         }
         hitRegions.push({ targetType: "glyph", id: row.id, entityIds: [...row.entityIds], x1: glyphX - 7, x2: glyphX + 7, y1: centre - 7, y2: centre + 7 });
       } else drawGlyph2(ctx, row, glyphX, centre, options, hitRegions);
-      const textX = options.entities.glyphPosition === "left" ? glyphX + 10 : 8 + row.depth * 8;
+      const hasGlyph = row.type === "group" ? !!row.style?.typeGlyph : !!row.entity?.style.glyph;
+      const textX = !hasGlyph ? LABEL_X + row.depth * 8 : options.entities.glyphPosition === "left" ? glyphX + 10 : 8 + row.depth * 8;
       if (options.entities.labelBackgroundColor) {
         ctx.fillStyle = options.entities.labelBackgroundColor;
         ctx.fillRect(textX - 2, row.y1, Math.max(0, geometry.label.x2 - textX), row.height);
       }
-      ctx.font = `${Math.max(8, Math.min(14, row.height * 0.55))}px ${options.fontFamily}`;
+      ctx.font = `${Math.max(8, row.height * 0.65)}px ${options.fontFamily}`;
       ctx.textAlign = "left";
       ctx.textBaseline = "middle";
       ctx.fillStyle = representative?.style.labelColor || "#e5e8eb";
       ctx.fillText(truncate2(ctx, row.label || "", Math.max(0, geometry.label.x2 - textX - 34), options.entities.truncateLabelsAt), textX, centre);
-      if (row.type === "entity") {
+      const pinnedRow = model.getPinnedEntityIds().includes(row.id);
+      if (row.type === "entity" && (highlighted || active || pinnedRow || model.lens() === row.id)) {
         let right = geometry.label.x2 - 4;
         if (options.controls.pin.show) {
           ctx.strokeStyle = model.getPinnedEntityIds().includes(row.id) ? "#ffffff" : "#9aa5b1";
@@ -6852,7 +7389,7 @@ ${offset}
         hitRegions.push({ targetType: "lensControl", action: "open", id: row.id, label: row.label, x1: right - CONTROL_SIZE, x2: right, y1: centre - CONTROL_SIZE / 2, y2: centre + CONTROL_SIZE / 2 });
       }
       row.entityIds.forEach((id) => {
-        entityPositions[id] = { x1: geometry.timeline.x1, x2: geometry.timeline.x2, y1: row.y1, y2: row.y2 };
+        entityPositions[id] = { x1: 23, x2: geometry.timeline.x2, y1: row.y1, y2: row.y2 };
       });
       ctx.restore();
     });
@@ -6913,39 +7450,45 @@ ${offset}
         ctx.fillStyle = color2;
         ctx.lineWidth = lineWidth;
         const showConnections = options.events.showLines === "all" || model.focus().includes(event.id) || event.endpoints.all.some((id) => model.focus().includes(id));
-        if (showConnections) {
+        const duration = Math.abs(x2 - x1) >= 1;
+        if (duration) {
+          ctx.lineWidth = Math.max(lineWidth, 8);
           ctx.beginPath();
-          if (Math.abs(x2 - x1) < 1) {
+          [...sources, ...targets].forEach((item) => {
+            ctx.moveTo(x1, item.y ?? (item.row.y1 + item.row.y2) / 2);
+            ctx.lineTo(x2, item.y ?? (item.row.y1 + item.row.y2) / 2);
+          });
+          ctx.stroke();
+          ctx.lineWidth = lineWidth;
+        }
+        if (showConnections || duration && targets.length) {
+          ctx.beginPath();
+          if (!duration) {
             if (options.events.joinStyle === "horizontal") {
               ctx.moveTo(x1, top);
               ctx.lineTo(x1 + 8, top);
               ctx.lineTo(x1 + 8, bottom);
               ctx.lineTo(x1, bottom);
-            } else {
+            } else if (bottom > top) {
               ctx.moveTo(x1, top);
               ctx.lineTo(x1, bottom);
             }
           } else if (targets.length) {
-            sources.forEach((source) => targets.forEach((target) => {
-              const sourceY = (source.row.y1 + source.row.y2) / 2;
-              const targetY = (target.row.y1 + target.row.y2) / 2;
-              ctx.moveTo(x1, sourceY);
-              ctx.lineTo(x2, targetY);
-            }));
-          } else sources.forEach((source) => {
-            const y = (source.row.y1 + source.row.y2) / 2;
-            ctx.moveTo(x1, y);
-            ctx.lineTo(x2, y);
-          });
+            ctx.moveTo(x1, top);
+            ctx.lineTo(x1, bottom);
+          }
           ctx.stroke();
         }
         roles.forEach((item) => {
           const itemColor = resolveEventColor(model, event, item.id);
           ctx.fillStyle = itemColor;
-          ctx.beginPath();
-          ctx.arc(item.x, item.y, Math.max(2.5, lineWidth + 1), 0, Math.PI * 2);
-          ctx.fill();
-          if (event.style.showArrows && item.role === "to") arrow(ctx, item.x, item.y, x1, sourceCentre, itemColor);
+          if (!duration) {
+            ctx.beginPath();
+            ctx.arc(item.x, item.y, Math.max(4, lineWidth + 1), 0, Math.PI * 2);
+            ctx.fill();
+          }
+          if (event.style.showArrows && item.role === "to") arrow(ctx, duration ? x1 : item.x, item.y, x1, sourceCentre, itemColor);
+          else if (event.style.showArrows && item.role === "from" && targets.length) arrow(ctx, item.x - 1, item.y, item.x - 2, item.y, itemColor);
           if (event.style.fontIcon) {
             const icon = event.style.fontIcon;
             ctx.fillStyle = icon.color || itemColor;
@@ -7167,42 +7710,108 @@ ${offset}
           ctx.font = `${icon.fontWeight || "normal"} ${Math.max(8, options.scales.textSize * (icon.scale ?? 1))}px ${icon.fontFamily || options.fontFamily}`;
           ctx.textAlign = "center";
           ctx.textBaseline = "middle";
-          ctx.fillText(icon.text || "", markerX + (icon.dx || 0), edgeY + direction * 4 + (icon.dy || 0));
+          ctx.fillText(icon.text || "", markerX + (icon.dx || 0), edgeY + direction * 9 + (icon.dy || 0));
         } else {
           ctx.fillStyle = color2;
           ctx.beginPath();
-          ctx.arc(markerX, edgeY, 4, 0, Math.PI * 2);
+          ctx.arc(markerX, edgeY + direction * 9, 4, 0, Math.PI * 2);
           ctx.fill();
         }
         ctx.font = `${options.scales.textSize}px ${options.fontFamily}`;
         const text = style.label;
         if (!text) return;
         const labelX = markerX + 6;
-        const labelWidth = ctx.measureText(text).width;
-        const bounds = { x1: labelX, x2: labelX + labelWidth };
-        if (labels[position].some((item) => bounds.x1 <= item.x2 && bounds.x2 >= item.x1)) return;
+        const placed = labels[position];
+        if (placed.some((item) => item.x1 < labelX && item.x2 > labelX)) return;
+        const nextX = Math.min(Infinity, ...placed.filter((item) => item.x1 >= labelX).map((item) => item.x1));
+        const shown = truncate2(ctx, text, nextX - labelX - 2, Infinity);
+        const bounds = { x1: labelX, x2: labelX + ctx.measureText(shown).width };
         ctx.fillStyle = labelColor;
         ctx.textAlign = "left";
         ctx.textBaseline = "middle";
-        ctx.fillText(text, labelX, edgeY + direction * 6);
+        ctx.fillText(shown, labelX, edgeY + direction * 9);
         labels[position].push(bounds);
       });
     });
   }
+  var SCALE_INTERVALS = (() => {
+    const list = [];
+    const add = (unit, values, nanoseconds) => values.forEach((value) => list.push({ unit, value, nanoseconds: value * nanoseconds }));
+    const decades = [1, 2, 5, 10, 20, 50, 100, 200, 500];
+    add("nanosecond", decades, 1);
+    add("microsecond", decades, 1e3);
+    add("millisecond", decades, 1e6);
+    add("second", [1, 2, 5, 10, 30], 1e9);
+    add("minute", [1, 2, 5, 10, 15, 30], 6e10);
+    add("hour", [1, 2, 3, 6, 12], 36e11);
+    add("day", [1], 864e11);
+    add("week", [1], 6048e11);
+    add("month", [1, 2, 3, 6], 26298e11);
+    add("year", [1, 2, 5, 10, 20, 50, 100, 200, 500, 1e3], 315576e11);
+    return list;
+  })();
+  var FRACTION_SLOTS = { 2: "centiseconds", 3: "milliseconds", 4: "hundredMicroseconds", 5: "tenMicroseconds", 6: "microseconds", 7: "hundredNanoseconds", 8: "tenNanoseconds", 9: "nanoseconds" };
+  var SCALE_LABEL_FACTOR = 1.55;
   function scaleFormatSlot(interval, upper) {
     if (upper) {
-      if (["nanosecond", "microsecond", "millisecond", "second", "minute", "hour"].includes(interval.unit)) return "dateNoYear";
-      if (["day", "week"].includes(interval.unit)) return "fullMonthYear";
+      if (interval.unit === "second") return "dateTimeSeconds";
+      if (interval.unit === "day") return "date";
+      if (interval.unit === "month") return "fullMonthYear";
       return "year";
     }
-    if (interval.unit === "nanosecond") return interval.value >= 100 ? "hundredNanoseconds" : interval.value >= 10 ? "tenNanoseconds" : "nanoseconds";
-    if (interval.unit === "microsecond") return interval.value >= 100 ? "hundredMicroseconds" : interval.value >= 10 ? "tenMicroseconds" : "microseconds";
-    if (interval.unit === "millisecond") return "milliseconds";
+    if (interval.nanoseconds < 1e8) return FRACTION_SLOTS[Math.min(9, Math.max(2, Math.ceil(-Math.log10(interval.nanoseconds / 1e9) - 1e-9)))];
+    if (interval.nanoseconds < 1e9) return "timeSecondsTenths";
     if (interval.unit === "second") return "timeSeconds";
     if (interval.unit === "minute" || interval.unit === "hour") return "time";
-    if (interval.unit === "day" || interval.unit === "week") return "dateNoYear";
-    if (interval.unit === "month") return "fullMonthYear";
+    if (interval.unit === "day" || interval.unit === "week") return "dayOfMonth";
+    if (interval.unit === "month") return "fullMonth";
     return "year";
+  }
+  function upperScaleInterval(lower) {
+    if (lower.nanoseconds < 1e8) return { unit: "second", value: 1, nanoseconds: 1e9 };
+    if (["day", "week"].includes(lower.unit)) return { unit: "month", value: 1, nanoseconds: 26298e11 };
+    if (lower.unit === "month") return { unit: "year", value: 1, nanoseconds: 315576e11 };
+    if (lower.unit === "year") return null;
+    return { unit: "day", value: 1, nanoseconds: 864e11 };
+  }
+  function scaleTierStart(range, interval) {
+    const calendar = ["day", "week", "month", "year"].includes(interval.unit);
+    if (calendar) return normalizeTime(roundToInterval(range.start.time, interval, "floor")).epochNanoseconds;
+    const step = BigInt(Math.max(1, Math.round(interval.nanoseconds)));
+    const start = range.start.epochNanoseconds;
+    return start - (start % step + step) % step;
+  }
+  function selectScaleInterval(ctx, options, range, pixels) {
+    const span = Number(range.end.epochNanoseconds - range.start.epochNanoseconds) || 1;
+    const widest = (interval, slot) => {
+      const builtIn = { ...options.scales, dateTimeFormats: void 0 };
+      const format = defaultScaleFormat(slot, builtIn);
+      let width = 0;
+      let tick = scaleTierStart(range, interval);
+      for (let index = 0; index < 4; index++) {
+        const time = normalizeTime(Number(tick / 1000000n), Number(tick % 1000000n));
+        width = Math.max(width, ctx.measureText(formatTime(time.time, time.timeNanoseconds, format, builtIn)).width);
+        tick += BigInt(Math.max(1, Math.round(interval.nanoseconds)));
+      }
+      return width;
+    };
+    for (const interval of SCALE_INTERVALS) {
+      const spacing = interval.nanoseconds / span * pixels;
+      if (interval.nanoseconds < 1e8) {
+        const slot2 = scaleFormatSlot(interval, false);
+        if (spacing >= widest(interval, slot2) * 2.4 + 20) return { interval, slot: slot2 };
+        continue;
+      }
+      if (interval.unit === "month") {
+        if (interval.value === 1 && spacing >= 100) return { interval, slot: "fullMonth" };
+        if (spacing >= 62) return { interval, slot: "shortMonth" };
+        continue;
+      }
+      const slot = scaleFormatSlot(interval, false);
+      const floor = interval.unit === "day" ? 22 : interval.unit === "week" ? 32 : interval.unit === "year" ? 52 : 0;
+      if (spacing >= Math.max(floor, widest(interval, slot) * SCALE_LABEL_FACTOR)) return { interval, slot };
+    }
+    return { interval: SCALE_INTERVALS.at(-1), slot: "year" };
   }
   function defaultScaleFormat(slot, options) {
     let format = DATE_TIME_FORMATS[slot] || DATE_TIME_FORMATS.dateTimeSeconds;
@@ -7210,18 +7819,20 @@ ${offset}
     if (options.dateOrder === "dmy") {
       format = format.replace(/^MMMM d, yyyy/, "d MMMM yyyy").replace(/^MMMM d/, "d MMMM");
     }
-    return options.dateTimeFormats?.[slot] || format;
+    if (options.dateTimeFormats?.[slot]) return options.dateTimeFormats[slot];
+    return options.twelveHourClock ? format.replace(/HH/g, "h") : format;
   }
-  function drawScaleTier(ctx, model, geometry, position, xForTime, range, hitRegions, interval, upper, y1, y2) {
+  function drawScaleTier(ctx, model, geometry, position, xForTime, range, hitRegions, interval, slot, upper, y1, y2) {
     const options = model.options();
     const calendar = ["day", "week", "month", "year"].includes(interval.unit);
     const step = BigInt(Math.max(1, Math.round(interval.nanoseconds)));
-    let tick = calendar ? normalizeTime(roundToInterval(range.start.time, interval, "ceil")).epochNanoseconds : range.start.epochNanoseconds - range.start.epochNanoseconds % step;
-    if (!calendar && tick < range.start.epochNanoseconds) tick += step;
-    const slot = scaleFormatSlot(interval, upper);
+    const lead = BigInt(Math.round(Number(range.end.epochNanoseconds - range.start.epochNanoseconds) * geometry.timeline.x1 / Math.max(1, geometry.timeline.x2 - geometry.timeline.x1)));
+    let tick = scaleTierStart({ start: normalizeTime(Number((range.start.epochNanoseconds - lead) / 1000000n), Number((range.start.epochNanoseconds - lead) % 1000000n)) }, interval);
     const format = defaultScaleFormat(slot, options.scales);
     const direction = position === "top" ? -1 : 1;
     const baseline = position === "top" ? y2 : y1;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "bottom";
     let count = 0;
     while (tick <= range.end.epochNanoseconds && count++ < 1e3) {
       const time = normalizeTime(Number(tick / 1000000n), Number(tick % 1000000n));
@@ -7229,22 +7840,24 @@ ${offset}
       const endTick = intervalEnd.epochNanoseconds;
       const x = xForTime(time);
       const nextX = xForTime(intervalEnd);
-      ctx.beginPath();
-      ctx.moveTo(x, baseline);
-      ctx.lineTo(x, baseline + direction * 4);
-      ctx.stroke();
-      const label = formatTime(time.time, time.timeNanoseconds, format, options.scales);
-      ctx.fillText(label, (x + Math.min(nextX, geometry.timeline.x2)) / 2, (y1 + y2) / 2);
-      hitRegions.push({
-        targetType: "scale",
-        id: `_scale-${position}-${upper ? "upper" : "lower"}-${tick}-${endTick}`,
-        range: { start: time, end: intervalEnd },
-        subItem: { tier: upper ? "upper" : "lower", position, formatSlot: slot, label },
-        x1: Math.max(geometry.timeline.x1, x),
-        x2: Math.min(geometry.timeline.x2, nextX),
-        y1,
-        y2
-      });
+      if (nextX >= 0) {
+        ctx.beginPath();
+        ctx.moveTo(x, baseline);
+        ctx.lineTo(x, baseline + direction * 4);
+        ctx.stroke();
+        const label = formatTime(time.time, time.timeNanoseconds, format, options.scales);
+        ctx.fillText(label, x + 4, y2 - 1);
+        hitRegions.push({
+          targetType: "scale",
+          id: `_scale-${position}-${upper ? "upper" : "lower"}-${tick}-${endTick}`,
+          range: { start: time, end: intervalEnd },
+          subItem: { tier: upper ? "upper" : "lower", position, formatSlot: slot, label },
+          x1: Math.max(geometry.timeline.x1, x),
+          x2: Math.min(geometry.timeline.x2, nextX),
+          y1,
+          y2
+        });
+      }
       tick = endTick;
     }
   }
@@ -7265,16 +7878,15 @@ ${offset}
       ctx.stroke();
     }
     const pixels = Math.max(1, geometry.timeline.x2 - geometry.timeline.x1);
-    const lower = selectInterval(range.start.epochNanoseconds, range.end.epochNanoseconds, pixels, 70);
-    const upper = selectInterval(range.start.epochNanoseconds, range.end.epochNanoseconds, pixels, 210);
     ctx.font = `${options.scales.textSize}px ${options.fontFamily}`;
     ctx.fillStyle = options.scales.textColor;
     ctx.strokeStyle = options.scales.borderColor || options.scales.textColor;
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
     const middle = y1 + geometry.scaleHeight / 2;
-    drawScaleTier(ctx, model, geometry, position, xForTime, range, hitRegions, upper, true, y1, middle);
-    drawScaleTier(ctx, model, geometry, position, xForTime, range, hitRegions, lower, false, middle, y2);
+    const { interval: lower, slot: lowerSlot } = selectScaleInterval(ctx, options, range, pixels);
+    const upper = upperScaleInterval(lower);
+    const [upperY1, upperY2, lowerY1, lowerY2] = position === "top" ? [y1, middle, middle, y2] : [middle, y2, y1, middle];
+    if (upper) drawScaleTier(ctx, model, geometry, position, xForTime, range, hitRegions, upper, scaleFormatSlot(upper, true), true, upperY1, upperY2);
+    drawScaleTier(ctx, model, geometry, position, xForTime, range, hitRegions, lower, lowerSlot, false, lowerY1, lowerY2);
   }
   function drawScaleGuide(ctx, model, geometry, state, xForTime) {
     if (!state.guide || state.guide.x < geometry.timeline.x1 || state.guide.x > geometry.timeline.x2) return null;
@@ -7394,7 +8006,8 @@ ${offset}
     ctx.fillRect(0, 0, width, height);
     ctx.font = `12px ${options.fontFamily}`;
     const allLabels = Object.values(model.normalized.entities).map((entity) => entity.style.label);
-    const autoWidth = Math.min(width * 0.55, Math.max(90, ...allLabels.map((label) => ctx.measureText(label).width + 58)));
+    ctx.font = `${options.entities.standardRowHeight * 0.65}px ${options.fontFamily}`;
+    const autoWidth = Math.min(width * 0.95, LABEL_X + LABEL_PAD + Math.max(0, ...allLabels.map((label) => ctx.measureText(truncate2(ctx, label, Infinity, options.entities.truncateLabelsAt)).width)));
     const labelWidth = state.labelAreaMode === "fixed" ? Math.max(40, Math.min(width - 40, state.labelAreaWidth)) : autoWidth;
     const chartAvailable = options.scales.wrapping === "off" && Object.keys(model.normalized.charts).length > 0;
     const contentHeight = Math.max(0, height - top - bottom);
@@ -7442,11 +8055,6 @@ ${offset}
     drawScale(ctx, model, geometry, "top", xForTime, range, hitRegions);
     drawScale(ctx, model, geometry, "bottom", xForTime, range, hitRegions);
     const scaleGuide = drawScaleGuide(ctx, model, geometry, state, xForTime);
-    ctx.strokeStyle = "#9aa5b1";
-    ctx.beginPath();
-    ctx.moveTo(labelWidth + 0.5, top);
-    ctx.lineTo(labelWidth + 0.5, height - bottom);
-    ctx.stroke();
     hitRegions.push({ targetType: "labelAreaBorder", id: "_labelAreaBorder", x1: labelWidth - 4, x2: labelWidth + 4, y1: top, y2: height - bottom });
     if (rows.lens) {
       const lensY1 = rows.rows[rows.lens.start]?.y1 || events.y1;
@@ -8315,6 +8923,19 @@ void main() { gl_FragColor = v_color; }`;
     colourCache.set(css, out);
     return out;
   }
+  var stream = () => ({ a: new Float32Array(4096), n: 0 });
+  function reserve(s, k) {
+    if (s.n + k > s.a.length) {
+      const next = new Float32Array(Math.max(s.a.length * 2, s.n + k));
+      next.set(s.a.subarray(0, s.n));
+      s.a = next;
+    }
+    return s.a;
+  }
+  var used = (s) => s.a.subarray(0, s.n);
+  var QUAD_X = [-1, 1, 1, -1, 1, -1];
+  var QUAD_Y = [-1, -1, 1, -1, 1, 1];
+  var NO_FILL = [0, 0, 0, 0];
   function createGLLayer(container, overlay) {
     const canvas = document.createElement("canvas");
     const gl = canvas.getContext("webgl", { premultipliedAlpha: false, antialias: true, preserveDrawingBuffer: true });
@@ -8333,15 +8954,44 @@ void main() { gl_FragColor = v_color; }`;
     Object.assign(overlay.style, { position: "relative", zIndex: "1" });
     const buffer = gl.createBuffer();
     const lineBuffer = gl.createBuffer();
-    let rings = [];
-    let discs = [];
-    let lines = [];
+    const rings = stream();
+    const discs = stream();
+    const lines = stream();
     let size = { w: 1, h: 1 };
     let ordered = false;
     let shade = 0;
     let runs = [];
     const DISC_STRIDE = 17;
     const LINE_STRIDE = 6;
+    const uniform = {
+      discSize: gl.getUniformLocation(disc, "u_size"),
+      discShade: gl.getUniformLocation(disc, "u_shade"),
+      lineSize: gl.getUniformLocation(line, "u_size")
+    };
+    function quad(out, x, y, hw, hh, f, b, bw, box, alpha) {
+      const a = reserve(out, 6 * DISC_STRIDE);
+      let i = out.n;
+      for (let k = 0; k < 6; k++) {
+        a[i++] = QUAD_X[k];
+        a[i++] = QUAD_Y[k];
+        a[i++] = x;
+        a[i++] = y;
+        a[i++] = hw;
+        a[i++] = hh;
+        a[i++] = f[0];
+        a[i++] = f[1];
+        a[i++] = f[2];
+        a[i++] = f[3];
+        a[i++] = b[0];
+        a[i++] = b[1];
+        a[i++] = b[2];
+        a[i++] = b[3];
+        a[i++] = bw;
+        a[i++] = box;
+        a[i++] = alpha;
+      }
+      out.n = i;
+    }
     function mark(kind, start) {
       if (!ordered) return;
       const last = runs[runs.length - 1];
@@ -8380,25 +9030,24 @@ void main() { gl_FragColor = v_color; }`;
         const bg = parseColour(background || "#ffffff");
         gl.clearColor(bg[0], bg[1], bg[2], bg[3]);
         gl.clear(gl.COLOR_BUFFER_BIT);
-        rings = [];
-        discs = [];
-        lines = [];
+        rings.n = 0;
+        discs.n = 0;
+        lines.n = 0;
       },
       /** A node body: centre, half extents (px), box?, fill, border colour, border width (px), alpha. */
       disc(x, y, hw, hh, box, fill, border, bw, alpha = 1) {
         const f = parseColour(fill);
         const b = parseColour(border || fill);
-        const corners = [[-1, -1], [1, -1], [1, 1], [-1, -1], [1, 1], [-1, 1]];
-        mark("disc", discs.length / DISC_STRIDE);
-        corners.forEach(([cx, cy]) => discs.push(cx, cy, x, y, hw + bw, hh + bw, ...f, ...b, bw, box ? 1 : 0, alpha));
+        mark("disc", discs.n / DISC_STRIDE);
+        quad(discs, x, y, hw + bw, hh + bw, f, b, bw, box ? 1 : 0, alpha);
       },
       /** A halo ring centred at (x, y): radius to the ring's centre line, width w (px). */
       ring(x, y, radius, w, colour, alpha = 1) {
         const c = parseColour(colour);
         const half = radius + w / 2;
         const out = ordered ? discs : rings;
-        mark("disc", discs.length / DISC_STRIDE);
-        [[-1, -1], [1, -1], [1, 1], [-1, -1], [1, 1], [-1, 1]].forEach(([cx, cy]) => out.push(cx, cy, x, y, half, half, 0, 0, 0, 0, ...c, w, 0, alpha));
+        mark("disc", discs.n / DISC_STRIDE);
+        quad(out, x, y, half, half, NO_FILL, c, w, 0, alpha);
       },
       /** A straight segment of width `w` px, colour c1 at the start fading to c2 at the end. */
       line(x1, y1, x2, y2, w, c1, c2, alpha = 1) {
@@ -8409,49 +9058,44 @@ void main() { gl_FragColor = v_color; }`;
         const ny = dx / len * (w / 2);
         const a = parseColour(c1);
         const b = parseColour(c2 || c1);
-        const ca = [a[0], a[1], a[2], a[3] * alpha];
-        const cb = [b[0], b[1], b[2], b[3] * alpha];
-        mark("line", lines.length / LINE_STRIDE);
-        lines.push(
-          x1 + nx,
-          y1 + ny,
-          ...ca,
-          x1 - nx,
-          y1 - ny,
-          ...ca,
-          x2 - nx,
-          y2 - ny,
-          ...cb,
-          x1 + nx,
-          y1 + ny,
-          ...ca,
-          x2 - nx,
-          y2 - ny,
-          ...cb,
-          x2 + nx,
-          y2 + ny,
-          ...cb
-        );
+        mark("line", lines.n / LINE_STRIDE);
+        const out = reserve(lines, 6 * LINE_STRIDE);
+        let i = lines.n;
+        const vert = (px, py, c) => {
+          out[i++] = px;
+          out[i++] = py;
+          out[i++] = c[0];
+          out[i++] = c[1];
+          out[i++] = c[2];
+          out[i++] = c[3] * alpha;
+        };
+        vert(x1 + nx, y1 + ny, a);
+        vert(x1 - nx, y1 - ny, a);
+        vert(x2 - nx, y2 - ny, b);
+        vert(x1 + nx, y1 + ny, a);
+        vert(x2 - nx, y2 - ny, b);
+        vert(x2 + nx, y2 + ny, b);
+        lines.n = i;
       },
       flush() {
         gl.useProgram(disc);
-        gl.uniform1f(gl.getUniformLocation(disc, "u_shade"), shade);
+        gl.uniform1f(uniform.discShade, shade);
         gl.enable(gl.BLEND);
         gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
         gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
         const drawDiscs = (data) => {
           gl.useProgram(disc);
-          gl.uniform2f(gl.getUniformLocation(disc, "u_size"), size.w, size.h);
-          gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(data), gl.STREAM_DRAW);
+          gl.uniform2f(uniform.discSize, size.w, size.h);
+          gl.bufferData(gl.ARRAY_BUFFER, used(data), gl.STREAM_DRAW);
           bindAttrs(disc, [["a_corner", 2], ["a_center", 2], ["a_half", 2], ["a_fill", 4], ["a_border", 4], ["a_extra", 3]], 17);
-          gl.drawArrays(gl.TRIANGLES, 0, data.length / 17);
+          gl.drawArrays(gl.TRIANGLES, 0, data.n / 17);
         };
         if (ordered) {
-          const discLoc = gl.getUniformLocation(disc, "u_size");
-          const lineLoc = gl.getUniformLocation(line, "u_size");
-          gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(discs), gl.STREAM_DRAW);
+          const discLoc = uniform.discSize;
+          const lineLoc = uniform.lineSize;
+          gl.bufferData(gl.ARRAY_BUFFER, used(discs), gl.STREAM_DRAW);
           gl.bindBuffer(gl.ARRAY_BUFFER, lineBuffer);
-          gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(lines), gl.STREAM_DRAW);
+          gl.bufferData(gl.ARRAY_BUFFER, used(lines), gl.STREAM_DRAW);
           runs.forEach((run) => {
             if (run.kind === "disc") {
               gl.useProgram(disc);
@@ -8468,18 +9112,18 @@ void main() { gl_FragColor = v_color; }`;
           });
           return;
         }
-        if (rings.length) drawDiscs(rings);
-        if (lines.length) {
+        if (rings.n) drawDiscs(rings);
+        if (lines.n) {
           gl.useProgram(line);
-          gl.uniform2f(gl.getUniformLocation(line, "u_size"), size.w, size.h);
-          gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(lines), gl.STREAM_DRAW);
+          gl.uniform2f(uniform.lineSize, size.w, size.h);
+          gl.bufferData(gl.ARRAY_BUFFER, used(lines), gl.STREAM_DRAW);
           bindAttrs(line, [["a_pos", 2], ["a_color", 4]], 6);
-          gl.drawArrays(gl.TRIANGLES, 0, lines.length / 6);
+          gl.drawArrays(gl.TRIANGLES, 0, lines.n / 6);
         }
-        if (discs.length) drawDiscs(discs);
+        if (discs.n) drawDiscs(discs);
       },
       /** Counts from the last frame, for tests. */
-      stats: () => ({ rings: rings.length / (6 * 17), discs: discs.length / (6 * 17), segments: lines.length / (6 * 6) }),
+      stats: () => ({ rings: rings.n / (6 * 17), discs: discs.n / (6 * 17), segments: lines.n / (6 * 6) }),
       destroyed: false,
       destroy() {
         this.destroyed = true;
@@ -8896,6 +9540,12 @@ void main() { gl_FragColor = v_color; }`;
     function toWorld(sx, sy, v = view, size = viewSize()) {
       return { x: (sx - size.w / 2) / v.zoom - v.panX, y: (sy - size.h / 2) / v.zoom - v.panY };
     }
+    function offFrame(size, a, b = a, pad2 = 0) {
+      const m = Math.max(size.w, size.h) / 2 + pad2;
+      const ra = 4 * Math.max(a.r || 0, a.hw || 0, a.hh || 0);
+      const rb = 4 * Math.max(b.r || 0, b.hw || 0, b.hh || 0);
+      return Math.max(a.x + ra, b.x + rb) < -m || Math.min(a.x - ra, b.x - rb) > size.w + m || Math.max(a.y + ra, b.y + rb) < -m || Math.min(a.y - ra, b.y - rb) > size.h + m;
+    }
     function placeNode(node, v = view, size = viewSize()) {
       const half = worldHalf(node);
       let p;
@@ -8926,8 +9576,13 @@ void main() { gl_FragColor = v_color; }`;
       if (!is3D()) return ids;
       const depth = new Map(ids.map((id) => [id, placeNode(nodes[id], v, size)?.depth ?? 0]));
       if (depth.size) {
-        const all = [...depth.values()];
-        fogRange = { min: Math.min(...all), max: Math.max(...all) };
+        let min = Infinity;
+        let max = -Infinity;
+        depth.forEach((d) => {
+          if (d < min) min = d;
+          if (d > max) max = d;
+        });
+        fogRange = { min, max };
       }
       return [...ids].sort((a, b) => depth.get(b) - depth.get(a));
     }
@@ -9105,14 +9760,14 @@ void main() { gl_FragColor = v_color; }`;
         const node = nodes[id];
         if (shapes.has(id) || isComboNode(node) && node._combo.open) return;
         const p = place(node);
-        if (p) drawHalos(g, styledNode(node, sel.has(id)), p, v);
+        if (p && !offFrame(size, p)) drawHalos(g, styledNode(node, sel.has(id)), p, v);
       });
       const nodeDraws = [];
       visible.forEach((id) => {
         const node = nodes[id];
         if (shapes.has(id) || isComboNode(node) && node._combo.open) return;
         const p = place(node);
-        if (!p) return;
+        if (!p || offFrame(size, p)) return;
         nodeDraws.push({
           // 3D: sorted as if the disc sat on the node's camera side (one radius nearer), as in
           // the ECP engine, so a node covers the ends and arrowheads of its own links.
@@ -9296,7 +9951,7 @@ void main() { gl_FragColor = v_color; }`;
       aggregates.forEach((a, id) => {
         const first = a.members[0];
         list.push({
-          link: { ...first.link, id, t: void 0, w: Math.max(...a.members.map((m) => m.link.w || 1)) + Math.log2(a.members.length), ...aggStyles.get(id) },
+          link: { ...first.link, id, t: void 0, w: a.members.reduce((w, m) => Math.max(w, m.link.w || 1), -Infinity) + Math.log2(a.members.length), ...aggStyles.get(id) },
           e1: first.e1,
           e2: first.e2,
           rerouted: first.rerouted,
@@ -9317,6 +9972,7 @@ void main() { gl_FragColor = v_color; }`;
         pairSeen.set(key, idx + 1);
         if (!a || !b) return;
         const bend = (idx - (k - 1) / 2) * (k === 2 ? 80 : 40) * (e1 < e2 ? 1 : -1);
+        if (offFrame(size, a, b, Math.abs(link.off ?? bend) * v.zoom)) return;
         const selected = sel.has(link.id) || aggregateOf && aggregateOf.some((id) => sel.has(id));
         const draw = () => strokeLink(g, link, a, b, bend, v, selected, nodes[e1], nodes[e2], env, rerouted);
         if (collect) queue.push({ depth: (a.depth + b.depth) / 2, draw });
@@ -9747,11 +10403,12 @@ void main() { gl_FragColor = v_color; }`;
           drawGlyph(g, glyph, at.x, at.y, Math.min(hw, hh) * 0.32 * (glyph.e || 1), env);
         });
       };
+      const edgePad = Math.max(lw, (rawNode.bw ?? DEFAULT_BORDER_WIDTH) * (rawNode.e || 1) * s);
       const drawLabels = () => {
         const one = Array.isArray(node.t) && node.t.length === 1 ? node.t[0] : node.t;
         const simple = one && typeof one === "object" && one.fs === "auto" && !one.position && !one.fi && !one.padding && !one.b;
         if (node.t != null && typeof node.t === "object" && !simple) {
-          const boxes = drawLabelObjects(g, node, p, { w: hw, h: hh }, s, env);
+          const boxes = drawLabelObjects(g, node, p, { w: hw, h: hh }, s, env, edgePad);
           if (g === ctx) labelBoxes.set(node.id, boxes);
           return;
         }
@@ -9762,7 +10419,7 @@ void main() { gl_FragColor = v_color; }`;
         const offset = (chartOptions.labelOffset || 0) * s;
         const below = node.tc === false || node.tc === void 0 && node.u;
         if (below) {
-          drawTextBox(g, label, p.x, p.y + hh + (node.fs || 14) * s * 0.8 + offset, { fs: node.fs || 14, fc: node.fc || "#000", fbc: node.fbc, ff: family, fb: node.fb }, s, env);
+          drawTextBox(g, label, p.x, p.y + hh + edgePad + (node.fs || 14) * s * 0.6 + offset, { fs: node.fs || 14, fc: node.fc || "#000", fbc: node.fbc, ff: family, fb: node.fb }, s, env);
           return;
         }
         let lines;
@@ -10379,7 +11036,7 @@ void main() { gl_FragColor = v_color; }`;
           const name = layout.name || "organic";
           const fix = layout.fix || "adaptive";
           let fixed;
-          if (fix !== "adaptive" && (name === "organic" || name === "standard")) {
+          if (fix !== "adaptive" && name === "organic") {
             const touched = /* @__PURE__ */ new Set();
             Object.values(indexed.links).forEach((l) => {
               if (existing.has(l.id1) && !existing.has(l.id2)) touched.add(l.id1);
@@ -10718,7 +11375,7 @@ void main() { gl_FragColor = v_color; }`;
         });
         return moveNodes(targets, opts).then(() => opts.fit ? fitTo(Object.keys(targets), { animate: opts.animate !== false }) : void 0);
       },
-      layout(name = "standard", opts = {}) {
+      layout(name = "organic", opts = {}) {
         const ids = visibleIds().filter((id) => {
           const p = nodes[nodes[id].parentId];
           return !(p && isComboNode(p));

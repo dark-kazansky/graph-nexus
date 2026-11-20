@@ -471,6 +471,20 @@ await run('links leaving toward the camera stay off the node disc (line and arro
   return (line === 0 && head === 0) || { line, head };
 }));
 
+await run('off-frame culling keeps a link whose ends are both outside the view', () => page.evaluate(async () => {
+  await chart.load({ type: 'LinkChart', items: [
+    { type: 'node', id: 'farL', x: -5000, y: 0, c: '#888888' },
+    { type: 'node', id: 'farR', x: 5000, y: 0, c: '#888888' },
+    { type: 'link', id: 'across', id1: 'farL', id2: 'farR', c: '#ff0000', w: 8 },
+  ] });
+  await chart.viewOptions({ zoom: 1, offsetX: 0, offsetY: 0 }, { animate: false });
+  const img = new Image(); img.src = await chart.toDataURL(600, 400, { fit: 'view' }); await img.decode();
+  const c = document.createElement('canvas'); c.width = 600; c.height = 400;
+  const g = c.getContext('2d'); g.drawImage(img, 0, 0);
+  const d = g.getImageData(300, 200, 1, 1).data;
+  return (d[0] > 200 && d[1] < 80 && d[2] < 80) || [...d];
+}));
+
 await browser.close();
 const failed = results.filter(r => !r.ok);
 results.forEach(r => console.log(`${r.ok ? 'ok  ' : 'FAIL'}  ${r.name}${r.ok ? '' : `\n      ${r.detail}`}`));
