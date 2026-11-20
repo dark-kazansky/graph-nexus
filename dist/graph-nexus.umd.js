@@ -1543,14 +1543,17 @@ var GraphNexus = (() => {
   }
   function gridNeighbours3D(nodes, ids, cell) {
     const grid = /* @__PURE__ */ new Map();
-    const at = (i) => [nodes[ids[i]].x, nodes[ids[i]].y, nodes[ids[i]].z].map((c) => Math.floor(c / cell));
     ids.forEach((id, i) => {
-      const k = at(i).join();
+      const v = nodes[id];
+      const k = `${Math.floor(v.x / cell)},${Math.floor(v.y / cell)},${Math.floor(v.z / cell)}`;
       if (!grid.has(k)) grid.set(k, []);
       grid.get(k).push(i);
     });
     return (i) => {
-      const [gx, gy, gz] = at(i);
+      const v = nodes[ids[i]];
+      const gx = Math.floor(v.x / cell);
+      const gy = Math.floor(v.y / cell);
+      const gz = Math.floor(v.z / cell);
       const out = [];
       for (let x = gx - 1; x <= gx + 1; x++) for (let y = gy - 1; y <= gy + 1; y++) for (let z = gz - 1; z <= gz + 1; z++) {
         const list = grid.get(`${x},${y},${z}`);
@@ -9721,7 +9724,8 @@ void main() {
         if (flags.watermark !== false) drawWatermark(g, size, chartOptions.watermark, env);
       }
       const place = (node) => placeNode(node, v, size);
-      const visible = drawOrder(visibleIds(), v, size);
+      const ids = visibleIds();
+      const visible = drawOrder(ids, v, size);
       if (is3D()) env.project = (x, y, z) => camera.project(x, y, z, v, size);
       const shapes = chartOptions.legacyShapeNodeBehaviour ? new Set(visible.filter((id) => !isComboNode(nodes[id]) && typeof nodes[id].w === "number" && typeof nodes[id].h === "number")) : /* @__PURE__ */ new Set();
       shapes.forEach((id) => {
@@ -9844,7 +9848,7 @@ void main() {
       }
       if (!mapMode.isShown()) {
         drawNavigation(g, size, chartOptions);
-        const all = visibleIds();
+        const all = ids;
         const viewRect = (() => {
           const tl = toWorld(0, 0, v, size);
           const br = toWorld(size.w, size.h, v, size);
@@ -9965,14 +9969,15 @@ void main() {
         });
       });
       const pairKey = (d) => d.e1 < d.e2 ? `${d.e1}\0${d.e2}` : `${d.e2}\0${d.e1}`;
+      const keys = list.map(pairKey);
       const pairCount = /* @__PURE__ */ new Map();
-      list.forEach((d) => pairCount.set(pairKey(d), (pairCount.get(pairKey(d)) || 0) + 1));
+      keys.forEach((key) => pairCount.set(key, (pairCount.get(key) || 0) + 1));
       const pairSeen = /* @__PURE__ */ new Map();
       const queue = [];
       list.forEach(({ link, e1, e2, aggregateOf, rerouted }, i) => {
         const a = place(nodes[e1]);
         const b = place(nodes[e2]);
-        const key = pairKey(list[i]);
+        const key = keys[i];
         const k = pairCount.get(key);
         const idx = pairSeen.get(key) || 0;
         pairSeen.set(key, idx + 1);
@@ -10275,10 +10280,11 @@ void main() {
       if (link.bu) drawBubble(g, link.bu, mid.x, mid.y, s, env);
       g.globalAlpha = 1;
     }
+    const HALO_KEYS = Array.from({ length: 10 }, (_, i) => `ha${i}`);
     function drawHalos(g, node, p, v) {
       g.globalAlpha = (node.bg || node._bg ? bgAlpha() : 1) * (p.fog ?? 1);
       for (let i = 0; i < 10; i++) {
-        const halo = node[`ha${i}`];
+        const halo = node[HALO_KEYS[i]];
         if (!halo || !halo.c) continue;
         const e = node.e || 1;
         const s = p.s ?? v.zoom;

@@ -632,7 +632,8 @@ function createChart(container, initialOptions, onDestroy) {
       if (flags.watermark !== false) drawWatermark(g, size, chartOptions.watermark, env);
     }
     const place = node => placeNode(node, v, size);
-    const visible = drawOrder(visibleIds(), v, size);
+    const ids = visibleIds();
+    const visible = drawOrder(ids, v, size);
     // 3D: world -> screen for this frame, so links can draw 3D arrowheads.
     if (is3D()) env.project = (x, y, z) => camera.project(x, y, z, v, size);
 
@@ -773,7 +774,7 @@ function createChart(container, initialOptions, onDestroy) {
     // On-screen controls (not in exports).
     if (!mapMode.isShown()) {
       drawNavigation(g, size, chartOptions);
-      const all = visibleIds();
+      const all = ids; // this frame's visible nodes (a later edit queues another frame)
       const viewRect = (() => {
         const tl = toWorld(0, 0, v, size);
         const br = toWorld(size.w, size.h, v, size);
@@ -896,14 +897,15 @@ function createChart(container, initialOptions, onDestroy) {
     // more step 40 apart); the sign is relative to the unordered pair so links
     // drawn in opposite directions still spread to opposite sides.
     const pairKey = d => (d.e1 < d.e2 ? `${d.e1}\u0000${d.e2}` : `${d.e2}\u0000${d.e1}`);
+    const keys = list.map(pairKey);
     const pairCount = new Map();
-    list.forEach(d => pairCount.set(pairKey(d), (pairCount.get(pairKey(d)) || 0) + 1));
+    keys.forEach(key => pairCount.set(key, (pairCount.get(key) || 0) + 1));
     const pairSeen = new Map();
     const queue = [];
     list.forEach(({ link, e1, e2, aggregateOf, rerouted }, i) => {
       const a = place(nodes[e1]);
       const b = place(nodes[e2]);
-      const key = pairKey(list[i]);
+      const key = keys[i];
       const k = pairCount.get(key);
       const idx = pairSeen.get(key) || 0;
       pairSeen.set(key, idx + 1);
@@ -1260,11 +1262,12 @@ function createChart(container, initialOptions, onDestroy) {
     g.globalAlpha = 1;
   }
 
+  const HALO_KEYS = Array.from({ length: 10 }, (_, i) => `ha${i}`);
   function drawHalos(g, node, p, v) {
     g.globalAlpha = (node.bg || node._bg ? bgAlpha() : 1) * (p.fog ?? 1);
     // Halos ha0..ha9.
     for (let i = 0; i < 10; i++) {
-      const halo = node[`ha${i}`];
+      const halo = node[HALO_KEYS[i]];
       if (!halo || !halo.c) continue;
       // Ring centred at r, w wide, both in world units scaled with the node
       // (measured against the reference: ha0 {r: 34, w: 6} touches a bordered node).

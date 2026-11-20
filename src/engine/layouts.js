@@ -699,14 +699,16 @@ function forceComponent3D(nodes, ids, edges, opts) {
 /** 3D spatial hash: returns i -> indices of nodes in the same or adjacent cells. */
 function gridNeighbours3D(nodes, ids, cell) {
   const grid = new Map();
-  const at = i => [nodes[ids[i]].x, nodes[ids[i]].y, nodes[ids[i]].z].map(c => Math.floor(c / cell));
+  // Keys are `${gx},${gy},${gz}` cell coordinates (the same strings [gx, gy, gz].join() gives).
   ids.forEach((id, i) => {
-    const k = at(i).join();
+    const v = nodes[id];
+    const k = `${Math.floor(v.x / cell)},${Math.floor(v.y / cell)},${Math.floor(v.z / cell)}`;
     if (!grid.has(k)) grid.set(k, []);
     grid.get(k).push(i);
   });
   return i => {
-    const [gx, gy, gz] = at(i);
+    const v = nodes[ids[i]];
+    const gx = Math.floor(v.x / cell); const gy = Math.floor(v.y / cell); const gz = Math.floor(v.z / cell);
     const out = [];
     for (let x = gx - 1; x <= gx + 1; x++) for (let y = gy - 1; y <= gy + 1; y++) for (let z = gz - 1; z <= gz + 1; z++) {
       const list = grid.get(`${x},${y},${z}`);
