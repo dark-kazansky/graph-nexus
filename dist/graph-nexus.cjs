@@ -9245,34 +9245,49 @@ function runInWorker(items, method, opts, onProgress) {
 }
 function createGraphFacade(getItems, onProgress = () => {
 }, engineOptions = {}) {
-  const analysis = createGraphEngine(engineOptions);
-  const reload = () => analysis.load({ items: getItems() });
-  reload();
+  const engine = createGraphEngine(engineOptions);
+  let stale = true;
+  const reload = () => {
+    stale = true;
+  };
+  const graph = () => {
+    if (stale) {
+      stale = false;
+      engine.load({ items: getItems() });
+    }
+    return engine;
+  };
   const heavy = (method) => (opts = {}) => {
     const report = (p) => {
       onProgress(method, p);
       if (typeof opts.onProgress === "function") opts.onProgress(p);
     };
-    const local = () => analysis[method]({ ...opts, onProgress: report });
+    const local = () => graph()[method]({ ...opts, onProgress: report });
     const items = getItems();
     if (typeof Worker === "undefined" || items.length < WORKER_MIN_ITEMS) return local();
     return runInWorker(items, method, opts, report).catch(() => local());
   };
   return {
     reload,
-    load: (data) => analysis.load(data),
-    clear: () => analysis.clear(),
-    neighbours: (ids, opts) => analysis.neighbours(ids, opts),
-    degrees: (opts) => analysis.degrees(opts),
-    pageRank: (opts) => analysis.pageRank(opts),
-    eigenCentrality: (opts) => analysis.eigenCentrality(opts),
+    load: (data) => {
+      stale = false;
+      return engine.load(data);
+    },
+    clear: () => {
+      stale = false;
+      return engine.clear();
+    },
+    neighbours: (ids, opts) => graph().neighbours(ids, opts),
+    degrees: (opts) => graph().degrees(opts),
+    pageRank: (opts) => graph().pageRank(opts),
+    eigenCentrality: (opts) => graph().eigenCentrality(opts),
     closeness: heavy("closeness"),
     betweenness: heavy("betweenness"),
-    distances: (source, opts) => analysis.distances(source, opts),
-    components: (opts) => analysis.components(opts),
-    clusters: (opts) => analysis.clusters(opts),
-    kCores: (opts) => analysis.kCores(opts),
-    shortestPaths: (from, to, opts) => analysis.shortestPaths(from, to, opts)
+    distances: (source, opts) => graph().distances(source, opts),
+    components: (opts) => graph().components(opts),
+    clusters: (opts) => graph().clusters(opts),
+    kCores: (opts) => graph().kCores(opts),
+    shortestPaths: (from, to, opts) => graph().shortestPaths(from, to, opts)
   };
 }
 var MIN_LABEL_PX = 3.8;
@@ -9434,9 +9449,14 @@ function createChart(container, initialOptions, onDestroy) {
     ...Object.values(links)
   ];
   const graphFacade = createGraphFacade(underlying, (task, progress) => events.emit("progress", { task, progress }), { selfLinks: !!initialOptions.selfLinks });
+  let renderQueued = false;
   function changed() {
     graphFacade.reload();
-    render();
+    if (renderQueued) return;
+    renderQueued = true;
+    queueMicrotask(() => {
+      if (renderQueued) render();
+    });
   }
   const combos = createComboApi({
     nodes: () => nodes,
@@ -9647,6 +9667,7 @@ function createChart(container, initialOptions, onDestroy) {
     return globals.mode === "auto" && Object.keys(nodes).length > GL_AUTO_NODES;
   }
   function render() {
+    renderQueued = false;
     if (destroyed) return;
     if (holdRender) {
       heldRender = true;
@@ -9927,6 +9948,7 @@ function createChart(container, initialOptions, onDestroy) {
       } finally {
         holdRender = false;
         heldRender = false;
+        renderQueued = false;
       }
     }
     aggregates.forEach((a, id) => {

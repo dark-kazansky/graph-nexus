@@ -244,6 +244,27 @@ await run('map show/coords/hide with stub Leaflet', async () => {
   return ok && !chart.map().isShown() && seen.join() === 'showstart,showend,hidestart,hideend';
 });
 
+await run('API bursts redraw once; awaited edits are drawn; graph sees fresh edits', async () => {
+  await chart2.load({ type: 'LinkChart', items: [{ type: 'node', id: 'a', x: 0, y: 0, c: '#0000ff' }, { type: 'node', id: 'b', x: 100, y: 0 }] });
+  await chart2.viewOptions({ zoom: 1, offsetX: 0, offsetY: 0 }, { animate: false });
+  const canvas = [...document.querySelectorAll('#c2 canvas')].pop();
+  const g = canvas.getContext('2d');
+  let frames = 0;
+  const clear = g.clearRect;
+  g.clearRect = function (...args) { frames++; return clear.apply(this, args); };
+  try {
+    for (let i = 0; i < 50; i++) chart2.setProperties({ id: 'a', c: i % 2 ? '#00ff00' : '#ff0000' });
+    await chart2.setProperties({ id: 'a', c: '#ff0000' });
+  } finally { g.clearRect = clear; }
+  const k = canvas.width / 600;
+  const px = g.getImageData(Math.round(300 * k), Math.round(200 * k), 1, 1).data;
+  chart2.merge([{ type: 'link', id: 'ab', id1: 'a', id2: 'b' }]);
+  const degree = chart2.graph().degrees().a;
+  const ok = frames === 1 && px[0] > 200 && px[1] < 80 && px[2] < 80 && degree === 1;
+  if (!ok) throw new Error(JSON.stringify({ frames, px: [...px], degree }));
+  return true;
+});
+
 // Export
 await run('toDataURL', async () => (await chart.toDataURL(200, 100)).startsWith('data:image/png'));
 for (const type of ['png', 'jpeg', 'svg', 'pdf']) {

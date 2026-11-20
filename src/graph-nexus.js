@@ -83,32 +83,38 @@ function runInWorker(items, method, opts, onProgress) {
 }
 
 function createGraphFacade(getItems, onProgress = () => {}, engineOptions = {}) {
-  const analysis = createGraphEngine(engineOptions);
-  const reload = () => analysis.load({ items: getItems() });
-  reload();
+  const engine = createGraphEngine(engineOptions);
+  // reload() only marks the graph stale; it is rebuilt from the items on the next query,
+  // so a burst of edits costs one rebuild instead of one per edit.
+  let stale = true;
+  const reload = () => { stale = true; };
+  const graph = () => {
+    if (stale) { stale = false; engine.load({ items: getItems() }); }
+    return engine;
+  };
   // Slow measures report progress and, for large graphs, run off the main thread.
   const heavy = method => (opts = {}) => {
     const report = p => { onProgress(method, p); if (typeof opts.onProgress === 'function') opts.onProgress(p); };
-    const local = () => analysis[method]({ ...opts, onProgress: report });
+    const local = () => graph()[method]({ ...opts, onProgress: report });
     const items = getItems();
     if (typeof Worker === 'undefined' || items.length < WORKER_MIN_ITEMS) return local();
     return runInWorker(items, method, opts, report).catch(() => local());
   };
   return {
     reload,
-    load: data => analysis.load(data),
-    clear: () => analysis.clear(),
-    neighbours: (ids, opts) => analysis.neighbours(ids, opts),
-    degrees: opts => analysis.degrees(opts),
-    pageRank: opts => analysis.pageRank(opts),
-    eigenCentrality: opts => analysis.eigenCentrality(opts),
+    load: data => { stale = false; return engine.load(data); },
+    clear: () => { stale = false; return engine.clear(); },
+    neighbours: (ids, opts) => graph().neighbours(ids, opts),
+    degrees: opts => graph().degrees(opts),
+    pageRank: opts => graph().pageRank(opts),
+    eigenCentrality: opts => graph().eigenCentrality(opts),
     closeness: heavy('closeness'),
     betweenness: heavy('betweenness'),
-    distances: (source, opts) => analysis.distances(source, opts),
-    components: opts => analysis.components(opts),
-    clusters: opts => analysis.clusters(opts),
-    kCores: opts => analysis.kCores(opts),
-    shortestPaths: (from, to, opts) => analysis.shortestPaths(from, to, opts),
+    distances: (source, opts) => graph().distances(source, opts),
+    components: opts => graph().components(opts),
+    clusters: opts => graph().clusters(opts),
+    kCores: opts => graph().kCores(opts),
+    shortestPaths: (from, to, opts) => graph().shortestPaths(from, to, opts),
   };
 }
 
@@ -329,9 +335,18 @@ function createChart(container, initialOptions, onDestroy) {
   ];
   const graphFacade = createGraphFacade(underlying, (task, progress) => events.emit('progress', { task, progress }), { selfLinks: !!initialOptions.selfLinks });
 
+  /**
+   * Data changed: mark the analysis graph stale and redraw once at the end of the current
+   * task (a microtask), so a loop of API calls costs one frame, not one per call. Awaiting
+   * any API promise runs after it; only synchronous reads of the live canvas in the same
+   * task see the previous frame (toDataURL / export render their own copy, unaffected).
+   */
+  let renderQueued = false;
   function changed() {
     graphFacade.reload();
-    render();
+    if (renderQueued) return;
+    renderQueued = true;
+    queueMicrotask(() => { if (renderQueued) render(); });
   }
 
   const combos = createComboApi({
@@ -559,6 +574,7 @@ function createChart(container, initialOptions, onDestroy) {
   }
 
   function render() {
+    renderQueued = false; // a direct render supersedes a queued one
     if (destroyed) return;
     if (holdRender) { heldRender = true; return; }
     animating = false;
@@ -856,6 +872,7 @@ function createChart(container, initialOptions, onDestroy) {
       } finally {
         holdRender = false;
         heldRender = false; // this draw already includes whatever the handlers set
+        renderQueued = false; // ...including edits made through changed()
       }
     }
     aggregates.forEach((a, id) => {
