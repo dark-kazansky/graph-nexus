@@ -137,12 +137,36 @@ const LABEL_BLOCK_LINE = 1.04;
 /** Alphabetic baseline of the first line below the block's top, in font sizes. */
 const LABEL_BASELINE = 0.84;
 
+/**
+ * fitLabel's choice of lines does not depend on r (both limits scale with it), so it is
+ * cached per (family, text) with its widest line; fontPx is recomputed for each r.
+ * Cleared when web fonts finish loading, since widths measured earlier used a fallback font.
+ * ponytail: cleared wholesale at 20k entries; an LRU if label churn makes that thrash.
+ */
+const labelFits = new Map();
+if (typeof document !== 'undefined' && document.fonts) document.fonts.addEventListener('loadingdone', () => labelFits.clear());
+
 /** Best line breaking and font size for `text` inside a node of radius `r`. */
 function fitLabel(g, text, r, family) {
+  const key = `${family}\u0000${text}`;
+  let fit = labelFits.get(key);
+  if (!fit) {
+    fit = searchLabelFit(g, text, family);
+    if (labelFits.size >= 20000) labelFits.clear();
+    labelFits.set(key, fit);
+  }
+  if (!fit.widest) return { lines: [text], fontPx: 0 };
+  return { lines: fit.lines, fontPx: Math.min((LABEL_BOX_WIDTH * r) / fit.widest, (LABEL_MAX_FONT * r) / fit.lines.length) };
+}
+
+/** The line split fitLabel uses, with its widest line in em units (widest 0: nothing to draw). */
+function searchLabelFit(g, text, family) {
   const words = text.split(/\s+/).filter(Boolean);
   g.font = `100px ${family}`;
   const width = line => g.measureText(line).width / 100; // em units
-  let best = { lines: [text], fontPx: 0 };
+  // Scored at r = 1: the winner is the same for every r.
+  const r = 1;
+  let best = { lines: [text], fontPx: 0, widest: 0 };
   // ponytail: tries every split for up to 10 words (512 options); longer labels
   // fall back to one word per line.
   const n = words.length;
@@ -151,7 +175,7 @@ function fitLabel(g, text, r, family) {
   const consider = (lines) => {
     const widest = Math.max(...lines.map(width)) || 1;
     const fontPx = Math.min((LABEL_BOX_WIDTH * r) / widest, (LABEL_MAX_FONT * r) / lines.length);
-    if (fontPx > best.fontPx) best = { lines, fontPx };
+    if (fontPx > best.fontPx) best = { lines, fontPx, widest };
   };
   for (let mask = 0; mask < splits; mask++) {
     const lines = [];
@@ -872,6 +896,8 @@ function createChart(container, initialOptions, onDestroy) {
   }
 
   const ARROW_SCALE = { normal: 1, small: 0.7, large: 1.4, xlarge: 1.8 };
+  /** 3D arrowheads shorter than this on screen (px) skip the projected cone. */
+  const CONE_MIN_PX = 3;
 
   /** World radius of a node's outer edge (body plus outside border), as drawn. */
   const edgeRadius = node => worldRadius(node) + (node.b && !(node.donut && node.donut.v) ? (node.bw ?? DEFAULT_BORDER_WIDTH) * (node.e || 1) : 0);
@@ -894,22 +920,24 @@ function createChart(container, initialOptions, onDestroy) {
     const [centre, node, other] = sign > 0 ? [B, n2, A] : [A, n1, B];
     const away = centre.map((c, i) => (other[i] - c) / len); // from this end toward the other
     const point = d => centre.map((c, i) => c + away[i] * d);
+    // Same maths as project(...point(d)), without an array per bisection step.
+    const projectAt = d => project(centre[0] + away[0] * d, centre[1] + away[1] * d, centre[2] + away[2] * d);
     let lo = edgeRadius(node);
     if (lo >= len) return null;
-    let q = project(...point(lo));
+    let q = projectAt(lo);
     if (!q) return null;
     if (!outside(q)) {
       // Bisect for the disc rim; nothing to draw if even the far end is inside the disc.
       let hi = len;
-      const far = project(...point(hi));
+      const far = projectAt(hi);
       if (!far || !outside(far)) return null;
       for (let k = 0; k < 24; k++) {
         const mid = (lo + hi) / 2;
-        const m = project(...point(mid));
+        const m = projectAt(mid);
         if (!m || outside(m)) hi = mid; else lo = mid;
       }
       lo = hi;
-      q = project(...point(lo));
+      q = projectAt(lo);
       if (!q) return null;
     }
     return { at: point(lo), q, dir: away.map(c => -c), d: lo, len, point };
@@ -1064,7 +1092,9 @@ function createChart(container, initialOptions, onDestroy) {
       const r = outerOf(end, fromB ? n2 : n1, fromB ? -at.ux : at.ux, fromB ? -at.uy : at.uy);
       return q => Math.hypot(q.x - end.x, q.y - end.y) >= r;
     };
-    const cone = arrows && straight && env.project && (link.a1 || link.a2) ? coneHead(link, n1, n2, w, env.project) : null;
+    // ponytail: heads under CONE_MIN_PX draw as the flat 2D head; a cone that small is a
+    // few pixels either way and costs ~20 projections plus a hull. Lower it if tiny 3D heads matter.
+    const cone = arrows && straight && env.project && (link.a1 || link.a2) && head >= CONE_MIN_PX ? coneHead(link, n1, n2, w, env.project) : null;
     if (arrows && link.a2) {
       const c3 = !link.b2 && cone && cone(1, outsideDisc(true));
       if (c3) {

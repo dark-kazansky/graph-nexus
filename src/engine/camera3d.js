@@ -23,20 +23,18 @@ const KEYS = ['yaw', 'pitch', 'focal', 'targetX', 'targetY', 'targetZ'];
 
 export function createCamera3D(opts = {}) {
   const cam = { yaw: 0, pitch: 0, focal: 1500, targetX: 0, targetY: 0, targetZ: 0 };
+  // cos / sin of yaw and pitch, refreshed by set() (the only writer of cam), not per point.
+  let cy = 1; let sy = 0; let cp = 1; let sp = 0;
 
   function rotate(x, y, z) {
-    const cy = Math.cos(cam.yaw); const sy = Math.sin(cam.yaw);
     const x1 = x * cy + z * sy;
     const z1 = -x * sy + z * cy;
-    const cp = Math.cos(cam.pitch); const sp = Math.sin(cam.pitch);
     return { x: x1, y: y * cp - z1 * sp, z: y * sp + z1 * cp };
   }
 
   function unrotate(x, y, z) {
-    const cp = Math.cos(cam.pitch); const sp = Math.sin(cam.pitch);
     const y1 = y * cp + z * sp;
     const z1 = -y * sp + z * cp;
-    const cy = Math.cos(cam.yaw); const sy = Math.sin(cam.yaw);
     return { x: x * cy - z1 * sy, y: y1, z: x * sy + z1 * cy };
   }
 
@@ -47,6 +45,8 @@ export function createCamera3D(opts = {}) {
       KEYS.forEach(k => { if (Number.isFinite(next[k])) cam[k] = next[k]; });
       cam.pitch = Math.max(-MAX_PITCH, Math.min(MAX_PITCH, cam.pitch));
       cam.focal = Math.max(1, cam.focal);
+      cy = Math.cos(cam.yaw); sy = Math.sin(cam.yaw);
+      cp = Math.cos(cam.pitch); sp = Math.sin(cam.pitch);
     },
 
     /** Camera-space point: depth > 0 is behind the pivot plane, < 0 in front of it. */
@@ -100,6 +100,10 @@ export function convexHull(points) {
   return [...half(p), ...half([...p].reverse())];
 }
 
+// The cone's 16-point base ring, as cos / sin of (k / 16) * 2 pi.
+const RING_COS = Array.from({ length: 16 }, (_, k) => Math.cos((k / 16) * Math.PI * 2));
+const RING_SIN = Array.from({ length: 16 }, (_, k) => Math.sin((k / 16) * Math.PI * 2));
+
 /**
  * Screen outline of a 3D cone (an arrowhead): tip at `tip` (world [x, y, z]), pointing along
  * the unit vector `dir`, `length` long with a base of `radius`. `project(x, y, z)` returns
@@ -110,17 +114,17 @@ export function convexHull(points) {
 export function coneOutline(project, tip, dir, length, radius) {
   const cross = (p, q) => [p[1] * q[2] - p[2] * q[1], p[2] * q[0] - p[0] * q[2], p[0] * q[1] - p[1] * q[0]];
   const u0 = cross(dir, Math.abs(dir[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0]);
-  const ul = Math.hypot(...u0);
-  const u = u0.map(c => c / ul);
+  const ul = Math.hypot(u0[0], u0[1], u0[2]);
+  const u = [u0[0] / ul, u0[1] / ul, u0[2] / ul];
   const v = cross(dir, u);
-  const base3 = tip.map((c, i) => c - dir[i] * length);
-  const tipScreen = project(...tip);
-  const base = project(...base3);
+  const bx = tip[0] - dir[0] * length; const by = tip[1] - dir[1] * length; const bz = tip[2] - dir[2] * length;
+  const tipScreen = project(tip[0], tip[1], tip[2]);
+  const base = project(bx, by, bz);
   if (!tipScreen || !base) return null;
   const pts = [tipScreen];
   for (let k = 0; k < 16; k++) {
-    const t = (k / 16) * Math.PI * 2;
-    const q = project(...base3.map((c, i) => c + radius * (Math.cos(t) * u[i] + Math.sin(t) * v[i])));
+    const c = RING_COS[k]; const s = RING_SIN[k];
+    const q = project(bx + radius * (c * u[0] + s * v[0]), by + radius * (c * u[1] + s * v[1]), bz + radius * (c * u[2] + s * v[2]));
     if (!q) return null;
     pts.push(q);
   }
