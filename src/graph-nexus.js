@@ -57,13 +57,17 @@ const GL_AUTO_NODES = 3000;
 /** Graphs above this many items run betweenness / closeness in a web worker. */
 const WORKER_MIN_ITEMS = 600;
 
+/** Layouts of at least this many nodes run in a web worker (smaller ones stay synchronous). */
+const LAYOUT_WORKER_MIN_NODES = 1000;
+
 /**
- * Runs an engine measure in a module worker; rejects if workers are unavailable.
+ * Runs `message` in the module worker (an engine measure, or a layout); rejects if workers are
+ * unavailable or the message cannot be cloned.
  * ponytail: Vite / webpack 5 / native ESM emit this worker from the `new URL(…, import.meta.url)`
  * pattern; esbuild bundles and dist/ CJS+UMD have no import.meta.url, so the caller falls back to
  * the main thread (correct, just slower on big graphs). Inline a Blob worker if that matters.
  */
-function runInWorker(items, method, opts, onProgress) {
+function runInWorker(message, onProgress = () => {}) {
   return new Promise((resolve, reject) => {
     let worker;
     try {
@@ -76,8 +80,7 @@ function runInWorker(items, method, opts, onProgress) {
     };
     worker.onerror = err => { worker.terminate(); reject(err); };
     try {
-      const { onProgress: _ignored, ...plain } = opts || {};
-      worker.postMessage({ items: JSON.parse(JSON.stringify(items)), method, opts: plain });
+      worker.postMessage(message);
     } catch (err) { worker.terminate(); reject(err); }
   });
 }
@@ -98,7 +101,10 @@ function createGraphFacade(getItems, onProgress = () => {}, engineOptions = {}) 
     const local = () => graph()[method]({ ...opts, onProgress: report });
     const items = getItems();
     if (typeof Worker === 'undefined' || items.length < WORKER_MIN_ITEMS) return local();
-    return runInWorker(items, method, opts, report).catch(() => local());
+    const { onProgress: _ignored, ...plain } = opts;
+    let message;
+    try { message = { items: JSON.parse(JSON.stringify(items)), method, opts: plain }; } catch { return local(); }
+    return runInWorker(message, report).catch(() => local());
   };
   return {
     reload,
@@ -2372,22 +2378,38 @@ function createChart(container, initialOptions, onDestroy) {
         if (a !== b && work[a] && work[b]) routed[l.id] = { ...l, id1: a, id2: b };
       });
       events.emit('progress', { task: 'layout', progress: 0 });
-      try { runLayout(name, work, routed, { dimensions: chartOptions.view3d ? 3 : 2, ...opts }); } catch (err) { return Promise.reject(err); }
-      // Link shapes: 'curved' leaves and enters nodes along the layout's axis
-      // (hierarchy / sequential); `straighten` (default) clears manual offsets.
-      const axis = (opts.orientation === 'left' || opts.orientation === 'right') ? 'horizontal' : 'vertical';
-      const curved = opts.linkShape === 'curved' && (name === 'hierarchy' || name === 'sequential');
-      Object.keys(routed).forEach(lid => {
-        const link = links[lid];
-        if (curved) link._path = axis; else delete link._path;
-        if (opts.straighten !== false) delete link.off;
-      });
-      const fit = opts.fit !== false;
-      const animate = opts.animate !== false;
-      return moveNodes(work, { animate, time: opts.time, easing: opts.easing }).then(() => {
-        events.emit('progress', { task: 'layout', progress: 1 });
-        return fit ? fitTo(ids, { animate, time: 300 }) : undefined;
-      });
+      const args = { dimensions: chartOptions.view3d ? 3 : 2, ...opts };
+      const solve = () => { runLayout(name, work, routed, args); return work; };
+      // Then: link shapes ('curved' leaves and enters nodes along the layout's axis for
+      // hierarchy / sequential; `straighten`, the default, clears manual offsets), move, fit.
+      const finish = placed => {
+        // A worker layout is async: skip nodes and links removed meanwhile.
+        const live = {};
+        Object.keys(placed).forEach(id => { if (nodes[id]) live[id] = placed[id]; });
+        const axis = (opts.orientation === 'left' || opts.orientation === 'right') ? 'horizontal' : 'vertical';
+        const curved = opts.linkShape === 'curved' && (name === 'hierarchy' || name === 'sequential');
+        Object.keys(routed).forEach(lid => {
+          const link = links[lid];
+          if (!link) return;
+          if (curved) link._path = axis; else delete link._path;
+          if (opts.straighten !== false) delete link.off;
+        });
+        const fit = opts.fit !== false;
+        const animate = opts.animate !== false;
+        return moveNodes(live, { animate, time: opts.time, easing: opts.easing }).then(() => {
+          events.emit('progress', { task: 'layout', progress: 1 });
+          return fit ? fitTo(ids.filter(id => nodes[id]), { animate, time: 300 }) : undefined;
+        });
+      };
+      // Big layouts run in the worker so the page stays responsive; any failure there (no
+      // worker, uncloneable data, an error) runs it here instead, so results match either way.
+      if (ids.length >= LAYOUT_WORKER_MIN_NODES && typeof Worker !== 'undefined') {
+        return runInWorker({ layout: name, nodes: work, links: routed, opts: args })
+          .catch(() => solve())
+          .then(placed => (destroyed ? undefined : finish(placed)));
+      }
+      try { solve(); } catch (err) { return Promise.reject(err); }
+      return finish(work);
     },
 
     createLink(id, linkId, opts = {}) {

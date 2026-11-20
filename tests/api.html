@@ -59,6 +59,28 @@ await run('layout hierarchy levels top->down', async () => {
 });
 await run('layout unknown rejects', () => chart.layout('nope').then(() => false, () => true));
 await run('layout animated resolves', () => chart.layout('organic', { time: 100 }).then(() => true));
+await run('big layout runs in a worker with main-thread results', async () => {
+  const { runLayout } = await import('../src/engine/layouts.js');
+  const host = document.createElement('div'); host.style.cssText = 'width:400px;height:300px'; document.body.appendChild(host);
+  const big = await GraphNexus.create({ container: host, options: { navigation: { shown: false }, overview: { icon: false } } });
+  try {
+    const bigItems = [];
+    for (let i = 0; i < 1500; i++) bigItems.push({ type: 'node', id: `b${i}`, x: Math.sin(i) * 400, y: Math.cos(i * 1.7) * 400 });
+    for (let i = 1; i < 1500; i++) bigItems.push({ type: 'link', id: `bl${i}`, id1: `b${i}`, id2: `b${(i * 7) % i}` });
+    await big.load({ type: 'LinkChart', items: bigItems });
+    // Expected: the same layout run here on copies of the same input.
+    const ns = {}; const ls = {};
+    bigItems.forEach(it => { const c = { ...big.getItem(it.id) }; if (it.type === 'node') ns[it.id] = c; else ls[it.id] = c; });
+    runLayout('organic', ns, ls, { dimensions: 2, animate: false, consistent: true });
+    let ticked = false; let resolvedFirst = false;
+    setTimeout(() => { ticked = true; }, 0);
+    await big.layout('organic', { animate: false, consistent: true }).then(() => { resolvedFirst = !ticked; });
+    const off = Object.keys(ns).filter(id => big.getItem(id).x !== ns[id].x || big.getItem(id).y !== ns[id].y).length;
+    const rejects = await big.layout('nope').then(() => false, () => true);
+    if (off || resolvedFirst || !rejects) throw new Error(JSON.stringify({ off, resolvedFirst, rejects }));
+    return true;
+  } finally { big.destroy(); host.remove(); }
+});
 await run('arrange grid/circle/radial', async () => {
   await chart.arrange('grid', ['n1', 'n2', 'n3', 'n4'], { animate: false });
   await chart.arrange('circle', ['n1', 'n2', 'n3'], { animate: false, position: 'absolute', x: 0, y: 0 });

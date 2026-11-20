@@ -9207,7 +9207,9 @@ void main() {
   var globals = { corsAdapter: null, paths: {}, mode: "auto", renderers: /* @__PURE__ */ new Set() };
   var GL_AUTO_NODES = 3e3;
   var WORKER_MIN_ITEMS = 600;
-  function runInWorker(items, method, opts, onProgress) {
+  var LAYOUT_WORKER_MIN_NODES = 1e3;
+  function runInWorker(message, onProgress = () => {
+  }) {
     return new Promise((resolve, reject) => {
       let worker;
       try {
@@ -9230,8 +9232,7 @@ void main() {
         reject(err);
       };
       try {
-        const { onProgress: _ignored, ...plain } = opts || {};
-        worker.postMessage({ items: JSON.parse(JSON.stringify(items)), method, opts: plain });
+        worker.postMessage(message);
       } catch (err) {
         worker.terminate();
         reject(err);
@@ -9260,7 +9261,14 @@ void main() {
       const local = () => graph()[method]({ ...opts, onProgress: report });
       const items = getItems();
       if (typeof Worker === "undefined" || items.length < WORKER_MIN_ITEMS) return local();
-      return runInWorker(items, method, opts, report).catch(() => local());
+      const { onProgress: _ignored, ...plain } = opts;
+      let message;
+      try {
+        message = { items: JSON.parse(JSON.stringify(items)), method, opts: plain };
+      } catch {
+        return local();
+      }
+      return runInWorker(message, report).catch(() => local());
     };
     return {
       reload,
@@ -11392,25 +11400,41 @@ void main() {
           if (a !== b && work[a] && work[b]) routed[l.id] = { ...l, id1: a, id2: b };
         });
         events.emit("progress", { task: "layout", progress: 0 });
+        const args = { dimensions: chartOptions.view3d ? 3 : 2, ...opts };
+        const solve = () => {
+          runLayout(name, work, routed, args);
+          return work;
+        };
+        const finish = (placed) => {
+          const live = {};
+          Object.keys(placed).forEach((id) => {
+            if (nodes[id]) live[id] = placed[id];
+          });
+          const axis = opts.orientation === "left" || opts.orientation === "right" ? "horizontal" : "vertical";
+          const curved = opts.linkShape === "curved" && (name === "hierarchy" || name === "sequential");
+          Object.keys(routed).forEach((lid) => {
+            const link = links[lid];
+            if (!link) return;
+            if (curved) link._path = axis;
+            else delete link._path;
+            if (opts.straighten !== false) delete link.off;
+          });
+          const fit = opts.fit !== false;
+          const animate = opts.animate !== false;
+          return moveNodes(live, { animate, time: opts.time, easing: opts.easing }).then(() => {
+            events.emit("progress", { task: "layout", progress: 1 });
+            return fit ? fitTo(ids.filter((id) => nodes[id]), { animate, time: 300 }) : void 0;
+          });
+        };
+        if (ids.length >= LAYOUT_WORKER_MIN_NODES && typeof Worker !== "undefined") {
+          return runInWorker({ layout: name, nodes: work, links: routed, opts: args }).catch(() => solve()).then((placed) => destroyed ? void 0 : finish(placed));
+        }
         try {
-          runLayout(name, work, routed, { dimensions: chartOptions.view3d ? 3 : 2, ...opts });
+          solve();
         } catch (err) {
           return Promise.reject(err);
         }
-        const axis = opts.orientation === "left" || opts.orientation === "right" ? "horizontal" : "vertical";
-        const curved = opts.linkShape === "curved" && (name === "hierarchy" || name === "sequential");
-        Object.keys(routed).forEach((lid) => {
-          const link = links[lid];
-          if (curved) link._path = axis;
-          else delete link._path;
-          if (opts.straighten !== false) delete link.off;
-        });
-        const fit = opts.fit !== false;
-        const animate = opts.animate !== false;
-        return moveNodes(work, { animate, time: opts.time, easing: opts.easing }).then(() => {
-          events.emit("progress", { task: "layout", progress: 1 });
-          return fit ? fitTo(ids, { animate, time: 300 }) : void 0;
-        });
+        return finish(work);
       },
       createLink(id, linkId, opts = {}) {
         if (!nodes[id]) return Promise.reject(new Error(`createLink: no node ${id}`));
