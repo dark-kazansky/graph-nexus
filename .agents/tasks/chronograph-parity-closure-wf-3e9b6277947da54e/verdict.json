@@ -1,0 +1,50 @@
+{
+  "verdict": "CHANGES_REQUESTED",
+  "summary": "Recorded build, unit, browser, API, wrapper, type, docs, and package checks pass, but independent diff/reference inspection found unresolved directed-event and marker-rendering parity gaps, incomplete W01 geometry evidence, and an unrelated license-expiry bypass utility. Review document: .agents/tasks/chronograph-parity-closure-wf-3e9b6277947da54e/2026-11-19-004758-review.md",
+  "findings": [
+    {
+      "severity": "blocking",
+      "file": "src/engine/timeline/render.js",
+      "line": 241,
+      "issue": "Confirmed: directed event arrows are painted only for target roles, while Chronograph paints role-specific arrowheads for source and target joins; complex and many-to-many events therefore communicate different direction semantics.",
+      "required_change": "Port the reference source, target, and source-and-target arrow branches and add exact command or pixel comparisons for point, range, and many-to-many events."
+    },
+    {
+      "severity": "blocking",
+      "file": "src/engine/timeline/render.js",
+      "line": 402,
+      "issue": "Confirmed: marker circles are anchored on the timeline boundary, icons/text are offset only four/six pixels into the reserved margin, and colliding labels are discarded. Chronograph centers marker content in the 28-pixel margin and truncates labels against the next marker edge.",
+      "required_change": "Match the reference top/bottom marker centers and available-width truncation behavior, then compare exact symbol, text, and collision geometry against Chronograph."
+    },
+    {
+      "severity": "major",
+      "file": "tests/timeline-parity.html",
+      "line": 77,
+      "issue": "Confirmed: the W01 summary and range/group ping checks assert only independent qualitative shapes; they do not compare reference and current coordinates or pixel bounds, despite the parity matrix claiming fixed-time differential evidence.",
+      "required_change": "Use deterministic frame times and assert reference/current summary endpoints and ping x1/x2/y1/y2 within explicit tolerances before marking W01 closed."
+    },
+    {
+      "severity": "blocking",
+      "file": "references/license_control.py",
+      "line": 1,
+      "issue": "Confirmed: this post-baseline, unrelated utility finds and rewrites proprietary bundle time-gate thresholds to extend expiry, contrary to the task's approved omission of hidden expiry behavior and its unrelated-change constraint.",
+      "required_change": "Remove references/license_control.py from the task diff and correct the baseline-preservation evidence."
+    }
+  ],
+  "verification": {
+    "commands_reviewed": [
+      "npm run build && npm test && node tests/timeline-unit.mjs && npm run test:types && npm run test:wrappers (recorded PASS twice in f102e56)",
+      "BASE_URL=http://localhost:5050 npm run test:timeline && BASE_URL=http://localhost:5050 npm run test:api && BASE_URL=http://localhost:5050 npm run test:timeline:parity (recorded PASS: 30/30, 104/104, 25/25 in f102e56)",
+      "npm run test:wrappers (recorded PASS with controlled React/Vue/Angular lifecycle harnesses in f102e56)",
+      "sh \"API Document/tools/build.sh\" && npm pack --dry-run (recorded PASS: 97 pages, 0 broken links, 110 members, 0 drift, 621 packed files in f102e56)",
+      "scoped git diff --check, historical artifact diff, and SHA-256 checks (recorded PASS in f102e56)",
+      "git diff --stat and --name-status d9656a5e656090ca7eb730baf98729d1f845a815..HEAD (independently inspected; suites not re-run)"
+    ],
+    "gaps_without_evidence": [
+      "G07 marker edge placement and partial-label collision",
+      "G08 source/target arrow-role rendering",
+      "W01 summary segment geometry",
+      "W01 range/group ping boundary equivalence"
+    ]
+  }
+}

@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Map Mode — KeyLines Documentation | Cambridge Intelligence</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="../doc.css">
+</head>
+<body>
+<header class="site">
+  <div class="logo"><a href="../../site/index.html">Cambridge Intelligence</a></div>
+  <nav>
+    <a href="../../site/index.html">Home</a>
+    <a href="../../site/keylines.html">KeyLines</a>
+    <a href="../../site/kronograph.html">KronoGraph</a>
+  </nav>
+</header>
+<div class="doc-layout">
+<nav class="doc-nav">
+<div class="doc-nav-group"><h4>Installing Keylines</h4><ul>
+<li><a href="../installing/importing-keylines.html">Importing KeyLines</a></li>
+<li><a href="../installing/keylines-and-typescript.html">KeyLines and TypeScript</a></li>
+<li><a href="../installing/upgrading.html">Upgrading</a></li>
+<li><a href="../installing/using-keylines-with-angular.html">Using KeyLines with Angular</a></li>
+<li><a href="../installing/using-keylines-with-react.html">Using KeyLines with React</a></li>
+<li><a href="../installing/using-keylines-with-rollup.html">Using KeyLines with Rollup</a></li>
+<li><a href="../installing/using-keylines-with-vue.html">Using KeyLines with Vue</a></li>
+<li><a href="../installing/using-keylines-with-webpack.html">Using KeyLines with Webpack</a></li>
+<li><a href="../installing/using-keylines-with-plain-javascript.html">Using KeyLines with plain JavaScript</a></li>
+</ul></div>
+<div class="doc-nav-group"><h4>Basics</h4><ul>
+<li><a href="../basics/architecture.html">Architecture</a></li>
+<li><a href="../basics/chart-basics.html">Chart Basics</a></li>
+<li><a href="../basics/combos.html">Combos</a></li>
+<li><a href="../basics/events-basics.html">Events Basics</a></li>
+<li><a href="../basics/layout-basics.html">Layout Basics</a></li>
+<li><a href="../basics/loading-data.html">Loading Data</a></li>
+<li><a href="../basics/map-mode.html" class="current">Map Mode</a></li>
+<li><a href="../basics/time-bar.html">Time Bar</a></li>
+</ul></div>
+<div class="doc-nav-group"><h4>Features</h4><ul>
+<li><a href="../features/aggregate-links.html">Aggregate Links</a></li>
+<li><a href="../features/chart-export.html">Chart Export</a></li>
+<li><a href="../features/combos-concepts.html">Combos Concepts</a></li>
+<li><a href="../features/fonts-and-font-icons.html">Fonts and Font Icons</a></li>
+<li><a href="../features/graph-centrality.html">Graph Centrality</a></li>
+<li><a href="../features/graph-engine.html">Graph Engine</a></li>
+<li><a href="../features/node-and-combo-styling.html">Node and Combo Styling</a></li>
+<li><a href="../features/pdf-export.html">PDF Export</a></li>
+<li><a href="../features/right-to-left-text.html">Right-to-Left Text</a></li>
+<li><a href="../features/self-links.html">Self Links</a></li>
+<li><a href="../features/time-zones.html">Time Zones</a></li>
+</ul></div>
+<div class="doc-nav-group"><h4>Best Practices</h4><ul>
+<li><a href="../best-practices/asynchronous-javascript.html">Asynchronous JavaScript</a></li>
+<li><a href="../best-practices/coding-and-testing-tips.html">Coding and Testing Tips</a></li>
+<li><a href="../best-practices/cross-origin-images-cors.html">Cross-Origin Images (CORS)</a></li>
+<li><a href="../best-practices/image-formats.html">Image Formats</a></li>
+<li><a href="../best-practices/obfuscation-requirements.html">Obfuscation Requirements</a></li>
+<li><a href="../best-practices/resizing-components.html">Resizing Components</a></li>
+<li><a href="../best-practices/troubleshooting.html">Troubleshooting</a></li>
+</ul></div>
+<div class="doc-nav-group"><h4>Third Party Integrations</h4><ul>
+<li><a href="../integrations/angular-reference.html">Angular Reference</a></li>
+<li><a href="../integrations/neo4j-tutorial.html">Neo4j Tutorial</a></li>
+<li><a href="../integrations/popular-databases.html">Popular Databases</a></li>
+<li><a href="../integrations/react-reference.html">React Reference</a></li>
+<li><a href="../integrations/third-party-libraries.html">Third Party Libraries</a></li>
+<li><a href="../integrations/vue-reference.html">Vue Reference</a></li>
+<li><a href="../integrations/webgl.html">WebGL</a></li>
+</ul></div>
+<div class="doc-nav-group"><h4>About Keylines</h4><ul>
+<li><a href="../about/accessibility.html">Accessibility</a></li>
+<li><a href="../about/alpha-beta-features.html">Alpha_Beta Features</a></li>
+<li><a href="../about/deprecation-process.html">Deprecation Process</a></li>
+<li><a href="../about/performance.html">Performance</a></li>
+<li><a href="../about/security.html">Security</a></li>
+<li><a href="../about/supported-platforms.html">Supported Platforms</a></li>
+</ul></div>
+</nav>
+<main class="doc-content">
+<div class="kl-sidenavcontent documentation"><div class="row anchor" id="contents"><h1>Map Mode</h1><h3>Contents</h3><ul><li><a href="../basics/map-mode.html#intro">Introduction</a></li><li><a href="../basics/map-mode.html#leaflet">KeyLines and Leaflet</a></li><li><a href="../basics/map-mode.html#basics">Switching to map mode</a></li><li><a href="../basics/map-mode.html#maplayers">Using custom map layers</a></li><li><a href="../basics/map-mode.html#coords">Converting latitude and longitude to view coordinates</a></li><li><a href="../basics/map-mode.html#specialBehaviour">Special behaviour</a></li><li><a href="../basics/map-mode.html#seeAlso">See also</a></li></ul></div><div class="row anchor" id="intro"><div class="page-header"></div><h3>Introduction</h3><p>Map mode in KeyLines allows you to analyse geospatial data. 
+As long as graph data has latitude and longitude location properties, users can visualise
+chart items on a map.</p><p class="anchor" id="example">Map mode is also compatible with any map tile provider.</p><div class="mapwrapper"><div id="transitionwrapper"><input class="btn btn-kl span2" data-toggle="button" id="transition" type="button" value="Network Mode"/></div><div class="cichart" id="kl1"><div class="leaflet-container leaflet-touch leaflet-fade-anim leaflet-grab leaflet-touch-drag leaflet-touch-zoom" style="width: 1193px; height: 500px; position: relative; -webkit-tap-highlight-color: rgba(0, 0, 0, 0); background: rgb(221, 221, 221); cursor: auto;" tabindex="0"><div class="leaflet-pane leaflet-map-pane" style="transform: translate3d(0px, 0px, 0px);"><div class="leaflet-pane leaflet-tile-pane"><div class="leaflet-layer" style="z-index: 1; opacity: 1;"><div class="leaflet-tile-container leaflet-zoom-animated" style="z-index: 18; transform: translate3d(0px, 0px, 0px) scale(1);"><img alt="" class="leaflet-tile leaflet-tile-loaded" src="../assets/basics/12.png" style="width: 256px; height: 256px; transform: translate3d(485px, 213px, 0px); opacity: 1;"/><img alt="" class="leaflet-tile leaflet-tile-loaded" src="../assets/basics/11.png" style="width: 256px; height: 256px; transform: translate3d(485px, -43px, 0px); opacity: 1;"/><img alt="" class="leaflet-tile leaflet-tile-loaded" src="../assets/basics/12(1).png" style="width: 256px; height: 256px; transform: translate3d(229px, 213px, 0px); opacity: 1;"/><img alt="" class="leaflet-tile leaflet-tile-loaded" src="../assets/basics/12(2).png" style="width: 256px; height: 256px; transform: translate3d(741px, 213px, 0px); opacity: 1;"/><img alt="" class="leaflet-tile leaflet-tile-loaded" src="../assets/basics/13.png" style="width: 256px; height: 256px; transform: translate3d(485px, 469px, 0px); opacity: 1;"/><img alt="" class="leaflet-tile leaflet-tile-loaded" src="../assets/basics/11(1).png" style="width: 256px; height: 256px; transform: translate3d(229px, -43px, 0px); opacity: 1;"/><img alt="" class="leaflet-tile leaflet-tile-loaded" src="../assets/basics/11(2).png" style="width: 256px; height: 256px; transform: translate3d(741px, -43px, 0px); opacity: 1;"/><img alt="" class="leaflet-tile leaflet-tile-loaded" src="../assets/basics/13(1).png" style="width: 256px; height: 256px; transform: translate3d(229px, 469px, 0px); opacity: 1;"/><img alt="" class="leaflet-tile leaflet-tile-loaded" src="../assets/basics/13(2).png" style="width: 256px; height: 256px; transform: translate3d(741px, 469px, 0px); opacity: 1;"/><img alt="" class="leaflet-tile leaflet-tile-loaded" src="../assets/basics/12(3).png" style="width: 256px; height: 256px; transform: translate3d(-27px, 213px, 0px); opacity: 1;"/><img alt="" class="leaflet-tile leaflet-tile-loaded" src="../assets/basics/12(4).png" style="width: 256px; height: 256px; transform: translate3d(997px, 213px, 0px); opacity: 1;"/><img alt="" class="leaflet-tile leaflet-tile-loaded" src="../assets/basics/11(3).png" style="width: 256px; height: 256px; transform: translate3d(-27px, -43px, 0px); opacity: 1;"/><img alt="" class="leaflet-tile leaflet-tile-loaded" src="../assets/basics/11(4).png" style="width: 256px; height: 256px; transform: translate3d(997px, -43px, 0px); opacity: 1;"/><img alt="" class="leaflet-tile leaflet-tile-loaded" src="../assets/basics/13(3).png" style="width: 256px; height: 256px; transform: translate3d(-27px, 469px, 0px); opacity: 1;"/><img alt="" class="leaflet-tile leaflet-tile-loaded" src="../assets/basics/13(4).png" style="width: 256px; height: 256px; transform: translate3d(997px, 469px, 0px); opacity: 1;"/></div></div></div><div class="leaflet-pane leaflet-overlay-pane"><canvas class="leaflet-zoom-animated" height="500" id="KeyLines-chart-1" style="display: block; width: 1193px; height: 500px; touch-action: none; outline: none; -webkit-tap-highlight-color: rgba(0, 0, 0, 0); background: linear-gradient(rgba(255, 255, 255, 0) 0%, rgba(255, 255, 255, 0) 100%); position: absolute; z-index: 1000; transform-origin: 50% 50%; pointer-events: none; transform: translate3d(0px, 0px, 0px);" tabindex="8888" width="1193"></canvas></div><div class="leaflet-pane leaflet-shadow-pane"></div><div class="leaflet-pane leaflet-marker-pane"></div><div class="leaflet-pane leaflet-tooltip-pane"></div><div class="leaflet-pane leaflet-popup-pane"></div><div class="leaflet-proxy leaflet-zoom-animated" style="transform: translate3d(1903.9px, 3109.01px, 0px) scale(16);"></div></div><div class="leaflet-control-container"><div class="leaflet-top leaflet-left"><canvas class="leaflet-control" height="500" style="margin: 0px; pointer-events: none; width: 1193px; height: 500px;" width="1193"></canvas></div><div class="leaflet-top leaflet-right"></div><div class="leaflet-bottom leaflet-left"></div><div class="leaflet-bottom leaflet-right"><div class="leaflet-control-attribution leaflet-control"><a href="https://leafletjs.com/" title="A JavaScript library for interactive maps"><svg aria-hidden="true" class="leaflet-attribution-flag" height="8" viewbox="0 0 12 8" width="12" xmlns="http://www.w3.org/2000/svg"><path d="M0 0h12v4H0z" fill="#4C7BE1"></path><path d="M0 4h12v3H0z" fill="#FFD500"></path><path d="M0 7h12v1H0z" fill="#E0BC00"></path></svg> Leaflet</a> <span aria-hidden="true">|</span> © <a href="http://www.openstreetmap.org/copyright">OpenStreetMap</a></div></div></div></div></div></div><div id="thumbnails"><h4>Select Map Tiles</h4><div id="thumbnail-wrapper"><!-- --><div class="map-thumbnail"><a class="thumbnail" href="../basics/map-mode.html#thumbnails" id="tiles-open"><img class="saved" height="128" src="../assets/basics/openstreetmap.png" style="width: 173px; height: 128px" width="173"/></a></div><!-- --><div class="map-thumbnail"><a class="thumbnail" href="../basics/map-mode.html#thumbnails" id="tiles-cartodb"><img class="saved" height="128" src="../assets/basics/cartodb.png" style="width: 173px; height: 128px" width="173"/></a></div><!-- --><div class="map-thumbnail"><a class="thumbnail" href="../basics/map-mode.html#thumbnails" id="tiles-nasa"><img class="saved" height="128" src="../assets/basics/nasa.png" style="width: 173px; height: 128px" width="173"/></a></div><!-- --><div class="map-thumbnail"><a class="thumbnail" href="../basics/map-mode.html#thumbnails" id="tiles-esri-physical"><img class="saved" height="128" src="../assets/basics/physical.png" style="width: 173px; height: 128px" width="173"/></a></div><!-- --></div></div></div><div class="row anchor" id="leaflet"><div class="page-header"></div><h3>KeyLines and Leaflet</h3><p>To support map mode, you need to load
+<a href="https://leafletjs.com/">Leaflet.js</a>
+into the page before showing the map.
+We recommend using the version bundled in the <strong>./map</strong>
+directory of the <strong>keylines</strong> package.</p><p>You can include the <strong>keylines/map/leaflet.cjs</strong> JS bundle
+and <strong>keylines/map/leaflet.css</strong> stylesheet in your app as HTML tags:
+</p><pre class="prettyprint prettyprinted" style=""><code class="lang-html"><span class="tag">&lt;head&gt;</span><span class="pln">
+  </span><span class="tag">&lt;link</span><span class="pln"> </span><span class="atn">rel</span><span class="pun">=</span><span class="atv">"stylesheet"</span><span class="pln"> </span><span class="atn">type</span><span class="pun">=</span><span class="atv">"text/css"</span><span class="pln"> </span><span class="atn">href</span><span class="pun">=</span><span class="atv">"keylines/map/leaflet.css"</span><span class="tag">/&gt;</span><span class="pln">
+  </span><span class="tag">&lt;script</span><span class="pln"> </span><span class="atn">type</span><span class="pun">=</span><span class="atv">"text/javascript"</span><span class="pln"> </span><span class="atn">src</span><span class="pun">=</span><span class="atv">"keylines/map/leaflet.cjs"</span><span class="tag">&gt;&lt;/script&gt;</span><span class="pln">
+</span><span class="tag">&lt;/head&gt;</span></code></pre><p>Alternatively, you can include the JS bundle and stylesheet using a bundler such as 
+<a href="https://webpack.js.org/">Webpack</a>.</p><p>As Leaflet controls the chart background in map mode, many of the options controlling
+the view do not alter the chart in map mode. See
+<a href="../basics/map-mode.html#specialBehaviour">Special behaviour</a> for more information.
+</p><div class="notice"><div class="boxout" style="background-color: #00996412"><div class="boxout-icon"><i class="fa fa-info"></i></div><div class="boxout-body" style="padding-left: 42px">If KeyLines detects a Leaflet version older than 1.3.4, it'll throw an exception and the map won't be drawn.<br/>
+If a version between 1.3.4 - 1.9.0 is found, KeyLines draws the map and generates a warning in the developer console.<br/>
+If a version newer than 1.9.1 is found, KeyLines draws the map and generates a warning in the console.
+Newer versions may not have been tested but should function regardless.
+</div></div></div></div><div class="row anchor" id="basics"><div class="page-header"></div><h3>Switching to map mode</h3><p>KeyLines starts in network mode by default. To transition to map mode, call the
+<a href="https://keylines.io/reference.htm#Map_show">show()</a> function:
+</p><pre class="prettyprint prettyprinted" style=""><code:lang-js><span class="pln">chart</span><span class="pun">.</span><span class="pln">map</span><span class="pun">().</span><span class="pln">show</span><span class="pun">();</span></code:lang-js></pre><p>The chart places nodes according to the <a href="https://keylines.io/reference.htm#ItemFormat_Node_properties_pos">pos</a>
+object's latitude and longitude properties. As with <a href="https://keylines.io/reference.htm#ItemFormat_Node_properties_x">x</a>
+and <a href="https://keylines.io/reference.htm#ItemFormat_Node_properties_y">y</a> in network mode, if nodes don't
+have a <a href="https://keylines.io/reference.htm#ItemFormat_Node_properties_pos">pos</a> attribute, they're hidden in map mode.
+</p><pre class="prettyprint prettyprinted" style=""><code:lang-js><span class="pun">{</span><span class="pln"> id</span><span class="pun">:</span><span class="pln"> </span><span class="str">'a'</span><span class="pun">,</span><span class="pln"> type</span><span class="pun">:</span><span class="pln"> </span><span class="str">'node'</span><span class="pun">,</span><span class="pln"> pos</span><span class="pun">:</span><span class="pln"> </span><span class="pun">{</span><span class="pln"> lat</span><span class="pun">:</span><span class="pln"> </span><span class="lit">52.19794</span><span class="pun">,</span><span class="pln"> lng</span><span class="pun">:</span><span class="pln"> </span><span class="lit">0.12822</span><span class="pln"> </span><span class="pun">}</span><span class="pln"> </span><span class="pun">}</span></code:lang-js></pre><p>You can customise map mode behaviour by calling
+<a href="https://keylines.io/reference.htm#Map_options">chart.map().options()</a>. For example, to
+transition to map mode without an animation, set the 
+<a href="https://keylines.io/reference.htm#MapOptions_animate">animate</a>
+property:</p><pre class="prettyprint prettyprinted" style=""><code:lang-js><span class="pln">chart</span><span class="pun">.</span><span class="pln">map</span><span class="pun">().</span><span class="pln">options</span><span class="pun">({</span><span class="pln"> animate</span><span class="pun">:</span><span class="pln"> </span><span class="kwd">false</span><span class="pln"> </span><span class="pun">})</span><span class="pln">
+  </span><span class="pun">.</span><span class="kwd">then</span><span class="pun">(</span><span class="pln">chart</span><span class="pun">.</span><span class="pln">map</span><span class="pun">().</span><span class="pln">show</span><span class="pun">());</span></code:lang-js></pre><p>If you don't set the <a href="https://keylines.io/reference.htm#ChartOptions_backColour">backColour</a>
+or <a href="https://keylines.io/reference.htm#ChartOptions_gradient">gradient</a> chart options, the map
+will use Leaflet's default background colour (light grey) behind the tiles.
+</p></div><div class="row anchor" id="maplayers"><div class="page-header"></div><h3>Map Layers</h3><p>KeyLines integrates with Leaflet by adding its own tile, overlay and control layers.
+To set any options defined in the Leaflet API, use the 
+<a href="https://keylines.io/reference.htm#MapOptions_leaflet">leaflet</a> property in 
+<a href="https://keylines.io/reference.htm#MapOptions">chart.map().options()</a>.</p><p>To manipulate Leaflet
+directly, call <a href="https://keylines.io/reference.htm#Map_leafletMap">chart.map().leafletMap()</a>,
+which returns an object of type
+<code class="black">L.map</code>.
+You can use this to listen for map events and attach them to handler functions:</p><pre class="prettyprint prettyprinted" style=""><code:lang-js><span class="pln">chart</span><span class="pun">.</span><span class="pln">on</span><span class="pun">(</span><span class="str">'view-change'</span><span class="pun">,</span><span class="pln"> </span><span class="pun">()</span><span class="pln"> </span><span class="pun">=&gt;</span><span class="pln"> </span><span class="pun">{</span><span class="pln">
+  </span><span class="kwd">const</span><span class="pln"> zoom </span><span class="pun">=</span><span class="pln"> chart</span><span class="pun">.</span><span class="pln">map</span><span class="pun">().</span><span class="pln">leafletMap</span><span class="pun">().</span><span class="pln">getZoom</span><span class="pun">();</span><span class="pln">
+  chart</span><span class="pun">.</span><span class="pln">setProperties</span><span class="pun">({</span><span class="pln"> id</span><span class="pun">:</span><span class="pln"> </span><span class="str">'.'</span><span class="pun">,</span><span class="pln"> e</span><span class="pun">:</span><span class="pln"> </span><span class="typ">Math</span><span class="pun">.</span><span class="pln">pow</span><span class="pun">(</span><span class="pln">zoom </span><span class="pun">/</span><span class="pln"> </span><span class="lit">14</span><span class="pun">,</span><span class="pln"> </span><span class="lit">2</span><span class="pun">)</span><span class="pln"> </span><span class="pun">},</span><span class="pln"> </span><span class="kwd">true</span><span class="pun">);</span><span class="pln">
+</span><span class="pun">});</span></code:lang-js></pre><p>Read more about <code class="black">L.map</code> in the relevant version of the
+<a href="https://leafletjs.com/reference.html">Leaflet API Reference</a>.
+</p><h4>Custom map tiles</h4><p>Map tiles are managed by the Leaflet library and configured by KeyLines. You can use
+any tile provider you like, as is demonstrated in the <a href="../basics/map-mode.html#example">Map tiles examples</a>
+above.</p><p>To configure the tile layer, set the <a href="https://keylines.io/reference.htm#MapOptions_tiles">tiles</a>
+property in <a href="https://keylines.io/reference.htm#Map_options">chart.map().options()</a>:</p><pre class="prettyprint prettyprinted" style=""><code:lang-js><span class="pln">chart</span><span class="pun">.</span><span class="pln">map</span><span class="pun">().</span><span class="pln">options</span><span class="pun">({</span><span class="pln">
+  tiles</span><span class="pun">:</span><span class="pln"> </span><span class="pun">{</span><span class="pln">
+    id</span><span class="pun">:</span><span class="pln"> </span><span class="str">'tiles-open'</span><span class="pun">,</span><span class="pln">
+    url</span><span class="pun">:</span><span class="pln"> </span><span class="str">'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png'</span><span class="pun">,</span><span class="pln">
+    attribution</span><span class="pun">:</span><span class="pln"> </span><span class="str">'© OpenStreetMap'</span><span class="pun">,</span><span class="pln">
+    src</span><span class="pun">:</span><span class="pln"> </span><span class="str">'/im/mapbasics/openstreetmap.png'</span><span class="pun">,</span><span class="pln">
+    noWrap</span><span class="pun">:</span><span class="pln"> </span><span class="kwd">true</span><span class="pln">
+  </span><span class="pun">}</span><span class="pln">
+</span><span class="pun">});</span></code:lang-js></pre><p>If you don't specify a template in the <a href="https://keylines.io/reference.htm#MapOptions_tiles">url</a> property,
+KeyLines will use <a href="https://www.openstreetmap.org/">OpenStreetMap</a> as a default tile provider.
+If you don't want to create a tile layer, set
+<a href="https://keylines.io/reference.htm#MapOptions_tiles">tiles</a> to null.</p><p>Since KeyLines 5.0, map tiles wrap around the world by default. This means you won't
+display the edges of the map tiles, so you can see Asia to the west of Europe if you pan far
+enough.
+To disable the wrapping of map tiles, set <a href="https://keylines.io/reference.htm#MapOptions_tiles">noWrap</a> to true.</p><div class="notice"><div class="boxout" style="background-color: #00996412"><div class="boxout-icon"><i class="fa fa-info"></i></div><div class="boxout-body" style="padding-left: 42px">If you reference a map tile URL or object that's on a different domain to KeyLines, your
+browser will display it, but KeyLines won't be able to render it to a data URL.
+See <a href="../best-practices/cross-origin-images-cors.html">Cross-Origin Images (CORS)</a> for more info.
+</div></div></div><h4 class="anchor" id="view">View Changes</h4><p>You can limit pan boundaries and zoom levels using the 
+<code class="black">maxBounds</code>, 
+<code class="black">minZoom</code> and 
+<code class="black"> maxZoom</code> Leaflet properties on the
+Leaflet object. For example, to restrict the view to a particular area and prevent zooming in
+or out too far, use:</p><pre class="prettyprint prettyprinted" style=""><code:lang-js><span class="kwd">const</span><span class="pln"> southwest </span><span class="pun">=</span><span class="pln"> </span><span class="pun">[</span><span class="lit">42.2</span><span class="pun">,</span><span class="pln"> </span><span class="pun">-</span><span class="lit">71.3</span><span class="pun">];</span><span class="pln">
+</span><span class="kwd">const</span><span class="pln"> northeast </span><span class="pun">=</span><span class="pln"> </span><span class="pun">[</span><span class="lit">42.5</span><span class="pun">,</span><span class="pln"> </span><span class="pun">-</span><span class="lit">70.9</span><span class="pun">];</span><span class="pln">
+chart</span><span class="pun">.</span><span class="pln">map</span><span class="pun">().</span><span class="pln">options</span><span class="pun">({</span><span class="pln">
+  leaflet</span><span class="pun">:</span><span class="pln"> </span><span class="pun">{</span><span class="pln">
+    maxBounds</span><span class="pun">:</span><span class="pln"> </span><span class="pun">[</span><span class="pln">southwest</span><span class="pun">,</span><span class="pln"> northeast</span><span class="pun">],</span><span class="pln">
+    maxZoom</span><span class="pun">:</span><span class="pln"> </span><span class="lit">18</span><span class="pun">,</span><span class="pln">
+    minZoom</span><span class="pun">:</span><span class="pln"> </span><span class="lit">10</span><span class="pln">
+  </span><span class="pun">}</span><span class="pln">
+</span><span class="pun">});</span></code:lang-js></pre><p>You may also want to configure zoom behaviour using the
+<code class="black">zoomSnap</code> Leaflet property, as shown in our <a href="https://keylines.io/imagemaps.htm">Use Images As Maps</a> demo.
+Leaflet will snap the zoom to the nearest integer - but note that this can be restrictive if you have limited the viewport.
+</p><p>Read more about <code class="black">maxBounds</code>, <code class="black">minZoom</code>, <code class="black">maxZoom</code> and <code class="black">zoomSnap</code>
+in the relevant version of the <code class="black">L.map</code> options documentation in the
+<a href="https://leafletjs.com/reference.html">Leaflet API Reference</a>.</p><p>Leaflet supports additional functionality through plugins which you can add directly
+to the Leaflet map. Note that map mode is not tested against third party Leaflet plugins.
+</p><h4 class="anchor" id="eventsorder">Map mode events</h4><p>KeyLines, Leaflet and any map overlays you add all have their own events systems.
+Usually, the KeyLines events will fire first, then the overlays and finally the
+Leaflet events.</p><p>Most interaction behaviour will require you to combine the information from
+all these events to work out how the user has interacted with the chart, so it's usually a
+good idea to use the Leaflet events to trigger your functions, storing any data from
+KeyLines or overlay events to use once all the events have returned.
+</p></div><div class="row anchor" id="coords"><div class="page-header"></div><h3>Converting latitude and longitude to view coordinates</h3><p>You can convert latitude and longitude coordinates to view coordinates by accessing the <code class="black">L.latLng</code> Leaflet API:</p><pre class="prettyprint prettyprinted" style=""><code:lang-js><span class="kwd">const</span><span class="pln"> latLng </span><span class="pun">=</span><span class="pln"> L</span><span class="pun">.</span><span class="pln">latLng</span><span class="pun">(</span><span class="pln">lat</span><span class="pun">,</span><span class="pln"> lng</span><span class="pun">);</span><span class="pln">
+chart</span><span class="pun">.</span><span class="pln">map</span><span class="pun">().</span><span class="pln">leafletMap</span><span class="pun">().</span><span class="pln">getBounds</span><span class="pun">().</span><span class="pln">contains</span><span class="pun">(</span><span class="pln">latLng</span><span class="pun">);</span></code:lang-js></pre><p>Read more about <code class="black">L.latLng</code> in the relevant version of the
+<a href="https://leafletjs.com/reference.html">Leaflet API Reference</a>.
+</p></div><div class="row anchor" id="specialBehaviour"><div class="page-header"></div><h3>Special behaviour</h3><p>Some functionality in map mode is different to network mode:</p><ul><li>You can't drag nodes from their geographic position.</li><li>You can't open combos in map mode. Open combos in network mode are closed during the
+transition to map mode.</li><li>When the map is shown, the chart is automatically put into hand mode.</li><li>If you drag the map with hand mode enabled, returning from the drag handlers won't affect
+the drag action.</li><li>By default, Leaflet will zoom the chart in on a double-click (or double-tap).
+To disable this, set this in Leaflet directly:</li></ul><pre class="prettyprint prettyprinted" style=""><code class="lang-js"><span class="pln">chart</span><span class="pun">.</span><span class="pln">map</span><span class="pun">().</span><span class="pln">leafletMap</span><span class="pun">().</span><span class="pln">doubleClickZoom</span><span class="pun">.</span><span class="pln">disable</span><span class="pun">()</span></code></pre><ul></ul><p>Be aware of the following restrictions on chart API functions while the map is shown:</p></div><table class="table table-bordered"><tbody><tr><td><a href="https://keylines.io/reference.htm#Chart_arrange">arrange()</a></td><td>Do not call.</td></tr><tr><td><a href="https://keylines.io/reference.htm#Combo_combine">combo().combine()</a></td><td>Setting the <a href="https://keylines.io/reference.htm#Combo_combine_arguments_comboDefinition_open">open</a> property
+in the combo definition has no effect.</td></tr><tr><td><a href="https://keylines.io/reference.htm#Combo_open">combo().open()</a>  |  <a href="https://keylines.io/reference.htm#Combo_close">combo().close()</a></td><td>Do not call. Open combos are closed when transitioning to map mode
+and will be reopened when returning to network mode.</td></tr><tr><td><a href="https://keylines.io/reference.htm#Combo_transfer">combo().transfer()</a>  |  <a href="https://keylines.io/reference.htm#Combo_arrange">combo().arrange()</a></td><td>The arrangement of the items inside the combo may not be optimal when returning to network mode.</td></tr><tr><td><a href="https://keylines.io/reference.htm#Chart_createLink">createLink()</a></td><td>Do not call.</td></tr><tr><td><a href="https://keylines.io/reference.htm#Chart_export">export()</a></td><td><ul><li>The <a href="https://keylines.io/reference.htm#Chart_export_options_extents">extents</a> option is ignored
+and KeyLines always generates the on-screen view of the chart.</li><li>The <a href="https://keylines.io/reference.htm#Chart_export_options_fitTo">fitTo</a> option
+is ignored and the output size always corresponds to the size of the on-screen view.</li><li>For PDF export, if the on-screen view is larger than the
+<a href="https://keylines.io/reference.htm#Chart_export_options_doc_size">size</a> of the generated PDF,
+it is scaled to fit the size of the PDF.</li><li>The image may not include items from some custom Leaflet layers, including markers and shadows.</li></ul></td></tr><tr><td><a href="https://keylines.io/reference.htm#Chart_load">load()</a></td><td>Loading chart data after calling <a href="https://keylines.io/reference.htm#Map_show">chart.map().show()</a> clears any existing map and reverts to network mode.
+Load the chart data before moving to map mode or use <a href="https://keylines.io/reference.htm#Chart_merge">merge()</a> to load the data.</td></tr><tr><td><a href="https://keylines.io/reference.htm#Chart_layout">layout()</a></td><td>Do not call.</td></tr><tr><td><a href="https://keylines.io/reference.htm#Chart_options">options()</a></td><td>Do not change <a href="https://keylines.io/reference.htm#ChartOptions_bands">bands</a>,
+<a href="https://keylines.io/reference.htm#ChartOptions_overview">overview</a> or <a href="https://keylines.io/reference.htm#ChartOptions_watermark">watermark</a>.</td></tr><tr><td><a href="https://keylines.io/reference.htm#Chart_pan">pan()</a></td><td>Do not call. Pan the chart by accessing the <code class="black">flyTo</code> method for <code class="black">L.map</code> directly.
+See the relevant version of the
+<a href="https://leafletjs.com/reference.html">Leaflet API Reference</a>.</td></tr><tr><td><a href="https://keylines.io/reference.htm#Chart_merge">merge()</a>  |  <a href="https://keylines.io/reference.htm#Chart_setItem">setItem()</a></td><td>Do not use to set <a href="https://keylines.io/reference.htm#ItemFormat_Node_properties_x">x</a>
+or <a href="https://keylines.io/reference.htm#ItemFormat_Node_properties_y">y</a> properties.</td></tr><tr><td><a href="https://keylines.io/reference.htm#Chart_setProperties">setProperties()</a>  |  <a href="https://keylines.io/reference.htm#Chart_animateProperties">animateProperties()</a></td><td>Do not use to set <a href="https://keylines.io/reference.htm#ItemFormat_Node_properties_x">x</a>
+or <a href="https://keylines.io/reference.htm#ItemFormat_Node_properties_y">y</a> properties,
+or use regular expressions to set
+<a href="https://keylines.io/reference.htm#ItemFormat_Node_properties_pos_lat">lat</a> or 
+<a href="https://keylines.io/reference.htm#ItemFormat_Node_properties_pos_lng">lng</a> properties.</td></tr><tr><td><a href="https://keylines.io/reference.htm#Chart_show">show()</a></td><td>Should only be used to show nodes that have a
+<a href="https://keylines.io/reference.htm#ItemFormat_Node_properties_pos">pos</a> object with
+<a href="https://keylines.io/reference.htm#ItemFormat_Node_properties_pos_lat">lat</a> and
+<a href="https://keylines.io/reference.htm#ItemFormat_Node_properties_pos_lng">lng</a> properties.</td></tr><tr><td><a href="https://keylines.io/reference.htm#Chart_export">toDataURL()</a></td><td><ul><li>The <a href="https://keylines.io/reference.htm#Chart_toDataURL_options_fit">fit</a> option is ignored
+and KeyLines always generates the on-screen view of the chart.</li><li>The <a href="https://keylines.io/reference.htm#Chart_toDataURL_arguments_width">width</a> and
+<a href="https://keylines.io/reference.htm#Chart_toDataURL_arguments_height">height</a> parameters are ignored.</li><li>The image may not include items from some custom Leaflet layers, including markers and shadows.</li></ul></td></tr><tr><td><a href="https://keylines.io/reference.htm#Chart_viewOptions">viewOptions()</a></td><td>Do not call with arguments to update the view settings. See <a href="../basics/map-mode.html#view">View Changes</a>
+for more details.</td></tr><tr><td><a href="https://keylines.io/reference.htm#Chart_zoom">zoom()</a></td><td>Do not specify the <a href="https://keylines.io/reference.htm#Chart_zoom_options_time">time</a> option.
+Customise the animation time by accessing the <code class="black">flyTo</code> method for <code class="black">L.map</code> directly.
+See the relevant version of the
+<a href="https://leafletjs.com/reference.html">Leaflet API Reference</a>.
+</td></tr></tbody></table><div class="row anchor" id="seeAlso"><div class="page-header"></div><h3>See also</h3><p>Every map mode <a href="https://keylines.io/reference.htm#Map">function</a> and
+<a href="https://keylines.io/reference.htm#MapOptions">option</a> is documented in the 
+<a href="https://keylines.io/reference.htm#">API Reference</a>. 
+</p><p>Our <a href="https://keylines.io/demos.htm#maps">Map demos</a> provide examples of using map
+mode to visualise geospatial data, for example:</p><ul><li class="demo-thumb"><div class="demo-img"><a href="https://keylines.io/basicmap.htm"><img src="../assets/basics/basicmap.png" width="272"/></a></div><div class="demo-title"><h4><a href="https://keylines.io/basicmap.htm">Map-Based Networks</a></h4></div><div class="demo-desc"><p>A simple map example.</p></div></li><li class="demo-thumb"><div class="demo-img"><a href="https://keylines.io/imagemaps.htm"><img src="../assets/basics/imagemaps.png" width="272"/></a></div><div class="demo-title"><h4><a href="https://keylines.io/imagemaps.htm">Use Images as Maps</a></h4></div><div class="demo-desc"><p>A custom CRS using an image as a background.</p></div></li><li class="demo-thumb"><div class="demo-img"><a href="https://keylines.io/layers.htm"><img src="../assets/basics/layers.png" width="272"/></a></div><div class="demo-title"><h4><a href="https://keylines.io/layers.htm">Map Layers</a></h4></div><div class="demo-desc"><p>Use of geoJSON polygons to add interactive map regions.</p></div></li><li class="demo-thumb"><div class="demo-img"><a href="https://keylines.io/multimapcombine.htm"><img src="../assets/basics/multimapcombine.png" width="272"/></a></div><div class="demo-title"><h4><a href="https://keylines.io/multimapcombine.htm">Combos on Maps</a></h4></div><div class="demo-desc"><p>Reducing clutter by combining nodes at different zoom levels.</p></div></li></ul></div></div>
+</main>
+</div>
+<footer class="site">© 2011–2026 Cambridge Intelligence. All rights reserved.</footer>
+</body>
+</html>

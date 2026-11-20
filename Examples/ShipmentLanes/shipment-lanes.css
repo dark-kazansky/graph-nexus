@@ -1,0 +1,25 @@
+/* Fonts ship with graph-nexus (assets/fonts). */
+@font-face { font-family: 'Muli'; src: url('node_modules/graph-nexus/assets/fonts/Muli/Muli-Regular.ttf'); }
+@font-face { font-family: 'Muli'; font-weight: 700; src: url('node_modules/graph-nexus/assets/fonts/Muli/Muli-Bold.ttf'); }
+@font-face { font-family: 'FontAwesomeSolid'; font-weight: 900; src: url('node_modules/graph-nexus/assets/fonts/fontawesome/webfonts/fa-solid-900.woff2'); }
+
+:root { --ink: #1f1a17; --grey: #6b6560; --line: #e9dbd4; --bg: #fbf7f5; --brand: #c7141a; }
+
+html, body { height: 100%; margin: 0; background: var(--bg); color: var(--ink); font-family: 'Muli', sans-serif; }
+.demo { display: flex; height: 100%; gap: 16px; padding: 16px; box-sizing: border-box; }
+.chart-area { flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: #fff; }
+#chart { width: 100%; height: 100%; }
+.panel { width: 290px; padding: 4px 4px 0; }
+.panel h1 { margin: 0 0 8px; font-size: 1.4rem; }
+.panel h2 { margin: 20px 0 8px; font-size: .8rem; letter-spacing: .06em; text-transform: uppercase; color: var(--brand); }
+.lede, #status { color: var(--grey); font-size: .9rem; line-height: 1.45; }
+#status { margin-top: 20px; min-height: 4em; }
+.buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.buttons button {
+  padding: 7px 12px; font: 700 .85rem 'Muli', sans-serif; color: var(--ink);
+  background: #fff; border: 1px solid var(--line); border-radius: 8px; cursor: pointer;
+}
+.buttons button:hover { border-color: var(--brand); color: var(--brand); }
+.buttons button[aria-pressed="true"] { background: var(--brand); border-color: var(--brand); color: #fff; }
+.buttons button:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+@media (max-width: 760px) { .demo { flex-direction: column; } .panel { width: auto; } .chart-area { min-height: 60vh; } }

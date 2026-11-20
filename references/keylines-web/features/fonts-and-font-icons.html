@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Fonts and Font Icons — KeyLines Documentation | Cambridge Intelligence</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="../doc.css">
+</head>
+<body>
+<header class="site">
+  <div class="logo"><a href="../../site/index.html">Cambridge Intelligence</a></div>
+  <nav>
+    <a href="../../site/index.html">Home</a>
+    <a href="../../site/keylines.html">KeyLines</a>
+    <a href="../../site/kronograph.html">KronoGraph</a>
+  </nav>
+</header>
+<div class="doc-layout">
+<nav class="doc-nav">
+<div class="doc-nav-group"><h4>Installing Keylines</h4><ul>
+<li><a href="../installing/importing-keylines.html">Importing KeyLines</a></li>
+<li><a href="../installing/keylines-and-typescript.html">KeyLines and TypeScript</a></li>
+<li><a href="../installing/upgrading.html">Upgrading</a></li>
+<li><a href="../installing/using-keylines-with-angular.html">Using KeyLines with Angular</a></li>
+<li><a href="../installing/using-keylines-with-react.html">Using KeyLines with React</a></li>
+<li><a href="../installing/using-keylines-with-rollup.html">Using KeyLines with Rollup</a></li>
+<li><a href="../installing/using-keylines-with-vue.html">Using KeyLines with Vue</a></li>
+<li><a href="../installing/using-keylines-with-webpack.html">Using KeyLines with Webpack</a></li>
+<li><a href="../installing/using-keylines-with-plain-javascript.html">Using KeyLines with plain JavaScript</a></li>
+</ul></div>
+<div class="doc-nav-group"><h4>Basics</h4><ul>
+<li><a href="../basics/architecture.html">Architecture</a></li>
+<li><a href="../basics/chart-basics.html">Chart Basics</a></li>
+<li><a href="../basics/combos.html">Combos</a></li>
+<li><a href="../basics/events-basics.html">Events Basics</a></li>
+<li><a href="../basics/layout-basics.html">Layout Basics</a></li>
+<li><a href="../basics/loading-data.html">Loading Data</a></li>
+<li><a href="../basics/map-mode.html">Map Mode</a></li>
+<li><a href="../basics/time-bar.html">Time Bar</a></li>
+</ul></div>
+<div class="doc-nav-group"><h4>Features</h4><ul>
+<li><a href="../features/aggregate-links.html">Aggregate Links</a></li>
+<li><a href="../features/chart-export.html">Chart Export</a></li>
+<li><a href="../features/combos-concepts.html">Combos Concepts</a></li>
+<li><a href="../features/fonts-and-font-icons.html" class="current">Fonts and Font Icons</a></li>
+<li><a href="../features/graph-centrality.html">Graph Centrality</a></li>
+<li><a href="../features/graph-engine.html">Graph Engine</a></li>
+<li><a href="../features/node-and-combo-styling.html">Node and Combo Styling</a></li>
+<li><a href="../features/pdf-export.html">PDF Export</a></li>
+<li><a href="../features/right-to-left-text.html">Right-to-Left Text</a></li>
+<li><a href="../features/self-links.html">Self Links</a></li>
+<li><a href="../features/time-zones.html">Time Zones</a></li>
+</ul></div>
+<div class="doc-nav-group"><h4>Best Practices</h4><ul>
+<li><a href="../best-practices/asynchronous-javascript.html">Asynchronous JavaScript</a></li>
+<li><a href="../best-practices/coding-and-testing-tips.html">Coding and Testing Tips</a></li>
+<li><a href="../best-practices/cross-origin-images-cors.html">Cross-Origin Images (CORS)</a></li>
+<li><a href="../best-practices/image-formats.html">Image Formats</a></li>
+<li><a href="../best-practices/obfuscation-requirements.html">Obfuscation Requirements</a></li>
+<li><a href="../best-practices/resizing-components.html">Resizing Components</a></li>
+<li><a href="../best-practices/troubleshooting.html">Troubleshooting</a></li>
+</ul></div>
+<div class="doc-nav-group"><h4>Third Party Integrations</h4><ul>
+<li><a href="../integrations/angular-reference.html">Angular Reference</a></li>
+<li><a href="../integrations/neo4j-tutorial.html">Neo4j Tutorial</a></li>
+<li><a href="../integrations/popular-databases.html">Popular Databases</a></li>
+<li><a href="../integrations/react-reference.html">React Reference</a></li>
+<li><a href="../integrations/third-party-libraries.html">Third Party Libraries</a></li>
+<li><a href="../integrations/vue-reference.html">Vue Reference</a></li>
+<li><a href="../integrations/webgl.html">WebGL</a></li>
+</ul></div>
+<div class="doc-nav-group"><h4>About Keylines</h4><ul>
+<li><a href="../about/accessibility.html">Accessibility</a></li>
+<li><a href="../about/alpha-beta-features.html">Alpha_Beta Features</a></li>
+<li><a href="../about/deprecation-process.html">Deprecation Process</a></li>
+<li><a href="../about/performance.html">Performance</a></li>
+<li><a href="../about/security.html">Security</a></li>
+<li><a href="../about/supported-platforms.html">Supported Platforms</a></li>
+</ul></div>
+</nav>
+<main class="doc-content">
+<div class="kl-sidenavcontent documentation"><div class="row anchor" id="contents"><h1>Fonts and Font Icons</h1><h3>Contents</h3><ul><li><a href="../features/fonts-and-font-icons.html#intro">Introduction</a></li><li><a href="../features/fonts-and-font-icons.html#usingfonts">Using fonts</a></li><li><a href="../features/fonts-and-font-icons.html#usingfonticons">Using font icons</a><ul><li><a href="../features/fonts-and-font-icons.html#addingfonticons">Adding font icons</a></li><li><a href="../features/fonts-and-font-icons.html#custom">Custom font families</a></li><li><a href="../features/fonts-and-font-icons.html#fontweights">Font weights and Font Awesome 5</a></li></ul></li><li> <a href="../features/fonts-and-font-icons.html#fontproblems">Troubleshooting</a><ul><li><a href="../features/fonts-and-font-icons.html#fontIconsCORS">Cannot access fonts and font icons from another domain</a></li><li><a href="../features/fonts-and-font-icons.html#fonticonissue">Font icons missing in the chart</a></li><li><a href="../features/fonts-and-font-icons.html#loadfails">WebFontLoader failing to load fonts</a></li><li><a href="../features/fonts-and-font-icons.html#characters">Font families with whitespace and number in name not rendering correctly</a></li><li><a href="../features/fonts-and-font-icons.html#multibyte">Font icons not rendering correctly</a></li><li><a href="../features/fonts-and-font-icons.html#timeout">Slow loading performance</a></li><li><a href="../features/fonts-and-font-icons.html#fonticonmultiple">Slow loading performance when using multiple font families</a></li></ul></li></ul></div><div class="row anchor" id="intro"><div class="page-header"></div><h3>Introduction</h3><p>KeyLines lets you use custom fonts to match the fonts used in your applications.
+In addition, you can also add font icons to various items in the chart.
+</p><p class="text-center"><img src="../assets/features/fonticons-title.png" style="max-width: 650px;"/></p><p>For a demo example with custom fonts, head to our <a href="https://keylines.io/nodestyles.htm">Node Styles</a> demo.</p><p>To see font icons in use, take a look at our <a href="https://keylines.io/fonticons.htm">Icons and Images</a> demo
+or browse through other demos in our <a href="https://keylines.io/demos.htm">Demo gallery</a>.
+</p></div><div class="row anchor" id="usingfonts"><div class="page-header"></div><h3>Using fonts</h3><p>KeyLines uses 'sans-serif' as the default font family.
+To set a custom default font family, pass the name in the
+<a href="https://keylines.io/reference.htm#ChartOptions_fontFamily">fontFamily</a> chart option.</p><p>To set a font family for a chart item such as a node, link, label or a glyph,
+you can also set the <code class="black">ff</code> property of the item.
+</p></div><div class="row anchor" id="usingfonticons"><div class="page-header"></div><h3>Using font icons</h3><p>While images offer you more reliable cross-browser support,
+font icons offers better scalability and let you change the font icon colour dynamically.
+</p></div><div class="row anchor" id="addingfonticons"><h4 id="addingfonticons">Adding font icons</h4><p>To add a font icon, pass the Unicode value to the
+<a href="https://keylines.io/reference.htm#ItemFormat_FontIcon_properties_t">t</a> property 
+of the <a href="https://keylines.io/reference.htm#ItemFormat_Node_properties_fi">fi</a>
+property of the node or glyph.
+You can use
+<a href="https://keylines.io/reference.htm#KeyLines_getFontIcon">KeyLines.getFontIcon()</a>
+to look up a Unicode value from a class name.</p><p>For example, using Font Awesome, a 
+font icon on a node would look like this:</p><p></p><pre class="prettyprint prettyprinted" style=""><code class="lang-js"><span class="pun">{</span><span class="pln"> id</span><span class="pun">:</span><span class="pln"> </span><span class="str">'1'</span><span class="pun">,</span><span class="pln"> type</span><span class="pun">:</span><span class="pln"> </span><span class="str">'node'</span><span class="pun">,</span><span class="pln"> fi</span><span class="pun">:</span><span class="pln"> </span><span class="pun">{</span><span class="pln"> t</span><span class="pun">:</span><span class="pln"> </span><span class="typ">KeyLines</span><span class="pun">.</span><span class="pln">getFontIcon</span><span class="pun">(</span><span class="str">'fa-user'</span><span class="pun">)</span><span class="pln"> </span><span class="pun">}}</span></code></pre><p></p><p>Unless a font family is explicitly set on the item via the
+<a href="https://keylines.io/reference.htm#ItemFormat_Node_properties_ff">ff</a> property,
+the icon will be rendered from the family specified in the 
+<a href="https://keylines.io/reference.htm#ChartOptions_iconFontFamily">IconFontFamily</a> option.
+</p></div><div class="row anchor" id="custom"><h4>Custom font families</h4><p>Follow these steps to use custom font families in KeyLines:</p><ol><li>Download and reference the
+<a href="https://github.com/typekit/webfontloader">TypeKit WebFontLoader</a>
+or link to it directly:</li><p></p><pre class="prettyprint prettyprinted" style=""><code class="lang-html"><span class="tag">&lt;script</span><span class="pln"> </span><span class="atn">src</span><span class="pun">=</span><span class="atv">"js/webfontloader.js"</span><span class="pln"> </span><span class="atn">type</span><span class="pun">=</span><span class="atv">"text/javascript"</span><span class="tag">&gt;&lt;/script&gt;</span></code></pre><p></p><li>Update your application's CSS with <code class="black">@font-face</code>
+rules to load your chosen fonts. 
+For example, to load Muli Bold, use:</li><p> </p><pre class="prettyprint prettyprinted" style=""><code class="lang-css"><span class="lit">@font</span><span class="pun">-</span><span class="pln">face </span><span class="pun">{</span><span class="pln">
+  font</span><span class="pun">-</span><span class="pln">family</span><span class="pun">:</span><span class="pln"> </span><span class="str">'Muli'</span><span class="pun">;</span><span class="pln">
+  font</span><span class="pun">-</span><span class="pln">style</span><span class="pun">:</span><span class="pln"> normal</span><span class="pun">;</span><span class="pln">
+  font</span><span class="pun">-</span><span class="pln">weight</span><span class="pun">:</span><span class="pln"> bold</span><span class="pun">;</span><span class="pln">
+  src</span><span class="pun">:</span><span class="pln"> </span><span class="kwd">local</span><span class="pun">(</span><span class="str">'Muli-Bold.ttf'</span><span class="pun">),</span><span class="pln"> url</span><span class="pun">(</span><span class="str">'path/to/fonts/Muli/Muli-Bold.ttf'</span><span class="pun">);</span><span class="pln">
+</span><span class="pun">}</span></code></pre><p></p><li>Make sure your browsers can access the custom font files.</li><li>Use the
+<a href="https://github.com/typekit/webfontloader">TypeKit WebFontLoader</a>
+to load fonts.</li><li>Create the KeyLines component and include the custom font family:</li><p></p><pre class="prettyprint prettyprinted" style=""><code class="lang-js"><span class="com">// At the end of the page or on DOM ready</span><span class="pln">
+</span><span class="pun">(</span><span class="kwd">function</span><span class="pun">(){</span><span class="pln">
+  </span><span class="typ">WebFont</span><span class="pun">.</span><span class="pln">load</span><span class="pun">({</span><span class="pln">
+    custom</span><span class="pun">:</span><span class="pln"> </span><span class="pun">{</span><span class="pln">
+      families</span><span class="pun">:</span><span class="pln"> </span><span class="pun">[</span><span class="str">'Muli'</span><span class="pun">]</span><span class="pln">
+    </span><span class="pun">},</span><span class="pln">
+    </span><span class="com">// Make sure to start KeyLines in either case</span><span class="pln">
+    active</span><span class="pun">:</span><span class="pln"> startKeyLines</span><span class="pun">,</span><span class="pln">
+    inactive</span><span class="pun">:</span><span class="pln"> startKeyLines
+  </span><span class="pun">});</span><span class="pln">
+</span><span class="pun">})();</span><span class="pln">
+
+</span><span class="kwd">function</span><span class="pln"> startKeyLines</span><span class="pun">(){</span><span class="pln">
+  </span><span class="typ">KeyLines</span><span class="pun">.</span><span class="pln">create</span><span class="pun">({</span><span class="pln"> container</span><span class="pun">:</span><span class="pln"> </span><span class="str">'kl'</span><span class="pln"> </span><span class="pun">},</span><span class="pln"> afterCreation</span><span class="pun">);</span><span class="pln"> 
+</span><span class="pun">}</span></code></pre><p></p></ol></div><div class="row anchor" id="fontweights"><h4>Font weights and Font Awesome 5</h4><p>Some font icon libraries, including Font Awesome 5,
+use font weights to provide variant styles for icons, such as regular
+(<i class="far fa-user"></i>) and solid (<i class="fas fa-user"></i>).
+</p><p>To use multiple font styles in KeyLines,
+you must ensure that there is a unique font family declaration for each 
+desired style. There are two ways you can achieve this:</p><ol> <li> <p>Modify the library CSS file so that each weighted font declaration has a unique font family name.</p><p>For example, in Font Awesome, you can modify <strong>font-awesome.css</strong>
+so that the <code class="black">@font-face</code> declaration for 'Font Awesome 5 Free'
+becomes 'Font Awesome 5 Free Regular', and so on for each style you wish to support.
+This is the approach we use
+in our demos, and our font-awesome.css looks like this:</p><p></p><pre class="prettyprint prettyprinted" style=""><code class="lang-css"><span class="lit">@font</span><span class="pun">-</span><span class="pln">face </span><span class="pun">{</span><span class="pln">
+  font</span><span class="pun">-</span><span class="pln">family</span><span class="pun">:</span><span class="pln"> </span><span class="str">'Font Awesome 5 Free Regular'</span><span class="pun">;</span><span class="pln">
+  </span><span class="com">/* ... */</span><span class="pln">
+</span><span class="pun">}</span><span class="pln">
+
+</span><span class="pun">.</span><span class="pln">far </span><span class="pun">{</span><span class="pln">
+  font</span><span class="pun">-</span><span class="pln">family</span><span class="pun">:</span><span class="pln"> </span><span class="str">'Font Awesome 5 Free Regular'</span><span class="pun">;</span><span class="pln">
+  font</span><span class="pun">-</span><span class="pln">weight</span><span class="pun">:</span><span class="pln"> </span><span class="lit">400</span><span class="pun">;</span><span class="pln">
+</span><span class="pun">}</span><span class="pln">
+
+</span><span class="lit">@font</span><span class="pun">-</span><span class="pln">face </span><span class="pun">{</span><span class="pln">
+  font</span><span class="pun">-</span><span class="pln">family</span><span class="pun">:</span><span class="pln"> </span><span class="str">'Font Awesome 5 Free Solid'</span><span class="pun">;</span><span class="pln">
+  </span><span class="com">/* ... */</span><span class="pln">
+</span><span class="pun">}</span><span class="pln">
+
+</span><span class="pun">.</span><span class="pln">fa</span><span class="pun">,</span><span class="pln"> </span><span class="pun">.</span><span class="pln">fas </span><span class="pun">{</span><span class="pln">
+  font</span><span class="pun">-</span><span class="pln">family</span><span class="pun">:</span><span class="pln"> </span><span class="str">'Font Awesome 5 Free Solid'</span><span class="pun">;</span><span class="pln">
+  font</span><span class="pun">-</span><span class="pln">weight</span><span class="pun">:</span><span class="pln"> </span><span class="lit">900</span><span class="pun">;</span><span class="pln">
+</span><span class="pun">}</span></code></pre><p></p></li><li><p>Create your own font family definitions in your application page
+and set them to use the font library's source files.
+For example, in Font Awesome 5, you might declare a 'solid' font family like this:
+</p><p></p><pre class="prettyprint prettyprinted" style=""><code class="lang-css"><span class="lit">@font</span><span class="pun">-</span><span class="pln">face </span><span class="pun">{</span><span class="pln">
+  font</span><span class="pun">-</span><span class="pln">family</span><span class="pun">:</span><span class="pln"> </span><span class="str">'Font Awesome 5 Free Solid'</span><span class="pun">;</span><span class="pln">
+  font</span><span class="pun">-</span><span class="pln">weight</span><span class="pun">:</span><span class="pln"> </span><span class="lit">900</span><span class="pun">;</span><span class="pln">
+  src</span><span class="pun">:</span><span class="pln"> url</span><span class="pun">(</span><span class="str">"path/to/fonts/fontAwesome5/fa-solid-900.eot"</span><span class="pun">);</span><span class="pln">
+  </span><span class="com">/* Import backward compatibility fonts as required */</span><span class="pln">
+</span><span class="pun">}</span></code></pre><p></p></li></ol><p>Set the default font icon style by setting 
+<a href="https://keylines.io/reference.htm#ChartOptions_iconFontFamily">iconFontFamily</a>:</p><p></p><pre class="prettyprint prettyprinted" style=""><code class="lang-js"><span class="pln">chart</span><span class="pun">.</span><span class="pln">options</span><span class="pun">({</span><span class="pln"> iconFontFamily</span><span class="pun">:</span><span class="pln"> </span><span class="str">'Font Awesome 5 Free Regular'</span><span class="pln"> </span><span class="pun">});</span></code></pre><p></p><p>For any icons using alternative styles,
+set the <code class="black">ff</code> property on the <code class="black">fi</code> object declaration.
+The item should look like this:</p><p></p><pre class="prettyprint prettyprinted" style=""><code class="lang-js"><span class="pun">{</span><span class="pln"> id</span><span class="pun">:</span><span class="pln"> </span><span class="str">'1'</span><span class="pun">,</span><span class="pln"> type</span><span class="pun">:</span><span class="pln"> </span><span class="str">'node'</span><span class="pun">,</span><span class="pln"> fi</span><span class="pun">:</span><span class="pln"> </span><span class="pun">{</span><span class="pln"> t</span><span class="pun">:</span><span class="pln"> </span><span class="typ">KeyLines</span><span class="pun">.</span><span class="pln">getFontIcon</span><span class="pun">(</span><span class="str">'fa-user'</span><span class="pun">),</span><span class="pln"> ff</span><span class="pun">:</span><span class="pln"> </span><span class="str">'Font Awesome 5 Free Solid'</span><span class="pln"> </span><span class="pun">}</span><span class="pln"> </span><span class="pun">}</span></code></pre><p></p><p>You can see an example of multiple font weights being used with Font Awesome 5 in our 
+<a href="https://keylines.io/fonticons.htm">Icons and Images</a> demo.
+</p></div><div class="row anchor" id="fontproblems"><div class="page-header"></div><h3>Troubleshooting</h3><p>This section offers help with some of the most common issues with using fonts and font icons.</p></div><div class="row anchor" id="fontIconsCORS"><h4>Cannot access fonts and font icons from another domain</h4><p>When loaded from a different domain to your app, fonts and font icons can fail to appear in your chart
+or in the screenshots taken with <a href="https://keylines.io/reference.htm#Chart_toDataURL">chart.toDataURL()</a>.
+This is due to the
+<a href="https://developer.mozilla.org/en-US/docs/Web/HTTP/CORS">CORS</a>
+restrictions. See the <a href="../best-practices/cross-origin-images-cors.html">Cross-Origin Images (CORS)</a> page for mode details.
+</p></div><div class="row anchor" id="fonticonissue"><h4>Font icons missing in the chart</h4><p>If you are not seeing the Font Icons any more in your chart,
+there's probably an issue with the font loader.
+An example of the issue can be seen in the following image:
+</p><p class="text-center"><img src="../assets/features/fonticons-no-font-icons.png" style="border-style: solid; border-width: 1px; border-color: #cacdcf, margin-bottom:20px; margin-top:20px;"/></p><p>Follow these steps to fix the issue:</p><ol><li>Download and reference the 
+<a href="https://github.com/typekit/webfontloader">TypeKit WebFontLoader</a>
+or link to it directly:
+  </li><p></p><pre class="prettyprint prettyprinted" style=""><code class="lang-html"><span class="tag">&lt;script</span><span class="pln"> </span><span class="atn">src</span><span class="pun">=</span><span class="atv">"js/webfontloader.js"</span><span class="pln"> </span><span class="atn">type</span><span class="pun">=</span><span class="atv">"text/javascript"</span><span class="tag">&gt;&lt;/script&gt;</span></code></pre><p></p><li>Include the CSS file with the font icons in the page, for example, for Font Awesome:</li><p></p><pre class="prettyprint prettyprinted" style=""><code class="lang-html"><span class="tag">&lt;link</span><span class="pln"> </span><span class="atn">rel</span><span class="pun">=</span><span class="atv">"stylesheet"</span><span class="pln"> </span><span class="atn">type</span><span class="pun">=</span><span class="atv">"text/css"</span><span class="pln"> </span><span class="atn">href</span><span class="pun">=</span><span class="atv">"css/font-awesome.css"</span><span class="tag">&gt;</span></code></pre><p></p><li>Ensure the font files are reachable from the browser.</li><li>Load the fonts with the 
+<a href="https://github.com/typekit/webfontloader">TypeKit WebFontLoader</a>
+before creating the KeyLines component, as shown below:
+</li><p></p><pre class="prettyprint prettyprinted" style=""><code class="lang-js"><span class="com">// At the end of the page or on DOM ready</span><span class="pln">
+</span><span class="pun">(</span><span class="kwd">function</span><span class="pun">(){</span><span class="pln">
+  </span><span class="typ">WebFont</span><span class="pun">.</span><span class="pln">load</span><span class="pun">({</span><span class="pln">
+    custom</span><span class="pun">:</span><span class="pln"> </span><span class="pun">{</span><span class="pln">
+      </span><span class="com">// Using the FontAwesome files in this example</span><span class="pln">
+      families</span><span class="pun">:</span><span class="pln"> </span><span class="pun">[</span><span class="str">'FontAwesome'</span><span class="pun">]</span><span class="pln">
+    </span><span class="pun">},</span><span class="pln">
+    </span><span class="com">// Make sure to start KeyLines in either case</span><span class="pln">
+    active</span><span class="pun">:</span><span class="pln"> startKeyLines</span><span class="pun">,</span><span class="pln">
+    inactive</span><span class="pun">:</span><span class="pln"> startKeyLines
+  </span><span class="pun">});</span><span class="pln">
+</span><span class="pun">})();</span><span class="pln">
+
+</span><span class="kwd">function</span><span class="pln"> startKeyLines</span><span class="pun">(){</span><span class="pln">
+  </span><span class="typ">KeyLines</span><span class="pun">.</span><span class="pln">create</span><span class="pun">({</span><span class="pln"> container</span><span class="pun">:</span><span class="pln"> </span><span class="str">'kl'</span><span class="pln"> </span><span class="pun">},</span><span class="pln"> afterCreation</span><span class="pun">);</span><span class="pln"> 
+</span><span class="pun">}</span></code></pre><p></p></ol></div><div class="row anchor" id="loadfails"><h4>WebFontLoader failing to load fonts</h4><p>WebFontLoader can sometimes fail to load a font family and trigger the inactive event handler even 
+though the font has been downloaded. This can occur with Font Awesome 5 on Microsoft Edge.</p><p>The solution is to change the test string which the WebFontLoader uses
+to determine whether a font has loaded. For example:</p><p></p><pre class="prettyprint prettyprinted" style=""><code class="lang-js"><span class="pun">(</span><span class="kwd">function</span><span class="pun">(){</span><span class="pln">
+
+  </span><span class="typ">WebFont</span><span class="pun">.</span><span class="pln">load</span><span class="pun">({</span><span class="pln">
+    custom</span><span class="pun">:</span><span class="pln"> </span><span class="pun">{</span><span class="pln">
+      families</span><span class="pun">:</span><span class="pln"> </span><span class="pun">[</span><span class="str">'Font Awesome 5 Pro'</span><span class="pun">],</span><span class="pln">
+      </span><span class="com">// Specify the test string to use to check whether the font has loaded</span><span class="pln">
+      testString</span><span class="pun">:</span><span class="pln"> </span><span class="pun">{</span><span class="pln">
+        </span><span class="com">// Be sure to provide a unicode character which exists in the font library</span><span class="pln">
+        </span><span class="str">'Font Awesome 5 Pro'</span><span class="pun">:</span><span class="pln"> </span><span class="str">'\f188'</span><span class="pln">
+      </span><span class="pun">}</span><span class="pln">
+    </span><span class="pun">},</span><span class="pln">
+    active</span><span class="pun">:</span><span class="pln"> startKeyLines</span><span class="pun">,</span><span class="pln">
+    inactive</span><span class="pun">:</span><span class="pln"> startKeyLines</span><span class="pun">,</span><span class="pln">
+    timeout</span><span class="pun">:</span><span class="pln"> </span><span class="lit">3000</span><span class="pln">
+  </span><span class="pun">})();</span><span class="pln">
+  
+</span><span class="pun">});</span></code></pre><p></p><p>See the
+<a href="https://github.com/typekit/webfontloader#custom">Custom</a>
+section of the WebFontLoader documentation for more details about test strings.
+</p></div><div class="row anchor" id="characters"><h4>Font families with whitespace and number in name not rendering correctly</h4><p>If you use a font family whose name contains a whitespace and ends in a number, e.g. "Exo 2" or "Goudy Bookletter 1911", 
+the text may not render correctly in the chart.
+This is due to certain CSS restrictions on acceptable characters and identifiers.</p><p>In addition to quoting the font family name, you also need to do one of the following: 
+</p><p></p><pre class="prettyprint prettyprinted" style=""><code class="lang-js"><span class="com">// solution 1 - escape the whitespace before the number</span><span class="pln">
+</span><span class="pun">{</span><span class="pln"> id</span><span class="pun">:</span><span class="pln"> </span><span class="str">'n2'</span><span class="pun">,</span><span class="pln"> type</span><span class="pun">:</span><span class="pln"> </span><span class="str">'node'</span><span class="pun">,</span><span class="pln"> c</span><span class="pun">:</span><span class="pln"> </span><span class="str">'#43976C'</span><span class="pun">,</span><span class="pln"> t</span><span class="pun">:</span><span class="pln"> </span><span class="str">'Text'</span><span class="pun">,</span><span class="pln">  fs</span><span class="pun">:</span><span class="pln"> </span><span class="lit">14</span><span class="pun">,</span><span class="pln"> ff</span><span class="pun">:</span><span class="pln"> </span><span class="str">'Exo\\ 2'</span><span class="pln"> </span><span class="pun">}</span><span class="pln">
+
+ </span><span class="com">// solution 2 - wrap the font family name into additional set of quotes</span><span class="pln">
+</span><span class="pun">{</span><span class="pln"> id</span><span class="pun">:</span><span class="pln"> </span><span class="str">'n2'</span><span class="pun">,</span><span class="pln"> type</span><span class="pun">:</span><span class="pln"> </span><span class="str">'node'</span><span class="pun">,</span><span class="pln"> c</span><span class="pun">:</span><span class="pln"> </span><span class="str">'#43976C'</span><span class="pun">,</span><span class="pln"> t</span><span class="pun">:</span><span class="pln"> </span><span class="str">'Text'</span><span class="pun">,</span><span class="pln">  fs</span><span class="pun">:</span><span class="pln"> </span><span class="lit">14</span><span class="pun">,</span><span class="pln"> ff</span><span class="pun">:</span><span class="pln"> </span><span class="str">"'Exo 2'"</span><span class="pln"> </span><span class="pun">}</span><span class="pln">           </span></code></pre><p></p></div><div class="row anchor" id="multibyte"><h4>Font icons aren't rendering correctly</h4><p>JavaScript strings use UTF-16 encoding. However, some icons may require 2 UTF-16 characters to be correctly identified.
+Similarly, some font families such as the
+<a href="https://github.com/Templarian/MaterialDesign-Webfont">Material Design</a>
+family may be using Unicode code points with characters encoded as surrogate pairs.</p><p>In these cases, it's not possible to use <code class="black">KeyLines.getFontIcon()</code>. Instead, you need to add the icon by
+specifying the multi-byte Unicode string directly:
+</p><p></p><pre class="prettyprint prettyprinted" style=""><code class="lang-js"><span class="pun">{</span><span class="pln"> id</span><span class="pun">:</span><span class="pln"> </span><span class="str">'1'</span><span class="pun">,</span><span class="pln"> type</span><span class="pun">:</span><span class="pln"> </span><span class="str">'node'</span><span class="pun">,</span><span class="pln"> fi</span><span class="pun">:</span><span class="pln"> </span><span class="pun">{</span><span class="pln"> t</span><span class="pun">:</span><span class="pln"> </span><span class="str">'\\u{F01E5}'</span><span class="pun">,</span><span class="pln"> ff</span><span class="pun">:</span><span class="pln"> </span><span class="str">'Material Design Icons'</span><span class="pln"> </span><span class="pun">}</span><span class="pln"> </span><span class="pun">}</span></code></pre><p></p><p>You can find the Unicode strings for the font icons in the font family CSS file.
+</p></div><div class="row anchor" id="timeout"><h4>Slow loading performance</h4><p>If you think that font loading is taking longer than expected,
+you can tweak the timeout limit of the WebFontLoader.
+Here's an example taken from the <a href="https://keylines.io/fonticons.htm">Icons and Images</a> demo code:
+</p><p></p><pre class="prettyprint prettyprinted" style=""><code class="lang-js"><span class="com">// At the end of the page or on DOM ready</span><span class="pln">
+</span><span class="pun">(</span><span class="kwd">function</span><span class="pun">(){</span><span class="pln">
+
+  </span><span class="typ">WebFont</span><span class="pun">.</span><span class="pln">load</span><span class="pun">({</span><span class="pln">
+    custom</span><span class="pun">:</span><span class="pln"> </span><span class="pun">{</span><span class="pln">
+      families</span><span class="pun">:</span><span class="pln"> </span><span class="pun">[</span><span class="str">'FontAwesome'</span><span class="pun">]</span><span class="pln">
+    </span><span class="pun">},</span><span class="pln">
+    </span><span class="com">// Make sure to start KeyLines in either case</span><span class="pln">
+    active</span><span class="pun">:</span><span class="pln"> startKeyLines</span><span class="pun">,</span><span class="pln">
+    inactive</span><span class="pun">:</span><span class="pln"> startKeyLines</span><span class="pun">,</span><span class="pln">
+    </span><span class="com">// Do not wait more than 3 seconds to load</span><span class="pln">
+    timeout</span><span class="pun">:</span><span class="pln"> </span><span class="lit">3000</span><span class="pln">
+  </span><span class="pun">})();</span><span class="pln">
+  
+</span><span class="pun">});</span></code></pre><p></p></div><div class="row anchor" id="fonticonmultiple"><h4>Slow loading performance when using multiple font families</h4><p>It can take a long time to load font icons from multiple font families. 
+To improve performance, you can create a single font family
+containing the font icons you want to use. 
+Loading a single family uses less bandwidth and avoids slow-running charts.</p><p>There are online tools available to help you create a custom font family.
+To create one using the
+<a href="http://fontello.com/">Fontello</a>
+icon fonts generator:
+</p><ol><li>From the 
+<a href="http://fontello.com/">Fontello</a>
+homepage, select the icons you want to add to your font family:
+</li><p class="text-center"><img src="../assets/features/fonticons-fontello.png" style="max-width: 800px;"/></p><li>To add your own SVG font icons, drag them to the Custom Icons section near the top of the page.</li><li>When you're done, click<img src="../assets/features/fonticons-download.png" style="width:20%; margin-left: 15px; margin-top: 5px; margin-bottom: 5px"/></li><li>Update your application’s CSS file to include the custom font family.</li></ol><p>You can now use the custom font family in your application.</p></div></div>
+</main>
+</div>
+<footer class="site">© 2011–2026 Cambridge Intelligence. All rights reserved.</footer>
+</body>
+</html>

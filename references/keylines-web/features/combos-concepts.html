@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Combos Concepts — KeyLines Documentation | Cambridge Intelligence</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="../doc.css">
+</head>
+<body>
+<header class="site">
+  <div class="logo"><a href="../../site/index.html">Cambridge Intelligence</a></div>
+  <nav>
+    <a href="../../site/index.html">Home</a>
+    <a href="../../site/keylines.html">KeyLines</a>
+    <a href="../../site/kronograph.html">KronoGraph</a>
+  </nav>
+</header>
+<div class="doc-layout">
+<nav class="doc-nav">
+<div class="doc-nav-group"><h4>Installing Keylines</h4><ul>
+<li><a href="../installing/importing-keylines.html">Importing KeyLines</a></li>
+<li><a href="../installing/keylines-and-typescript.html">KeyLines and TypeScript</a></li>
+<li><a href="../installing/upgrading.html">Upgrading</a></li>
+<li><a href="../installing/using-keylines-with-angular.html">Using KeyLines with Angular</a></li>
+<li><a href="../installing/using-keylines-with-react.html">Using KeyLines with React</a></li>
+<li><a href="../installing/using-keylines-with-rollup.html">Using KeyLines with Rollup</a></li>
+<li><a href="../installing/using-keylines-with-vue.html">Using KeyLines with Vue</a></li>
+<li><a href="../installing/using-keylines-with-webpack.html">Using KeyLines with Webpack</a></li>
+<li><a href="../installing/using-keylines-with-plain-javascript.html">Using KeyLines with plain JavaScript</a></li>
+</ul></div>
+<div class="doc-nav-group"><h4>Basics</h4><ul>
+<li><a href="../basics/architecture.html">Architecture</a></li>
+<li><a href="../basics/chart-basics.html">Chart Basics</a></li>
+<li><a href="../basics/combos.html">Combos</a></li>
+<li><a href="../basics/events-basics.html">Events Basics</a></li>
+<li><a href="../basics/layout-basics.html">Layout Basics</a></li>
+<li><a href="../basics/loading-data.html">Loading Data</a></li>
+<li><a href="../basics/map-mode.html">Map Mode</a></li>
+<li><a href="../basics/time-bar.html">Time Bar</a></li>
+</ul></div>
+<div class="doc-nav-group"><h4>Features</h4><ul>
+<li><a href="../features/aggregate-links.html">Aggregate Links</a></li>
+<li><a href="../features/chart-export.html">Chart Export</a></li>
+<li><a href="../features/combos-concepts.html" class="current">Combos Concepts</a></li>
+<li><a href="../features/fonts-and-font-icons.html">Fonts and Font Icons</a></li>
+<li><a href="../features/graph-centrality.html">Graph Centrality</a></li>
+<li><a href="../features/graph-engine.html">Graph Engine</a></li>
+<li><a href="../features/node-and-combo-styling.html">Node and Combo Styling</a></li>
+<li><a href="../features/pdf-export.html">PDF Export</a></li>
+<li><a href="../features/right-to-left-text.html">Right-to-Left Text</a></li>
+<li><a href="../features/self-links.html">Self Links</a></li>
+<li><a href="../features/time-zones.html">Time Zones</a></li>
+</ul></div>
+<div class="doc-nav-group"><h4>Best Practices</h4><ul>
+<li><a href="../best-practices/asynchronous-javascript.html">Asynchronous JavaScript</a></li>
+<li><a href="../best-practices/coding-and-testing-tips.html">Coding and Testing Tips</a></li>
+<li><a href="../best-practices/cross-origin-images-cors.html">Cross-Origin Images (CORS)</a></li>
+<li><a href="../best-practices/image-formats.html">Image Formats</a></li>
+<li><a href="../best-practices/obfuscation-requirements.html">Obfuscation Requirements</a></li>
+<li><a href="../best-practices/resizing-components.html">Resizing Components</a></li>
+<li><a href="../best-practices/troubleshooting.html">Troubleshooting</a></li>
+</ul></div>
+<div class="doc-nav-group"><h4>Third Party Integrations</h4><ul>
+<li><a href="../integrations/angular-reference.html">Angular Reference</a></li>
+<li><a href="../integrations/neo4j-tutorial.html">Neo4j Tutorial</a></li>
+<li><a href="../integrations/popular-databases.html">Popular Databases</a></li>
+<li><a href="../integrations/react-reference.html">React Reference</a></li>
+<li><a href="../integrations/third-party-libraries.html">Third Party Libraries</a></li>
+<li><a href="../integrations/vue-reference.html">Vue Reference</a></li>
+<li><a href="../integrations/webgl.html">WebGL</a></li>
+</ul></div>
+<div class="doc-nav-group"><h4>About Keylines</h4><ul>
+<li><a href="../about/accessibility.html">Accessibility</a></li>
+<li><a href="../about/alpha-beta-features.html">Alpha_Beta Features</a></li>
+<li><a href="../about/deprecation-process.html">Deprecation Process</a></li>
+<li><a href="../about/performance.html">Performance</a></li>
+<li><a href="../about/security.html">Security</a></li>
+<li><a href="../about/supported-platforms.html">Supported Platforms</a></li>
+</ul></div>
+</nav>
+<main class="doc-content">
+<div class="kl-sidenavcontent documentation"><div class="row anchor" id="contents"><h1>Combos Concepts</h1><h3>Contents</h3><ul><li><a href="../features/combos-concepts.html#intro">Introduction</a></li><li> <a href="../features/combos-concepts.html#approaches">Two different approaches to data</a></li><ul><li> <a href="../features/combos-concepts.html#underlying">Underlying level approach</a></li><li> <a href="../features/combos-concepts.html#top">Top level approach</a></li></ul><li> <a href="../features/combos-concepts.html#iterating">Iterating over items</a></li><li> <a href="../features/combos-concepts.html#visible">Controlling which items are visible</a><ul><li> <a href="../features/combos-concepts.html#filter">Filtering and foregrounding items</a></li><li> <a href="../features/combos-concepts.html#foregrounding">Foregrounding open combos</a></li><li> <a href="../features/combos-concepts.html#hiding">Hiding and showing items</a></li></ul></li><li> <a href="../features/combos-concepts.html#graph">Running graph analysis</a><ul><li> <a href="../features/combos-concepts.html#paths">Example 1: Finding shortest paths</a></li><li> <a href="../features/combos-concepts.html#neighbours">Example 2: Revealing links to neighbours</a></li></ul></li></ul></div><div class="row anchor" id="intro"><div class="page-header"></div><h3>Introduction</h3><p>This page discusses the key concepts behind the combos feature in KeyLines 4.0 or later. The design for combos is different to other KeyLines features, so understanding what’s happening under the hood will help you get to grips with the feature more quickly. </p><p>This page isn’t an introduction to what you can do with combos. The <a href="../basics/combos.html">Combos</a> page covers that, so we recommend you read that first.</p></div><div class="row anchor" id="approaches"><div class="page-header"></div><h3>Two different approaches to data</h3><p>One of the most important concepts to understand when working with combos is the difference between a ‘top level’ and an ‘underlying level’ approach to the data. The approach you take depends on what kind of data you’re visualising. 
+For example, look at this network. Nodes b and c are children of a parent combo:</p><p class="text-center"><img src="../assets/features/shortestpath.png"/></p><p></p><p>To identify the shortest path between nodes a and d, you have two options:</p><ul><li>ignore the combo parent and take the links between the child nodes, b and c, into account. This is the <i>underlying level </i>approach.</li><li>treat the combo parent as a single entity and ignore the links between the child nodes b and c. This is the <i>top level </i>approach.</li></ul><p>Let’s consider these options in more detail.</p><h4 class="anchor" id="underlying">Underlying level approach</h4><p>The underlying level approach ignores combos - we only consider nodes and links that are not combos. In other words, items in the underlying level cannot be parents.</p><p>The underlying level approach makes the most sense if you’re using combos to visually group items in your data, but where the combos themselves are not really considered to be ‘nodes’ from a data point of view. For example, consider a dataset of people who have been grouped into combos representing their country of birth. 
+The combos are a visual grouping, but they don’t have the same significance as the people. 
+When you want to know who is connected to whom, you want the answer to include people only, not countries. </p><h4 class="anchor" id="top">Top level approach</h4><p>The top level approach ignores anything that is inside a combo. In other words, items in the top level cannot be children.</p><p>The top level approach is useful where you’re using combos to <i>replace </i>the nodes they contain. 
+For example, a crime investigator might speculate that two nodes representing cars, one from a crime scene and another from a witness statement, actually represent the same car. 
+The investigator might use a combo to group the two cars together, and treat it as a single entity. 
+The combo exists in the ‘top level’ chart, and it makes sense to ask questions like “what entities are directly connected to this combo?”.</p><p>The underlying and the top level approaches are not mutually exclusive. An item can exist in both underlying and top levels, and there may be items which exist in neither. 
+But in the majority of cases, the graph traversals you’ll need to do can be done in one of the two levels. 
+You just need to decide which one is the most relevant to your data.</p><p>Let’s explore some of the most common scenarios where you need to consider which approach to use.</p></div><div class="row anchor" id="iterating"><div class="page-header"></div><h3>Iterating over items</h3><p>At some point, you’ll need to iterate over items in the chart. The easiest way to do this is using <a href="https://keylines.io/reference.htm#Chart_each">chart.each()</a>.</p><p>In KeyLines v4.0 and later, chart.each() iterates over the underlying level. This is by far the most common iteration use case, but you can change it using the <a href="https://keylines.io/reference.htm#Chart_each_options_items">items</a> option.</p><p>If you want to iterate over the top level chart, use <strong>items: ‘toplevel’</strong>:</p><pre class="prettyprint prettyprinted" style=""><span class="pln">chart</span><span class="pun">.</span><span class="pln">each</span><span class="pun">({</span><span class="pln"> items</span><span class="pun">:</span><span class="pln"> </span><span class="str">'toplevel'</span><span class="pln"> </span><span class="pun">},</span><span class="pln"> </span><span class="kwd">function</span><span class="pln"> </span><span class="pun">(</span><span class="pln">item</span><span class="pun">)</span><span class="pln"> </span><span class="pun">{</span><span class="pln">
+  </span><span class="com">// Top level nodes, links and combos are available here</span><span class="pln">
+</span><span class="pun">});</span></pre><p>If you want to iterate over all items in the chart, use <strong>items: ‘all’</strong>:</p><pre class="prettyprint prettyprinted" style=""><span class="pln">chart</span><span class="pun">.</span><span class="pln">each</span><span class="pun">({</span><span class="pln"> items</span><span class="pun">:</span><span class="pln"> </span><span class="str">'all'</span><span class="pln"> </span><span class="pun">},</span><span class="pln"> </span><span class="kwd">function</span><span class="pln"> </span><span class="pun">(</span><span class="pln">item</span><span class="pun">)</span><span class="pln"> </span><span class="pun">{</span><span class="pln">
+  </span><span class="com">// Every node, link and combo in the chart is available here</span><span class="pln">
+</span><span class="pun">});</span></pre></div><div class="row anchor" id="visible"><div class="page-header"></div><h3>Controlling which items are visible</h3><h4 class="anchor" id="filter">Filtering and foregrounding items</h4><p>The <a href="https://keylines.io/reference.htm#Chart_filter">chart.filter()</a> and <a href="https://keylines.io/reference.htm#Chart_foreground">chart.foreground()</a> functions iterate over items in the chart so that you can apply your own business logic to decide whether that item should be visible, backgrounded or hidden. 
+You need to decide whether to iterate over all underlying level items, or just the top level items.</p><p>From KeyLines 4.0 and later, the default behaviour of these functions is to iterate over underlying level items, but again you can change this using their respective <a href="https://keylines.io/reference.htm#Chart_filter_options_items">items</a> options.</p><p>The following rules apply:</p><ul><li>If any item inside a combo is foregrounded, so is that combo.</li><li>If any item inside a combo is shown, so is that combo.</li></ul><p>These rules mean that it almost always makes sense to use filter or foreground at the underlying level. You decide whether your underlying nodes should be visible or not, and the rules above will take care of the parent combos.</p><p>However, if you want to override these rules, you can explicitly set the visibility properties of items by foregrounding open combos or hiding/showing items. Let’s look at these more closely.</p><h4 class="anchor" id="foregrounding">Foregrounding open combos</h4><p>There may be times when you filter and foreground items, but want to send open combos to the background even if they contain children that are in the foreground. For example, when you think that an open combo is distracting attention from the important items highlighted inside it. 
+To do this, set the <a href="https://keylines.io/reference.htm#Chart_foreground_options_foregroundOpenCombos">foregroundOpenCombos</a> option in <a href="https://keylines.io/reference.htm#Chart_foreground">chart.foreground()</a> to <strong>false</strong>:</p><pre class="prettyprint prettyprinted" style=""><span class="pln">chart</span><span class="pun">.</span><span class="pln">foreground</span><span class="pun">(</span><span class="kwd">function</span><span class="pln"> </span><span class="pun">(</span><span class="pln">node</span><span class="pun">)</span><span class="pln"> </span><span class="pun">{</span><span class="pln">
+  </span><span class="com">// Decide whether to foreground an underlying node</span><span class="pln">
+</span><span class="pun">},</span><span class="pln"> </span><span class="pun">{</span><span class="pln"> foregroundOpenCombos</span><span class="pun">:</span><span class="pln"> </span><span class="kwd">false</span><span class="pln"> </span><span class="pun">}).</span><span class="kwd">then</span><span class="pun">(()</span><span class="pln"> </span><span class="pun">=&gt;</span><span class="pln"> </span><span class="pun">{</span><span class="pln">
+  </span><span class="com">// do more after foreground</span><span class="pln">
+</span><span class="pun">});</span></pre><h4 class="anchor" id="hiding">Hiding and showing items</h4><p>Another way to control visibility is to pass a set of ids to the <a href="https://keylines.io/reference.htm#Chart_hide">chart.hide()</a> or <a href="https://keylines.io/reference.htm#Chart_show">chart.show()</a> functions. 
+You can pass the ids of any item. 
+Calling show on a combo will also show the items inside it. 
+Calling show on an item inside a hidden combo or a nest of combos will show that item and its parent(s).</p><p>Although it’s safer to rely on functions like filter and foreground, you can have complete control over visibility using <a href="https://keylines.io/reference.htm#Chart_setProperties">chart.setProperties</a>, and setting the <a href="https://keylines.io/reference.htm#ItemFormat_Node_properties_bg">bg</a> (background) or <a href="https://keylines.io/reference.htm#ItemFormat_Node_properties_hi">hi</a> (hidden) property on any item. </p><p>Note that if you set <strong>hi: true</strong> on a combo, its children will always be hidden, even though their hi property may still be false.</p><p></p></div><div class="row anchor" id="graph"><div class="page-header"></div><h3>Running graph analysis</h3><p>There are two ways to run graph analysis functions such as neighbours, shortest paths, and centrality measures:</p><ul><li>Using the <a href="https://keylines.io/reference.htm#Graph">chart.graph()</a> namespace, which runs analysis directly on your chart.</li><li>Creating an instance of the KeyLines graph engine, using <a href="https://keylines.io/reference.htm#KeyLines_getGraphEngine">KeyLines.getGraphEngine()</a> and loading any data you want.</li></ul><p>The important thing to understand is that the chart.graph() namespace only considers the top level chart. This is useful if you’re performing graph traversals or running SNA computations and want to take combo nodes into account but ignore the nodes inside them. </p><p>Sometimes, particularly when calculating neighbours or centrality measures, it makes more sense to run graph analysis against the underlying level. To do this, you need to build a separate graph engine and load in the underlying data:</p><pre class="prettyprint prettyprinted" style=""><span class="kwd">var</span><span class="pln"> graphEngine </span><span class="pun">=</span><span class="pln"> </span><span class="typ">KeyLines</span><span class="pun">.</span><span class="pln">getGraphEngine</span><span class="pun">();</span><span class="pln">
+graphEngine</span><span class="pun">.</span><span class="pln">load</span><span class="pun">(</span><span class="pln">chart</span><span class="pun">.</span><span class="pln">serialize</span><span class="pun">());</span></pre><p>Note that combos and the items inside them are serialized in a different section of the chart object, so using <a href="https://keylines.io/reference.htm#Chart_serialize">chart.serialize() </a> as the source of data for your graph engine will only bring in the underlying nodes and links.</p><p>So which approach makes the most sense for your application? </p>To answer this, you need to decide whether the combos themselves should be considered part of the data when running analysis. 
+If the answer is no, you should use the underlying level approach.
+Let's look at some examples.<h4 class="anchor" id="paths">Example 1: Finding shortest paths</h4><p>In the chart below, we're treating the combos as single entities to find the shortest path between nodes a and b:</p><p class="text-center"><img src="../assets/features/shortestpathcombo.png"/></p><p>If we want to take nodes inside combos into account, we'd run shortest path analysis against an instance of the graph engine:</p><pre class="prettyprint prettyprinted" style=""><span class="pln">graphEngine</span><span class="pun">.</span><span class="pln">shortestPaths</span><span class="pun">(</span><span class="str">'a'</span><span class="pun">,</span><span class="pln"> </span><span class="str">'b'</span><span class="pun">);</span></pre><p>Which gives us very different results:</p><p class="text-center"><img src="../assets/features/shortestpathnode.png"/></p><p>To try this for yourself, see the <a href="https://keylines.io/comboshortestpath.htm">Combos: Find Paths</a> demo.</p><h4 class="anchor" id="neighbours">Example 2: Revealing links to neighbours</h4><p>One of the most common graph analysis calls at the underlying level is to ask for the direct neighbours of a node.</p><p>You can use this with <a href="https://keylines.io/reference.htm#Combo_reveal">combo.reveal()</a> to reveal the links in the underlying level that connect a selected node to its direct neighbours:</p><pre class="prettyprint prettyprinted" style=""><span class="kwd">var</span><span class="pln"> neighbours </span><span class="pun">=</span><span class="pln"> graphEngine</span><span class="pun">.</span><span class="pln">neighbours</span><span class="pun">(</span><span class="str">'7'</span><span class="pun">);</span><span class="pln">
+chart</span><span class="pun">.</span><span class="pln">combo</span><span class="pun">().</span><span class="pln">reveal</span><span class="pun">(</span><span class="pln">neighbours</span><span class="pun">.</span><span class="pln">links</span><span class="pun">);</span></pre><p class="text-center"><img src="../assets/features/shortestpathreveal.png"/></p><p>To try this for yourself, see the <a href="https://keylines.io/combo2.htm">Combining Nodes</a> demo.</p><p></p></div></div>
+</main>
+</div>
+<footer class="site">© 2011–2026 Cambridge Intelligence. All rights reserved.</footer>
+</body>
+</html>

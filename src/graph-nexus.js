@@ -1336,12 +1336,16 @@ function createChart(container, initialOptions, onDestroy) {
         drawGlyph(g, glyph, at.x, at.y, Math.min(hw, hh) * 0.32 * (glyph.e || 1), env);
       });
     };
+    // Room the border takes outside the body. It always includes a default-width
+    // border, so selecting a node (which adds one) never puts its label over the
+    // selection ring, and the label does not jump when the node is selected.
+    const edgePad = Math.max(lw, (rawNode.bw ?? DEFAULT_BORDER_WIDTH) * (rawNode.e || 1) * s);
     const drawLabels = () => {
       // One centred auto-sized label object uses the same fitting as a plain string.
       const one = Array.isArray(node.t) && node.t.length === 1 ? node.t[0] : node.t;
       const simple = one && typeof one === 'object' && one.fs === 'auto' && !one.position && !one.fi && !one.padding && !one.b;
       if (node.t != null && typeof node.t === 'object' && !simple) {
-        const boxes = drawLabelObjects(g, node, p, { w: hw, h: hh }, s, env);
+        const boxes = drawLabelObjects(g, node, p, { w: hw, h: hh }, s, env, edgePad);
         if (g === ctx) labelBoxes.set(node.id, boxes);
         return;
       }
@@ -1353,7 +1357,7 @@ function createChart(container, initialOptions, onDestroy) {
       // Labels sit below the node when tc is false, or by default on image nodes.
       const below = node.tc === false || (node.tc === undefined && node.u);
       if (below) {
-        drawTextBox(g, label, p.x, p.y + hh + (node.fs || 14) * s * 0.8 + offset, { fs: node.fs || 14, fc: node.fc || '#000', fbc: node.fbc, ff: family, fb: node.fb }, s, env);
+        drawTextBox(g, label, p.x, p.y + hh + edgePad + (node.fs || 14) * s * 0.6 + offset, { fs: node.fs || 14, fc: node.fc || '#000', fbc: node.fbc, ff: family, fb: node.fb }, s, env);
         return;
       }
       let lines;
@@ -1969,10 +1973,10 @@ function createChart(container, initialOptions, onDestroy) {
       return api.merge(items).then(() => {
         const layout = opts.layout || {};
         const name = layout.name || 'organic';
-        // `fix` (organic / standard): which existing nodes keep their place.
+        // `fix` (organic): which existing nodes keep their place.
         const fix = layout.fix || 'adaptive';
         let fixed;
-        if (fix !== 'adaptive' && (name === 'organic' || name === 'standard')) {
+        if (fix !== 'adaptive' && name === 'organic') {
           const touched = new Set();
           Object.values(indexed.links).forEach(l => {
             if (existing.has(l.id1) && !existing.has(l.id2)) touched.add(l.id1);
@@ -2287,7 +2291,7 @@ function createChart(container, initialOptions, onDestroy) {
       return moveNodes(targets, opts).then(() => (opts.fit ? fitTo(Object.keys(targets), { animate: opts.animate !== false }) : undefined));
     },
 
-    layout(name = 'standard', opts = {}) {
+    layout(name = 'organic', opts = {}) {
       // Lay out what is drawn: visible nodes, with links rerouted to closed combos.
       const ids = visibleIds().filter(id => {
         const p = nodes[nodes[id].parentId];

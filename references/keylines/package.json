@@ -1,0 +1,27 @@
+{
+  "name": "keylines",
+  "version": "7.5.0",
+  "author": "Dark Kazansky",
+  "license": "See headers in esm/index.js",
+  "private": true,
+
+  "main": "./umd/index.cjs",
+  "types": "./umd/index.cjs.d.ts",
+  "type": "module",
+
+  "exports": {
+    ".": {
+      "require": "./umd/index.cjs",
+      "import": "./esm/index.js"
+    },
+    "./esm": {
+      "import": "./esm/index.js"
+    },
+    "./umd": {
+      "require": "./umd/index.cjs"
+    },
+    "./map/*": "./map/*",
+    "./package.json": "./package.json",
+    "./pdf/*": "./pdf/*"
+  }
+}

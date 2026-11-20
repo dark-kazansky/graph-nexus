@@ -1,0 +1,94 @@
+:root {
+  --navy: #0b1f3a;
+  --blue: #1c6fd6;
+  --teal: #1cb5a6;
+  --ink: #1a2230;
+  --grey: #5a6472;
+  --line: #e4e8ee;
+  --bg: #f7f9fc;
+}
+
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  font-family: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
+  color: var(--ink);
+  background: #fff;
+  line-height: 1.55;
+}
+a { color: var(--blue); text-decoration: none; }
+a:hover { text-decoration: underline; }
+
+header.site {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 18px 40px;
+  border-bottom: 1px solid var(--line);
+}
+header.site .logo { font-weight: 700; font-size: 1.25rem; color: var(--navy); }
+header.site .logo a { color: inherit; }
+header.site nav a { margin-left: 24px; color: var(--ink); font-weight: 500; }
+
+footer.site {
+  border-top: 1px solid var(--line);
+  padding: 28px 40px;
+  color: var(--grey);
+  font-size: .85rem;
+  text-align: center;
+}
+
+.doc-layout {
+  display: grid;
+  grid-template-columns: 260px 1fr;
+  max-width: 1200px;
+  margin: 0 auto;
+  align-items: start;
+}
+@media (max-width: 900px) { .doc-layout { grid-template-columns: 1fr; } }
+
+.doc-nav {
+  padding: 32px 20px;
+  position: sticky;
+  top: 0;
+  max-height: 100vh;
+  overflow-y: auto;
+  border-right: 1px solid var(--line);
+}
+.doc-nav-group h4 {
+  color: var(--navy);
+  font-size: .85rem;
+  text-transform: uppercase;
+  letter-spacing: .03em;
+  margin: 20px 0 8px;
+}
+.doc-nav-group ul { list-style: none; margin: 0; padding: 0; }
+.doc-nav-group li { margin-bottom: 4px; }
+.doc-nav-group a { color: var(--grey); font-size: .9rem; }
+.doc-nav-group a.current { color: var(--blue); font-weight: 600; }
+
+.doc-content { padding: 40px; max-width: 760px; }
+.doc-content h1 { color: var(--navy); font-size: 2rem; margin-top: 0; }
+.doc-content h3, .doc-content h4 { color: var(--navy); }
+.doc-content img { max-width: 100%; border-radius: 6px; }
+.doc-content pre {
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 16px;
+  overflow-x: auto;
+}
+.doc-content code { font-family: Menlo, Consolas, monospace; font-size: .9em; }
+.doc-content code.black { background: var(--bg); padding: 2px 5px; border-radius: 4px; }
+.doc-content table { border-collapse: collapse; width: 100%; margin: 16px 0; }
+.doc-content table th, .doc-content table td {
+  border: 1px solid var(--line);
+  padding: 8px 12px;
+  text-align: left;
+  font-size: .9rem;
+}
+.doc-content .notice .boxout {
+  border-radius: 6px;
+  padding: 12px 16px;
+  margin: 16px 0;
+}

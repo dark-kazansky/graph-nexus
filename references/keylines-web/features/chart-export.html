@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Chart Export — KeyLines Documentation | Cambridge Intelligence</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="../doc.css">
+</head>
+<body>
+<header class="site">
+  <div class="logo"><a href="../../site/index.html">Cambridge Intelligence</a></div>
+  <nav>
+    <a href="../../site/index.html">Home</a>
+    <a href="../../site/keylines.html">KeyLines</a>
+    <a href="../../site/kronograph.html">KronoGraph</a>
+  </nav>
+</header>
+<div class="doc-layout">
+<nav class="doc-nav">
+<div class="doc-nav-group"><h4>Installing Keylines</h4><ul>
+<li><a href="../installing/importing-keylines.html">Importing KeyLines</a></li>
+<li><a href="../installing/keylines-and-typescript.html">KeyLines and TypeScript</a></li>
+<li><a href="../installing/upgrading.html">Upgrading</a></li>
+<li><a href="../installing/using-keylines-with-angular.html">Using KeyLines with Angular</a></li>
+<li><a href="../installing/using-keylines-with-react.html">Using KeyLines with React</a></li>
+<li><a href="../installing/using-keylines-with-rollup.html">Using KeyLines with Rollup</a></li>
+<li><a href="../installing/using-keylines-with-vue.html">Using KeyLines with Vue</a></li>
+<li><a href="../installing/using-keylines-with-webpack.html">Using KeyLines with Webpack</a></li>
+<li><a href="../installing/using-keylines-with-plain-javascript.html">Using KeyLines with plain JavaScript</a></li>
+</ul></div>
+<div class="doc-nav-group"><h4>Basics</h4><ul>
+<li><a href="../basics/architecture.html">Architecture</a></li>
+<li><a href="../basics/chart-basics.html">Chart Basics</a></li>
+<li><a href="../basics/combos.html">Combos</a></li>
+<li><a href="../basics/events-basics.html">Events Basics</a></li>
+<li><a href="../basics/layout-basics.html">Layout Basics</a></li>
+<li><a href="../basics/loading-data.html">Loading Data</a></li>
+<li><a href="../basics/map-mode.html">Map Mode</a></li>
+<li><a href="../basics/time-bar.html">Time Bar</a></li>
+</ul></div>
+<div class="doc-nav-group"><h4>Features</h4><ul>
+<li><a href="../features/aggregate-links.html">Aggregate Links</a></li>
+<li><a href="../features/chart-export.html" class="current">Chart Export</a></li>
+<li><a href="../features/combos-concepts.html">Combos Concepts</a></li>
+<li><a href="../features/fonts-and-font-icons.html">Fonts and Font Icons</a></li>
+<li><a href="../features/graph-centrality.html">Graph Centrality</a></li>
+<li><a href="../features/graph-engine.html">Graph Engine</a></li>
+<li><a href="../features/node-and-combo-styling.html">Node and Combo Styling</a></li>
+<li><a href="../features/pdf-export.html">PDF Export</a></li>
+<li><a href="../features/right-to-left-text.html">Right-to-Left Text</a></li>
+<li><a href="../features/self-links.html">Self Links</a></li>
+<li><a href="../features/time-zones.html">Time Zones</a></li>
+</ul></div>
+<div class="doc-nav-group"><h4>Best Practices</h4><ul>
+<li><a href="../best-practices/asynchronous-javascript.html">Asynchronous JavaScript</a></li>
+<li><a href="../best-practices/coding-and-testing-tips.html">Coding and Testing Tips</a></li>
+<li><a href="../best-practices/cross-origin-images-cors.html">Cross-Origin Images (CORS)</a></li>
+<li><a href="../best-practices/image-formats.html">Image Formats</a></li>
+<li><a href="../best-practices/obfuscation-requirements.html">Obfuscation Requirements</a></li>
+<li><a href="../best-practices/resizing-components.html">Resizing Components</a></li>
+<li><a href="../best-practices/troubleshooting.html">Troubleshooting</a></li>
+</ul></div>
+<div class="doc-nav-group"><h4>Third Party Integrations</h4><ul>
+<li><a href="../integrations/angular-reference.html">Angular Reference</a></li>
+<li><a href="../integrations/neo4j-tutorial.html">Neo4j Tutorial</a></li>
+<li><a href="../integrations/popular-databases.html">Popular Databases</a></li>
+<li><a href="../integrations/react-reference.html">React Reference</a></li>
+<li><a href="../integrations/third-party-libraries.html">Third Party Libraries</a></li>
+<li><a href="../integrations/vue-reference.html">Vue Reference</a></li>
+<li><a href="../integrations/webgl.html">WebGL</a></li>
+</ul></div>
+<div class="doc-nav-group"><h4>About Keylines</h4><ul>
+<li><a href="../about/accessibility.html">Accessibility</a></li>
+<li><a href="../about/alpha-beta-features.html">Alpha_Beta Features</a></li>
+<li><a href="../about/deprecation-process.html">Deprecation Process</a></li>
+<li><a href="../about/performance.html">Performance</a></li>
+<li><a href="../about/security.html">Security</a></li>
+<li><a href="../about/supported-platforms.html">Supported Platforms</a></li>
+</ul></div>
+</nav>
+<main class="doc-content">
+<div class="kl-sidenavcontent documentation"><div class="row anchor" id="contents"><h1>Chart Export</h1><h3>Contents</h3><ul><li><a href="../features/chart-export.html#intro">Introduction</a></li><li><a href="../features/chart-export.html#export-image">Exporting to image formats</a></li><ul><li><a href="../features/chart-export.html#export-svg-ids">Exporting charts with multiple SVGs</a></li><li><a href="../features/chart-export.html#export-fonts">Font embedding in SVG</a></li></ul></ul></div><div class="row anchor" id="intro"><div class="page-header"></div><h3>Introduction</h3><p>Exporting charts as images can be useful for presenting, sharing, printing or keeping digital records of your charts.
+To ensure the most versatile use, exporting should meet certain criteria:</p><ul><li><strong>Useful format</strong> - Offers popular and easily accessible format types such as SVG or PDF.</li><li><strong>High quality output</strong> - Requirements may vary depending on the use case, but digital use may require high resolution or vector quality.</li><li><strong>Customisability</strong> - The content being exported should be customisable e.g. to fit the size needs or to integrate into reports or presentations.</li></ul><p>The <a href="https://keylines.io/reference.htm#Chart_export">chart.export()</a> function, currently in beta, offers all of the above in both
+raster (PNG, JPEG) and vector (SVG, PDF) format. You can get started with export in our <a href="https://keylines.io/export.htm">Export Chart</a> demo.
+</p><p class="text-center"><a href="https://keylines.io/export.htm"><img src="../assets/features/docs-chartexport.png" style="max-width: 700px; margin: 10px 0 10px 0"/></a></p><p>The <code class="black">chart.export</code> function also supports exporting to PDF document format. For more details, read through our <a href="../features/pdf-export.html">PDF Export</a> documentation
+and see the <a href="https://keylines.io/custompdf.htm">PDF Reports</a> demo.
+</p></div><div class="row anchor" id="export-image"><div class="page-header"></div><h3>Exporting to image formats</h3><p>The <a href="https://keylines.io/reference.htm#Chart_export">chart.export()</a> function offers export to PNG, JPEG and SVG image file formats.
+For more details about exporting to PDF document format, see a separate <a href="../features/pdf-export.html">PDF Export</a> page.
+</p><pre class="prettyprint prettyprinted" style=""><code class="lang-js"><span class="pln">chart</span><span class="pun">.</span><span class="kwd">export</span><span class="pun">({</span><span class="pln">
+  type</span><span class="pun">:</span><span class="pln"> </span><span class="str">'png'</span><span class="pun">,</span><span class="pln">
+  extents</span><span class="pun">:</span><span class="pln"> </span><span class="str">'chart'</span><span class="pun">,</span><span class="pln">
+  fitTo</span><span class="pun">:</span><span class="pln"> </span><span class="pun">{</span><span class="pln"> width</span><span class="pun">:</span><span class="pln"> </span><span class="lit">4000</span><span class="pun">,</span><span class="pln"> height</span><span class="pun">:</span><span class="pln"> </span><span class="lit">4000</span><span class="pln"> </span><span class="pun">},</span><span class="pln">
+</span><span class="pun">}).</span><span class="pln">then</span><span class="pun">((</span><span class="pln">exportResult</span><span class="pun">)</span><span class="pln"> </span><span class="pun">=&gt;</span><span class="pln"> </span><span class="pun">{</span><span class="pln">
+  </span><span class="com">// do more after export</span><span class="pln">
+</span><span class="pun">});</span></code></pre><div class="images"><p class="text-right"><img src="../assets/features/docs-hr2.png" style="width:550px; float:right; margin: 0 0 10px 10px;"/></p></div><p>The <a href="https://keylines.io/reference.htm#Chart_export_options_extents">extents</a> option
+lets you specify the exported content: </p><ul><li><strong>'view'</strong> - exports the current on-screen view, where the default aspect ratio is determined by the on-screen view </li><li><strong>'chart'</strong> - exports the whole chart, where the default aspect ratio is determined by the whole chart</li></ul><p>The <a href="https://keylines.io/reference.htm#Chart_export_options_fitTo">fitTo</a>
+option allows you to change <code class="black">width</code> and <code class="black">height</code>, changing the size and aspect ratio of the image:
+</p><ul><li><strong>one dimension specified</strong> - the exported image is scaled to match this size
+while keeping the aspect ratio determined by <code class="black">extents</code></li><li><strong>both dimensions specified</strong> - the exported image scales within the maximum limits given by the dimensions
+and if needed, additional content is added to fill the entire aspect ratio
+</li></ul><p>Note that in map mode, these options behave slightly differently: </p><ul><li>The <code class="black">extents</code> option is ignored and KeyLines always generates the on-screen view of the chart.</li><li>The <code class="black">fitTo</code> option is ignored and the output size always corresponds to the size of the on-screen view.</li></ul><div class="notice" style="padding-top: 15px"><div class="boxout"><div class="boxout-icon"><i class="fa fa-exclamation-triangle"></i></div><div class="boxout-body" style="padding-left: 42px"><strong>Notes:</strong></div><ul><li>As a vector format, SVG lets users zoom in to see additional detail.
+To ensure this information isn't lost,
+the <a href="https://keylines.io/reference.htm#ChartOptions_zoom_adaptiveStyling">adaptiveStyling</a>
+option is not applied during the export to SVG.</li><li>For PNG and JPEG, adaptive styling depends on the output size.
+Increasing the size increases the image resolution, displays more details and keeps items looking sharp during zooming.
+The maximum resolution that can be successfully exported
+is determined by the combination of device/OS/browser and memory available.</li><li>Exporting charts in map mode may exclude items from some custom Leaflet layers,
+including markers and shadows.
+</li></ul></div></div><h4 class="lead anchor" id="export-svg-ids">Exporting charts with multiple SVGs</h4><p>If you are exporting into SVG and your charts include multiple different SVG images,
+make sure that SVG elements such as <code>mask</code> or <code>pattern</code> that have <code>id</code> property specified
+do not use duplicate ids between different SVG images.
+</p><h4 class="lead anchor" id="export-fonts">Font embedding in SVG</h4><p>If you are exporting into SVG and your charts use custom fonts or font icons,
+you need to embed the appropriate font files for the items to be displayed correctly in the output:
+</p><pre class="prettyprint prettyprinted" style=""><code class="lang-js"><span class="pln">chart</span><span class="pun">.</span><span class="kwd">export</span><span class="pun">({</span><span class="pln">
+  type</span><span class="pun">:</span><span class="pln"> </span><span class="str">'svg'</span><span class="pun">,</span><span class="pln">
+  fonts</span><span class="pun">:</span><span class="pln"> </span><span class="pun">{</span><span class="pln">
+    </span><span class="str">'Font Awesome 5 Free Regular'</span><span class="pun">:</span><span class="pln"> </span><span class="pun">{</span><span class="pln"> src</span><span class="pun">:</span><span class="pln"> </span><span class="str">'../fonts/fontAwesome5/fa-regular-400.woff'</span><span class="pln"> </span><span class="pun">},</span><span class="pln">
+    </span><span class="typ">Raleway</span><span class="pun">:</span><span class="pln"> </span><span class="pun">{</span><span class="pln"> src</span><span class="pun">:</span><span class="pln"> </span><span class="str">'./fonts/Raleway/Raleway-Regular.ttf'</span><span class="pln"> </span><span class="pun">},</span><span class="pln">
+  </span><span class="pun">},</span><span class="pln">
+</span><span class="pun">}).</span><span class="pln">then</span><span class="pun">((</span><span class="pln">exportResult</span><span class="pun">)</span><span class="pln"> </span><span class="pun">=&gt;</span><span class="pln"> </span><span class="pun">{</span><span class="pln">
+  </span><span class="com">// do more after export</span><span class="pln">
+</span><span class="pun">});</span></code></pre><p>The <a href="https://keylines.io/reference.htm#Chart_export_options_fonts">fonts</a>
+option takes a dictionary of font files to embed in the output indexed by font name.
+The entry for each font is an object with a single key <code class="black">src</code>,
+the value of which specifies the URL or base64 encoding of .woff or .ttf font file.
+</p><p>To help optimise the size of the output, KeyLines will only embed the font files which are required for any
+fonts, font icons and characters to be rendered correctly.
+Missing font files will populate warnings in the result object.
+KeyLines will replace unavailable fonts with ‘sans-serif’ and embed unavailable font icons as PNG images.
+</p><p>To further improve loading performance and output size, you can also bundle font icons from multiple font families.
+See <a href="../features/fonts-and-font-icons.html#fonticonmultiple">Slow loading performance when using multiple font families</a>.</p></div></div>
+</main>
+</div>
+<footer class="site">© 2011–2026 Cambridge Intelligence. All rights reserved.</footer>
+</body>
+</html>

@@ -26,6 +26,10 @@
           "title": "Installing Nexus",
           "pages": [
             {
+              "href": "installing/installing-graph-nexus.html",
+              "title": "Installing Nexus"
+            },
+            {
               "href": "installing/importing-graph-nexus.html",
               "title": "Importing Nexus"
             },
@@ -243,12 +247,12 @@
       ]
     },
     {
-      "id": "chrono-graph-nexus",
-      "name": "Chrono Nexus",
-      "dir": "chrono-graph-nexus",
+      "id": "timeline",
+      "name": "Timeline",
+      "dir": "graph-nexus/timeline",
       "groups": [
         {
-          "title": "Overview",
+          "title": "Timeline \u00b7 Overview",
           "pages": [
             {
               "href": "docs.html",
@@ -261,7 +265,7 @@
           ]
         },
         {
-          "title": "Getting Started",
+          "title": "Timeline \u00b7 Getting Started",
           "pages": [
             {
               "href": "getting-started.html",
@@ -275,7 +279,7 @@
           ]
         },
         {
-          "title": "Timeline",
+          "title": "Timeline \u00b7 Basics",
           "pages": [
             {
               "href": "timeline-basics.html",
@@ -288,7 +292,7 @@
           ]
         },
         {
-          "title": "Items",
+          "title": "Timeline \u00b7 Items",
           "pages": [
             {
               "href": "entities.html",
@@ -317,7 +321,7 @@
           ]
         },
         {
-          "title": "Data and Time",
+          "title": "Timeline \u00b7 Data and Time",
           "pages": [
             {
               "href": "handling-data.html",
@@ -340,7 +344,7 @@
           ]
         },
         {
-          "title": "Interaction",
+          "title": "Timeline \u00b7 Interaction",
           "pages": [
             {
               "href": "handling-events.html",
@@ -357,7 +361,7 @@
           ]
         },
         {
-          "title": "Integration",
+          "title": "Timeline \u00b7 Integration",
           "pages": [
             {
               "href": "graph-nexus-integration.html",
@@ -374,7 +378,7 @@
           ]
         },
         {
-          "title": "About",
+          "title": "Timeline \u00b7 About",
           "pages": [
             {
               "href": "architecture.html",

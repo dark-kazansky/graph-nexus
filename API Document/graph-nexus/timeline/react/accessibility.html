@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Accessibility — Nexus Documentation (React) | Graph Nexus</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Designing accessible products means they can be used effectively by as many people as possible, providing an inclusive experience for people with impairmen">
+<link rel="icon" href="../../../assets/nexus-mark.png" type="image/png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;700&family=Exo+2:wght@500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap">
+<script>(function(){var t;try{t=localStorage.getItem('nexus-docs-theme')}catch(e){}if(t!=='light'&&t!=='dark')t=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';document.documentElement.setAttribute('data-theme',t)})()</script>
+<link rel="stylesheet" href="../../../assets/doc.css">
+</head>
+<body data-root="../../../">
+<a class="skip-link" href="#content">Skip to content</a>
+<header class="site">
+  <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="doc-nav">
+    <span aria-hidden="true">☰</span> Docs
+  </button>
+  <div class="logo">
+    <a href="../../../site/index.html">
+      <img class="logo-light" src="../../../assets/nexus-logo.png" alt="Graph Nexus" width="100" height="22"><img class="logo-dark" src="../../../assets/nexus-logo-white.png" alt="Graph Nexus" width="100" height="22">
+    </a>
+  </div>
+  <nav aria-label="Documentation">
+    <a href="../../../site/index.html">Home</a>
+    <a href="../../../graph-nexus/index.html" class="current">Documentation</a>
+  </nav>
+  <div class="toggle-switch">
+    <label class="switch-label">
+      <input type="checkbox" class="checkbox" aria-label="Dark mode">
+      <span class="slider" aria-hidden="true"></span>
+    </label>
+  </div>
+</header>
+<div class="doc-layout">
+<nav class="doc-nav" id="doc-nav" aria-label="Graph Nexus documentation">
+<div class="doc-search">
+  <label class="sr-only" for="doc-search-input">Search documentation</label>
+  <input id="doc-search-input" type="search" placeholder="Search docs  /" autocomplete="off">
+  <ul class="search-results" role="listbox" aria-label="Search results"></ul>
+</div>
+<details class="doc-nav-group">
+<summary>Overview</summary><ul>
+<li><a href="../../../graph-nexus/index.html">Documentation Home</a></li>
+<li><a href="../../../graph-nexus/api.html">API Index</a></li>
+<li><a href="../../../graph-nexus/api-signatures.html">API Signatures</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Installing Nexus</summary><ul>
+<li><a href="../../../graph-nexus/installing/installing-graph-nexus.html">Installing Nexus</a></li>
+<li><a href="../../../graph-nexus/installing/importing-graph-nexus.html">Importing Nexus</a></li>
+<li><a href="../../../graph-nexus/installing/graph-nexus-and-typescript.html">Nexus and TypeScript</a></li>
+<li><a href="../../../graph-nexus/installing/upgrading.html">Upgrading</a></li>
+<li><a href="../../../graph-nexus/installing/using-graph-nexus-with-angular.html">Using Nexus with Angular</a></li>
+<li><a href="../../../graph-nexus/installing/using-graph-nexus-with-react.html">Using Nexus with React</a></li>
+<li><a href="../../../graph-nexus/installing/using-graph-nexus-with-rollup.html">Using Nexus with Rollup</a></li>
+<li><a href="../../../graph-nexus/installing/using-graph-nexus-with-vue.html">Using Nexus with Vue</a></li>
+<li><a href="../../../graph-nexus/installing/using-graph-nexus-with-webpack.html">Using Nexus with Webpack</a></li>
+<li><a href="../../../graph-nexus/installing/using-graph-nexus-with-plain-javascript.html">Using Nexus with plain JavaScript</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Basics</summary><ul>
+<li><a href="../../../graph-nexus/basics/architecture.html">Architecture</a></li>
+<li><a href="../../../graph-nexus/basics/chart-basics.html">Chart Basics</a></li>
+<li><a href="../../../graph-nexus/basics/combos.html">Combos</a></li>
+<li><a href="../../../graph-nexus/basics/events-basics.html">Events Basics</a></li>
+<li><a href="../../../graph-nexus/basics/layout-basics.html">Layout Basics</a></li>
+<li><a href="../../../graph-nexus/basics/loading-data.html">Loading Data</a></li>
+<li><a href="../../../graph-nexus/basics/map-mode.html">Map Mode</a></li>
+<li><a href="../../../graph-nexus/basics/time-bar.html">Time Bar</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Features</summary><ul>
+<li><a href="../../../graph-nexus/features/3d-view.html">3D View</a></li>
+<li><a href="../../../graph-nexus/features/aggregate-links.html">Aggregate Links</a></li>
+<li><a href="../../../graph-nexus/features/chart-export.html">Chart Export</a></li>
+<li><a href="../../../graph-nexus/features/combos-concepts.html">Combos Concepts</a></li>
+<li><a href="../../../graph-nexus/features/fonts-and-font-icons.html">Fonts and Font Icons</a></li>
+<li><a href="../../../graph-nexus/features/graph-centrality.html">Graph Centrality</a></li>
+<li><a href="../../../graph-nexus/features/graph-engine.html">Graph Engine</a></li>
+<li><a href="../../../graph-nexus/features/node-and-combo-styling.html">Node and Combo Styling</a></li>
+<li><a href="../../../graph-nexus/features/pdf-export.html">PDF Export</a></li>
+<li><a href="../../../graph-nexus/features/right-to-left-text.html">Right-to-Left Text</a></li>
+<li><a href="../../../graph-nexus/features/self-links.html">Self Links</a></li>
+<li><a href="../../../graph-nexus/features/time-zones.html">Time Zones</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Best Practices</summary><ul>
+<li><a href="../../../graph-nexus/best-practices/asynchronous-javascript.html">Asynchronous JavaScript</a></li>
+<li><a href="../../../graph-nexus/best-practices/coding-and-testing-tips.html">Coding and Testing Tips</a></li>
+<li><a href="../../../graph-nexus/best-practices/cross-origin-images-cors.html">Cross-Origin Images (CORS)</a></li>
+<li><a href="../../../graph-nexus/best-practices/image-formats.html">Image Formats</a></li>
+<li><a href="../../../graph-nexus/best-practices/obfuscation-requirements.html">Obfuscation Requirements</a></li>
+<li><a href="../../../graph-nexus/best-practices/resizing-components.html">Resizing Components</a></li>
+<li><a href="../../../graph-nexus/best-practices/troubleshooting.html">Troubleshooting</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Third Party Integrations</summary><ul>
+<li><a href="../../../graph-nexus/integrations/angular-reference.html">Angular Reference</a></li>
+<li><a href="../../../graph-nexus/integrations/neo4j-tutorial.html">Neo4j Tutorial</a></li>
+<li><a href="../../../graph-nexus/integrations/react-reference.html">React Reference</a></li>
+<li><a href="../../../graph-nexus/integrations/third-party-libraries.html">Platforms and Dependencies</a></li>
+<li><a href="../../../graph-nexus/integrations/vue-reference.html">Vue Reference</a></li>
+<li><a href="../../../graph-nexus/integrations/webgl.html">WebGL</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>About Nexus</summary><ul>
+<li><a href="../../../graph-nexus/about/accessibility.html">Accessibility</a></li>
+<li><a href="../../../graph-nexus/about/alpha-beta-features.html">Alpha and Beta Features</a></li>
+<li><a href="../../../graph-nexus/about/deprecation-process.html">Deprecation Process</a></li>
+<li><a href="../../../graph-nexus/about/performance.html">Performance</a></li>
+<li><a href="../../../graph-nexus/about/security.html">Security</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Timeline · Overview</summary><ul>
+<li><a href="../../../graph-nexus/timeline/react/docs.html">Documentation Home</a></li>
+<li><a href="../../../graph-nexus/timeline/react/api.html">API Reference</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Timeline · Getting Started</summary><ul>
+<li><a href="../../../graph-nexus/timeline/react/getting-started.html">Getting Started</a></li>
+<li><a href="../../../graph-nexus/timeline/js/updating.html">Updating</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Timeline · Basics</summary><ul>
+<li><a href="../../../graph-nexus/timeline/react/timeline-basics.html">Timeline Essentials</a></li>
+<li><a href="../../../graph-nexus/timeline/react/scales.html">Scales</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Timeline · Items</summary><ul>
+<li><a href="../../../graph-nexus/timeline/react/entities.html">Entities</a></li>
+<li><a href="../../../graph-nexus/timeline/react/events.html">Events</a></li>
+<li><a href="../../../graph-nexus/timeline/react/markers.html">Markers</a></li>
+<li><a href="../../../graph-nexus/timeline/react/time-series-charts.html">Time Series Charts</a></li>
+<li><a href="../../../graph-nexus/timeline/react/heatmap.html">Heatmap</a></li>
+<li><a href="../../../graph-nexus/timeline/react/font-icons.html">Font Icons</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Timeline · Data and Time</summary><ul>
+<li><a href="../../../graph-nexus/timeline/js/handling-data.html">Handling Data</a></li>
+<li><a href="../../../graph-nexus/timeline/js/updating-data.html">Updating Data</a></li>
+<li><a href="../../../graph-nexus/timeline/react/handling-time.html">Handling Time</a></li>
+<li><a href="../../../graph-nexus/timeline/react/time-zones.html">Time Zones</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Timeline · Interaction</summary><ul>
+<li><a href="../../../graph-nexus/timeline/react/handling-events.html">Handling Events</a></li>
+<li><a href="../../../graph-nexus/timeline/react/state-management.html">State Management</a></li>
+<li><a href="../../../graph-nexus/timeline/react/instance-methods.html">Instance Methods</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Timeline · Integration</summary><ul>
+<li><a href="../../../graph-nexus/timeline/react/graph-nexus-integration.html">Nexus Integration</a></li>
+<li><a href="../../../graph-nexus/timeline/react/export.html">Export</a></li>
+<li><a href="../../../graph-nexus/timeline/react/migration.html">Migration</a></li>
+</ul></details>
+<details class="doc-nav-group" open>
+<summary>Timeline · About</summary><ul>
+<li><a href="../../../graph-nexus/timeline/react/architecture.html">Architecture</a></li>
+<li><a href="../../../graph-nexus/timeline/react/accessibility.html" class="current" aria-current="page">Accessibility</a></li>
+<li><a href="../../../graph-nexus/timeline/js/obfuscation-requirements.html">Obfuscation Requirements</a></li>
+<li><a href="../../../graph-nexus/timeline/js/alpha-beta-features.html">Alpha, Beta and Deprecated Features</a></li>
+</ul></details>
+</nav>
+<main class="doc-content" id="content">
+<div class="variant-toggle" role="group" aria-label="Code variant"><a href="../../../graph-nexus/timeline/js/accessibility.html">Plain JS</a><a href="../../../graph-nexus/timeline/react/accessibility.html" class="current" aria-current="true">React</a></div>
+<h1>Accessibility</h1>
+<h2 id="accessibility">Accessibility<a class="heading-anchor" href="#accessibility" aria-label="Link to this section">#</a></h2>
+<p>Designing accessible products means they can be used effectively by as many people as possible, providing an inclusive experience for people with impairments and different needs.</p>
+<p>Accessible design improves the product for everyone, as well as creating a better user experience for users with disabilities. In addition, most countries support accessibility with laws and regulations on both public and private sector organizations.</p>
+<p>There is no single universal standard, so we recommend that you always check what policies are relevant for you. However, the W3C's Web Content Accessibility Guidelines 2.1 are most often referenced as an acceptable standard.</p>
+<p>Nexus Timeline is not a complete application by itself, it is a toolkit that you integrate into your own product. This means that accessibility should be considered at the level of the end product to give your application users the best user experience possible.</p>
+<p>Nexus Timeline as a visual medium is often exempt from compliance requirements because the functionality cannot always be fully reproduced in an accessible way. To help you with your accessibility audits, we have prepared a table that summarizes the guidelines of WCAG 2.1 and how they relate to Nexus Timeline.</p>
+<h2 id="keyboard-controls">Keyboard Controls<a class="heading-anchor" href="#keyboard-controls" aria-label="Link to this section">#</a></h2>
+<p>Nexus Timeline exposes <code class="black">key-down</code> and <code class="black">key-up</code> through the wrapper's <code class="black">on</code> map.</p>
+<p>This example customizes keyboard navigation with instance methods received through <code class="black">onReady</code>:</p>
+<pre>const [timeline, setTimeline] = useState(null);
+const handleKeyDown = (e) =&gt; {
+  if (e.keyCode === 37) {
+    timeline?.pan('left');
+  } else if (e.keyCode === 39) {
+    timeline?.pan('right');
+  } else if (e.keyCode === 73) {
+    timeline?.zoom('in');
+  } else if (e.keyCode === 79) {
+    timeline?.zoom('out');
+  }
+};
+
+&lt;Timeline data={{ entities, events }} on={{ 'key-down': handleKeyDown }} onReady={setTimeline} /&gt;</pre>
+<p>Some browsers support some keyboard navigation by default, e.g. using the Tab key to iterate through form controls. When planning keyboard shortcuts, you should avoid overriding native browser and operating system shortcuts that affect the browser behavior.</p>
+<h2 id="accessible-styling">Accessible Styling<a class="heading-anchor" href="#accessible-styling" aria-label="Link to this section">#</a></h2>
+<h3 id="text">Text<a class="heading-anchor" href="#text" aria-label="Link to this section">#</a></h3>
+<p>We recommend using simple sans-serif fonts as they are generally easier to read for most users. Alongside text, you should also convey the meaning in another way that doesn't require reading or understanding the language, such as font icons or glyphs.</p>
+<h3 id="color">Color<a class="heading-anchor" href="#color" aria-label="Link to this section">#</a></h3>
+<p>The colors you use should always have a sufficient contrast ratio. Online tools such as the WebAIM Contrast checker can help you check your color combinations for accessibility. Special attention should be paid to contrast if users can switch between dark and light modes.</p>
+<h3 id="show-meaning-in-multiple-ways">Show meaning in multiple ways<a class="heading-anchor" href="#show-meaning-in-multiple-ways" aria-label="Link to this section">#</a></h3>
+<p>You should not rely on a single method, such as color, to convey a meaning. Add as many markers for context or tooltips for extra information as needed. On entities you can use glyphs and font icons, while on events you can use font icons.</p>
+<h3 id="arrange-entities">Arrange Entities<a class="heading-anchor" href="#arrange-entities" aria-label="Link to this section">#</a></h3>
+<p>Entities can be arranged into types and groups to help users understand how they are related to each other.</p>
+<h2 id="aria-support">ARIA Support<a class="heading-anchor" href="#aria-support" aria-label="Link to this section">#</a></h2>
+<p>ARIA (Accessible Rich Internet Applications), is a set of roles and attributes that can supplement HTML elements or attributes that don't have built-in accessible semantics or behavior.</p>
+<p>Use the <code class="black">on</code> map for Timeline events and <code class="black">onReady</code> for instance methods.</p>
+<pre>&lt;Timeline
+  data={{ entities, events }}
+  className="accessible-timeline"
+/&gt;</pre>
+<h2 id="audio">Audio<a class="heading-anchor" href="#audio" aria-label="Link to this section">#</a></h2>
+<p>Seeing the timeline is essential for spotting and understanding the patterns and connections revealed in the data, which makes challenging to make timelines accessible e.g. for screen readers. As an alternative, you can hide the timeline's <code class="black">div</code> from screen readers using the <code class="black">aria-hidden</code> prop, and instead supply text via <code class="black">aria-description</code> that summarizes the timeline to the extent needed in your context.</p>
+<p>You can also use audio as an additional channel to written information or as an extra method of alerting or highlighting, but remember to never rely on audio alone. Click on an entity or an event to hear the name or time described.</p>
+<pre>function clickHandler(event) {
+  const msg = new SpeechSynthesisUtterance();
+  if (event.targetType === 'entity') {
+    msg.text = event.label;
+  } else if (event.targetType === 'event') {
+    msg.text = event.time;
+  }
+  if (msg) {
+    window.speechSynthesis.speak(msg);
+  }
+}
+
+&lt;Timeline data={{ entities, events }} on={{ click: clickHandler }} /&gt;</pre>
+<nav class="page-nav" aria-label="Previous and next page">
+<a class="prev" href="../../../graph-nexus/timeline/react/architecture.html"><span class="dir">Previous</span><span class="label">Architecture</span></a>
+<a class="next" href="../../../graph-nexus/timeline/js/obfuscation-requirements.html"><span class="dir">Next</span><span class="label">Obfuscation Requirements</span></a>
+</nav>
+</main>
+<aside class="doc-toc" aria-label="On this page">
+<h2>On this page</h2>
+<ul>
+<li class="lvl-2"><a href="#accessibility">Accessibility</a></li>
+<li class="lvl-2"><a href="#keyboard-controls">Keyboard Controls</a></li>
+<li class="lvl-2"><a href="#accessible-styling">Accessible Styling</a></li>
+<li class="lvl-3"><a href="#text">Text</a></li>
+<li class="lvl-3"><a href="#color">Color</a></li>
+<li class="lvl-3"><a href="#show-meaning-in-multiple-ways">Show meaning in multiple ways</a></li>
+<li class="lvl-3"><a href="#arrange-entities">Arrange Entities</a></li>
+<li class="lvl-2"><a href="#aria-support">ARIA Support</a></li>
+<li class="lvl-2"><a href="#audio">Audio</a></li>
+</ul>
+</aside>
+</div>
+<footer class="site">
+  <p>Graph Nexus</p>
+  <p class="legal">© 2026 Graph Nexus. All rights reserved.</p>
+</footer>
+<script src="../../../assets/search-index.js"></script>
+<script src="../../../assets/docs.js"></script>
+</body>
+</html>

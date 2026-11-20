@@ -1,128 +1,125 @@
 {
   "verdict": "CHANGES_REQUESTED",
-  "response_status": "READY_FOR_REREVIEW",
-  "summary": "Reviewer findings 2–14 were addressed and the full required suite passes. Finding 1 was rejected by the parent session because it conflicts with the approved inventory defaults.",
+  "summary": "The Timeline port and package integration are broad, but confirmed gaps remain in required time precision, lens state, event contracts, chart interaction, rendering, lifecycle, typings, tests, and documentation.",
   "findings": [
     {
       "severity": "blocking",
-      "file": "src/engine/timeline/defaults.js",
-      "line": 138,
-      "description": "Reviewer requested true defaults for showEventFolds, scales.twelveHourClock, and showWarnings.",
-      "required_change": "Use the executable bundle defaults and update runtime, declarations, documentation, and differential assertions consistently.",
-      "disposition": "REJECTED_BY_PARENT",
-      "response": "The approved inventory is authoritative and explicitly requires all three defaults to remain false. Runtime, documentation, tests, and verification retain those approved values."
+      "file": "src/engine/timeline/time.js",
+      "line": 107,
+      "description": "Centered nanosecond and microsecond data are downgraded when the full extent exceeds Number.MAX_SAFE_INTEGER, which halves the approved safe spans.",
+      "required_change": "Validate each encoded endpoint's distance from the midpoint origin and add boundary tests for approximately 208-day nanosecond and 570-year microsecond spans."
+    },
+    {
+      "severity": "blocking",
+      "file": "src/engine/timeline/model.js",
+      "line": 275,
+      "description": "Resolution selection includes only event and chart times, so markers with sub-millisecond values are quantized through an unrelated millisecond model and lose precision.",
+      "required_change": "Include markers in resolution selection and requantize events, charts, markers, and ranges consistently whenever time-bearing state changes."
     },
     {
       "severity": "blocking",
       "file": "src/engine/timeline.js",
-      "line": 367,
-      "description": "createTimelineWithController forwarded unchecked calls.",
-      "disposition": "FIXED",
-      "response": "The public facade now validates exact arity and values before forwarding, including rejected export validation."
-    },
-    {
-      "severity": "blocking",
-      "file": "src/engine/timeline/validation.js",
-      "line": 155,
-      "description": "Extra method arguments and heterogeneous heatmap color arrays were accepted.",
-      "disposition": "FIXED",
-      "response": "Facade arity is strict and heatmap arrays must use one homogeneous palette, numeric-step, or event-priority mode."
+      "line": 350,
+      "description": "Lens scrolling changes lensOffset only; lens() and lens events continue reporting the entity that originally opened the lens rather than the centered entity.",
+      "required_change": "Update the model's centered lens entity on wheel and scrollbar movement, emit the user lens event, and verify the getter and rendered center together."
     },
     {
       "severity": "blocking",
       "file": "src/engine/timeline/render.js",
-      "line": 294,
-      "description": "Scales lacked adaptive tiers, localization, and guides.",
-      "disposition": "FIXED",
-      "response": "Top and bottom scales now render two adaptive tiers using configured formats, names, date order, and clock style. Pointer guides snap and render configured readouts."
+      "line": 98,
+      "description": "Public pointer targets expose internal group/run names and background instead of source-compatible entityGroup/entityRun and null values.",
+      "required_change": "Normalize public targetType values at the payload boundary and align runtime tests, declarations, and API documentation with the Chronograph contract."
+    },
+    {
+      "severity": "major",
+      "file": "src/engine/timeline.js",
+      "line": 103,
+      "description": "The draw event receives a synthetic background payload although the Chronograph draw handler receives no argument.",
+      "required_change": "Emit draw without an argument and update TimelineEvents and behavioral tests accordingly."
+    },
+    {
+      "severity": "blocking",
+      "file": "src/engine/timeline/interaction.js",
+      "line": 107,
+      "description": "Pointer movement only updates entity highlights; it neither resolves nor paints the nearest time-series point outside a five-pixel point hit box.",
+      "required_change": "Find the nearest point in the active chart row, return its complete subItem payload, and render its hover highlight."
     },
     {
       "severity": "blocking",
       "file": "src/engine/timeline/render.js",
-      "line": 144,
-      "description": "Accepted presentation options lacked distinct behavior.",
-      "disposition": "FIXED",
-      "response": "Entity circles/fading/type glyphs, event icons/join/line modes, marker icons, reveal fading, and grouped pings now affect rendered output."
+      "line": 63,
+      "description": "An omitted entity glyph falls through to circle rendering, adding a glyph and glyph hit target despite the documented no-glyph default.",
+      "required_change": "Render a glyph only when an entity or inherited type explicitly supplies glyph or font-icon configuration, and test the default pixels and targets."
+    },
+    {
+      "severity": "blocking",
+      "file": "src/engine/timeline/render.js",
+      "line": 334,
+      "description": "Markers use a hard-coded green default, ignore scale text size, always paint a top circle, omit bottom circles/icons, fail to split wrapped ranges, and omit label/range hit data.",
+      "required_change": "Build point and range markers from shared wrapped geometry, scale-derived defaults, and independent top/bottom toggles, with hit data and collision coverage for every painted segment."
+    },
+    {
+      "severity": "blocking",
+      "file": "src/engine/timeline/render.js",
+      "line": 43,
+      "description": "Directed joins infer targets by deduplicated array index, omit arrows for duration events, and create gradients over y=0..1 rather than source/target rows.",
+      "required_change": "Use explicit endpoint membership for arrows on point and duration events and create gradients with actual row coordinates; test simultaneous and multi-endpoint roles."
+    },
+    {
+      "severity": "blocking",
+      "file": "src/engine/timeline/render.js",
+      "line": 383,
+      "description": "Month and year scale tiers advance by average fixed nanoseconds, while standalone month names are unused and built-in 12-hour labels omit AM/PM.",
+      "required_change": "Generate calendar intervals with calendar arithmetic, use fullMonthNames for standalone labels, and provide unambiguous 12-hour defaults with boundary/localization tests."
+    },
+    {
+      "severity": "blocking",
+      "file": "src/engine/timeline/aggregation.js",
+      "line": 68,
+      "description": "Heatmap bucket width depends on event-count square roots rather than scale precision, and heatmap/reveal alpha changes have no time-based transition.",
+      "required_change": "Align buckets to the selected scale interval and animate both heatmap and reveal transitions, asserting intermediate and final frames."
     },
     {
       "severity": "blocking",
       "file": "src/engine/timeline/rows.js",
-      "line": 108,
-      "description": "The lens did not expand compressed runs.",
-      "disposition": "FIXED",
-      "response": "The lens replaces its compressed subset with individual entity rows and scrolls by entity while preserving full membership."
-    },
-    {
-      "severity": "blocking",
-      "file": "src/engine/timeline/model.js",
-      "line": 144,
-      "description": "Simultaneous source/target roles and event adaptation were incomplete.",
-      "disposition": "FIXED",
-      "response": "Endpoint overlap is accepted; summaries paint line/join geometry; folds use zoom gating, one-open state, expansion animation, and constrained view adjustment."
-    },
-    {
-      "severity": "blocking",
-      "file": "src/engine/timeline/render.js",
-      "line": 241,
-      "description": "Stacked charts shared an incorrect forced-zero scale.",
-      "disposition": "FIXED",
-      "response": "Each child chart computes its own min/max transform while sharing the stack row."
-    },
-    {
-      "severity": "blocking",
-      "file": "src/engine/timeline/model.js",
-      "line": 278,
-      "description": "Selected precision fallback was metadata-only.",
-      "disposition": "FIXED",
-      "response": "Events, charts, markers, and ranges are quantized through the selected resolution before rendering and API output."
-    },
-    {
-      "severity": "blocking",
-      "file": "src/engine/timeline/model.js",
-      "line": 357,
-      "description": "Range limits differed by mutation path.",
-      "disposition": "FIXED",
-      "response": "TimelineModel centralizes quantization, pan limits, zoom-out limits, and wrapped-base constraints for API and interaction paths."
-    },
-    {
-      "severity": "blocking",
-      "file": "src/engine/timeline/model.js",
-      "line": 392,
-      "description": "Row highlighting and lens wheel routing were incomplete.",
-      "disposition": "FIXED",
-      "response": "Valid group/run ids remain highlightable and vertical wheel input anywhere in the lens event region scrolls entity detail."
+      "line": 32,
+      "description": "shorteneventlines is implemented as a count/time sort, and compression drops group rows and can combine entities across nested group or type boundaries.",
+      "required_change": "Optimize ordering using event join lengths and preserve group/type partitions when forming compressed runs."
     },
     {
       "severity": "major",
-      "file": "integrations/vue/index.js",
-      "line": 31,
-      "description": "Wrappers had stale-prop and late-resolution lifecycle races.",
-      "disposition": "FIXED",
-      "response": "All wrappers destroy instances that resolve after unmount and apply current data/options/ready callbacks after creation."
-    },
-    {
-      "severity": "major",
-      "file": "API Document/chrono-graph-nexus/js/api.html",
-      "line": 602,
-      "description": "Published defaults and fadeAtLeft disagreed with runtime.",
-      "disposition": "FIXED",
-      "response": "JS and React API pages now use the approved false defaults, explain opt-in warnings, and omit unsupported fadeAtLeft."
+      "file": "src/engine/timeline.js",
+      "line": 123,
+      "description": "The animation-frame resize monitor starts even when ResizeObserver is available, causing a permanent per-timeline frame poll.",
+      "required_change": "Use ResizeObserver when available and start frame polling only as the fallback path required by CG-003."
     },
     {
       "severity": "blocking",
-      "file": "tests/timeline.html",
-      "line": 110,
-      "description": "CG-labelled checks overstated behavior coverage.",
-      "disposition": "FIXED",
-      "response": "The suite now asserts strict facade validation, option-specific pixels/state, entity-level lens rows, fold/marker targets, dual scale tiers/localized labels, snapped guides, precision reduction, and independent chart scaling. Timeline reports 42/42."
+      "file": "src/engine/timeline.js",
+      "line": 317,
+      "description": "After destroy(), state/query methods and setContainer() remain callable, and an in-flight PNG callback can create an object URL after cleanup.",
+      "required_change": "Guard all post-destroy public calls with the approved clear failure and settle or revoke resources created by pending exports."
+    },
+    {
+      "severity": "major",
+      "file": "API Document/chrono-graph-nexus/react/markers.html",
+      "line": 98,
+      "description": "The marker, time-zone, and export React guides pass markers inside data, but the wrapper forwards data to Timeline.set(), whose schema rejects markers.",
+      "required_change": "Use onReady to call timeline.markers(), or implement and type a supported wrapper marker path, then execute the documented examples in verification."
+    },
+    {
+      "severity": "major",
+      "file": "src/graph-nexus.d.ts",
+      "line": 362,
+      "description": "TimelineHeatmapColor permits heterogeneous arrays even though runtime validation requires palette, numeric-step, or event-priority arrays to be homogeneous.",
+      "required_change": "Declare three separate array union members so TypeScript rejects mixed heatmap modes before runtime."
     }
   ],
   "verification": [
-    "node tests/timeline-unit.mjs: PASS, 15 CG-labelled groups.",
-    "npm run build: PASS, CJS 413.7kb and UMD 433.8kb.",
-    "npm test: PASS, graph-engine, camera3d, and layout3d.",
-    "BASE_URL=http://localhost:5050 npm run test:api: PASS, 104/104.",
-    "BASE_URL=http://localhost:5050 npm run test:timeline: PASS, 42/42.",
-    "Framework wrapper esbuild check: PASS for React, Vue, and Angular."
-  ]
+    "Reviewed task commits f010c8d through d9656a5 and their recorded command results; suites were not re-run as requested.",
+    "Recorded coder evidence reports timeline-unit 15 groups, npm run build pass, npm test pass, API 104/104, Timeline 42/42, and wrapper esbuild pass.",
+    "Inspected the full scoped runtime, package, wrapper, declaration, test, and documentation changes against all 76 CG inventory entries.",
+    "Confirmed that several passing CG-labelled checks assert only final state or internal hit regions and do not exercise the required behaviors listed in the findings."
+  ],
+  "reviewDoc": "/Users/dark_kazansky/Working-Space/Graph Nexus/.agents/tasks/wf_b7f56d4cab100496-chronograph-port/2026-11-18-212947-review.md"
 }

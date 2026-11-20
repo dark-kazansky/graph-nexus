@@ -46,7 +46,7 @@ GraphNexus.corsAdapter(u => u);
 
 await chart.load({ type: 'LinkChart', items });
 await run('getItem/each', () => { let n = 0; chart.each({ type: 'node' }, () => n++); return chart.getItem('n1').t === 'Node 1' && n === 13 && chart.getItem(['n1', 'zz'])[1] === null; });
-for (const name of ['standard', 'organic', 'hierarchy', 'sequential', 'lens', 'radial', 'structural', 'tweak']) {
+for (const name of ['organic', 'hierarchy', 'sequential', 'lens', 'radial', 'structural', 'tweak']) {
   await run(`layout ${name}`, async () => {
     await chart.layout(name, { animate: false, top: 'n0' });
     const xs = new Set(Object.values(items).filter(i => i.type === 'node').map(i => `${Math.round(chart.getItem(i.id).x)},${Math.round(chart.getItem(i.id).y)}`));

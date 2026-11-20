@@ -1,0 +1,39 @@
+- generic [active] [ref=f1e1]:
+  - banner [ref=f1e2]:
+    - link [ref=f1e4] [cursor=pointer]:
+      - /url: welcome.htm
+    - generic [ref=f1e8]:
+      - list [ref=f1e9]:
+        - listitem [ref=f1e10]:
+          - link "Demos" [ref=f1e11] [cursor=pointer]:
+            - /url: demos.htm
+        - listitem [ref=f1e12]:
+          - link "Playground" [ref=f1e13] [cursor=pointer]:
+            - /url: playground.htm
+        - listitem [ref=f1e14]:
+          - link "Documentation" [ref=f1e15] [cursor=pointer]:
+            - /url: featured.htm
+        - listitem [ref=f1e16]:
+          - link "API Reference" [ref=f1e17] [cursor=pointer]:
+            - /url: reference.htm
+        - listitem [ref=f1e18]:
+          - link "Download" [ref=f1e19] [cursor=pointer]:
+            - /url: downloads.htm
+        - listitem [ref=f1e20]:
+          - link "Support" [ref=f1e21] [cursor=pointer]:
+            - /url: help.htm
+      - textbox "Search..." [ref=f1e23]
+    - text: 
+    - paragraph [ref=f1e24]:
+      - link " Account" [ref=f1e26] [cursor=pointer]:
+        - /url: /account
+        - generic [ref=f1e27]: 
+        - generic [ref=f1e28]: Account
+  - banner:
+    - generic:
+      - list
+  - generic [ref=f1e33]:
+    - generic [ref=f1e35]:
+      - generic [ref=f1e36]: "Search for person:"
+      - combobox "Search for person:" [ref=f1e37]
+    - paragraph [ref=f1e39]: Cypher Query will be placed here

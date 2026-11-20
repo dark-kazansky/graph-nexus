@@ -17,7 +17,16 @@
     "test:3d": "node tests/view3d.spec.mjs",
     "example:centrality": "cd Examples/Centrality && ./run.sh",
     "example:aggregated-links": "cd Examples/AggregatedLinks && ./run.sh",
-    "example:advanced-node-styles": "cd Examples/AdvancedNodeStyles && ./run.sh"
+    "example:advanced-node-styles": "cd Examples/AdvancedNodeStyles && ./run.sh",
+    "example:chronograph": "cd Examples/ChronoGraph && ./run.sh",
+    "example:service-map": "cd Examples/ServiceMap && ./run.sh",
+    "example:fleet-timeline": "cd Examples/FleetTimeline && ./run.sh",
+    "example:payments-investigation": "cd Examples/PaymentsInvestigation && ./run.sh",
+    "example:supplier-network": "cd Examples/SupplierNetwork && ./run.sh",
+    "example:shipment-lanes": "cd Examples/ShipmentLanes && ./run.sh",
+    "example:project-timeline": "cd Examples/ProjectTimeline && ./run.sh",
+    "example:team-messages": "cd Examples/TeamMessages && ./run.sh",
+    "example:view-3d": "cd Examples/View3D && ./run.sh"
   },
   "devDependencies": {
     "esbuild": "0.24.2",

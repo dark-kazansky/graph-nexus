@@ -188,7 +188,7 @@ export interface ChartOptions {
   [key: string]: any;
 }
 
-export type LayoutName = 'standard' | 'organic' | 'hierarchy' | 'sequential' | 'lens' | 'radial' | 'structural' | 'tweak';
+export type LayoutName = 'organic' | 'hierarchy' | 'sequential' | 'lens' | 'radial' | 'structural' | 'tweak';
 export type Packing = 'adaptive' | 'aligned' | 'circle' | 'rectangle' | 'none';
 
 export interface Camera3D { yaw: number; pitch: number; focal: number; targetX: number; targetY: number; targetZ: number }
@@ -202,7 +202,7 @@ export interface LayoutOptions {
   fixed?: string[];
   mode?: 'full' | 'adaptive';
   tightness?: number;
-  /** 3 places nodes in z (standard / organic / tweak). Defaults to 3 when options.view3d is on; other layouts are flat. */
+  /** 3 gives the layout depth: organic, tweak and structural place nodes in z; radial and lens become concentric spheres; hierarchy and sequential become cone trees (each level a ring around the level axis). Defaults to 3 when options.view3d is on. */
   dimensions?: 2 | 3;
   packing?: Packing;
   top?: string | string[];

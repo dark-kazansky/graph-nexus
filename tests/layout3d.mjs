@@ -1,0 +1,69 @@
+// Checks for the 3D force layout: run with `node tests/layout3d.mjs`.
+import assert from 'node:assert/strict';
+import { runLayout, DEFAULT_NODE_RADIUS } from '../src/engine/layouts.js';
+
+function graph(n, ring = true) {
+  const nodes = {}; const links = {};
+  for (let i = 0; i < n; i++) nodes['n' + i] = { id: 'n' + i };
+  // Two dense clusters joined by one bridge, plus a ring through everything.
+  for (let i = 1; i < n; i++) {
+    const hub = i < n / 2 ? 0 : Math.floor(n / 2);
+    if (i !== hub) links['h' + i] = { id: 'h' + i, id1: 'n' + hub, id2: 'n' + i };
+    if (ring) links['r' + i] = { id: 'r' + i, id1: 'n' + (i - 1), id2: 'n' + i };
+  }
+  return { nodes, links };
+}
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+
+// Small graph: exact repulsion path.
+const g = graph(40);
+runLayout('organic', g.nodes, g.links, { dimensions: 3, consistent: true });
+const ns = Object.values(g.nodes);
+assert.ok(ns.every(n => [n.x, n.y, n.z].every(Number.isFinite)), 'all coordinates finite');
+const zs = ns.map(n => n.z);
+assert.ok(Math.max(...zs) - Math.min(...zs) > DEFAULT_NODE_RADIUS * 4, 'drawing has depth');
+let minGap = Infinity;
+for (let a = 0; a < ns.length; a++) for (let b = a + 1; b < ns.length; b++) minGap = Math.min(minGap, dist(ns[a], ns[b]));
+assert.ok(minGap >= DEFAULT_NODE_RADIUS * 2, `no overlapping nodes (closest ${minGap.toFixed(1)})`);
+const linked = Object.values(g.links).map(l => dist(g.nodes[l.id1], g.nodes[l.id2]));
+const meanLinked = linked.reduce((s, d) => s + d, 0) / linked.length;
+let meanAll = 0; let pairs = 0;
+for (let a = 0; a < ns.length; a++) for (let b = a + 1; b < ns.length; b++) { meanAll += dist(ns[a], ns[b]); pairs++; }
+assert.ok(meanLinked < meanAll / pairs, 'linked nodes sit closer than average');
+
+// Consistent runs repeat exactly.
+const g2 = graph(40);
+runLayout('organic', g2.nodes, g2.links, { dimensions: 3, consistent: true });
+assert.deepEqual(Object.values(g2.nodes).map(n => [n.x, n.y, n.z]), ns.map(n => [n.x, n.y, n.z]), 'consistent');
+
+// Large graph: octree path stays finite and deep.
+const big = graph(900, false); // two 450-node stars: octree + grid paths (> BH_THRESHOLD)
+runLayout('organic', big.nodes, big.links, { dimensions: 3, consistent: true });
+const bz = Object.values(big.nodes).map(n => n.z);
+assert.ok(bz.every(Number.isFinite) && Math.max(...bz) - Math.min(...bz) > 100, 'octree layout');
+const bn = Object.values(big.nodes);
+let bigGap = Infinity;
+for (let a = 0; a < bn.length; a++) for (let b = a + 1; b < bn.length; b++) bigGap = Math.min(bigGap, dist(bn[a], bn[b]));
+assert.ok(bigGap >= DEFAULT_NODE_RADIUS * 2 - 1, `grid overlap pass separates large graphs (closest ${bigGap.toFixed(1)})`);
+
+// Any 2D run flattens z; 2D nodes never gain a z.
+runLayout('radial', g.nodes, g.links, { consistent: true });
+assert.ok(Object.values(g.nodes).every(n => n.z === 0), '2D run flattens');
+const flat = graph(10);
+runLayout('organic', flat.nodes, flat.links, { consistent: true });
+assert.ok(Object.values(flat.nodes).every(n => n.z === undefined), '2D nodes stay 2D');
+
+// Many components: the small ones surround the main one in depth, not on a flat ring.
+const parts = { nodes: {}, links: {} };
+for (let i = 0; i < 30; i++) parts.nodes['m' + i] = { id: 'm' + i };
+for (let i = 1; i < 30; i++) parts.links['ml' + i] = { id: 'ml' + i, id1: 'm' + Math.floor((i - 1) / 2), id2: 'm' + i };
+for (let i = 0; i < 24; i++) parts.nodes['s' + i] = { id: 's' + i }; // 24 singletons
+runLayout('organic', parts.nodes, parts.links, { dimensions: 3, consistent: true });
+const sats = Array.from({ length: 24 }, (_, i) => parts.nodes['s' + i]);
+const spread = k => { const v = sats.map(n => n[k]); return Math.max(...v) - Math.min(...v); };
+assert.ok(spread('z') > 0.5 * Math.max(spread('x'), spread('y')), `satellites spread in depth (x ${spread('x').toFixed(0)}, y ${spread('y').toFixed(0)}, z ${spread('z').toFixed(0)})`);
+const core = Array.from({ length: 30 }, (_, i) => parts.nodes['m' + i]);
+const coreR = Math.max(...core.map(n => Math.hypot(n.x, n.y, n.z)));
+assert.ok(sats.every(n => Math.hypot(n.x, n.y, n.z) > coreR), 'satellites sit outside the main component');
+
+console.log('layout3d: ok');

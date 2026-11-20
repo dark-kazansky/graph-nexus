@@ -411,35 +411,36 @@ export class TimelineModel {
     start -= padding;
     end += padding;
 
-    // Chronograph keeps time items inside the central 90% of the fitted view.
-    // If that region falls wholly between sparse items, extend it to the closer
-    // boundary item before deriving the final view width.
-    if (bounds) {
-      const width = end - start;
-      let innerStart = start + width / 20n;
-      let innerEnd = start + width * 19n / 20n;
-      const times = [
-        ...Object.values(this._model.events).flatMap(event => [event.range.start.epochNanoseconds, event.range.end.epochNanoseconds]),
-        ...Object.values(this._model.charts).flatMap(chart => chart.data.map(point => point.epochNanoseconds)),
-        ...this._markers.flatMap(marker => [marker.range.start.epochNanoseconds, marker.range.end.epochNanoseconds]),
-      ].sort((left, right) => left < right ? -1 : left > right ? 1 : 0);
-      if (!times.some(time => time >= innerStart && time <= innerEnd)) {
-        const before = [...times].reverse().find(time => time <= innerStart);
-        const after = times.find(time => time >= innerEnd);
-        if (before !== undefined || after !== undefined) {
-          if (after === undefined || (before !== undefined && after - innerEnd > innerStart - before)) innerStart = before;
-          else innerEnd = after;
-          const fittedWidth = (innerEnd - innerStart) * 10n / 9n;
-          start = innerStart - fittedWidth / 20n;
-          end = start + fittedWidth;
-        }
-      }
-    }
+    if (bounds) ({ start, end } = this._includeNearestItem(start, end));
     this._range = this._constrainRange({
       start: normalizeTime(...fromEpochInput(start)),
       end: normalizeTime(...fromEpochInput(end)),
     });
     return this.range();
+  }
+
+  /** Chronograph keeps time items inside the central 90% of a view; an empty view grows to the closer item. */
+  _includeNearestItem(start, end) {
+    const width = end - start;
+    let innerStart = start + width / 20n;
+    let innerEnd = start + width * 19n / 20n;
+    const times = [
+      ...Object.values(this._model.events).flatMap(event => [event.range.start.epochNanoseconds, event.range.end.epochNanoseconds]),
+      ...Object.values(this._model.charts).flatMap(chart => chart.data.map(point => point.epochNanoseconds)),
+      ...this._markers.flatMap(marker => [marker.range.start.epochNanoseconds, marker.range.end.epochNanoseconds]),
+    ].sort((left, right) => left < right ? -1 : left > right ? 1 : 0);
+    if (times.length && !times.some(time => time >= innerStart && time <= innerEnd)) {
+      const before = [...times].reverse().find(time => time <= innerStart);
+      const after = times.find(time => time >= innerEnd);
+      if (before !== undefined || after !== undefined) {
+        if (after === undefined || (before !== undefined && after - innerEnd > innerStart - before)) innerStart = before;
+        else innerEnd = after;
+        const fittedWidth = (innerEnd - innerStart) * 10n / 9n;
+        start = innerStart - fittedWidth / 20n;
+        end = start + fittedWidth;
+      }
+    }
+    return { start, end };
   }
 
   _constrainRange(candidate) {
@@ -470,17 +471,16 @@ export class TimelineModel {
         if (dataWidth > 0n) maximumWidth = dataWidth * 20n / 9n;
       }
       if (maximumWidth && end - start > maximumWidth) {
-        const center = (start + end) / 2n;
-        start = center - maximumWidth / 2n;
+        // Chronograph keeps the requested start when narrowing an over-wide range.
         end = start + maximumWidth;
       }
       if (this._options.scales.panLimit === 'auto' && dataBounds) {
         const minimum = dataBounds.start.epochNanoseconds;
         const maximum = dataBounds.end.epochNanoseconds;
-        const width = end - start;
-        if (maximum > minimum && width <= maximum - minimum) {
-          if (start < minimum) { end += minimum - start; start = minimum; }
-          if (end > maximum) { start -= end - maximum; end = maximum; }
+        if (maximum > minimum) {
+          // Chronograph only keeps the view centre within the data extent.
+          const centre = (start + end) / 2n; const shift = (centre < minimum ? minimum : centre > maximum ? maximum : centre) - centre;
+          start += shift; end += shift;
         }
       }
     }
@@ -491,8 +491,10 @@ export class TimelineModel {
     if (start === undefined) return exportTimeRange(this._range);
     assertValidTime(start, 'range start'); assertValidTime(end, 'range end');
     assertFiniteNumber(startNanoseconds, 'range startNanoseconds'); assertFiniteNumber(endNanoseconds, 'range endNanoseconds');
-    const candidate = { start: normalizeTime(start, startNanoseconds), end: normalizeTime(end, endNanoseconds) };
+    let candidate = { start: normalizeTime(start, startNanoseconds), end: normalizeTime(end, endNanoseconds) };
     if (candidate.start.epochNanoseconds >= candidate.end.epochNanoseconds) fail('range', 'range start must be before range end');
+    const grown = this._includeNearestItem(candidate.start.epochNanoseconds, candidate.end.epochNanoseconds);
+    candidate = { start: normalizeTime(...fromEpochInput(grown.start)), end: normalizeTime(...fromEpochInput(grown.end)) };
     this._range = this._constrainRange(candidate);
     return this.range();
   }

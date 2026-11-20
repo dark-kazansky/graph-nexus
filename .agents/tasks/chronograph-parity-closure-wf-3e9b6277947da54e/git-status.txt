@@ -1,0 +1,461 @@
+## main
+ M .agents/tasks/wf_b7f56d4cab100496-chronograph-port/verdict.json
+ M .gitignore
+R  centrality/.agents/plan.md -> Examples/Centrality/.agents/plan.md
+R  centrality/.agents/review-doc.md -> Examples/Centrality/.agents/review-doc.md
+R  centrality/.agents/review.json -> Examples/Centrality/.agents/review.json
+R  centrality/.agents/verification.md -> Examples/Centrality/.agents/verification.md
+RM centrality/centrality.css -> Examples/Centrality/centrality.css
+RM centrality/centrality.js -> Examples/Centrality/centrality.js
+R  centrality/enron-data.js -> Examples/Centrality/enron-data.js
+RM centrality/index.html -> Examples/Centrality/index.html
+RM centrality/interaction-result.png -> Examples/Centrality/interaction-result.png
+RM centrality/interaction.spec.mjs -> Examples/Centrality/interaction.spec.mjs
+ D GAPS.md
+ D PROGRESS.md
+RD src/chart/apiHandle.js -> legacy/src/chart/apiHandle.js
+RD src/chart/callbackAdapter.js -> legacy/src/chart/callbackAdapter.js
+RD src/chart/canvasSizing.js -> legacy/src/chart/canvasSizing.js
+RD src/chart/chartApi.js -> legacy/src/chart/chartApi.js
+RD src/chart/chartApiSurface.js -> legacy/src/chart/chartApiSurface.js
+RD src/chart/chartExpandApi.js -> legacy/src/chart/chartExpandApi.js
+RD src/chart/chartItemsApi.js -> legacy/src/chart/chartItemsApi.js
+RD src/chart/chartLifecycleApi.js -> legacy/src/chart/chartLifecycleApi.js
+RD src/chart/chartQueryHelpers.js -> legacy/src/chart/chartQueryHelpers.js
+RD src/chart/chartRegistry.js -> legacy/src/chart/chartRegistry.js
+RD src/chart/chartViewportApi.js -> legacy/src/chart/chartViewportApi.js
+RD src/chart/chartWiring.js -> legacy/src/chart/chartWiring.js
+RD src/chart/componentBuilder.js -> legacy/src/chart/componentBuilder.js
+RD src/chart/coreUtils.js -> legacy/src/chart/coreUtils.js
+RD src/chart/imageRecords.js -> legacy/src/chart/imageRecords.js
+RD src/chart/subItemIds.js -> legacy/src/chart/subItemIds.js
+RD src/chart/textMeasurement.js -> legacy/src/chart/textMeasurement.js
+RD src/combos/comboConcentricLayout.js -> legacy/src/combos/comboConcentricLayout.js
+RD src/combos/comboGeometry.js -> legacy/src/combos/comboGeometry.js
+RD src/combos/comboItemBuilders.js -> legacy/src/combos/comboItemBuilders.js
+RD src/combos/comboLayoutAdapter.js -> legacy/src/combos/comboLayoutAdapter.js
+RD src/combos/comboLayouts.js -> legacy/src/combos/comboLayouts.js
+RD src/combos/comboLinkRouting.js -> legacy/src/combos/comboLinkRouting.js
+RD src/combos/comboPacking.js -> legacy/src/combos/comboPacking.js
+RD src/combos/comboPendingChanges.js -> legacy/src/combos/comboPendingChanges.js
+RD src/combos/comboQueries.js -> legacy/src/combos/comboQueries.js
+RD src/combos/comboTransfer.js -> legacy/src/combos/comboTransfer.js
+RD src/core/animationQueue.js -> legacy/src/core/animationQueue.js
+RD src/core/arrayOps.js -> legacy/src/core/arrayOps.js
+RD src/core/bezierEasing.js -> legacy/src/core/bezierEasing.js
+RD src/core/brandingStrings.js -> legacy/src/core/brandingStrings.js
+RD src/core/color.js -> legacy/src/core/color.js
+RD src/core/comboHelpers.js -> legacy/src/core/comboHelpers.js
+RD src/core/constants.js -> legacy/src/core/constants.js
+RD src/core/dateFormat.js -> legacy/src/core/dateFormat.js
+RD src/core/dbscan.js -> legacy/src/core/dbscan.js
+RD src/core/deepMerge.js -> legacy/src/core/deepMerge.js
+RD src/core/deferredCallbacks.js -> legacy/src/core/deferredCallbacks.js
+RD src/core/eventPayloads.js -> legacy/src/core/eventPayloads.js
+RD src/core/events.js -> legacy/src/core/events.js
+RD src/core/handlerRegistry.js -> legacy/src/core/handlerRegistry.js
+RD src/core/lazyIterators.js -> legacy/src/core/lazyIterators.js
+RD src/core/onceEvent.js -> legacy/src/core/onceEvent.js
+RD src/core/propertyBags.js -> legacy/src/core/propertyBags.js
+RD src/core/random.js -> legacy/src/core/random.js
+RD src/data/bidiTables.js -> legacy/src/data/bidiTables.js
+RD src/data/shaderSources.js -> legacy/src/data/shaderSources.js
+RD src/draggers/hitRegions.js -> legacy/src/draggers/hitRegions.js
+RD src/draggers/linkOffsetDragger.js -> legacy/src/draggers/linkOffsetDragger.js
+RD src/draggers/marqueeDragger.js -> legacy/src/draggers/marqueeDragger.js
+RD src/draggers/nodeMoveDragger.js -> legacy/src/draggers/nodeMoveDragger.js
+RD src/draggers/panDragger.js -> legacy/src/draggers/panDragger.js
+RD src/draggers/resizeDragger.js -> legacy/src/draggers/resizeDragger.js
+RD src/draggers/selectionHandles.js -> legacy/src/draggers/selectionHandles.js
+RD src/draggers/shadowHitTest.js -> legacy/src/draggers/shadowHitTest.js
+RD src/export/chartExportApi.js -> legacy/src/export/chartExportApi.js
+RD src/export/cursorAssets.js -> legacy/src/export/cursorAssets.js
+RD src/export/exportOverlays.js -> legacy/src/export/exportOverlays.js
+RD src/export/exportSetup.js -> legacy/src/export/exportSetup.js
+RD src/export/exportView.js -> legacy/src/export/exportView.js
+RD src/export/imageExportPlugin.js -> legacy/src/export/imageExportPlugin.js
+RD src/export/imageExporter.js -> legacy/src/export/imageExporter.js
+RD src/export/imageRecolouring.js -> legacy/src/export/imageRecolouring.js
+RD src/export/imageStore.js -> legacy/src/export/imageStore.js
+RD src/export/pdfExportPlugin.js -> legacy/src/export/pdfExportPlugin.js
+RD src/export/pdfShapes.js -> legacy/src/export/pdfShapes.js
+RD src/export/pdfText.js -> legacy/src/export/pdfText.js
+RD src/export/svgElements.js -> legacy/src/export/svgElements.js
+RD src/export/svgExportPlugin.js -> legacy/src/export/svgExportPlugin.js
+RD src/export/svgPaths.js -> legacy/src/export/svgPaths.js
+RD src/export/svgShapes.js -> legacy/src/export/svgShapes.js
+RD src/export/svgTextAndImages.js -> legacy/src/export/svgTextAndImages.js
+RD src/geometry/anchorBuffer.js -> legacy/src/geometry/anchorBuffer.js
+RD src/geometry/anchorTransforms.js -> legacy/src/geometry/anchorTransforms.js
+RD src/geometry/bezierMath.js -> legacy/src/geometry/bezierMath.js
+RD src/geometry/box.js -> legacy/src/geometry/box.js
+RD src/geometry/concavity.js -> legacy/src/geometry/concavity.js
+RD src/geometry/delaunay.js -> legacy/src/geometry/delaunay.js
+RD src/geometry/enclosingCircle.js -> legacy/src/geometry/enclosingCircle.js
+RD src/geometry/geometry.js -> legacy/src/geometry/geometry.js
+RD src/geometry/quadtree.js -> legacy/src/geometry/quadtree.js
+RD src/geometry/tensor.js -> legacy/src/geometry/tensor.js
+RD src/geometry/vertexArrays.js -> legacy/src/geometry/vertexArrays.js
+RD src/graph-analysis/analysisCache.js -> legacy/src/graph-analysis/analysisCache.js
+RD src/graph-analysis/betweenness.js -> legacy/src/graph-analysis/betweenness.js
+RD src/graph-analysis/clusters.js -> legacy/src/graph-analysis/clusters.js
+RD src/graph-analysis/eigenCentrality.js -> legacy/src/graph-analysis/eigenCentrality.js
+RD src/graph-analysis/graphAnalysis.js -> legacy/src/graph-analysis/graphAnalysis.js
+RD src/graph-analysis/groupTree.js -> legacy/src/graph-analysis/groupTree.js
+RD src/graph-analysis/linkedList.js -> legacy/src/graph-analysis/linkedList.js
+RD src/graph-analysis/neighbours.js -> legacy/src/graph-analysis/neighbours.js
+RD src/graph-analysis/nodeGrouping.js -> legacy/src/graph-analysis/nodeGrouping.js
+RD src/graph-analysis/shortestPath.js -> legacy/src/graph-analysis/shortestPath.js
+RD src/graph-analysis/shortestPaths.js -> legacy/src/graph-analysis/shortestPaths.js
+RD src/graph-analysis/standaloneAnalysis.js -> legacy/src/graph-analysis/standaloneAnalysis.js
+RD src/graph-core/adjacencyGraph.js -> legacy/src/graph-core/adjacencyGraph.js
+RD src/graph-core/analysisGraph.js -> legacy/src/graph-core/analysisGraph.js
+RD src/graph-core/componentOrdering.js -> legacy/src/graph-core/componentOrdering.js
+RD src/graph-core/connectedComponents.js -> legacy/src/graph-core/connectedComponents.js
+RD src/graph-core/graphMetrics.js -> legacy/src/graph-core/graphMetrics.js
+RD src/graph-core/graphTraversal.js -> legacy/src/graph-core/graphTraversal.js
+RD src/index.js -> legacy/src/index.js
+RD src/input/createLinkDragger.js -> legacy/src/input/createLinkDragger.js
+RD src/input/dragInteraction.js -> legacy/src/input/dragInteraction.js
+RD src/input/inputWiring.js -> legacy/src/input/inputWiring.js
+RD src/input/interactionController.js -> legacy/src/input/interactionController.js
+RD src/input/interactionsController.js -> legacy/src/input/interactionsController.js
+RD src/input/keyboardHandlers.js -> legacy/src/input/keyboardHandlers.js
+RD src/input/leafletInput.js -> legacy/src/input/leafletInput.js
+RD src/input/pointerHandlers.js -> legacy/src/input/pointerHandlers.js
+RD src/input/pointerInput.js -> legacy/src/input/pointerInput.js
+RD src/input/viewPanDragger.js -> legacy/src/input/viewPanDragger.js
+RD src/input/viewport.js -> legacy/src/input/viewport.js
+RD src/items/browserSupport.js -> legacy/src/items/browserSupport.js
+RD src/items/chartControl.js -> legacy/src/items/chartControl.js
+RD src/items/chartFadeAnimations.js -> legacy/src/items/chartFadeAnimations.js
+RD src/items/chartOptions.js -> legacy/src/items/chartOptions.js
+RD src/items/iconAlignment.js -> legacy/src/items/iconAlignment.js
+RD src/items/itemGenerator.js -> legacy/src/items/itemGenerator.js
+RD src/items/itemModel.js -> legacy/src/items/itemModel.js
+RD src/items/itemNormalizer.js -> legacy/src/items/itemNormalizer.js
+RD src/items/itemSelection.js -> legacy/src/items/itemSelection.js
+RD src/items/itemStyleRendering.js -> legacy/src/items/itemStyleRendering.js
+RD src/items/labelMetrics.js -> legacy/src/items/labelMetrics.js
+RD src/items/labelWidgets.js -> legacy/src/items/labelWidgets.js
+RD src/items/lens.js -> legacy/src/items/lens.js
+RD src/items/nodeWidgetBuilder.js -> legacy/src/items/nodeWidgetBuilder.js
+RD src/items/overlayManager.js -> legacy/src/items/overlayManager.js
+RD src/items/selectionAnimation.js -> legacy/src/items/selectionAnimation.js
+RD src/items/styleAnimation.js -> legacy/src/items/styleAnimation.js
+RD src/items/styleProperties.js -> legacy/src/items/styleProperties.js
+RD src/items/waitSpinner.js -> legacy/src/items/waitSpinner.js
+RD src/layout-core/layoutCommon.js -> legacy/src/layout-core/layoutCommon.js
+RD src/layout-core/layoutDrivers.js -> legacy/src/layout-core/layoutDrivers.js
+RD src/layout-core/layoutFactory.js -> legacy/src/layout-core/layoutFactory.js
+RD src/layout-core/layoutGeometry.js -> legacy/src/layout-core/layoutGeometry.js
+RD src/layout-core/layoutMath.js -> legacy/src/layout-core/layoutMath.js
+RD src/layout-core/layoutProperties.js -> legacy/src/layout-core/layoutProperties.js
+RD src/layout-core/layoutRunner.js -> legacy/src/layout-core/layoutRunner.js
+RD src/layout-core/layoutSizing.js -> legacy/src/layout-core/layoutSizing.js
+RD src/layout-core/nodeMetrics.js -> legacy/src/layout-core/nodeMetrics.js
+RD src/layout-core/nodeShape.js -> legacy/src/layout-core/nodeShape.js
+RD src/layout-core/organicLayout.js -> legacy/src/layout-core/organicLayout.js
+RD src/layout-core/phasedLayout.js -> legacy/src/layout-core/phasedLayout.js
+RD src/layout-core/sequentialAlignment.js -> legacy/src/layout-core/sequentialAlignment.js
+RD src/layout-core/sequentialStructure.js -> legacy/src/layout-core/sequentialStructure.js
+RD src/layout-core/treeLayout.js -> legacy/src/layout-core/treeLayout.js
+RD src/layout/force/customLevels.js -> legacy/src/layout/force/customLevels.js
+RD src/layout/force/distanceLevels.js -> legacy/src/layout/force/distanceLevels.js
+RD src/layout/force/forceDirected.js -> legacy/src/layout/force/forceDirected.js
+RD src/layout/force/linkRelaxation.js -> legacy/src/layout/force/linkRelaxation.js
+RD src/layout/force/nbodyRepulsion.js -> legacy/src/layout/force/nbodyRepulsion.js
+RD src/layout/force/organic.js -> legacy/src/layout/force/organic.js
+RD src/layout/force/organicOrchestrator.js -> legacy/src/layout/force/organicOrchestrator.js
+RD src/layout/infra/componentFactory.js -> legacy/src/layout/infra/componentFactory.js
+RD src/layout/infra/componentInstantiation.js -> legacy/src/layout/infra/componentInstantiation.js
+RD src/layout/infra/hierarchyLayout.js -> legacy/src/layout/infra/hierarchyLayout.js
+RD src/layout/infra/layoutDispatcher.js -> legacy/src/layout/infra/layoutDispatcher.js
+RD src/layout/infra/layoutGraphBuilder.js -> legacy/src/layout/infra/layoutGraphBuilder.js
+RD src/layout/infra/layoutOrchestrator.js -> legacy/src/layout/infra/layoutOrchestrator.js
+RD src/layout/infra/radialHierarchy.js -> legacy/src/layout/infra/radialHierarchy.js
+RD src/layout/infra/sequentialLayout.js -> legacy/src/layout/infra/sequentialLayout.js
+RD src/layout/infra/sequentialSpacing.js -> legacy/src/layout/infra/sequentialSpacing.js
+RD src/layout/infra/sequentialVertical.js -> legacy/src/layout/infra/sequentialVertical.js
+RD src/layout/infra/structuralLayout.js -> legacy/src/layout/infra/structuralLayout.js
+RD src/layout/layered/barycenterOrdering.js -> legacy/src/layout/layered/barycenterOrdering.js
+RD src/layout/layered/brandesKopf.js -> legacy/src/layout/layered/brandesKopf.js
+RD src/layout/layered/crossingCount.js -> legacy/src/layout/layered/crossingCount.js
+RD src/layout/layered/crossingReduction.js -> legacy/src/layout/layered/crossingReduction.js
+RD src/layout/layered/crossingSweep.js -> legacy/src/layout/layered/crossingSweep.js
+RD src/layout/layered/cycleDetection.js -> legacy/src/layout/layered/cycleDetection.js
+RD src/layout/layered/cycleRemoval.js -> legacy/src/layout/layered/cycleRemoval.js
+RD src/layout/layered/dummyChainEnds.js -> legacy/src/layout/layered/dummyChainEnds.js
+RD src/layout/layered/dummyChains.js -> legacy/src/layout/layered/dummyChains.js
+RD src/layout/layered/dummyInsertion.js -> legacy/src/layout/layered/dummyInsertion.js
+RD src/layout/layered/edgeDirection.js -> legacy/src/layout/layered/edgeDirection.js
+RD src/layout/layered/layerAssignment.js -> legacy/src/layout/layered/layerAssignment.js
+RD src/layout/layered/networkSimplex.js -> legacy/src/layout/layered/networkSimplex.js
+RD src/layout/layered/nodeRanking.js -> legacy/src/layout/layered/nodeRanking.js
+RD src/layout/layered/twinMerging.js -> legacy/src/layout/layered/twinMerging.js
+RD src/layout/packing/arrange.js -> legacy/src/layout/packing/arrange.js
+RD src/layout/packing/gridPlacement.js -> legacy/src/layout/packing/gridPlacement.js
+RD src/layout/packing/pack.js -> legacy/src/layout/packing/pack.js
+RD src/layout/packing/radialPlacement.js -> legacy/src/layout/packing/radialPlacement.js
+RD src/layout/packing/rectPacking.js -> legacy/src/layout/packing/rectPacking.js
+RD src/links/arcLinkGeometry.js -> legacy/src/links/arcLinkGeometry.js
+RD src/links/arcLinkRendering.js -> legacy/src/links/arcLinkRendering.js
+RD src/links/bezierLinkGeometry.js -> legacy/src/links/bezierLinkGeometry.js
+RD src/links/internalLinkDetours.js -> legacy/src/links/internalLinkDetours.js
+RD src/links/linkAggregation.js -> legacy/src/links/linkAggregation.js
+RD src/links/linkClipping.js -> legacy/src/links/linkClipping.js
+RD src/links/linkEndpoints.js -> legacy/src/links/linkEndpoints.js
+RD src/links/linkGeometry.js -> legacy/src/links/linkGeometry.js
+RD src/links/linkPrimitives.js -> legacy/src/links/linkPrimitives.js
+RD src/links/linkRendering.js -> legacy/src/links/linkRendering.js
+RD src/map/leafletMapController.js -> legacy/src/map/leafletMapController.js
+RD src/map/mapFacade.js -> legacy/src/map/mapFacade.js
+RD src/map/mapNavigation.js -> legacy/src/map/mapNavigation.js
+RD src/map/mapState.js -> legacy/src/map/mapState.js
+RD src/map/mapTileCapture.js -> legacy/src/map/mapTileCapture.js
+RD src/packing-core/binPacking.js -> legacy/src/packing-core/binPacking.js
+RD src/packing-core/circlePacking.js -> legacy/src/packing-core/circlePacking.js
+RD src/packing-core/diskPacking.js -> legacy/src/packing-core/diskPacking.js
+RD src/packing-core/gridArranger.js -> legacy/src/packing-core/gridArranger.js
+RD src/render/arcRendering.js -> legacy/src/render/arcRendering.js
+RD src/render/arrowheads.js -> legacy/src/render/arrowheads.js
+RD src/render/backgroundPaint.js -> legacy/src/render/backgroundPaint.js
+RD src/render/bezierRendering.js -> legacy/src/render/bezierRendering.js
+RD src/render/bubbleRendering.js -> legacy/src/render/bubbleRendering.js
+RD src/render/canvas2dBackend.js -> legacy/src/render/canvas2dBackend.js
+RD src/render/canvasRenderer.js -> legacy/src/render/canvasRenderer.js
+RD src/render/dashPatterns.js -> legacy/src/render/dashPatterns.js
+RD src/render/donutRing.js -> legacy/src/render/donutRing.js
+RD src/render/drawLoop.js -> legacy/src/render/drawLoop.js
+RD src/render/drawScheduler.js -> legacy/src/render/drawScheduler.js
+RD src/render/glyphRendering.js -> legacy/src/render/glyphRendering.js
+RD src/render/glyphWidgets.js -> legacy/src/render/glyphWidgets.js
+RD src/render/itemLayerScope.js -> legacy/src/render/itemLayerScope.js
+RD src/render/layerStack.js -> legacy/src/render/layerStack.js
+RD src/render/primitiveBounds.js -> legacy/src/render/primitiveBounds.js
+RD src/render/primitiveFactory.js -> legacy/src/render/primitiveFactory.js
+RD src/render/primitiveLayers.js -> legacy/src/render/primitiveLayers.js
+RD src/render/primitiveRenderers.js -> legacy/src/render/primitiveRenderers.js
+RD src/render/rectRendering.js -> legacy/src/render/rectRendering.js
+RD src/render/shapeRendering.js -> legacy/src/render/shapeRendering.js
+RD src/text/autoFitFontSize.js -> legacy/src/text/autoFitFontSize.js
+RD src/text/bidi.js -> legacy/src/text/bidi.js
+RD src/text/bidiTypes.js -> legacy/src/text/bidiTypes.js
+RD src/text/emojiRanges.js -> legacy/src/text/emojiRanges.js
+RD src/text/exportFonts.js -> legacy/src/text/exportFonts.js
+RD src/text/glyphPlacement.js -> legacy/src/text/glyphPlacement.js
+RD src/text/glyphSizing.js -> legacy/src/text/glyphSizing.js
+RD src/text/labelAlignment.js -> legacy/src/text/labelAlignment.js
+RD src/text/labelObject.js -> legacy/src/text/labelObject.js
+RD src/text/unicode.js -> legacy/src/text/unicode.js
+RD src/timebar/canvasSmoothArea.js -> legacy/src/timebar/canvasSmoothArea.js
+RD src/timebar/timebarComponent.js -> legacy/src/timebar/timebarComponent.js
+RD src/timebar/timebarController.js -> legacy/src/timebar/timebarController.js
+RD src/timebar/timebarDrawing.js -> legacy/src/timebar/timebarDrawing.js
+RD src/timebar/timebarModel.js -> legacy/src/timebar/timebarModel.js
+RD src/timebar/timebarOptions.js -> legacy/src/timebar/timebarOptions.js
+RD src/timebar/timebarPointer.js -> legacy/src/timebar/timebarPointer.js
+RD src/webgl/atlasGlyphs.js -> legacy/src/webgl/atlasGlyphs.js
+RD src/webgl/shaderProgram.js -> legacy/src/webgl/shaderProgram.js
+RD src/webgl/textureAtlas.js -> legacy/src/webgl/textureAtlas.js
+RD src/webgl/webglAtlasLayers.js -> legacy/src/webgl/webglAtlasLayers.js
+RD src/webgl/webglCamera.js -> legacy/src/webgl/webglCamera.js
+RD src/webgl/webglLineWriters.js -> legacy/src/webgl/webglLineWriters.js
+RD src/webgl/webglPrimitiveWriters.js -> legacy/src/webgl/webglPrimitiveWriters.js
+RD src/webgl/webglQuadPacking.js -> legacy/src/webgl/webglQuadPacking.js
+RD src/webgl/webglRenderer.js -> legacy/src/webgl/webglRenderer.js
+RD src/webgl/webglRendererCore.js -> legacy/src/webgl/webglRendererCore.js
+RD src/webgl/webglSceneState.js -> legacy/src/webgl/webglSceneState.js
+RD src/webgl/webglShaders.js -> legacy/src/webgl/webglShaders.js
+RD src/webgl/webglSupport.js -> legacy/src/webgl/webglSupport.js
+RD test.js -> legacy/test.js
+RD tests/DEFECT-REGISTER.md -> legacy/tests/DEFECT-REGISTER.md
+RD tests/GAPS-INDEX.md -> legacy/tests/GAPS-INDEX.md
+RD tests/audit-callshape.mjs -> legacy/tests/audit-callshape.mjs
+RD tests/audit-corruption.mjs -> legacy/tests/audit-corruption.mjs
+RD tests/audit-coverage.mjs -> legacy/tests/audit-coverage.mjs
+RD tests/audit-deadfns.mjs -> legacy/tests/audit-deadfns.mjs
+RD tests/audit-density.mjs -> legacy/tests/audit-density.mjs
+RD tests/audit-executed.mjs -> legacy/tests/audit-executed.mjs
+RD tests/audit-foldedindex.mjs -> legacy/tests/audit-foldedindex.mjs
+RD tests/audit-fragments.mjs -> legacy/tests/audit-fragments.mjs
+RD tests/audit-indexof.mjs -> legacy/tests/audit-indexof.mjs
+RD tests/audit-missing.mjs -> legacy/tests/audit-missing.mjs
+RD tests/audit-namespaces.mjs -> legacy/tests/audit-namespaces.mjs
+RD tests/audit-propnames.mjs -> legacy/tests/audit-propnames.mjs
+RD tests/audit-provenance.mjs -> legacy/tests/audit-provenance.mjs
+RD tests/audit-radians.mjs -> legacy/tests/audit-radians.mjs
+RD tests/audit-selfref.mjs -> legacy/tests/audit-selfref.mjs
+RD tests/audit-subid.mjs -> legacy/tests/audit-subid.mjs
+RD tests/audit-substitutions.mjs -> legacy/tests/audit-substitutions.mjs
+RD tests/audit-suites.mjs -> legacy/tests/audit-suites.mjs
+RD tests/build-mapping.mjs -> legacy/tests/build-mapping.mjs
+RD tests/callback-adapter.mjs -> legacy/tests/callback-adapter.mjs
+RD tests/chart-api.mjs -> legacy/tests/chart-api.mjs
+RD tests/chart-expand.mjs -> legacy/tests/chart-expand.mjs
+RD tests/chart-export.mjs -> legacy/tests/chart-export.mjs
+RD tests/chart-items.mjs -> legacy/tests/chart-items.mjs
+RD tests/chart-lifecycle.mjs -> legacy/tests/chart-lifecycle.mjs
+RD tests/chart-surface.mjs -> legacy/tests/chart-surface.mjs
+RD tests/chart-viewport.mjs -> legacy/tests/chart-viewport.mjs
+RD tests/chart-wiring.mjs -> legacy/tests/chart-wiring.mjs
+RD tests/component-builder.mjs -> legacy/tests/component-builder.mjs
+RD tests/core-adjacency-graph.mjs -> legacy/tests/core-adjacency-graph.mjs
+RD tests/core-analysis-graph.mjs -> legacy/tests/core-analysis-graph.mjs
+RD tests/core-anchor-buffer.mjs -> legacy/tests/core-anchor-buffer.mjs
+RD tests/core-anchor-transforms.mjs -> legacy/tests/core-anchor-transforms.mjs
+RD tests/core-animation-queue.mjs -> legacy/tests/core-animation-queue.mjs
+RD tests/core-api-handle.mjs -> legacy/tests/core-api-handle.mjs
+RD tests/core-arrowheads.mjs -> legacy/tests/core-arrowheads.mjs
+RD tests/core-auto-fit-font-size.mjs -> legacy/tests/core-auto-fit-font-size.mjs
+RD tests/core-bezier-easing.mjs -> legacy/tests/core-bezier-easing.mjs
+RD tests/core-bezier-math.mjs -> legacy/tests/core-bezier-math.mjs
+RD tests/core-bidi.mjs -> legacy/tests/core-bidi.mjs
+RD tests/core-box.mjs -> legacy/tests/core-box.mjs
+RD tests/core-branding-strings.mjs -> legacy/tests/core-branding-strings.mjs
+RD tests/core-bubble-rendering.mjs -> legacy/tests/core-bubble-rendering.mjs
+RD tests/core-canvas-sizing.mjs -> legacy/tests/core-canvas-sizing.mjs
+RD tests/core-chart-registry.mjs -> legacy/tests/core-chart-registry.mjs
+RD tests/core-circle-packing.mjs -> legacy/tests/core-circle-packing.mjs
+RD tests/core-collections.mjs -> legacy/tests/core-collections.mjs
+RD tests/core-colour.mjs -> legacy/tests/core-colour.mjs
+RD tests/core-component-ordering.mjs -> legacy/tests/core-component-ordering.mjs
+RD tests/core-constants.mjs -> legacy/tests/core-constants.mjs
+RD tests/core-dash-patterns.mjs -> legacy/tests/core-dash-patterns.mjs
+RD tests/core-date-format.mjs -> legacy/tests/core-date-format.mjs
+RD tests/core-deep-merge.mjs -> legacy/tests/core-deep-merge.mjs
+RD tests/core-deferred-callbacks.mjs -> legacy/tests/core-deferred-callbacks.mjs
+RD tests/core-delaunay.mjs -> legacy/tests/core-delaunay.mjs
+RD tests/core-disk-packing.mjs -> legacy/tests/core-disk-packing.mjs
+RD tests/core-drag-gestures.mjs -> legacy/tests/core-drag-gestures.mjs
+RD tests/core-drag-interaction.mjs -> legacy/tests/core-drag-interaction.mjs
+RD tests/core-draw-loop.mjs -> legacy/tests/core-draw-loop.mjs
+RD tests/core-draw-scheduler.mjs -> legacy/tests/core-draw-scheduler.mjs
+RD tests/core-emoji-ranges.mjs -> legacy/tests/core-emoji-ranges.mjs
+RD tests/core-enclosing-circle.mjs -> legacy/tests/core-enclosing-circle.mjs
+RD tests/core-event-payloads.mjs -> legacy/tests/core-event-payloads.mjs
+RD tests/core-events.mjs -> legacy/tests/core-events.mjs
+RD tests/core-export-fonts.mjs -> legacy/tests/core-export-fonts.mjs
+RD tests/core-geometry.mjs -> legacy/tests/core-geometry.mjs
+RD tests/core-glyph-sizing.mjs -> legacy/tests/core-glyph-sizing.mjs
+RD tests/core-glyph-widgets.mjs -> legacy/tests/core-glyph-widgets.mjs
+RD tests/core-graph-metrics.mjs -> legacy/tests/core-graph-metrics.mjs
+RD tests/core-graph-traversal.mjs -> legacy/tests/core-graph-traversal.mjs
+RD tests/core-grid-arranger.mjs -> legacy/tests/core-grid-arranger.mjs
+RD tests/core-handler-registry.mjs -> legacy/tests/core-handler-registry.mjs
+RD tests/core-image-recolouring.mjs -> legacy/tests/core-image-recolouring.mjs
+RD tests/core-image-records.mjs -> legacy/tests/core-image-records.mjs
+RD tests/core-interaction-controller.mjs -> legacy/tests/core-interaction-controller.mjs
+RD tests/core-item-layer-scope.mjs -> legacy/tests/core-item-layer-scope.mjs
+RD tests/core-label-alignment.mjs -> legacy/tests/core-label-alignment.mjs
+RD tests/core-label-object.mjs -> legacy/tests/core-label-object.mjs
+RD tests/core-layer-stack.mjs -> legacy/tests/core-layer-stack.mjs
+RD tests/core-layout-common.mjs -> legacy/tests/core-layout-common.mjs
+RD tests/core-layout-drivers.mjs -> legacy/tests/core-layout-drivers.mjs
+RD tests/core-layout-factory.mjs -> legacy/tests/core-layout-factory.mjs
+RD tests/core-layout-geometry.mjs -> legacy/tests/core-layout-geometry.mjs
+RD tests/core-layout-math.mjs -> legacy/tests/core-layout-math.mjs
+RD tests/core-layout-runner.mjs -> legacy/tests/core-layout-runner.mjs
+RD tests/core-leaflet-map-controller.mjs -> legacy/tests/core-leaflet-map-controller.mjs
+RD tests/core-link-geometry.mjs -> legacy/tests/core-link-geometry.mjs
+RD tests/core-map-facade.mjs -> legacy/tests/core-map-facade.mjs
+RD tests/core-map-navigation.mjs -> legacy/tests/core-map-navigation.mjs
+RD tests/core-map-state.mjs -> legacy/tests/core-map-state.mjs
+RD tests/core-map-tile-capture.mjs -> legacy/tests/core-map-tile-capture.mjs
+RD tests/core-node-metrics.mjs -> legacy/tests/core-node-metrics.mjs
+RD tests/core-node-shape.mjs -> legacy/tests/core-node-shape.mjs
+RD tests/core-organic-layout.mjs -> legacy/tests/core-organic-layout.mjs
+RD tests/core-phased-layout.mjs -> legacy/tests/core-phased-layout.mjs
+RD tests/core-primitive-bounds.mjs -> legacy/tests/core-primitive-bounds.mjs
+RD tests/core-primitive-renderers.mjs -> legacy/tests/core-primitive-renderers.mjs
+RD tests/core-property-bags.mjs -> legacy/tests/core-property-bags.mjs
+RD tests/core-quadtree.mjs -> legacy/tests/core-quadtree.mjs
+RD tests/core-random.mjs -> legacy/tests/core-random.mjs
+RD tests/core-sequential-alignment.mjs -> legacy/tests/core-sequential-alignment.mjs
+RD tests/core-sequential-structure.mjs -> legacy/tests/core-sequential-structure.mjs
+RD tests/core-style-properties.mjs -> legacy/tests/core-style-properties.mjs
+RD tests/core-style-rendering.mjs -> legacy/tests/core-style-rendering.mjs
+RD tests/core-sub-item-ids.mjs -> legacy/tests/core-sub-item-ids.mjs
+RD tests/core-svg-output.mjs -> legacy/tests/core-svg-output.mjs
+RD tests/core-tensor.mjs -> legacy/tests/core-tensor.mjs
+RD tests/core-text-measurement.mjs -> legacy/tests/core-text-measurement.mjs
+RD tests/core-tree-layout.mjs -> legacy/tests/core-tree-layout.mjs
+RD tests/core-unicode.mjs -> legacy/tests/core-unicode.mjs
+RD tests/core-utils.mjs -> legacy/tests/core-utils.mjs
+RD tests/core-viewport.mjs -> legacy/tests/core-viewport.mjs
+RD tests/core-webgl-quad-packing.mjs -> legacy/tests/core-webgl-quad-packing.mjs
+RD tests/core-webgl-scene.mjs -> legacy/tests/core-webgl-scene.mjs
+RD tests/core-webgl-support.mjs -> legacy/tests/core-webgl-support.mjs
+RD tests/cross-check.mjs -> legacy/tests/cross-check.mjs
+RD tests/extract-shaders.mjs -> legacy/tests/extract-shaders.mjs
+RD tests/extract-tables.mjs -> legacy/tests/extract-tables.mjs
+RD tests/find-separator.mjs -> legacy/tests/find-separator.mjs
+RD tests/gaps-index.mjs -> legacy/tests/gaps-index.mjs
+RD tests/label-layout.mjs -> legacy/tests/label-layout.mjs
+RD tests/mutate.mjs -> legacy/tests/mutate.mjs
+RD tests/node-widgets.mjs -> legacy/tests/node-widgets.mjs
+RD tests/rank-firstwave.mjs -> legacy/tests/rank-firstwave.mjs
+RD tests/rank-unmeasured.mjs -> legacy/tests/rank-unmeasured.mjs
+RD tests/regression.mjs -> legacy/tests/regression.mjs
+RD tests/srcModules.mjs -> legacy/tests/srcModules.mjs
+RD tests/status.mjs -> legacy/tests/status.mjs
+RD tests/suite-combos.mjs -> legacy/tests/suite-combos.mjs
+RD tests/suite-draggers.mjs -> legacy/tests/suite-draggers.mjs
+RD tests/suite-export.mjs -> legacy/tests/suite-export.mjs
+RD tests/suite-force-layout.mjs -> legacy/tests/suite-force-layout.mjs
+RD tests/suite-graph-analysis.mjs -> legacy/tests/suite-graph-analysis.mjs
+RD tests/suite-input.mjs -> legacy/tests/suite-input.mjs
+RD tests/suite-items-chart.mjs -> legacy/tests/suite-items-chart.mjs
+RD tests/suite-layered-layout.mjs -> legacy/tests/suite-layered-layout.mjs
+RD tests/suite-layout-infra.mjs -> legacy/tests/suite-layout-infra.mjs
+RD tests/suite-links.mjs -> legacy/tests/suite-links.mjs
+RD tests/suite-map.mjs -> legacy/tests/suite-map.mjs
+RD tests/suite-packing.mjs -> legacy/tests/suite-packing.mjs
+RD tests/suite-rendering.mjs -> legacy/tests/suite-rendering.mjs
+RD tests/suite-timebar.mjs -> legacy/tests/suite-timebar.mjs
+RD tests/suite-webgl.mjs -> legacy/tests/suite-webgl.mjs
+D  src/keylines-entry.js
+?? .agents/tasks/chronograph-parity-recheck/
+?? .agents/tasks/wf_b7f56d4cab100496-chronograph-port/2026-11-18-212947-review.md
+?? .agents/tasks/wf_b7f56d4cab100496-chronograph-port/baseline.json
+?? .agents/tasks/wf_b7f56d4cab100496-chronograph-port/context.json
+?? .agents/tasks/wf_b7f56d4cab100496-chronograph-port/inventory.md
+?? .agents/tasks/wf_b7f56d4cab100496-chronograph-port/mapping.md
+?? .agents/tasks/wf_b7f56d4cab100496-chronograph-port/plan.md
+?? .agents/tasks/wf_b7f56d4cab100496-chronograph-port/task.json
+?? "API Document/assets/"
+?? "API Document/chrono-graph-nexus/index.html"
+?? "API Document/graph-nexus/"
+?? "API Document/site/"
+?? "API Document/tools/"
+?? Examples/AdvancedNodeStyles/
+?? Examples/AggregatedLinks/
+?? Examples/Centrality/.gitignore
+?? Examples/Centrality/fonts/
+?? Examples/Centrality/large-data.js
+?? Examples/Centrality/package-lock.json
+?? Examples/Centrality/package.json
+?? Examples/Centrality/public/
+?? Examples/Centrality/run.sh
+?? assets/
+?? brand/
+?? chronograph.js
+?? docs/
+?? graph-nexus-1.0.0.tgz
+?? package-lock.json
+?? src/engine/camera3d.js
+?? src/engine/combos.js
+?? src/engine/decorations.js
+?? src/engine/exporters.js
+?? src/engine/graphEngine.js
+?? src/engine/graphWorker.js
+?? src/engine/layouts.js
+?? src/engine/map.js
+?? src/engine/timebar.js
+?? src/engine/webgl.js
+?? src/graph-nexus-umd.js
+?? tests/api.spec.mjs
+?? tests/camera3d.mjs
+?? tests/graph-engine.mjs
+?? tests/layout3d.mjs
+?? tests/view3d.spec.mjs

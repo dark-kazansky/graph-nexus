@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Graph Engine — Nexus Documentation | Graph Nexus</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="The graph engine powers the analysis features in Nexus. It keeps these features separate from the methods used to render charts. This means you can run gra">
+<link rel="icon" href="../../assets/nexus-mark.png" type="image/png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;700&family=Exo+2:wght@500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap">
+<script>(function(){var t;try{t=localStorage.getItem('nexus-docs-theme')}catch(e){}if(t!=='light'&&t!=='dark')t=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';document.documentElement.setAttribute('data-theme',t)})()</script>
+<link rel="stylesheet" href="../../assets/doc.css">
+</head>
+<body data-root="../../">
+<a class="skip-link" href="#content">Skip to content</a>
+<header class="site">
+  <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="doc-nav">
+    <span aria-hidden="true">☰</span> Docs
+  </button>
+  <div class="logo">
+    <a href="../../site/index.html">
+      <img class="logo-light" src="../../assets/nexus-logo.png" alt="Graph Nexus" width="100" height="22"><img class="logo-dark" src="../../assets/nexus-logo-white.png" alt="Graph Nexus" width="100" height="22">
+    </a>
+  </div>
+  <nav aria-label="Documentation">
+    <a href="../../site/index.html">Home</a>
+    <a href="../../graph-nexus/index.html" class="current">Documentation</a>
+  </nav>
+  <div class="toggle-switch">
+    <label class="switch-label">
+      <input type="checkbox" class="checkbox" aria-label="Dark mode">
+      <span class="slider" aria-hidden="true"></span>
+    </label>
+  </div>
+</header>
+<div class="doc-layout">
+<nav class="doc-nav" id="doc-nav" aria-label="Graph Nexus documentation">
+<div class="doc-search">
+  <label class="sr-only" for="doc-search-input">Search documentation</label>
+  <input id="doc-search-input" type="search" placeholder="Search docs  /" autocomplete="off">
+  <ul class="search-results" role="listbox" aria-label="Search results"></ul>
+</div>
+<details class="doc-nav-group">
+<summary>Overview</summary><ul>
+<li><a href="../../graph-nexus/index.html">Documentation Home</a></li>
+<li><a href="../../graph-nexus/api.html">API Index</a></li>
+<li><a href="../../graph-nexus/api-signatures.html">API Signatures</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Installing Nexus</summary><ul>
+<li><a href="../../graph-nexus/installing/installing-graph-nexus.html">Installing Nexus</a></li>
+<li><a href="../../graph-nexus/installing/importing-graph-nexus.html">Importing Nexus</a></li>
+<li><a href="../../graph-nexus/installing/graph-nexus-and-typescript.html">Nexus and TypeScript</a></li>
+<li><a href="../../graph-nexus/installing/upgrading.html">Upgrading</a></li>
+<li><a href="../../graph-nexus/installing/using-graph-nexus-with-angular.html">Using Nexus with Angular</a></li>
+<li><a href="../../graph-nexus/installing/using-graph-nexus-with-react.html">Using Nexus with React</a></li>
+<li><a href="../../graph-nexus/installing/using-graph-nexus-with-rollup.html">Using Nexus with Rollup</a></li>
+<li><a href="../../graph-nexus/installing/using-graph-nexus-with-vue.html">Using Nexus with Vue</a></li>
+<li><a href="../../graph-nexus/installing/using-graph-nexus-with-webpack.html">Using Nexus with Webpack</a></li>
+<li><a href="../../graph-nexus/installing/using-graph-nexus-with-plain-javascript.html">Using Nexus with plain JavaScript</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Basics</summary><ul>
+<li><a href="../../graph-nexus/basics/architecture.html">Architecture</a></li>
+<li><a href="../../graph-nexus/basics/chart-basics.html">Chart Basics</a></li>
+<li><a href="../../graph-nexus/basics/combos.html">Combos</a></li>
+<li><a href="../../graph-nexus/basics/events-basics.html">Events Basics</a></li>
+<li><a href="../../graph-nexus/basics/layout-basics.html">Layout Basics</a></li>
+<li><a href="../../graph-nexus/basics/loading-data.html">Loading Data</a></li>
+<li><a href="../../graph-nexus/basics/map-mode.html">Map Mode</a></li>
+<li><a href="../../graph-nexus/basics/time-bar.html">Time Bar</a></li>
+</ul></details>
+<details class="doc-nav-group" open>
+<summary>Features</summary><ul>
+<li><a href="../../graph-nexus/features/3d-view.html">3D View</a></li>
+<li><a href="../../graph-nexus/features/aggregate-links.html">Aggregate Links</a></li>
+<li><a href="../../graph-nexus/features/chart-export.html">Chart Export</a></li>
+<li><a href="../../graph-nexus/features/combos-concepts.html">Combos Concepts</a></li>
+<li><a href="../../graph-nexus/features/fonts-and-font-icons.html">Fonts and Font Icons</a></li>
+<li><a href="../../graph-nexus/features/graph-centrality.html">Graph Centrality</a></li>
+<li><a href="../../graph-nexus/features/graph-engine.html" class="current" aria-current="page">Graph Engine</a></li>
+<li><a href="../../graph-nexus/features/node-and-combo-styling.html">Node and Combo Styling</a></li>
+<li><a href="../../graph-nexus/features/pdf-export.html">PDF Export</a></li>
+<li><a href="../../graph-nexus/features/right-to-left-text.html">Right-to-Left Text</a></li>
+<li><a href="../../graph-nexus/features/self-links.html">Self Links</a></li>
+<li><a href="../../graph-nexus/features/time-zones.html">Time Zones</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Best Practices</summary><ul>
+<li><a href="../../graph-nexus/best-practices/asynchronous-javascript.html">Asynchronous JavaScript</a></li>
+<li><a href="../../graph-nexus/best-practices/coding-and-testing-tips.html">Coding and Testing Tips</a></li>
+<li><a href="../../graph-nexus/best-practices/cross-origin-images-cors.html">Cross-Origin Images (CORS)</a></li>
+<li><a href="../../graph-nexus/best-practices/image-formats.html">Image Formats</a></li>
+<li><a href="../../graph-nexus/best-practices/obfuscation-requirements.html">Obfuscation Requirements</a></li>
+<li><a href="../../graph-nexus/best-practices/resizing-components.html">Resizing Components</a></li>
+<li><a href="../../graph-nexus/best-practices/troubleshooting.html">Troubleshooting</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Third Party Integrations</summary><ul>
+<li><a href="../../graph-nexus/integrations/angular-reference.html">Angular Reference</a></li>
+<li><a href="../../graph-nexus/integrations/neo4j-tutorial.html">Neo4j Tutorial</a></li>
+<li><a href="../../graph-nexus/integrations/react-reference.html">React Reference</a></li>
+<li><a href="../../graph-nexus/integrations/third-party-libraries.html">Platforms and Dependencies</a></li>
+<li><a href="../../graph-nexus/integrations/vue-reference.html">Vue Reference</a></li>
+<li><a href="../../graph-nexus/integrations/webgl.html">WebGL</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>About Nexus</summary><ul>
+<li><a href="../../graph-nexus/about/accessibility.html">Accessibility</a></li>
+<li><a href="../../graph-nexus/about/alpha-beta-features.html">Alpha and Beta Features</a></li>
+<li><a href="../../graph-nexus/about/deprecation-process.html">Deprecation Process</a></li>
+<li><a href="../../graph-nexus/about/performance.html">Performance</a></li>
+<li><a href="../../graph-nexus/about/security.html">Security</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Timeline · Overview</summary><ul>
+<li><a href="../../graph-nexus/timeline/js/docs.html">Documentation Home</a></li>
+<li><a href="../../graph-nexus/timeline/js/api.html">API Reference</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Timeline · Getting Started</summary><ul>
+<li><a href="../../graph-nexus/timeline/js/getting-started.html">Getting Started</a></li>
+<li><a href="../../graph-nexus/timeline/js/updating.html">Updating</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Timeline · Basics</summary><ul>
+<li><a href="../../graph-nexus/timeline/js/timeline-basics.html">Timeline Essentials</a></li>
+<li><a href="../../graph-nexus/timeline/js/scales.html">Scales</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Timeline · Items</summary><ul>
+<li><a href="../../graph-nexus/timeline/js/entities.html">Entities</a></li>
+<li><a href="../../graph-nexus/timeline/js/events.html">Events</a></li>
+<li><a href="../../graph-nexus/timeline/js/markers.html">Markers</a></li>
+<li><a href="../../graph-nexus/timeline/js/time-series-charts.html">Time Series Charts</a></li>
+<li><a href="../../graph-nexus/timeline/js/heatmap.html">Heatmap</a></li>
+<li><a href="../../graph-nexus/timeline/js/font-icons.html">Font Icons</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Timeline · Data and Time</summary><ul>
+<li><a href="../../graph-nexus/timeline/js/handling-data.html">Handling Data</a></li>
+<li><a href="../../graph-nexus/timeline/js/updating-data.html">Updating Data</a></li>
+<li><a href="../../graph-nexus/timeline/js/handling-time.html">Handling Time</a></li>
+<li><a href="../../graph-nexus/timeline/js/time-zones.html">Time Zones</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Timeline · Interaction</summary><ul>
+<li><a href="../../graph-nexus/timeline/js/handling-events.html">Handling Events</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Timeline · Integration</summary><ul>
+<li><a href="../../graph-nexus/timeline/js/graph-nexus-integration.html">Nexus Integration</a></li>
+<li><a href="../../graph-nexus/timeline/js/export.html">Export</a></li>
+<li><a href="../../graph-nexus/timeline/js/migration.html">Migration</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Timeline · About</summary><ul>
+<li><a href="../../graph-nexus/timeline/js/architecture.html">Architecture</a></li>
+<li><a href="../../graph-nexus/timeline/js/accessibility.html">Accessibility</a></li>
+<li><a href="../../graph-nexus/timeline/js/obfuscation-requirements.html">Obfuscation Requirements</a></li>
+<li><a href="../../graph-nexus/timeline/js/alpha-beta-features.html">Alpha, Beta and Deprecated Features</a></li>
+</ul></details>
+</nav>
+<main class="doc-content" id="content">
+<h1>Graph Engine</h1><h2 id="intro">Introduction<a class="heading-anchor" href="#intro" aria-label="Link to this section">#</a></h2><p>The graph engine powers the analysis features in Nexus.
+It keeps these features separate from the methods used to render charts.
+This means you can run graph traversals and Social Network Analysis
+computation without having to display every chart item first.
+</p><h2 id="advantages">Graph Engine Advantages<a class="heading-anchor" href="#advantages" aria-label="Link to this section">#</a></h2><p>There are many advantages to using the graph engine, particularly when working with large datasets:</p><ul><li>You can carry out analysis on a subset of the rendered graph.</li><li>It's quicker and easier to carry out graph traversals such as shortestPath,
+and social network analysis metrics, including degrees or betweenness.</li><li>It's integrated into Nexus already, so there's no need to add extra files.</li><li>You don't have to manipulate the chart to run graph analysis.</li></ul><h2 id="gettingstarted">Getting started<a class="heading-anchor" href="#gettingstarted" aria-label="Link to this section">#</a></h2><p>In these code samples, the Graph Engine performs computation tasks without rendering the chart.</p><p><strong>Step 1</strong> - Create a Graph Engine instance:</p><pre class="prettyprint prettyprinted"><code class="lang-javascript"><span class="kwd">const</span><span class="pln"> graph </span><span class="pun">=</span><span class="pln"> </span><span class="typ">GraphNexus</span><span class="pun">.</span><span class="pln">getGraphEngine</span><span class="pun">();</span></code></pre><p><strong>Step 2</strong> - Use the Nexus Graph Engine API to load the data:</p><pre class="prettyprint prettyprinted"><code class="lang-javascript"><span class="kwd">const</span><span class="pln"> data </span><span class="pun">=</span><span class="pln"> </span><span class="pun">{</span><span class="pln"> type</span><span class="pun">:</span><span class="pln"> </span><span class="str">'LinkChart'</span><span class="pun">,</span><span class="pln"> items</span><span class="pun">:</span><span class="pln">  </span><span class="pun">[</span><span class="pln"> </span><span class="pun">...</span><span class="pln"> </span><span class="pun">]</span><span class="pln"> </span><span class="pun">};</span><span class="pln">
+graph</span><span class="pun">.</span><span class="pln">load</span><span class="pun">(</span><span class="pln">data</span><span class="pun">);</span></code></pre><p>You can also load a saved chart (or serialize the current one) in the Graph Engine instance:</p><pre class="prettyprint prettyprinted"><code class="lang-javascript"><span class="pln">graph</span><span class="pun">.</span><span class="pln">load</span><span class="pun">(</span><span class="pln">chart</span><span class="pun">.</span><span class="pln">serialize</span><span class="pun">());</span></code></pre><p><strong>Step 3</strong> - Perform the graph traversals or SNA computations:</p><pre class="prettyprint prettyprinted"><code class="lang-javascript"><span class="kwd">const</span><span class="pln"> degrees </span><span class="pun">=</span><span class="pln"> graph</span><span class="pun">.</span><span class="pln">degrees</span><span class="pun">();</span></code></pre><h2 id="nodejs">Graph Engines in NodeJS<a class="heading-anchor" href="#nodejs" aria-label="Link to this section">#</a></h2><p>You can use the graph engine in any javascript environment, including NodeJS.</p><p>Here are some useful code-snippets to set up the Nexus Graph Engine in NodeJS.</p><p><strong>Step 1</strong> - Import graph-nexus:</p><pre class="prettyprint prettyprinted"><code class="lang-javascript"><span class="kwd">import</span><span class="pln"> </span><span class="typ">GraphNexus</span><span class="pln"> from </span><span class="str">'graph-nexus'</span><span class="pun">;</span></code></pre><p><strong>Step 2</strong> - Create a Graph Engine instance:</p><pre class="prettyprint prettyprinted"><code class="lang-javascript"><span class="kwd">const</span><span class="pln"> graph </span><span class="pun">=</span><span class="pln"> </span><span class="typ">GraphNexus</span><span class="pun">.</span><span class="pln">getGraphEngine</span><span class="pun">();</span></code></pre><p><strong>Step 3</strong> - Use the Nexus Graph Engine API to load data:</p><pre class="prettyprint prettyprinted"><code class="lang-javascript"><span class="kwd">const</span><span class="pln"> data </span><span class="pun">=</span><span class="pln"> </span><span class="pun">{</span><span class="pln">type</span><span class="pun">:</span><span class="pln"> </span><span class="str">'LinkChart'</span><span class="pun">,</span><span class="pln"> items</span><span class="pun">:</span><span class="pln">  </span><span class="pun">[</span><span class="pln"> </span><span class="pun">...</span><span class="pln"> </span><span class="pun">]};</span><span class="pln">
+graph</span><span class="pun">.</span><span class="pln">load</span><span class="pun">(</span><span class="pln">data</span><span class="pun">);</span></code></pre><p>or load a saved chart in the Graph Engine instance:</p><pre class="prettyprint prettyprinted"><code class="lang-javascript"><span class="pln">graph</span><span class="pun">.</span><span class="pln">load</span><span class="pun">(</span><span class="pln">savedChart</span><span class="pun">);</span></code></pre><p><strong>Step 4</strong> - Perform the graph traversals or SNA computations:</p><pre class="prettyprint prettyprinted"><code class="lang-javascript"><span class="kwd">const</span><span class="pln"> degrees </span><span class="pun">=</span><span class="pln"> graph</span><span class="pun">.</span><span class="pln">degrees</span><span class="pun">();</span></code></pre><h2 id="seealso">See Also<a class="heading-anchor" href="#seealso" aria-label="Link to this section">#</a></h2><h3 id="centrality">Centrality Measures<a class="heading-anchor" href="#centrality" aria-label="Link to this section">#</a></h3><p>The Nexus graph engine comes with many centrality measures that can
+be used for social network analysis. See the
+<a href="../features/graph-centrality.html">Graph Centrality documentation</a> for details on
+how and when to use them.
+</p><h3 id="reference">Graph Engine API<a class="heading-anchor" href="#reference" aria-label="Link to this section">#</a></h3><p>A Graph Engine instance offers every function available in the
+chart.graph(), plus methods to load and manipulate the data.</p><p> If a method in the API Reference is labelled <a href="../features/graph-engine.html"><span class="label label-graph-only">graph engine only  </span></a> it's only available in the Graph Engine.</p><p style="margin-top:14px;">For more information, see the 
+<a href="../api.html#Graph">API Reference</a>.
+</p><h3 id="recommendations">Best practice<a class="heading-anchor" href="#recommendations" aria-label="Link to this section">#</a></h3><p>The graph engine is not a graph database. It's designed to perform graph traversals
+and run efficiently in a web browser. It isn't meant to hold billions of nodes and
+edges in a back-end environment.</p>
+<nav class="page-nav" aria-label="Previous and next page">
+<a class="prev" href="../../graph-nexus/features/graph-centrality.html"><span class="dir">Previous</span><span class="label">Graph Centrality</span></a>
+<a class="next" href="../../graph-nexus/features/node-and-combo-styling.html"><span class="dir">Next</span><span class="label">Node and Combo Styling</span></a>
+</nav>
+</main>
+<aside class="doc-toc" aria-label="On this page">
+<h2>On this page</h2>
+<ul>
+<li class="lvl-2"><a href="#intro">Introduction</a></li>
+<li class="lvl-2"><a href="#advantages">Graph Engine Advantages</a></li>
+<li class="lvl-2"><a href="#gettingstarted">Getting started</a></li>
+<li class="lvl-2"><a href="#nodejs">Graph Engines in NodeJS</a></li>
+<li class="lvl-2"><a href="#seealso">See Also</a></li>
+<li class="lvl-3"><a href="#centrality">Centrality Measures</a></li>
+<li class="lvl-3"><a href="#reference">Graph Engine API</a></li>
+<li class="lvl-3"><a href="#recommendations">Best practice</a></li>
+</ul>
+</aside>
+</div>
+<footer class="site">
+  <p>Graph Nexus</p>
+  <p class="legal">© 2026 Graph Nexus. All rights reserved.</p>
+</footer>
+<script src="../../assets/search-index.js"></script>
+<script src="../../assets/docs.js"></script>
+</body>
+</html>

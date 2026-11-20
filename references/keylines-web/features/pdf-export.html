@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>PDF Export — KeyLines Documentation | Cambridge Intelligence</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="../doc.css">
+</head>
+<body>
+<header class="site">
+  <div class="logo"><a href="../../site/index.html">Cambridge Intelligence</a></div>
+  <nav>
+    <a href="../../site/index.html">Home</a>
+    <a href="../../site/keylines.html">KeyLines</a>
+    <a href="../../site/kronograph.html">KronoGraph</a>
+  </nav>
+</header>
+<div class="doc-layout">
+<nav class="doc-nav">
+<div class="doc-nav-group"><h4>Installing Keylines</h4><ul>
+<li><a href="../installing/importing-keylines.html">Importing KeyLines</a></li>
+<li><a href="../installing/keylines-and-typescript.html">KeyLines and TypeScript</a></li>
+<li><a href="../installing/upgrading.html">Upgrading</a></li>
+<li><a href="../installing/using-keylines-with-angular.html">Using KeyLines with Angular</a></li>
+<li><a href="../installing/using-keylines-with-react.html">Using KeyLines with React</a></li>
+<li><a href="../installing/using-keylines-with-rollup.html">Using KeyLines with Rollup</a></li>
+<li><a href="../installing/using-keylines-with-vue.html">Using KeyLines with Vue</a></li>
+<li><a href="../installing/using-keylines-with-webpack.html">Using KeyLines with Webpack</a></li>
+<li><a href="../installing/using-keylines-with-plain-javascript.html">Using KeyLines with plain JavaScript</a></li>
+</ul></div>
+<div class="doc-nav-group"><h4>Basics</h4><ul>
+<li><a href="../basics/architecture.html">Architecture</a></li>
+<li><a href="../basics/chart-basics.html">Chart Basics</a></li>
+<li><a href="../basics/combos.html">Combos</a></li>
+<li><a href="../basics/events-basics.html">Events Basics</a></li>
+<li><a href="../basics/layout-basics.html">Layout Basics</a></li>
+<li><a href="../basics/loading-data.html">Loading Data</a></li>
+<li><a href="../basics/map-mode.html">Map Mode</a></li>
+<li><a href="../basics/time-bar.html">Time Bar</a></li>
+</ul></div>
+<div class="doc-nav-group"><h4>Features</h4><ul>
+<li><a href="../features/aggregate-links.html">Aggregate Links</a></li>
+<li><a href="../features/chart-export.html">Chart Export</a></li>
+<li><a href="../features/combos-concepts.html">Combos Concepts</a></li>
+<li><a href="../features/fonts-and-font-icons.html">Fonts and Font Icons</a></li>
+<li><a href="../features/graph-centrality.html">Graph Centrality</a></li>
+<li><a href="../features/graph-engine.html">Graph Engine</a></li>
+<li><a href="../features/node-and-combo-styling.html">Node and Combo Styling</a></li>
+<li><a href="../features/pdf-export.html" class="current">PDF Export</a></li>
+<li><a href="../features/right-to-left-text.html">Right-to-Left Text</a></li>
+<li><a href="../features/self-links.html">Self Links</a></li>
+<li><a href="../features/time-zones.html">Time Zones</a></li>
+</ul></div>
+<div class="doc-nav-group"><h4>Best Practices</h4><ul>
+<li><a href="../best-practices/asynchronous-javascript.html">Asynchronous JavaScript</a></li>
+<li><a href="../best-practices/coding-and-testing-tips.html">Coding and Testing Tips</a></li>
+<li><a href="../best-practices/cross-origin-images-cors.html">Cross-Origin Images (CORS)</a></li>
+<li><a href="../best-practices/image-formats.html">Image Formats</a></li>
+<li><a href="../best-practices/obfuscation-requirements.html">Obfuscation Requirements</a></li>
+<li><a href="../best-practices/resizing-components.html">Resizing Components</a></li>
+<li><a href="../best-practices/troubleshooting.html">Troubleshooting</a></li>
+</ul></div>
+<div class="doc-nav-group"><h4>Third Party Integrations</h4><ul>
+<li><a href="../integrations/angular-reference.html">Angular Reference</a></li>
+<li><a href="../integrations/neo4j-tutorial.html">Neo4j Tutorial</a></li>
+<li><a href="../integrations/popular-databases.html">Popular Databases</a></li>
+<li><a href="../integrations/react-reference.html">React Reference</a></li>
+<li><a href="../integrations/third-party-libraries.html">Third Party Libraries</a></li>
+<li><a href="../integrations/vue-reference.html">Vue Reference</a></li>
+<li><a href="../integrations/webgl.html">WebGL</a></li>
+</ul></div>
+<div class="doc-nav-group"><h4>About Keylines</h4><ul>
+<li><a href="../about/accessibility.html">Accessibility</a></li>
+<li><a href="../about/alpha-beta-features.html">Alpha_Beta Features</a></li>
+<li><a href="../about/deprecation-process.html">Deprecation Process</a></li>
+<li><a href="../about/performance.html">Performance</a></li>
+<li><a href="../about/security.html">Security</a></li>
+<li><a href="../about/supported-platforms.html">Supported Platforms</a></li>
+</ul></div>
+</nav>
+<main class="doc-content">
+<div class="kl-sidenavcontent documentation"><div class="row anchor" id="contents"><h1>PDF Export</h1><h3>Contents</h3><ul><li><a href="../features/pdf-export.html#intro">Introduction</a></li><li><a href="../features/pdf-export.html#export-PDF-dependencies">Adding dependencies</a></li><li><a href="../features/pdf-export.html#PDF-running">Exporting into PDF</a><ul><li><a href="../features/pdf-export.html#PDF-custom">Passing a custom PDFDocument</a></li></ul></li><li><a href="../features/pdf-export.html#PDF-SVG">SVG icons and images in PDF</a></li><li><a href="../features/pdf-export.html#PDF-text">Text in PDF</a></li><ul><li><a href="../features/pdf-export.html#PDF-RTL">Right-to-left text in PDF</a></li></ul></ul></div><div class="row anchor" id="intro"><div class="page-header"></div><h3>Introduction</h3><p>KeyLines supports exporting charts to PDF format in vector quality.</p><p>Exporting to PDF with <a href="https://keylines.io/reference.htm#Chart_export">chart.export()</a> offers great customisability from a simple PDF document to a tailor-made report.
+See more in our <a href="https://keylines.io/export.htm">Export Chart</a> and <a href="https://keylines.io/custompdf.htm">PDF Reports</a> demos.
+</p><p class="text-center"><a href="https://keylines.io/custompdf.htm"><img src="../assets/features/docs-pdfexport.png" style="max-width: 700px; margin: 10px 0 10px 0"/></a></p><p>The <a href="https://keylines.io/reference.htm#Chart_export">chart.export()</a> function, currently in beta, also supports exporting charts to PNG, JPEG and SVG.
+See the <a href="../features/chart-export.html">Chart Export</a> documentation and the <a href="https://keylines.io/export.htm">Export Chart</a> demo.
+</p><div class="notice"><div class="boxout"><div class="boxout-icon"><i class="fa fa-exclamation-triangle"></i></div><div class="boxout-body" style="padding-left: 42px"><strong>Notes:</strong></div><ul><li>We have tested PDF export for a number of common in-browser viewers (Chrome, Edge, Safari, Firefox), macOS Preview and Adobe Acrobat Reader.
+While we may not be able to resolve all 3rd party rendering issues, we will report any unresolved issues to the relevant providers.</li><li>PDF export in map mode may exclude items from some custom Leaflet layers,
+including markers and shadows. Some options (<a href="https://keylines.io/reference.htm#Chart_export_options_fitTo">fitTo</a>
+and <a href="https://keylines.io/reference.htm#Chart_export_options_extents">extents</a>) also behave differently.
+</li></ul></div></div></div><div class="row anchor" id="export-PDF-dependencies"><div class="page-header"></div><h3>Adding dependencies</h3><p>To enable PDF export, KeyLines uses the following external dependencies and their versions:
+</p><ul><li><a href="http://pdfkit.org/">PDFKit</a> v0.12.1 - required</li><li><a href="https://github.com/alafr/SVG-to-PDFKit">SVG-to-PDFKit</a> v0.1.8 - only required when embedding SVGs into PDF</li></ul><p>We recommend using the files that come bundled in the <strong>./pdf</strong> directory of the KeyLines package
+as they contain the versions that have been tested to work with KeyLines.
+</p><p>If you don't include the required dependencies into your application,
+an error will be generated in the console and the export will fail.
+If you don't include the SVG-to-PDFKit dependency before exporting PDF with SVG images, KeyLines
+will render any SVG images as PNG images and populate warnings in the result object.</p><p>There are multiple ways to add these dependencies in you app:
+</p><h5>Using Webpack:</h5><p>If you're using a module bundler such as
+<a href="https://webpack.js.org/">Webpack</a>,
+you can instruct the bundler to provide the dependencies as global variables.
+For example, with Webpack you can add the
+<a href="https://webpack.js.org/plugins/provide-plugin/">ProvidePlugin</a>
+to your list of plugins.
+You might also need to prevent Webpack from parsing these dependencies with <code class="black">noParse</code>:
+</p><pre class="prettyprint prettyprinted" style=""><code class="lang-javascript"><span class="pln">module</span><span class="pun">.</span><span class="pln">exports </span><span class="pun">=</span><span class="pln"> </span><span class="kwd">function</span><span class="pln"> </span><span class="pun">(</span><span class="pln">webpackEnv</span><span class="pun">)</span><span class="pln"> </span><span class="pun">{</span><span class="pln">
+  </span><span class="kwd">return</span><span class="pln"> </span><span class="pun">{</span><span class="pln">
+    plugins</span><span class="pun">:</span><span class="pln"> </span><span class="pun">[</span><span class="pln">
+      </span><span class="kwd">new</span><span class="pln"> webpack</span><span class="pun">.</span><span class="typ">ProvidePlugin</span><span class="pun">({</span><span class="pln">
+        </span><span class="typ">PDFDocument</span><span class="pun">:</span><span class="pln"> </span><span class="str">'keylines/pdf/pdfkit.standalone.cjs'</span><span class="pun">,</span><span class="pln">
+        </span><span class="typ">SVGtoPDF</span><span class="pun">:</span><span class="pln"> </span><span class="str">'keylines/pdf/svg-to-pdfkit.cjs'</span><span class="pun">,</span><span class="pln">
+      </span><span class="pun">}),</span><span class="pln">
+    </span><span class="pun">],</span><span class="pln">
+
+    module</span><span class="pun">:</span><span class="pln"> </span><span class="pun">{</span><span class="pln">
+      noParse</span><span class="pun">:</span><span class="pln"> </span><span class="pun">[</span><span class="str">/node_modules\\/</span><span class="pln">keylines\\</span><span class="pun">/</span><span class="pln">pdf</span><span class="pun">/]</span><span class="pln">
+    </span><span class="pun">}</span><span class="pln">
+  </span><span class="pun">};</span><span class="pln">
+</span><span class="pun">};</span></code></pre><h5>Using manual import:</h5><p>If you are unable to provide global variables,
+you can instead import the files and attach them to the window object manually:
+</p><pre class="prettyprint prettyprinted" style=""><code class="lang-javascript"><span class="kwd">import</span><span class="pln"> </span><span class="typ">PDFDocument</span><span class="pln"> from </span><span class="str">'keylines/pdf/pdfkit.standalone.cjs'</span><span class="pun">;</span><span class="pln">
+</span><span class="kwd">import</span><span class="pln"> </span><span class="typ">SVGtoPDF</span><span class="pln"> from </span><span class="str">'keylines/pdf/svg-to-pdfkit.cjs'</span><span class="pun">;</span><span class="pln">
+
+window</span><span class="pun">.</span><span class="typ">PDFDocument</span><span class="pln"> </span><span class="pun">=</span><span class="pln"> </span><span class="typ">PDFDocument</span><span class="pun">;</span><span class="pln">
+window</span><span class="pun">.</span><span class="typ">SVGtoPDF</span><span class="pln"> </span><span class="pun">=</span><span class="pln"> </span><span class="typ">SVGtoPDF</span><span class="pun">;</span></code></pre><h5>Using a script tag:</h5><p>If you've used a script tag to include KeyLines in your application,
+you can do the same to load the dependencies as global variables:
+</p><pre class="prettyprint prettyprinted" style=""><code class="lang-html"><span class="tag">&lt;head&gt;</span><span class="pln">
+  </span><span class="tag">&lt;script</span><span class="pln"> </span><span class="atn">type</span><span class="pun">=</span><span class="atv">"text/javascript"</span><span class="pln"> </span><span class="atn">src</span><span class="pun">=</span><span class="atv">"pdf/pdfkit.standalone.cjs"</span><span class="tag">&gt;&lt;/script&gt;</span><span class="pln">
+  </span><span class="tag">&lt;script</span><span class="pln"> </span><span class="atn">type</span><span class="pun">=</span><span class="atv">"text/javascript"</span><span class="pln"> </span><span class="atn">src</span><span class="pun">=</span><span class="atv">"pdf/svg-to-pdfkit.cjs"</span><span class="tag">&gt;&lt;/script&gt;</span><span class="pln">
+</span><span class="tag">&lt;/head&gt;</span></code></pre></div><div class="row anchor" id="PDF-running"><div class="page-header"></div><h3>Running PDF export</h3><p>Once you've added all the required dependencies, you can start generating charts as PDF:
+</p><pre class="prettyprint prettyprinted" style=""><code class="lang-js"><span class="pln">chart</span><span class="pun">.</span><span class="kwd">export</span><span class="pun">({</span><span class="pln">
+  type</span><span class="pun">:</span><span class="pln"> </span><span class="str">'pdf'</span><span class="pun">,</span><span class="pln">
+  extents</span><span class="pun">:</span><span class="pln"> </span><span class="str">'chart'</span><span class="pun">,</span><span class="pln">
+  fitTo</span><span class="pun">:</span><span class="pln"> </span><span class="str">'page'</span><span class="pun">,</span><span class="pln">
+  heading</span><span class="pun">:</span><span class="pln"> </span><span class="str">'PDF Report'</span><span class="pun">,</span><span class="pln">
+  doc</span><span class="pun">:</span><span class="pln"> </span><span class="pun">{</span><span class="pln">
+    size</span><span class="pun">:</span><span class="pln"> </span><span class="str">'letter'</span><span class="pun">,</span><span class="pln">
+    layout</span><span class="pun">:</span><span class="pln"> </span><span class="str">'landscape'</span><span class="pun">,</span><span class="pln">
+    margins</span><span class="pun">:</span><span class="pln"> </span><span class="pun">{</span><span class="pln"> top</span><span class="pun">:</span><span class="pln"> </span><span class="lit">72</span><span class="pun">,</span><span class="pln"> right</span><span class="pun">:</span><span class="pln"> </span><span class="lit">36</span><span class="pun">,</span><span class="pln"> bottom</span><span class="pun">:</span><span class="pln"> </span><span class="lit">72</span><span class="pun">,</span><span class="pln"> left</span><span class="pun">:</span><span class="pln"> </span><span class="lit">36</span><span class="pln"> </span><span class="pun">}</span><span class="pln"> </span><span class="com">// 1 inch and 0.5 inch margins</span><span class="pln">
+  </span><span class="pun">},</span><span class="pln">
+  fonts</span><span class="pun">:</span><span class="pln"> </span><span class="pun">{</span><span class="pln">
+    </span><span class="str">'Font Awesome 5 Free Regular'</span><span class="pun">:</span><span class="pln"> </span><span class="pun">{</span><span class="pln"> src</span><span class="pun">:</span><span class="pln"> </span><span class="str">'../fonts/fontAwesome5/fa-regular-400.woff'</span><span class="pln"> </span><span class="pun">},</span><span class="pln">
+    </span><span class="typ">Muli</span><span class="pun">:</span><span class="pln"> </span><span class="pun">{</span><span class="pln"> src</span><span class="pun">:</span><span class="pln"> </span><span class="str">'../fonts/Muli/Muli-ExtraLight.ttf'</span><span class="pln"> </span><span class="pun">},</span><span class="pln">
+    </span><span class="typ">Raleway</span><span class="pun">:</span><span class="pln"> </span><span class="pun">[</span><span class="pln">
+      </span><span class="pun">{</span><span class="pln"> src</span><span class="pun">:</span><span class="pln"> </span><span class="str">'./fonts/Raleway/Raleway-Regular.ttf'</span><span class="pun">,</span><span class="pln"> weight</span><span class="pun">:</span><span class="pln"> </span><span class="str">'regular'</span><span class="pln"> </span><span class="pun">},</span><span class="pln">
+      </span><span class="pun">{</span><span class="pln"> src</span><span class="pun">:</span><span class="pln"> </span><span class="str">'./fonts/Raleway/Raleway-Bold.ttf'</span><span class="pun">,</span><span class="pln"> weight</span><span class="pun">:</span><span class="pln"> </span><span class="str">'bold'</span><span class="pln"> </span><span class="pun">},</span><span class="pln">
+    </span><span class="pun">],</span><span class="pln">
+  </span><span class="pun">},</span><span class="pln">
+</span><span class="pun">}).</span><span class="pln">then</span><span class="pun">((</span><span class="pln">exportResult</span><span class="pun">)</span><span class="pln"> </span><span class="pun">=&gt;</span><span class="pln"> </span><span class="pun">{</span><span class="pln">
+  </span><span class="com">// do more after export</span><span class="pln">
+</span><span class="pun">});</span></code></pre><p>The <a href="https://keylines.io/reference.htm#Chart_export_options_extents">extents</a> option 
+is available to specify whether the exported content 
+only contains the current on-screen view or the whole chart.
+</p><p>The <a href="https://keylines.io/reference.htm#Chart_export_options_fitTo">fitTo</a>
+option can be used to change the size and aspect ratio of the image:
+</p><ul><li>If only one of <code class="black">width</code> or <code class="black">height</code> is specified,
+the exported image is scaled to match this dimension while keeping its aspect ratio determined by
+<code class="black">extents</code>.</li><li>If both dimensions are specified, the image is resized to match the dimensions while fitting into available page space.
+If either of the dimensions exceed the available space, the image is scaled down accordingly while keeping the aspect ratio
+set by <code class="black">width</code> and <code class="black">height</code>.</li><li>If set to 'page', the aspect ratio and dimensions of the exported image
+are scaled to fit and fill the available page space.</li><li>If not set, the size and aspect ratio are determined by
+<code class="black">extents</code>.</li></ul><p>The scaling of the image is limited by the available page space
+which can be reduced by items such as margins or other content.</p><p>Note that in map mode, <code class="black">extents</code> and <code class="black">fitTo</code> behave slightly differently:</p><ul><li>The <code class="black">extents</code> option is ignored and KeyLines always generates the on-screen view of the chart.</li><li>The <code class="black">fitTo</code> option is ignored and the output size always corresponds to the size of the on-screen view.</li><li>If the on-screen view is larger than the size of the generated PDF document, it is scaled down to fit the size of the generated PDF document.</li></ul><h4 class="lead anchor" id="PDF-custom">Passing a custom PDFDocument</h4><p>As well as accepting any options available for <code class="black">PDFDocument</code>
+from <a href="http://pdfkit.org/">PDFKit</a>,
+the <a href="https://keylines.io/reference.htm#Chart_export_options_doc">doc</a> option can also be passed
+a custom <code class="black">PDFDocument</code> created by
+<a href="http://pdfkit.org/">PDFKit</a>:
+</p><pre class="prettyprint prettyprinted" style=""><code class="lang-js"><span class="kwd">const</span><span class="pln"> doc </span><span class="pun">=</span><span class="pln"> </span><span class="kwd">new</span><span class="pln"> </span><span class="typ">PDFDocument</span><span class="pun">();</span><span class="pln">
+</span><span class="kwd">const</span><span class="pln"> data </span><span class="pun">=</span><span class="pln"> </span><span class="pun">[];</span><span class="pln">
+
+doc</span><span class="pun">.</span><span class="pln">on</span><span class="pun">(</span><span class="str">'data'</span><span class="pun">,</span><span class="pln"> data</span><span class="pun">.</span><span class="pln">push</span><span class="pun">.</span><span class="pln">bind</span><span class="pun">(</span><span class="pln">data</span><span class="pun">));</span><span class="pln">
+doc</span><span class="pun">.</span><span class="pln">on</span><span class="pun">(</span><span class="str">'end'</span><span class="pun">,</span><span class="pln"> </span><span class="pun">()</span><span class="pln"> </span><span class="pun">=&gt;</span><span class="pln"> </span><span class="pun">{</span><span class="pln">
+  </span><span class="kwd">const</span><span class="pln"> pdfBlobUrl </span><span class="pun">=</span><span class="pln"> URL</span><span class="pun">.</span><span class="pln">createObjectURL</span><span class="pun">(</span><span class="kwd">new</span><span class="pln"> </span><span class="typ">Blob</span><span class="pun">(</span><span class="pln">data</span><span class="pun">,</span><span class="pln"> </span><span class="pun">{</span><span class="pln"> type</span><span class="pun">:</span><span class="pln"> </span><span class="str">'application/pdf'</span><span class="pln"> </span><span class="pun">}));</span><span class="pln">
+  </span><span class="com">// Do something with blob URL of the completed PDF document</span><span class="pln">
+</span><span class="pun">});</span><span class="pln">
+
+await chart</span><span class="pun">.</span><span class="kwd">export</span><span class="pun">({</span><span class="pln">
+  type</span><span class="pun">:</span><span class="pln"> </span><span class="str">'pdf'</span><span class="pun">,</span><span class="pln">
+  doc</span><span class="pun">,</span><span class="pln">
+</span><span class="pun">});</span><span class="pln">
+
+doc</span><span class="pun">.</span><span class="pln">end</span><span class="pun">();</span></code></pre><p>You can see an example of this in our <a href="https://keylines.io/custompdf.htm">PDF Reports</a> demo. </p></div><div class="row anchor" id="PDF-SVG"><div class="page-header"></div><h3>SVG icons and images in PDF</h3><p>To enable exporting SVG icons or images in charts in vector quality, you need to
+<a href="../features/pdf-export.html#export-PDF-dependencies">add SVG-to-PDFKit as a dependency</a>
+into your application.
+If SVG-to-PDFKit is not added or if it fails to render an SVG, KeyLines
+will render the image as a PNG and populate warnings in the result object.
+</p><p>In addition, you might need to embed your own font files if your SVGs contain custom fonts or font icons.</p><p><strong>Note</strong>: While
+<a href="https://github.com/alafr/SVG-to-PDFKit">SVG-to-PDFKit</a>
+supports most common SVG features, there are some exceptions:
+</p><ul> <li><strong>Text ordering</strong> - RTL or bidirectional text are not supported.</li><li><strong>Clip paths</strong> - Clip paths are ignored.</li></ul><p>For more details about supported SVG features see the official
+<a href="https://github.com/alafr/SVG-to-PDFKit">SVG-to-PDFKit documentation</a>.
+</p></div><div class="row anchor" id="PDF-text"><div class="page-header"></div><h3>Text in PDF</h3><p>By default, <a href="http://pdfkit.org/">PDFKit</a>
+supports 128 ASCII characters and offers a limited font support. 
+If you are using any non-ASCII characters, custom fonts or font icons,
+you need to embed your own font files using the <a href="https://keylines.io/reference.htm#Chart_export_options_fonts">fonts</a>
+option.</p><p>The <code class="black">fonts</code> option takes a dictionary of font files to embed in the output indexed by font name.
+The entry for each font is an object or an array of objects
+specifying the font file or files for that font.
+The object specifying a font file has the following keys:
+</p><ul><li><strong>src</strong> - The value of <code class="black">src</code> specifies the URL or base64 encoding of .woff or .ttf font file.</li><li><strong>weight</strong> - An optional parameter for PDF export to specify style variation within a single font family.
+As this option corresponds to the two possible values of the <a href="https://keylines.io/reference.htm#ItemFormat_Node_properties_fb">fb</a> option in KeyLines,
+the only possible values are 'regular' or 'bold'.
+</li></ul><pre class="prettyprint prettyprinted" style=""><code class="lang-js"><span class="pln">chart</span><span class="pun">.</span><span class="kwd">export</span><span class="pun">({</span><span class="pln">
+  type</span><span class="pun">:</span><span class="pln"> </span><span class="str">'pdf'</span><span class="pun">,</span><span class="pln">
+  fonts</span><span class="pun">:</span><span class="pln"> </span><span class="pun">{</span><span class="pln">
+    </span><span class="str">'Font Awesome 5 Free Regular'</span><span class="pun">:</span><span class="pln"> </span><span class="pun">{</span><span class="pln"> src</span><span class="pun">:</span><span class="pln"> </span><span class="str">'../fonts/fontAwesome5/fa-regular-400.woff'</span><span class="pln"> </span><span class="pun">},</span><span class="pln">
+    </span><span class="str">'Muli-ExtraLight'</span><span class="pun">:</span><span class="pln"> </span><span class="pun">{</span><span class="pln"> src</span><span class="pun">:</span><span class="pln"> </span><span class="str">'../fonts/Muli/Muli-ExtraLight.ttf'</span><span class="pln"> </span><span class="pun">},</span><span class="pln"> </span><span class="com">// a single object is enough to specify a font when the fb property is not used in KeyLines</span><span class="pln">
+    </span><span class="typ">Raleway</span><span class="pun">:</span><span class="pln"> </span><span class="pun">[</span><span class="pln">
+      </span><span class="pun">{</span><span class="pln"> src</span><span class="pun">:</span><span class="pln"> </span><span class="str">'./fonts/Raleway/Raleway-Regular.ttf'</span><span class="pun">,</span><span class="pln"> weight</span><span class="pun">:</span><span class="pln"> </span><span class="str">'regular'</span><span class="pln"> </span><span class="pun">},</span><span class="pln">
+      </span><span class="pun">{</span><span class="pln"> src</span><span class="pun">:</span><span class="pln"> </span><span class="str">'./fonts/Raleway/Raleway-Bold.ttf'</span><span class="pun">,</span><span class="pln"> weight</span><span class="pun">:</span><span class="pln"> </span><span class="str">'bold'</span><span class="pln"> </span><span class="pun">},</span><span class="pln">
+    </span><span class="pun">],</span><span class="pln">
+  </span><span class="pun">},</span><span class="pln">
+</span><span class="pun">}).</span><span class="pln">then</span><span class="pun">((</span><span class="pln">exportResult</span><span class="pun">)</span><span class="pln"> </span><span class="pun">=&gt;</span><span class="pln"> </span><span class="pun">{</span><span class="pln">
+  </span><span class="com">// do more after export</span><span class="pln">
+</span><span class="pun">});</span></code></pre><p>Missing font files will populate warnings in the result object.
+KeyLines will replace unavailable fonts with ‘sans-serif’ and embed unavailable font icons as PNG images.</p><p>You can set your own default font by passing the relevant font file under 'sans-serif'.
+</p><h4 class="lead anchor" id="PDF-RTL">Right-to-left text in PDF</h4><p>KeyLines supports right-to-left and bidirectional text and will render it correctly in the output PDF.</p><p>You should note, however, that <a href="http://pdfkit.org/">PDFKit</a>
+does not support right-to-left or bidirectional text.
+As text in SVG images and icons within the chart is drawn using PDFKit via
+<a href="https://github.com/alafr/SVG-to-PDFKit">SVG-to-PDFKit</a>,
+right-to-left and bidirectional text within SVG images and icons will not render correctly in the KeyLines export.</p></div></div>
+</main>
+</div>
+<footer class="site">© 2011–2026 Cambridge Intelligence. All rights reserved.</footer>
+</body>
+</html>

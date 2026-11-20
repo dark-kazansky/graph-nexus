@@ -2,11 +2,13 @@ import { DATE_TIME_FORMATS } from './defaults.js';
 import { aggregateEvents, resolveEventColor } from './aggregation.js';
 import { deriveRows } from './rows.js';
 import {
-  addInterval, formatTime, normalizeTime, roundToInterval, selectInterval, splitWrappedRange, toEpochNanoseconds, wrapTime,
+  addInterval, formatTime, normalizeTime, roundToInterval, splitWrappedRange, toEpochNanoseconds, wrapTime,
 } from './time.js';
 import { averageColors, multiplyColorAlpha } from './validation.js';
 
 const SCALE_ROWS = 3;
+const LABEL_X = 35; // label text inset and trailing padding match Chronograph
+const LABEL_PAD = 48;
 const GLYPH_RADIUS = 4;
 const CONTROL_SIZE = 12;
 
@@ -106,7 +108,7 @@ function drawRows(ctx, model, rows, geometry, aggregation, hitRegions, entityPos
     const showLine = options.entities.showLines === 'always'
       || (options.entities.showLines === 'individualEvents' && row.type === 'entity');
     if (showLine) {
-      ctx.strokeStyle = lineColor;
+      ctx.strokeStyle = multiplyColorAlpha(lineColor, 0.3);
       ctx.lineWidth = Math.max(0.5, representative?.style.lineWidth || 1);
       const drawLine = (x1, x2, alpha = 1) => {
         ctx.save(); ctx.globalAlpha *= alpha;
@@ -136,16 +138,18 @@ function drawRows(ctx, model, rows, geometry, aggregation, hitRegions, entityPos
       } else { ctx.beginPath(); ctx.arc(glyphX, centre, GLYPH_RADIUS, 0, Math.PI * 2); ctx.fill(); }
       hitRegions.push({ targetType: 'glyph', id: row.id, entityIds: [...row.entityIds], x1: glyphX - 7, x2: glyphX + 7, y1: centre - 7, y2: centre + 7 });
     } else drawGlyph(ctx, row, glyphX, centre, options, hitRegions);
-    const textX = options.entities.glyphPosition === 'left' ? glyphX + 10 : 8 + row.depth * 8;
+    const hasGlyph = row.type === 'group' ? !!row.style?.typeGlyph : !!row.entity?.style.glyph;
+    const textX = !hasGlyph ? LABEL_X + row.depth * 8 : options.entities.glyphPosition === 'left' ? glyphX + 10 : 8 + row.depth * 8;
     if (options.entities.labelBackgroundColor) {
       ctx.fillStyle = options.entities.labelBackgroundColor;
       ctx.fillRect(textX - 2, row.y1, Math.max(0, geometry.label.x2 - textX), row.height);
     }
-    ctx.font = `${Math.max(8, Math.min(14, row.height * 0.55))}px ${options.fontFamily}`;
+    ctx.font = `${Math.max(8, row.height * 0.65)}px ${options.fontFamily}`;
     ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
     ctx.fillStyle = representative?.style.labelColor || '#e5e8eb';
     ctx.fillText(truncate(ctx, row.label || '', Math.max(0, geometry.label.x2 - textX - 34), options.entities.truncateLabelsAt), textX, centre);
-    if (row.type === 'entity') {
+    const pinnedRow = model.getPinnedEntityIds().includes(row.id);
+    if (row.type === 'entity' && (highlighted || active || pinnedRow || model.lens() === row.id)) {
       let right = geometry.label.x2 - 4;
       if (options.controls.pin.show) {
         ctx.strokeStyle = model.getPinnedEntityIds().includes(row.id) ? '#ffffff' : '#9aa5b1';
@@ -164,7 +168,7 @@ function drawRows(ctx, model, rows, geometry, aggregation, hitRegions, entityPos
       ctx.lineTo(right - CONTROL_SIZE / 2, centre + 5); ctx.lineTo(right - CONTROL_SIZE, centre); ctx.closePath(); ctx.stroke();
       hitRegions.push({ targetType: 'lensControl', action: 'open', id: row.id, label: row.label, x1: right - CONTROL_SIZE, x2: right, y1: centre - CONTROL_SIZE / 2, y2: centre + CONTROL_SIZE / 2 });
     }
-    row.entityIds.forEach(id => { entityPositions[id] = { x1: geometry.timeline.x1, x2: geometry.timeline.x2, y1: row.y1, y2: row.y2 }; });
+    row.entityIds.forEach(id => { entityPositions[id] = { x1: 23, x2: geometry.timeline.x2, y1: row.y1, y2: row.y2 }; });
     ctx.restore();
   });
 }
@@ -215,29 +219,30 @@ function drawIndividualEvents(ctx, model, rows, aggregation, xForTime, hitRegion
       ctx.strokeStyle = color; ctx.fillStyle = color; ctx.lineWidth = lineWidth;
       const showConnections = options.events.showLines === 'all' || model.focus().includes(event.id)
         || event.endpoints.all.some(id => model.focus().includes(id));
-      if (showConnections) {
+      const duration = Math.abs(x2 - x1) >= 1;
+      if (duration) {
+        // Chronograph paints a bar on every endpoint row and joins rows with a vertical line at the start.
+        ctx.lineWidth = Math.max(lineWidth, 8);
         ctx.beginPath();
-        if (Math.abs(x2 - x1) < 1) {
+        [...sources, ...targets].forEach(item => { ctx.moveTo(x1, item.y ?? (item.row.y1 + item.row.y2) / 2); ctx.lineTo(x2, item.y ?? (item.row.y1 + item.row.y2) / 2); });
+        ctx.stroke(); ctx.lineWidth = lineWidth;
+      }
+      if (showConnections || (duration && targets.length)) {
+        ctx.beginPath();
+        if (!duration) {
           if (options.events.joinStyle === 'horizontal') {
             ctx.moveTo(x1, top); ctx.lineTo(x1 + 8, top); ctx.lineTo(x1 + 8, bottom); ctx.lineTo(x1, bottom);
-          } else { ctx.moveTo(x1, top); ctx.lineTo(x1, bottom); }
-        } else if (targets.length) {
-          sources.forEach(source => targets.forEach(target => {
-            const sourceY = (source.row.y1 + source.row.y2) / 2;
-            const targetY = (target.row.y1 + target.row.y2) / 2;
-            ctx.moveTo(x1, sourceY); ctx.lineTo(x2, targetY);
-          }));
-        } else sources.forEach(source => {
-          const y = (source.row.y1 + source.row.y2) / 2;
-          ctx.moveTo(x1, y); ctx.lineTo(x2, y);
-        });
+          } else if (bottom > top) { ctx.moveTo(x1, top); ctx.lineTo(x1, bottom); }
+        } else if (targets.length) { ctx.moveTo(x1, top); ctx.lineTo(x1, bottom); }
         ctx.stroke();
       }
       roles.forEach(item => {
         const itemColor = resolveEventColor(model, event, item.id);
         ctx.fillStyle = itemColor;
-        ctx.beginPath(); ctx.arc(item.x, item.y, Math.max(2.5, lineWidth + 1), 0, Math.PI * 2); ctx.fill();
-        if (event.style.showArrows && item.role === 'to') arrow(ctx, item.x, item.y, x1, sourceCentre, itemColor);
+        if (!duration) { ctx.beginPath(); ctx.arc(item.x, item.y, Math.max(4, lineWidth + 1), 0, Math.PI * 2); ctx.fill(); }
+        if (event.style.showArrows && item.role === 'to') arrow(ctx, duration ? x1 : item.x, item.y, x1, sourceCentre, itemColor);
+        // Chronograph paints a time-directed arrowhead ending at the join on source roles too.
+        else if (event.style.showArrows && item.role === 'from' && targets.length) arrow(ctx, item.x - 1, item.y, item.x - 2, item.y, itemColor);
         if (event.style.fontIcon) {
           const icon = event.style.fontIcon;
           ctx.fillStyle = icon.color || itemColor;
@@ -405,38 +410,106 @@ function drawMarkers(ctx, model, geometry, xForTime) {
         ctx.fillStyle = icon.color || color;
         ctx.font = `${icon.fontWeight || 'normal'} ${Math.max(8, options.scales.textSize * (icon.scale ?? 1))}px ${icon.fontFamily || options.fontFamily}`;
         ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        ctx.fillText(icon.text || '', markerX + (icon.dx || 0), edgeY + direction * 4 + (icon.dy || 0));
+        ctx.fillText(icon.text || '', markerX + (icon.dx || 0), edgeY + direction * 9 + (icon.dy || 0));
       } else {
-        ctx.fillStyle = color; ctx.beginPath(); ctx.arc(markerX, edgeY, 4, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = color; ctx.beginPath(); ctx.arc(markerX, edgeY + direction * 9, 4, 0, Math.PI * 2); ctx.fill();
       }
       ctx.font = `${options.scales.textSize}px ${options.fontFamily}`;
       const text = style.label;
       if (!text) return;
       const labelX = markerX + 6;
-      const labelWidth = ctx.measureText(text).width;
-      const bounds = { x1: labelX, x2: labelX + labelWidth };
-      if (labels[position].some(item => bounds.x1 <= item.x2 && bounds.x2 >= item.x1)) return;
+      const placed = labels[position];
+      if (placed.some(item => item.x1 < labelX && item.x2 > labelX)) return;
+      const nextX = Math.min(Infinity, ...placed.filter(item => item.x1 >= labelX).map(item => item.x1));
+      const shown = truncate(ctx, text, nextX - labelX - 2, Infinity);
+      const bounds = { x1: labelX, x2: labelX + ctx.measureText(shown).width };
       ctx.fillStyle = labelColor; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-      ctx.fillText(text, labelX, edgeY + direction * 6);
+      ctx.fillText(shown, labelX, edgeY + direction * 9);
       labels[position].push(bounds);
     });
   });
 }
 
+// Tick intervals Chronograph offers on the scale, smallest first.
+const SCALE_INTERVALS = (() => {
+  const list = [];
+  const add = (unit, values, nanoseconds) => values.forEach(value => list.push({ unit, value, nanoseconds: value * nanoseconds }));
+  const decades = [1, 2, 5, 10, 20, 50, 100, 200, 500];
+  add('nanosecond', decades, 1); add('microsecond', decades, 1e3); add('millisecond', decades, 1e6);
+  add('second', [1, 2, 5, 10, 30], 1e9); add('minute', [1, 2, 5, 10, 15, 30], 60e9);
+  add('hour', [1, 2, 3, 6, 12], 3600e9); add('day', [1], 86400e9); add('week', [1], 604800e9);
+  add('month', [1, 2, 3, 6], 2629800e9); add('year', [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000], 31557600e9);
+  return list;
+})();
+const FRACTION_SLOTS = { 2: 'centiseconds', 3: 'milliseconds', 4: 'hundredMicroseconds', 5: 'tenMicroseconds', 6: 'microseconds', 7: 'hundredNanoseconds', 8: 'tenNanoseconds', 9: 'nanoseconds' };
+const SCALE_LABEL_FACTOR = 1.55; // minimum tick spacing as a multiple of the label width
+
 function scaleFormatSlot(interval, upper) {
   if (upper) {
-    if (['nanosecond', 'microsecond', 'millisecond', 'second', 'minute', 'hour'].includes(interval.unit)) return 'dateNoYear';
-    if (['day', 'week'].includes(interval.unit)) return 'fullMonthYear';
+    if (interval.unit === 'second') return 'dateTimeSeconds';
+    if (interval.unit === 'day') return 'date';
+    if (interval.unit === 'month') return 'fullMonthYear';
     return 'year';
   }
-  if (interval.unit === 'nanosecond') return interval.value >= 100 ? 'hundredNanoseconds' : interval.value >= 10 ? 'tenNanoseconds' : 'nanoseconds';
-  if (interval.unit === 'microsecond') return interval.value >= 100 ? 'hundredMicroseconds' : interval.value >= 10 ? 'tenMicroseconds' : 'microseconds';
-  if (interval.unit === 'millisecond') return 'milliseconds';
+  if (interval.nanoseconds < 1e8) return FRACTION_SLOTS[Math.min(9, Math.max(2, Math.ceil(-Math.log10(interval.nanoseconds / 1e9) - 1e-9)))];
+  if (interval.nanoseconds < 1e9) return 'timeSecondsTenths';
   if (interval.unit === 'second') return 'timeSeconds';
   if (interval.unit === 'minute' || interval.unit === 'hour') return 'time';
-  if (interval.unit === 'day' || interval.unit === 'week') return 'dateNoYear';
-  if (interval.unit === 'month') return 'fullMonthYear';
+  if (interval.unit === 'day' || interval.unit === 'week') return 'dayOfMonth';
+  if (interval.unit === 'month') return 'fullMonth';
   return 'year';
+}
+
+/** The coarser tier drawn above a lower tick interval; null when the lower tier already spans years. */
+function upperScaleInterval(lower) {
+  if (lower.nanoseconds < 1e8) return { unit: 'second', value: 1, nanoseconds: 1e9 };
+  if (['day', 'week'].includes(lower.unit)) return { unit: 'month', value: 1, nanoseconds: 2629800e9 };
+  if (lower.unit === 'month') return { unit: 'year', value: 1, nanoseconds: 31557600e9 };
+  if (lower.unit === 'year') return null;
+  return { unit: 'day', value: 1, nanoseconds: 86400e9 };
+}
+
+function scaleTierStart(range, interval) {
+  const calendar = ['day', 'week', 'month', 'year'].includes(interval.unit);
+  if (calendar) return normalizeTime(roundToInterval(range.start.time, interval, 'floor')).epochNanoseconds;
+  const step = BigInt(Math.max(1, Math.round(interval.nanoseconds)));
+  const start = range.start.epochNanoseconds;
+  return start - (((start % step) + step) % step);
+}
+
+/** Smallest interval whose ticks leave room for their own labels (thresholds fitted to Chronograph's choices). */
+function selectScaleInterval(ctx, options, range, pixels) {
+  const span = Number(range.end.epochNanoseconds - range.start.epochNanoseconds) || 1;
+  const widest = (interval, slot) => {
+    // Chronograph sizes ticks from the built-in formats, so custom dateTimeFormats never change the interval.
+    const builtIn = { ...options.scales, dateTimeFormats: undefined };
+    const format = defaultScaleFormat(slot, builtIn);
+    let width = 0; let tick = scaleTierStart(range, interval);
+    for (let index = 0; index < 4; index++) {
+      const time = normalizeTime(Number(tick / 1000000n), Number(tick % 1000000n));
+      width = Math.max(width, ctx.measureText(formatTime(time.time, time.timeNanoseconds, format, builtIn)).width);
+      tick += BigInt(Math.max(1, Math.round(interval.nanoseconds)));
+    }
+    return width;
+  };
+  for (const interval of SCALE_INTERVALS) {
+    const spacing = interval.nanoseconds / span * pixels;
+    if (interval.nanoseconds < 1e8) {
+      const slot = scaleFormatSlot(interval, false);
+      if (spacing >= widest(interval, slot) * 2.4 + 20) return { interval, slot };
+      continue;
+    }
+    if (interval.unit === 'month') {
+      // Whole month names only fit single-month ticks; otherwise abbreviations.
+      if (interval.value === 1 && spacing >= 100) return { interval, slot: 'fullMonth' };
+      if (spacing >= 62) return { interval, slot: 'shortMonth' };
+      continue;
+    }
+    const slot = scaleFormatSlot(interval, false);
+    const floor = interval.unit === 'day' ? 22 : interval.unit === 'week' ? 32 : interval.unit === 'year' ? 52 : 0;
+    if (spacing >= Math.max(floor, widest(interval, slot) * SCALE_LABEL_FACTOR)) return { interval, slot };
+  }
+  return { interval: SCALE_INTERVALS.at(-1), slot: 'year' };
 }
 
 function defaultScaleFormat(slot, options) {
@@ -445,35 +518,37 @@ function defaultScaleFormat(slot, options) {
   if (options.dateOrder === 'dmy') {
     format = format.replace(/^MMMM d, yyyy/, 'd MMMM yyyy').replace(/^MMMM d/, 'd MMMM');
   }
-  return options.dateTimeFormats?.[slot] || format;
+  if (options.dateTimeFormats?.[slot]) return options.dateTimeFormats[slot];
+  return options.twelveHourClock ? format.replace(/HH/g, 'h') : format;
 }
 
-function drawScaleTier(ctx, model, geometry, position, xForTime, range, hitRegions, interval, upper, y1, y2) {
+function drawScaleTier(ctx, model, geometry, position, xForTime, range, hitRegions, interval, slot, upper, y1, y2) {
   const options = model.options();
   const calendar = ['day', 'week', 'month', 'year'].includes(interval.unit);
   const step = BigInt(Math.max(1, Math.round(interval.nanoseconds)));
-  let tick = calendar
-    ? normalizeTime(roundToInterval(range.start.time, interval, 'ceil')).epochNanoseconds
-    : range.start.epochNanoseconds - range.start.epochNanoseconds % step;
-  if (!calendar && tick < range.start.epochNanoseconds) tick += step;
-  const slot = scaleFormatSlot(interval, upper);
+  // The scale spans the full canvas width, including the area under the entity labels.
+  const lead = BigInt(Math.round(Number(range.end.epochNanoseconds - range.start.epochNanoseconds) * geometry.timeline.x1 / Math.max(1, geometry.timeline.x2 - geometry.timeline.x1)));
+  let tick = scaleTierStart({ start: normalizeTime(Number((range.start.epochNanoseconds - lead) / 1000000n), Number((range.start.epochNanoseconds - lead) % 1000000n)) }, interval);
   const format = defaultScaleFormat(slot, options.scales);
   const direction = position === 'top' ? -1 : 1;
   const baseline = position === 'top' ? y2 : y1;
+  ctx.textAlign = 'left'; ctx.textBaseline = 'bottom';
   let count = 0;
   while (tick <= range.end.epochNanoseconds && count++ < 1000) {
     const time = normalizeTime(Number(tick / 1000000n), Number(tick % 1000000n));
     const intervalEnd = calendar ? normalizeTime(addInterval(time.time, interval)) : normalizeTime(Number((tick + step) / 1000000n), Number((tick + step) % 1000000n));
     const endTick = intervalEnd.epochNanoseconds;
     const x = xForTime(time); const nextX = xForTime(intervalEnd);
-    ctx.beginPath(); ctx.moveTo(x, baseline); ctx.lineTo(x, baseline + direction * 4); ctx.stroke();
-    const label = formatTime(time.time, time.timeNanoseconds, format, options.scales);
-    ctx.fillText(label, (x + Math.min(nextX, geometry.timeline.x2)) / 2, (y1 + y2) / 2);
-    hitRegions.push({
-      targetType: 'scale', id: `_scale-${position}-${upper ? 'upper' : 'lower'}-${tick}-${endTick}`,
-      range: { start: time, end: intervalEnd }, subItem: { tier: upper ? 'upper' : 'lower', position, formatSlot: slot, label },
-      x1: Math.max(geometry.timeline.x1, x), x2: Math.min(geometry.timeline.x2, nextX), y1, y2,
-    });
+    if (nextX >= 0) {
+      ctx.beginPath(); ctx.moveTo(x, baseline); ctx.lineTo(x, baseline + direction * 4); ctx.stroke();
+      const label = formatTime(time.time, time.timeNanoseconds, format, options.scales);
+      ctx.fillText(label, x + 4, y2 - 1);
+      hitRegions.push({
+        targetType: 'scale', id: `_scale-${position}-${upper ? 'upper' : 'lower'}-${tick}-${endTick}`,
+        range: { start: time, end: intervalEnd }, subItem: { tier: upper ? 'upper' : 'lower', position, formatSlot: slot, label },
+        x1: Math.max(geometry.timeline.x1, x), x2: Math.min(geometry.timeline.x2, nextX), y1, y2,
+      });
+    }
     tick = endTick;
   }
 }
@@ -486,13 +561,15 @@ function drawScale(ctx, model, geometry, position, xForTime, range, hitRegions) 
   if (options.scales.backgroundColor) { ctx.fillStyle = options.scales.backgroundColor; ctx.fillRect(0, y1, geometry.width, geometry.scaleHeight); }
   if (options.scales.borderColor) { ctx.strokeStyle = options.scales.borderColor; ctx.beginPath(); ctx.moveTo(0, position === 'top' ? y2 - 0.5 : y1 + 0.5); ctx.lineTo(geometry.width, position === 'top' ? y2 - 0.5 : y1 + 0.5); ctx.stroke(); }
   const pixels = Math.max(1, geometry.timeline.x2 - geometry.timeline.x1);
-  const lower = selectInterval(range.start.epochNanoseconds, range.end.epochNanoseconds, pixels, 70);
-  const upper = selectInterval(range.start.epochNanoseconds, range.end.epochNanoseconds, pixels, 210);
   ctx.font = `${options.scales.textSize}px ${options.fontFamily}`; ctx.fillStyle = options.scales.textColor;
-  ctx.strokeStyle = options.scales.borderColor || options.scales.textColor; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.strokeStyle = options.scales.borderColor || options.scales.textColor;
   const middle = y1 + geometry.scaleHeight / 2;
-  drawScaleTier(ctx, model, geometry, position, xForTime, range, hitRegions, upper, true, y1, middle);
-  drawScaleTier(ctx, model, geometry, position, xForTime, range, hitRegions, lower, false, middle, y2);
+  const { interval: lower, slot: lowerSlot } = selectScaleInterval(ctx, options, range, pixels);
+  const upper = upperScaleInterval(lower);
+  // The coarse tier sits on the outer edge of the scale: above at the top, below at the bottom.
+  const [upperY1, upperY2, lowerY1, lowerY2] = position === 'top' ? [y1, middle, middle, y2] : [middle, y2, y1, middle];
+  if (upper) drawScaleTier(ctx, model, geometry, position, xForTime, range, hitRegions, upper, scaleFormatSlot(upper, true), true, upperY1, upperY2);
+  drawScaleTier(ctx, model, geometry, position, xForTime, range, hitRegions, lower, lowerSlot, false, lowerY1, lowerY2);
 }
 
 function drawScaleGuide(ctx, model, geometry, state, xForTime) {
@@ -585,7 +662,8 @@ export function renderTimeline(ctx, size, model, state = {}) {
   ctx.clearRect(0, 0, width, height); ctx.fillStyle = options.backgroundColor; ctx.fillRect(0, 0, width, height);
   ctx.font = `12px ${options.fontFamily}`;
   const allLabels = Object.values(model.normalized.entities).map(entity => entity.style.label);
-  const autoWidth = Math.min(width * 0.55, Math.max(90, ...allLabels.map(label => ctx.measureText(label).width + 58)));
+  ctx.font = `${options.entities.standardRowHeight * 0.65}px ${options.fontFamily}`;
+  const autoWidth = Math.min(width * 0.95, LABEL_X + LABEL_PAD + Math.max(0, ...allLabels.map(label => ctx.measureText(truncate(ctx, label, Infinity, options.entities.truncateLabelsAt)).width)));
   const labelWidth = state.labelAreaMode === 'fixed' ? Math.max(40, Math.min(width - 40, state.labelAreaWidth)) : autoWidth;
   const chartAvailable = options.scales.wrapping === 'off' && Object.keys(model.normalized.charts).length > 0;
   const contentHeight = Math.max(0, height - top - bottom);
@@ -622,7 +700,6 @@ export function renderTimeline(ctx, size, model, state = {}) {
   const pingPoints = drawPings(ctx, model, rows, state.pings || [], xForTime, now);
   drawScale(ctx, model, geometry, 'top', xForTime, range, hitRegions); drawScale(ctx, model, geometry, 'bottom', xForTime, range, hitRegions);
   const scaleGuide = drawScaleGuide(ctx, model, geometry, state, xForTime);
-  ctx.strokeStyle = '#9aa5b1'; ctx.beginPath(); ctx.moveTo(labelWidth + 0.5, top); ctx.lineTo(labelWidth + 0.5, height - bottom); ctx.stroke();
   hitRegions.push({ targetType: 'labelAreaBorder', id: '_labelAreaBorder', x1: labelWidth - 4, x2: labelWidth + 4, y1: top, y2: height - bottom });
   if (rows.lens) {
     const lensY1 = rows.rows[rows.lens.start]?.y1 || events.y1;

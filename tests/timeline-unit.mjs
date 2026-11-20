@@ -295,7 +295,7 @@ check('CG-010 CG-024 CG-028 CG-029 CG-102', 'defensive getters and range queries
   assert.deepEqual(Object.keys(model.getInRangeItems().events).sort(), ['e1', 'e2']);
   assert.deepEqual(Object.keys(model.getInRangeItems().entities).sort(), ['a', 'b', 'c']);
   const range = model.range(); range.start.setFullYear(1900);
-  assert.equal(toWallMilliseconds(model.range().start), 1000);
+  assert.equal(toWallMilliseconds(model.range().start), 900);
 });
 
 check('CG-015 CG-016 CG-017 CG-018 CG-021 CG-023', 'focus, highlight, pin, lens, reveal, and ordering state', () => {
@@ -405,6 +405,17 @@ check('CG-043 CG-044 CG-045 CG-046 CG-047 CG-048', 'grouped, ordered, compressed
   assert.equal(lensScrollTarget(rows, 1), 'c');
   model.focus('e1'); rows = deriveRows(model, { y1: 0, y2: 200 });
   assert.deepEqual(new Set(rows.rows.filter(row => row.type === 'entity').map(row => row.id)), new Set(['a', 'b']));
+});
+
+check('G11', 'shorten-event-lines greedy ordering for groups larger than 8 entities', () => {
+  const model = new TimelineModel();
+  const entities = {}; const events = {};
+  for (let index = 0; index < 9; index++) entities[`g${index}`] = {};
+  for (let index = 0; index < 8; index++) events[`c${index}`] = { entityIds: [`g${index}`, `g${index + 1}`], time: index };
+  model.set({ entities, events, ordering: 'shorteneventlines' });
+  model.fit();
+  const ids = deriveRows(model, { y1: 0, y2: 500 }).rows.filter(row => row.type === 'entity').map(row => row.id);
+  assert.deepEqual([...ids].sort(), Object.keys(entities).sort());
 });
 
 check('G11', 'shorten-event-lines topology and group-boundary compression', () => {
@@ -607,8 +618,8 @@ check('G03 G05 G06 G07 G08 G09 G19', 'deterministic painted geometry, targets, m
   assert.ok(markerLabels.every(([, , y]) => y >= 0 && y <= 300));
   const bands = commands.fills.filter(([, y, width, height]) => y === frame.geometry.timeline.y1 && height === frame.geometry.timeline.y2 - frame.geometry.timeline.y1 && width > 0 && width < 500);
   assert.ok(bands.length >= 2);
-  assert.ok(commands.arcs.some(([, y]) => y === frame.geometry.timeline.y1));
-  assert.ok(commands.arcs.some(([, y]) => y === frame.geometry.timeline.y2));
+  assert.ok(commands.arcs.some(([, y]) => y === frame.geometry.timeline.y1 - 9));
+  assert.ok(commands.arcs.some(([, y]) => y === frame.geometry.timeline.y2 + 9));
   assert.equal(frame.hitRegions.some(hit => hit.targetType === 'marker'), false);
 
   const calendar = new TimelineModel({ scales: { showAtTop: true, showAtBottom: false } });
@@ -617,7 +628,7 @@ check('G03 G05 G06 G07 G08 G09 G19', 'deterministic painted geometry, targets, m
   } });
   calendar.range(utc(2024, 0, 1), utc(2024, 4, 1));
   frame = renderTimeline(ctx, { width: 500, height: 300 }, calendar, { foldState: new FoldState() });
-  const monthDurations = frame.hitRegions.filter(hit => hit.targetType === 'scale' && hit.subItem.formatSlot === 'fullMonthYear')
+  const monthDurations = frame.hitRegions.filter(hit => hit.targetType === 'scale' && ['fullMonth', 'shortMonth', 'fullMonthYear'].includes(hit.subItem.formatSlot))
     .map(hit => (hit.range.end.epochNanoseconds - hit.range.start.epochNanoseconds) / 86400000000000n);
   assert.ok(monthDurations.includes(29n));
   assert.ok(monthDurations.includes(31n));

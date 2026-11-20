@@ -2,13 +2,14 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<title>Nexus API Index | MSB</title>
+<title>Nexus API Index — Nexus Documentation | Graph Nexus</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="description" content="Every Nexus API symbol referred to by these guides, grouped by object, with the guides that describe each one.">
-<link rel="icon" href="../assets/msb-mark.svg" type="image/svg+xml">
+<link rel="icon" href="../assets/nexus-mark.png" type="image/png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;700&family=Exo+2:wght@500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap">
+<script>(function(){var t;try{t=localStorage.getItem('nexus-docs-theme')}catch(e){}if(t!=='light'&&t!=='dark')t=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';document.documentElement.setAttribute('data-theme',t)})()</script>
 <link rel="stylesheet" href="../assets/doc.css">
 </head>
 <body data-root="../">
@@ -19,18 +20,22 @@
   </button>
   <div class="logo">
     <a href="../site/index.html">
-      <img src="../assets/msb-logo.svg" alt="MSB" width="97" height="23">
-      <span class="product">Nexus</span>
+      <img class="logo-light" src="../assets/nexus-logo.png" alt="Graph Nexus" width="100" height="22"><img class="logo-dark" src="../assets/nexus-logo-white.png" alt="Graph Nexus" width="100" height="22">
     </a>
   </div>
   <nav aria-label="Documentation">
     <a href="../site/index.html">Home</a>
-    <a href="../graph-nexus/index.html" class="current">Nexus Docs</a>
-    <a href="../chrono-graph-nexus/js/docs.html">Chrono Docs</a>
+    <a href="../graph-nexus/index.html" class="current">Documentation</a>
   </nav>
+  <div class="toggle-switch">
+    <label class="switch-label">
+      <input type="checkbox" class="checkbox" aria-label="Dark mode">
+      <span class="slider" aria-hidden="true"></span>
+    </label>
+  </div>
 </header>
 <div class="doc-layout">
-<nav class="doc-nav" id="doc-nav" aria-label="Nexus documentation">
+<nav class="doc-nav" id="doc-nav" aria-label="Graph Nexus documentation">
 <div class="doc-search">
   <label class="sr-only" for="doc-search-input">Search documentation</label>
   <input id="doc-search-input" type="search" placeholder="Search docs  /" autocomplete="off">
@@ -44,6 +49,7 @@
 </ul></details>
 <details class="doc-nav-group">
 <summary>Installing Nexus</summary><ul>
+<li><a href="../graph-nexus/installing/installing-graph-nexus.html">Installing Nexus</a></li>
 <li><a href="../graph-nexus/installing/importing-graph-nexus.html">Importing Nexus</a></li>
 <li><a href="../graph-nexus/installing/graph-nexus-and-typescript.html">Nexus and TypeScript</a></li>
 <li><a href="../graph-nexus/installing/upgrading.html">Upgrading</a></li>
@@ -106,6 +112,54 @@
 <li><a href="../graph-nexus/about/deprecation-process.html">Deprecation Process</a></li>
 <li><a href="../graph-nexus/about/performance.html">Performance</a></li>
 <li><a href="../graph-nexus/about/security.html">Security</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Timeline · Overview</summary><ul>
+<li><a href="../graph-nexus/timeline/js/docs.html">Documentation Home</a></li>
+<li><a href="../graph-nexus/timeline/js/api.html">API Reference</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Timeline · Getting Started</summary><ul>
+<li><a href="../graph-nexus/timeline/js/getting-started.html">Getting Started</a></li>
+<li><a href="../graph-nexus/timeline/js/updating.html">Updating</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Timeline · Basics</summary><ul>
+<li><a href="../graph-nexus/timeline/js/timeline-basics.html">Timeline Essentials</a></li>
+<li><a href="../graph-nexus/timeline/js/scales.html">Scales</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Timeline · Items</summary><ul>
+<li><a href="../graph-nexus/timeline/js/entities.html">Entities</a></li>
+<li><a href="../graph-nexus/timeline/js/events.html">Events</a></li>
+<li><a href="../graph-nexus/timeline/js/markers.html">Markers</a></li>
+<li><a href="../graph-nexus/timeline/js/time-series-charts.html">Time Series Charts</a></li>
+<li><a href="../graph-nexus/timeline/js/heatmap.html">Heatmap</a></li>
+<li><a href="../graph-nexus/timeline/js/font-icons.html">Font Icons</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Timeline · Data and Time</summary><ul>
+<li><a href="../graph-nexus/timeline/js/handling-data.html">Handling Data</a></li>
+<li><a href="../graph-nexus/timeline/js/updating-data.html">Updating Data</a></li>
+<li><a href="../graph-nexus/timeline/js/handling-time.html">Handling Time</a></li>
+<li><a href="../graph-nexus/timeline/js/time-zones.html">Time Zones</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Timeline · Interaction</summary><ul>
+<li><a href="../graph-nexus/timeline/js/handling-events.html">Handling Events</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Timeline · Integration</summary><ul>
+<li><a href="../graph-nexus/timeline/js/graph-nexus-integration.html">Nexus Integration</a></li>
+<li><a href="../graph-nexus/timeline/js/export.html">Export</a></li>
+<li><a href="../graph-nexus/timeline/js/migration.html">Migration</a></li>
+</ul></details>
+<details class="doc-nav-group">
+<summary>Timeline · About</summary><ul>
+<li><a href="../graph-nexus/timeline/js/architecture.html">Architecture</a></li>
+<li><a href="../graph-nexus/timeline/js/accessibility.html">Accessibility</a></li>
+<li><a href="../graph-nexus/timeline/js/obfuscation-requirements.html">Obfuscation Requirements</a></li>
+<li><a href="../graph-nexus/timeline/js/alpha-beta-features.html">Alpha, Beta and Deprecated Features</a></li>
 </ul></details>
 </nav>
 <main class="doc-content" id="content">
@@ -438,9 +492,8 @@
 </aside>
 </div>
 <footer class="site">
-  <img class="footer-mark" src="../assets/msb-mark.svg" alt="" width="40" height="23">
-  <p>Vietnam Maritime Commercial Joint Stock Bank (MSB)</p>
-  <p class="legal">© 2011–2026 MSB. All rights reserved.</p>
+  <p>Graph Nexus</p>
+  <p class="legal">© 2026 Graph Nexus. All rights reserved.</p>
 </footer>
 <script src="../assets/search-index.js"></script>
 <script src="../assets/docs.js"></script>

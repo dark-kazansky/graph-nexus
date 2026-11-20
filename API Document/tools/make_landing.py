@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate documentation landing pages (card grids) from tools/nav.json.
 
-Replaces the Chrono Nexus monolithic docs.html and the bare meta-refresh
+Replaces the standalone Timeline monolithic docs.html and the bare meta-refresh
 stub that stood in for the Nexus documentation home.
 """
 import html
@@ -12,11 +12,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 BLURB = {
     'graph-nexus': (
-        'Nexus is a JavaScript SDK for network visualization. These guides '
-        'cover installation, the chart and time bar components, styling, layouts '
+        'Nexus is a JavaScript SDK for network visualization and timelines. These guides '
+        'cover installation, the chart, time bar and timeline components, styling, layouts '
         'and the graph analytics behind them.'),
-    'chrono-graph-nexus': (
-        'Chrono Nexus is the timeline visualization component included in Graph Nexus. '
+    'timeline': (
+        'The Timeline is the timeline visualization component included in Graph Nexus. '
         'These guides cover installation, entities and events, time handling, styling '
         'and integration with Nexus.'),
 }
@@ -75,14 +75,21 @@ def main():
         for variant in product.get('variants') or [None]:
             target_dir = os.path.join(ROOT, product['dir'], variant or '')
             label = product.get('variantLabels', {}).get(variant)
-            heading = f'{product["name"]} Documentation'
+            # One documentation set: Timeline is a section of Nexus Documentation.
+            heading = 'Nexus Documentation' if not variant else product['name']
             depth = '../../' if variant else '../'
             body = PAGE.format(
-                title=f'{heading} | MSB',
+                title=f'{heading} | Graph Nexus',
                 css=depth + 'assets/doc.css',
                 h1=html.escape(heading + (f' ({label})' if label else '')),
                 blurb=html.escape(BLURB[product['id']]),
-                sections=card_grid(product, variant, product['groups'], ''),
+                sections=card_grid(product, variant, product['groups'], '') + ''.join(
+                    # The Nexus home also lists the Timeline guides that ship in the same package.
+                    '\n' + card_grid(other, other['variants'][0], other['groups'],
+                                     os.path.relpath(os.path.join(ROOT, other['dir'], other['variants'][0]),
+                                                     os.path.join(ROOT, product['dir'])) + '/')
+                    for other in manifest['products']
+                    if other is not product and not variant and other.get('variants')),
             )
             path = os.path.join(target_dir,
                                 'docs.html' if variant else 'index.html')

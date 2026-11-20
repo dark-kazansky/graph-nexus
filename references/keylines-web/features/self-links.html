@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Self Links — KeyLines Documentation | Cambridge Intelligence</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="../doc.css">
+</head>
+<body>
+<header class="site">
+  <div class="logo"><a href="../../site/index.html">Cambridge Intelligence</a></div>
+  <nav>
+    <a href="../../site/index.html">Home</a>
+    <a href="../../site/keylines.html">KeyLines</a>
+    <a href="../../site/kronograph.html">KronoGraph</a>
+  </nav>
+</header>
+<div class="doc-layout">
+<nav class="doc-nav">
+<div class="doc-nav-group"><h4>Installing Keylines</h4><ul>
+<li><a href="../installing/importing-keylines.html">Importing KeyLines</a></li>
+<li><a href="../installing/keylines-and-typescript.html">KeyLines and TypeScript</a></li>
+<li><a href="../installing/upgrading.html">Upgrading</a></li>
+<li><a href="../installing/using-keylines-with-angular.html">Using KeyLines with Angular</a></li>
+<li><a href="../installing/using-keylines-with-react.html">Using KeyLines with React</a></li>
+<li><a href="../installing/using-keylines-with-rollup.html">Using KeyLines with Rollup</a></li>
+<li><a href="../installing/using-keylines-with-vue.html">Using KeyLines with Vue</a></li>
+<li><a href="../installing/using-keylines-with-webpack.html">Using KeyLines with Webpack</a></li>
+<li><a href="../installing/using-keylines-with-plain-javascript.html">Using KeyLines with plain JavaScript</a></li>
+</ul></div>
+<div class="doc-nav-group"><h4>Basics</h4><ul>
+<li><a href="../basics/architecture.html">Architecture</a></li>
+<li><a href="../basics/chart-basics.html">Chart Basics</a></li>
+<li><a href="../basics/combos.html">Combos</a></li>
+<li><a href="../basics/events-basics.html">Events Basics</a></li>
+<li><a href="../basics/layout-basics.html">Layout Basics</a></li>
+<li><a href="../basics/loading-data.html">Loading Data</a></li>
+<li><a href="../basics/map-mode.html">Map Mode</a></li>
+<li><a href="../basics/time-bar.html">Time Bar</a></li>
+</ul></div>
+<div class="doc-nav-group"><h4>Features</h4><ul>
+<li><a href="../features/aggregate-links.html">Aggregate Links</a></li>
+<li><a href="../features/chart-export.html">Chart Export</a></li>
+<li><a href="../features/combos-concepts.html">Combos Concepts</a></li>
+<li><a href="../features/fonts-and-font-icons.html">Fonts and Font Icons</a></li>
+<li><a href="../features/graph-centrality.html">Graph Centrality</a></li>
+<li><a href="../features/graph-engine.html">Graph Engine</a></li>
+<li><a href="../features/node-and-combo-styling.html">Node and Combo Styling</a></li>
+<li><a href="../features/pdf-export.html">PDF Export</a></li>
+<li><a href="../features/right-to-left-text.html">Right-to-Left Text</a></li>
+<li><a href="../features/self-links.html" class="current">Self Links</a></li>
+<li><a href="../features/time-zones.html">Time Zones</a></li>
+</ul></div>
+<div class="doc-nav-group"><h4>Best Practices</h4><ul>
+<li><a href="../best-practices/asynchronous-javascript.html">Asynchronous JavaScript</a></li>
+<li><a href="../best-practices/coding-and-testing-tips.html">Coding and Testing Tips</a></li>
+<li><a href="../best-practices/cross-origin-images-cors.html">Cross-Origin Images (CORS)</a></li>
+<li><a href="../best-practices/image-formats.html">Image Formats</a></li>
+<li><a href="../best-practices/obfuscation-requirements.html">Obfuscation Requirements</a></li>
+<li><a href="../best-practices/resizing-components.html">Resizing Components</a></li>
+<li><a href="../best-practices/troubleshooting.html">Troubleshooting</a></li>
+</ul></div>
+<div class="doc-nav-group"><h4>Third Party Integrations</h4><ul>
+<li><a href="../integrations/angular-reference.html">Angular Reference</a></li>
+<li><a href="../integrations/neo4j-tutorial.html">Neo4j Tutorial</a></li>
+<li><a href="../integrations/popular-databases.html">Popular Databases</a></li>
+<li><a href="../integrations/react-reference.html">React Reference</a></li>
+<li><a href="../integrations/third-party-libraries.html">Third Party Libraries</a></li>
+<li><a href="../integrations/vue-reference.html">Vue Reference</a></li>
+<li><a href="../integrations/webgl.html">WebGL</a></li>
+</ul></div>
+<div class="doc-nav-group"><h4>About Keylines</h4><ul>
+<li><a href="../about/accessibility.html">Accessibility</a></li>
+<li><a href="../about/alpha-beta-features.html">Alpha_Beta Features</a></li>
+<li><a href="../about/deprecation-process.html">Deprecation Process</a></li>
+<li><a href="../about/performance.html">Performance</a></li>
+<li><a href="../about/security.html">Security</a></li>
+<li><a href="../about/supported-platforms.html">Supported Platforms</a></li>
+</ul></div>
+</nav>
+<main class="doc-content">
+<div class="kl-sidenavcontent documentation"><div class="row anchor" id="intro"><h1>Self Links</h1><p>A standard link is a connection between two different nodes. A "self link" is a single or
+multiple link from a node back to itself. They can help you to visualise certain scenarios,
+such as an organisation suspected of fraud that’s sending payments to itself, or direct
+loopbacks in an IT network. </p><img src="../assets/features/01-self.svg" style="width:350px;"/></div><div class="row anchor" id="enable"><div class="page-header"></div><h3>Enabling Self Links</h3><p>By default, support for self links is disabled and KeyLines discards them if they’re
+loaded onto a chart. To enable support, use the chart <code class="black">selfLinks</code> option. For example:</p><pre class="prettyprint prettyprinted" style=""><span class="pln"> chart</span><span class="pun">.</span><span class="pln">options</span><span class="pun">({</span><span class="pln"> selfLinks</span><span class="pun">:</span><span class="pln"> </span><span class="kwd">true</span><span class="pln"> </span><span class="pun">});</span></pre><p>To create a self link, enter the same node id for the link’s <code class="black">id1</code> and <code class="black">id2</code> properties:</p><pre class="prettyprint prettyprinted" style=""><span class="pln"> chart</span><span class="pun">.</span><span class="pln">load</span><span class="pun">({</span><span class="pln"> type</span><span class="pun">:</span><span class="pln"> </span><span class="str">'LinkChart'</span><span class="pun">,</span><span class="pln"> items</span><span class="pun">:</span><span class="pln"> </span><span class="pun">[</span><span class="pln">
+   </span><span class="pun">{</span><span class="pln"> type</span><span class="pun">:</span><span class="pln"> </span><span class="str">'node'</span><span class="pun">,</span><span class="pln"> id</span><span class="pun">:</span><span class="pln"> </span><span class="str">'a'</span><span class="pun">,</span><span class="pln"> c</span><span class="pun">:</span><span class="pln"> </span><span class="str">'blue'</span><span class="pln"> </span><span class="pun">},</span><span class="pln">
+   </span><span class="pun">{</span><span class="pln"> type</span><span class="pun">:</span><span class="pln"> </span><span class="str">'link'</span><span class="pun">,</span><span class="pln"> id</span><span class="pun">:</span><span class="pln"> </span><span class="str">'b'</span><span class="pun">,</span><span class="pln"> id1</span><span class="pun">:</span><span class="pln"> </span><span class="str">'a'</span><span class="pun">,</span><span class="pln"> id2</span><span class="pun">:</span><span class="pln"> </span><span class="str">'a'</span><span class="pun">,</span><span class="pln"> a2</span><span class="pun">:</span><span class="pln"> </span><span class="kwd">true</span><span class="pln"> </span><span class="pun">}</span><span class="pln">
+ </span><span class="pun">]});</span></pre><p>The a1 end of the self link is on the left side of the node; the a2 end is on the upper side.</p><p>If you want to use self links with the graph engine, see <a href="../features/self-links.html#graph">Using Self Links with Graph Functions</a>.</p></div><div class="row anchor" id="offsets"><div class="page-header"></div><h3>Self Link Offsets</h3><p>The <code class="black">off</code> property of a link specifies how far to offset its midpoint. For a standard link
+between two nodes, this offset is measured from a straight line. Here's an example of a
+standard link with its <code class="black">off</code> property set to 50:</p><img src="../assets/features/02-self.svg" style="width:240px;"/><p>For a self link, the <code class="black">off</code> property specifies how far the link is offset from its
+default position. Here's a self link with an <code class="black">off</code> property of 50:</p><img src="../assets/features/03-self.svg" style="width:150px;"/><p>If a self link has a zero or unspecified <code class="black">off</code> property, it is centred on the position
+where the upper left glyph is displayed:</p><img src="../assets/features/04-self.svg" style="width:140px;"/><p>You can specify multiple self links for a node. They'll be spaced apart in a similar way
+to multiple links between two standard nodes.</p><img src="../assets/features/05-self.svg" style="width:150px;"/><p>Note that self links cannot be dragged even when link dragging is set to true in the
+<a href="https://keylines.io/reference.htm#ChartOptions_drag_links">links</a> property.</p><p>To see an example of implementing self links, see the
+<a href="https://keylines.io/linkstyles.htm">Style Links</a> demo.
+</p></div><div class="row anchor" id="graph"><div class="page-header"></div><h3>Using Self Links with Graph Functions</h3><p>Self links affect the following graph functions:</p><ul><li>The components function includes self links in each component's links array</li><li>The neighbours function includes self links in its results</li></ul><p>Self links don’t affect the majority of functions in the graph namespace:</p><ul><li>The centrality metrics (betweenness, closeness, eigenCentrality and pageRank) don't
+consider self links in their calculations</li><li>The clusters function groups nodes into clusters and doesn't consider self links</li><li>The degrees function doesn't count self links in the number of each node's links. This also
+means the kCores function isn't affected by them either.</li><li>The distances and shortestPaths functions aren't affected, because no self link lies on
+a shortest path.</li></ul><p>By default, the ability to use self links in the <a href="../features/graph-engine.html">graph engine</a> via <a href="https://keylines.io/reference.htm#KeyLines_getGraphEngine">KeyLines.getGraphEngine()</a> is disabled and KeyLines discards them if they’re loaded onto a chart. To support
+them, use the getGraphEngine() <code class="black">selfLinks</code> option. For example:</p><pre class="prettyprint prettyprinted" style=""><span class="pln"> </span><span class="kwd">var</span><span class="pln"> graphEngine </span><span class="pun">=</span><span class="pln"> </span><span class="typ">KeyLines</span><span class="pun">.</span><span class="pln">getGraphEngine</span><span class="pun">({</span><span class="pln"> selfLinks</span><span class="pun">:</span><span class="pln"> </span><span class="kwd">true</span><span class="pln"> </span><span class="pun">});</span></pre><p>This is only necessary if you're using the graph engine via KeyLines.getGraphEngine;
+if you are using it via chart.graph(), then you only need to call</p><pre class="prettyprint prettyprinted" style=""><span class="pln"> chart</span><span class="pun">.</span><span class="pln">options</span><span class="pun">({</span><span class="pln"> selfLinks</span><span class="pun">:</span><span class="pln"> </span><span class="kwd">true</span><span class="pln"> </span><span class="pun">});</span><span class="pln">  </span></pre></div></div>
+</main>
+</div>
+<footer class="site">© 2011–2026 Cambridge Intelligence. All rights reserved.</footer>
+</body>
+</html>

@@ -1,4 +1,4 @@
-// Screenshot for chrono-graph-nexus/js/getting-started.html, drawn by the local library.
+// Screenshot for graph-nexus/timeline/js/getting-started.html, drawn by the local library.
 //   node "API Document/tools/make_chrono_example_image.mjs"     (from the repo root)
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 
 const repo = normalize(join(dirname(fileURLToPath(import.meta.url)), '..', '..'));
-const output = join(repo, 'API Document', 'chrono-graph-nexus', 'assets', 'getting-started', 'timeline-example.png');
+const output = join(repo, 'API Document', 'graph-nexus', 'timeline', 'assets', 'getting-started', 'timeline-example.png');
 const types = { '.js': 'text/javascript', '.json': 'application/json', '.html': 'text/html' };
 
 const server = createServer(async (req, res) => {

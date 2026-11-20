@@ -1,0 +1,7 @@
+{
+  "name": "kronograph",
+  "main": "kronograph.js",
+  "type": "module",
+  "types": "kronograph.d.ts",
+  "version": "2.9.1"
+}
