@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-2 -2 196 84" width="784" height="336">
+  <!-- Graph Nexus mark v3 (draft): 5 rounded rectangles, 3 bottom + 2 top, row height 40.
+       Rising joints overlap 10 (fillets 16/10, neck 18.4); falling joints touch at a corner
+       (fillets 18/9, neck 11.2); outer corners 8. -->
+  <path fill="currentColor" d="M30 8A8 8 0 0 1 38 0L60 0A8 8 0 0 1 68 8L68 22A18 18 0 0 0 86 40L98 40A16 16 0 0 0 114 24L114 8A8 8 0 0 1 122 0L144 0A8 8 0 0 1 152 8L152 22A18 18 0 0 0 170 40L184 40A8 8 0 0 1 192 48L192 72A8 8 0 0 1 184 80L160 80A8 8 0 0 1 152 72L152 49A9 9 0 0 0 143 40L134 40A10 10 0 0 0 124 50L124 72A8 8 0 0 1 116 80L76 80A8 8 0 0 1 68 72L68 49A9 9 0 0 0 59 40L50 40A10 10 0 0 0 40 50L40 72A8 8 0 0 1 32 80L8 80A8 8 0 0 1 0 72L0 48A8 8 0 0 1 8 40L14 40A16 16 0 0 0 30 24Z"/>
+</svg>
