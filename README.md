@@ -119,13 +119,24 @@ import { GraphNexusChartComponent, GraphNexusTimeBarComponent, GraphNexusTimelin
 
 ## Examples
 
-`Examples/Centrality` is a standalone app that depends on this repo
-(`"graph-nexus": "file:../.."`) and imports it as `'graph-nexus'`:
+Twelve standalone apps in `Examples/`, each depending on this repo (`"graph-nexus": "file:../.."`)
+and importing it as `'graph-nexus'`. Run one from the repo root, or from its folder with
+`./run.sh` (serve and open) or `./run.sh test` (browser interaction spec):
 
-    cd Examples/Centrality
-    npm install
-    ./run.sh            # serve and open the demo
-    ./run.sh test       # browser interaction spec
+| Example | What it shows | Run |
+| --- | --- | --- |
+| `AdvancedNodeStyles` | Service cards, KPI tiles, badges, label objects | `npm run example:advanced-node-styles` |
+| `AggregatedLinks` | Aggregating parallel links, by property and direction | `npm run example:aggregated-links` |
+| `Centrality` | Social network analysis: degree, betweenness, closeness, PageRank | `npm run example:centrality` |
+| `ChronoGraph` | Timeline linked to a network chart | `npm run example:chronograph` |
+| `FleetTimeline` | Fleet timeline with a histogram | `npm run example:fleet-timeline` |
+| `PaymentsInvestigation` | Payments investigation: timeline and chart | `npm run example:payments-investigation` |
+| `ProjectTimeline` | Project timeline: tasks, hand-offs, markers | `npm run example:project-timeline` |
+| `ServiceMap` | Service map with rich node styling | `npm run example:service-map` |
+| `ShipmentLanes` | Combos and aggregate links | `npm run example:shipment-lanes` |
+| `SupplierNetwork` | Supplier network with layouts | `npm run example:supplier-network` |
+| `TeamMessages` | Linked timeline and chart | `npm run example:team-messages` |
+| `View3D` | 3D view: layouts, orbit camera | `npm run example:view-3d` |
 
 ## WebAssembly core
 
