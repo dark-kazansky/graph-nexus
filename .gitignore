@@ -3,4 +3,3 @@ node_modules/
 .DS_Store
 __pycache__/
 references/centrality/nodes_and_links_data.txt
-docs-site/

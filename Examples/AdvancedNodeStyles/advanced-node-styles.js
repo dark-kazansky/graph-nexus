@@ -3,7 +3,7 @@ import { data, invertedNode } from './data.js';
 
 let chart;
 
-const DOCS_URL = 'node_modules/graph-nexus/API Document/graph-nexus/features/node-and-combo-styling.html';
+const DOCS_URL = 'https://dark-kazansky.github.io/graph-nexus-docs/graph-nexus/features/node-and-combo-styling.html';
 
 /** Foregrounds the selected node only; no selection foregrounds everything. */
 function highlightSelection(id) {

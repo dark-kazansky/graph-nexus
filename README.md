@@ -108,7 +108,7 @@ import { GraphNexusChartComponent, GraphNexusTimeBarComponent, GraphNexusTimelin
 - `chart.graph().betweenness()` / `closeness()` run in a web worker on graphs
   over 600 items when the bundler emits `new URL(..., import.meta.url)` workers
   (Vite, webpack 5, native ESM). Otherwise they run on the main thread.
-- Full guides and API reference: `API Document/site/index.html`.
+- Full guides and API reference: https://dark-kazansky.github.io/graph-nexus-docs/ (source: [graph-nexus-docs](https://github.com/dark-kazansky/graph-nexus-docs)).
 
 ## Develop
 
@@ -151,15 +151,9 @@ or bundling the SDK needs no Rust. To change the core: install rustup with the
 `wasm32-unknown-unknown` target, edit `wasm/graph-nexus-core/src/lib.rs` together with the matching
 JavaScript, then `npm run build:wasm && npm run test:wasm`.
 
-## Hosting the documentation
+## Documentation
 
-The docs in `API Document/` are a static site (no server, no build tools needed to view them).
-`sh scripts/build-docs-site.sh` copies the published folders into `docs-site/` (leaving out `tools/`), with a
-root `index.html` that redirects to the home page.
+The documentation (guides, API reference, home page) lives in its own repository,
+[graph-nexus-docs](https://github.com/dark-kazansky/graph-nexus-docs), and is published at
+https://dark-kazansky.github.io/graph-nexus-docs/.
 
-- **GitHub Pages (live):** https://dark-kazansky.github.io/graph-nexus-docs/ — run `sh scripts/publish-docs.sh` to rebuild
-  and push the docs to the public `graph-nexus-docs` repo (this repo stays private).
-- **Netlify:** connect the repo; `netlify.toml` already runs the script and publishes `docs-site/`.
-- **Cloudflare Pages:** build command `sh scripts/build-docs-site.sh`, output directory `docs-site`.
-- **Any static host:** run the script and upload `docs-site/`. Keep the trailing slash on folder URLs
-  (`graph-nexus/` not `graph-nexus`), since links between pages are relative.
