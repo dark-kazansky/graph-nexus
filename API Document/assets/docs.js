@@ -13,7 +13,11 @@
     themeSwitch.checked = document.documentElement.getAttribute('data-theme') === 'dark';
     themeSwitch.addEventListener('change', function () {
       var next = themeSwitch.checked ? 'dark' : 'light';
-      document.documentElement.setAttribute('data-theme', next);
+      var apply = function () { document.documentElement.setAttribute('data-theme', next); };
+      // Crossfade the colour swap where supported (180ms, see doc.css); instant otherwise
+      // and for reduced motion.
+      var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (document.startViewTransition && !reduce) document.startViewTransition(apply); else apply();
       try { window.localStorage.setItem('nexus-docs-theme', next); } catch (e) { /* private mode / file:// */ }
     });
   }
