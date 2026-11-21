@@ -133,6 +133,8 @@ The docs in `API Document/` are a static site (no server, no build tools needed 
 `sh scripts/build-docs-site.sh` copies the published folders into `docs-site/` (leaving out `tools/`), with a
 root `index.html` that redirects to the home page.
 
+- **GitHub Pages (live):** https://dark-kazansky.github.io/graph-nexus-docs/ — run `sh scripts/publish-docs.sh` to rebuild
+  and push the docs to the public `graph-nexus-docs` repo (this repo stays private).
 - **Netlify:** connect the repo; `netlify.toml` already runs the script and publishes `docs-site/`.
 - **Cloudflare Pages:** build command `sh scripts/build-docs-site.sh`, output directory `docs-site`.
 - **Any static host:** run the script and upload `docs-site/`. Keep the trailing slash on folder URLs
