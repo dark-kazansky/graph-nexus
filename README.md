@@ -126,3 +126,14 @@ import { GraphNexusChartComponent, GraphNexusTimeBarComponent, GraphNexusTimelin
     npm install
     ./run.sh            # serve and open the demo
     ./run.sh test       # browser interaction spec
+
+## Hosting the documentation
+
+The docs in `API Document/` are a static site (no server, no build tools needed to view them).
+`sh scripts/build-docs-site.sh` copies the published folders into `docs-site/` (leaving out `tools/`), with a
+root `index.html` that redirects to the home page.
+
+- **Netlify:** connect the repo; `netlify.toml` already runs the script and publishes `docs-site/`.
+- **Cloudflare Pages:** build command `sh scripts/build-docs-site.sh`, output directory `docs-site`.
+- **Any static host:** run the script and upload `docs-site/`. Keep the trailing slash on folder URLs
+  (`graph-nexus/` not `graph-nexus`), since links between pages are relative.

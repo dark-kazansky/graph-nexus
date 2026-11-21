@@ -1,0 +1,4 @@
+# Netlify: publish the static docs site (see scripts/build-docs-site.sh).
+[build]
+  command = "sh scripts/build-docs-site.sh"
+  publish = "docs-site"
