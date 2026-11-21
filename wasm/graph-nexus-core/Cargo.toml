@@ -1,0 +1,16 @@
+[package]
+name = "graph-nexus-core"
+version = "0.1.0"
+edition = "2021"
+description = "WebAssembly core for Graph Nexus: force layout steps and all-pairs graph measures."
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"

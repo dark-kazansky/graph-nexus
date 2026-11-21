@@ -13,6 +13,8 @@
 
 
 /** Node body radius at `e: 1`, measured against the reference demo (54px across at zoom 1). */
+import { forceStepsWasm } from './wasmCore.js';
+
 export const DEFAULT_NODE_RADIUS = 27;
 /** Default border width; drawn outside the body and scaled with `e`, like the body. */
 export const DEFAULT_BORDER_WIDTH = 4;
@@ -404,7 +406,9 @@ function forceComponent(nodes, ids, edges, opts) {
   // Exact pairwise repulsion for small components (the calibrated path);
   // Barnes-Hut (quadtree, theta 0.9) above BH_THRESHOLD nodes.
   const useTree = n > BH_THRESHOLD;
-  for (let step = 0; step < iterations; step++) {
+  // The iterations run in the WebAssembly core when available (same results; see wasmCore.js).
+  const viaWasm = forceStepsWasm({ dims: 2, nodes, ids, edges, radius: r, fixed, iterations, gap, k, gravity, temperature, minTemp, cooling, gx, gy, useTree, random });
+  if (!viaWasm) for (let step = 0; step < iterations; step++) {
     const disp = {};
     ids.forEach(id => { disp[id] = { x: 0, y: 0 }; });
     if (useTree) barnesHut(nodes, ids, r, gap, disp, random);
@@ -620,7 +624,8 @@ function forceComponent3D(nodes, ids, edges, opts) {
   if (opts.adaptive) { ids.forEach(id => { gx += nodes[id].x; gy += nodes[id].y; gz += nodes[id].z; }); gx /= n; gy /= n; gz /= n; }
 
   const useTree = n > BH_THRESHOLD;
-  for (let step = 0; step < iterations; step++) {
+  const viaWasm = forceStepsWasm({ dims: 3, nodes, ids, edges, radius: r, fixed, iterations, gap, k, gravity, temperature, minTemp, cooling, gx, gy, gz, useTree, random });
+  if (!viaWasm) for (let step = 0; step < iterations; step++) {
     const disp = {};
     ids.forEach(id => { disp[id] = { x: 0, y: 0, z: 0 }; });
     if (useTree) barnesHut3D(nodes, ids, r, gap, disp, random);

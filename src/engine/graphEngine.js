@@ -55,6 +55,8 @@ function createHeap() {
   };
 }
 
+import { closenessWasm, betweennessWasm } from './wasmCore.js';
+
 /** Calls opts.onProgress(fraction) about 20 times over a loop of `total` steps. */
 function progressReporter(opts, total) {
   const fn = opts && typeof opts.onProgress === 'function' ? opts.onProgress : null;
@@ -234,6 +236,35 @@ export function createGraphEngine(engineOptions = {}) {
     return count;
   }
 
+  /** Brandes accumulation over every source (JavaScript path): raw scores per node index. */
+  function betweennessJs(g, tick) {
+    const buf = ssspBuffers(g);
+    const { sigma, delta, dist, order } = buf;
+    const { rev } = g;
+    const raw = new Float64Array(g.n);
+    // A predecessor of v is any u with an edge u -> v on a shortest path.
+    const isPred = (u, v, k) => dist[u] !== Infinity && Math.abs(dist[u] + rev.len[k] - dist[v]) <= 1e-12;
+    for (let s = 0; s < g.n; s++) {
+      tick();
+      const count = sssp(g, s, buf);
+      sigma[s] = 1;
+      for (let i = 1; i < count; i++) {
+        const v = order[i];
+        let total = 0;
+        for (let k = rev.start[v]; k < rev.start[v + 1]; k++) { const u = rev.to[k]; if (isPred(u, v, k)) total += sigma[u]; }
+        sigma[v] = total;
+      }
+      for (let i = 0; i < count; i++) delta[order[i]] = 0;
+      for (let i = count - 1; i >= 1; i--) {
+        const w = order[i];
+        const coeff = (1 + delta[w]) / sigma[w];
+        for (let k = rev.start[w]; k < rev.start[w + 1]; k++) { const u = rev.to[k]; if (isPred(u, w, k)) delta[u] += sigma[u] * coeff; }
+        raw[w] += delta[w];
+      }
+    }
+    return raw;
+  }
+
   function ssspBuffers(g) {
     const m = g.fwd.to.length + g.n + 1;
     return {
@@ -402,9 +433,18 @@ export function createGraphEngine(engineOptions = {}) {
      */
     closeness(opts = {}) {
       const g = indexedGraph(adjacency(opts), opts);
-      const buf = ssspBuffers(g);
       const out = {};
       const tick = progressReporter(opts, g.n);
+      // All sources in the WebAssembly core when available (same results; see wasmCore.js).
+      const fast = closenessWasm(g, tick);
+      if (fast) {
+        for (let s = 0; s < g.n; s++) {
+          const harmonic = fast.harmonic[s];
+          out[g.ids[s]] = opts.normalization === 'unnormalized' ? harmonic : harmonic * (fast.settled[s] - 1);
+        }
+        return Promise.resolve(out);
+      }
+      const buf = ssspBuffers(g);
       for (let s = 0; s < g.n; s++) {
         tick();
         const count = sssp(g, s, buf);
@@ -424,31 +464,10 @@ export function createGraphEngine(engineOptions = {}) {
     betweenness(opts = {}) {
       const directed = !!opts.directed;
       const g = indexedGraph(adjacency({ ...opts, direction: directed ? 'from' : 'any' }), opts);
-      const buf = ssspBuffers(g);
-      const { sigma, delta, dist, order } = buf;
-      const { rev } = g;
-      const raw = new Float64Array(g.n);
       const tick = progressReporter(opts, g.n);
-      // A predecessor of v is any u with an edge u -> v on a shortest path.
-      const isPred = (u, v, k) => dist[u] !== Infinity && Math.abs(dist[u] + rev.len[k] - dist[v]) <= 1e-12;
-      for (let s = 0; s < g.n; s++) {
-        tick();
-        const count = sssp(g, s, buf);
-        sigma[s] = 1;
-        for (let i = 1; i < count; i++) {
-          const v = order[i];
-          let total = 0;
-          for (let k = rev.start[v]; k < rev.start[v + 1]; k++) { const u = rev.to[k]; if (isPred(u, v, k)) total += sigma[u]; }
-          sigma[v] = total;
-        }
-        for (let i = 0; i < count; i++) delta[order[i]] = 0;
-        for (let i = count - 1; i >= 1; i--) {
-          const w = order[i];
-          const coeff = (1 + delta[w]) / sigma[w];
-          for (let k = rev.start[w]; k < rev.start[w + 1]; k++) { const u = rev.to[k]; if (isPred(u, w, k)) delta[u] += sigma[u] * coeff; }
-          raw[w] += delta[w];
-        }
-      }
+      // All sources in the WebAssembly core when available (same results; see wasmCore.js).
+      let raw = betweennessWasm(g, tick);
+      if (!raw) raw = betweennessJs(g, tick);
       const cb = new Map(g.ids.map((id, i) => [id, raw[i]]));
       const N = g.n;
       const norm = opts.normalization || 'component';

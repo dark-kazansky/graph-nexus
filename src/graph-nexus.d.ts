@@ -693,7 +693,8 @@ export interface GraphNexusStatic {
   fullScreenCapable(): boolean;
   getFontIcon(classes: string): number;
   getGraphEngine(opts?: { selfLinks?: boolean }): Graph;
-  info(): { version: string; mode: string; webgl: boolean };
+  /** `wasm`: true when layouts and graph measures run in the WebAssembly core. */
+  info(): { version: string; mode: string; webgl: boolean; wasm: boolean };
   mode(value?: 'auto' | 'webgl' | 'canvas'): string;
   /** images: base for node image URLs; assets: base URL of the assets/ folder (bundled Leaflet) for dist builds. */
   paths(value?: { images?: string; assets?: string }): { images?: string; assets?: string };

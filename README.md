@@ -127,6 +127,19 @@ import { GraphNexusChartComponent, GraphNexusTimeBarComponent, GraphNexusTimelin
     ./run.sh            # serve and open the demo
     ./run.sh test       # browser interaction spec
 
+## WebAssembly core
+
+The force layout's iterations (2D and 3D, exact and Barnes-Hut) and the closeness /
+betweenness measures run in a small Rust core compiled to WebAssembly (`wasm/graph-nexus-core`).
+It mirrors the JavaScript code operation for operation, so results are bit-identical
+(`npm run test:wasm` checks every path); where WebAssembly is unavailable the JavaScript path runs.
+`GraphNexus.info().wasm` reports which is in use.
+
+The compiled module is embedded in `src/engine/wasm/graphNexusCore.wasm.js` (committed), so using
+or bundling the SDK needs no Rust. To change the core: install rustup with the
+`wasm32-unknown-unknown` target, edit `wasm/graph-nexus-core/src/lib.rs` together with the matching
+JavaScript, then `npm run build:wasm && npm run test:wasm`.
+
 ## Hosting the documentation
 
 The docs in `API Document/` are a static site (no server, no build tools needed to view them).

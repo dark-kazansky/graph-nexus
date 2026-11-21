@@ -21,6 +21,7 @@
  */
 
 import { createGraphEngine } from './engine/graphEngine.js';
+import { wasmActive } from './engine/wasmCore.js';
 import { DEFAULT_NODE_RADIUS, DEFAULT_BORDER_WIDTH, runLayout, arrangeNodes } from './engine/layouts.js';
 import { createEmitter } from './engine/events.js';
 import { createSvgContext, createPdfContext } from './engine/exporters.js';
@@ -2652,7 +2653,7 @@ const base = {
 
   getGraphEngine: opts => withCallbacks(createGraphEngine(opts)),
 
-  info: () => ({ version: VERSION, mode: base.mode(), webgl: base.webGLSupport() }),
+  info: () => ({ version: VERSION, mode: base.mode(), webgl: base.webGLSupport(), wasm: wasmActive() }),
 
   /** 'auto' (WebGL for large charts), 'webgl' or 'canvas'. Returns the mode in effect. */
   mode(value) {
