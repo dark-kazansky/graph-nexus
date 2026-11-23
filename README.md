@@ -129,7 +129,7 @@ and importing it as `'graph-nexus'`. Run one from the repo root, or from its fol
 | `AggregatedLinks` | Aggregating links by icon: merged links carry a counter and transport icon | `npm run example:aggregated-links` |
 | `Centrality` | Transaction network analysis of bank transfers: degree, betweenness, closeness, PageRank | `npm run example:centrality` |
 | `ChronoGraph` | Timeline linked to a network chart | `npm run example:chronograph` |
-| `FleetTimeline` | Fleet timeline with a histogram | `npm run example:fleet-timeline` |
+| `IncidentTimeline` | Production week: deploys, incidents, pages between services, error rate | `npm run example:incident-timeline` |
 | `PaymentsInvestigation` | Payments investigation: timeline and chart | `npm run example:payments-investigation` |
 | `ProjectTimeline` | Project timeline: tasks, hand-offs, markers | `npm run example:project-timeline` |
 | `ServiceMap` | Service map with rich node styling | `npm run example:service-map` |

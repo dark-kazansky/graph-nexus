@@ -22,7 +22,7 @@
     "example:advanced-node-styles": "cd Examples/AdvancedNodeStyles && ./run.sh",
     "example:chronograph": "cd Examples/ChronoGraph && ./run.sh",
     "example:service-map": "cd Examples/ServiceMap && ./run.sh",
-    "example:fleet-timeline": "cd Examples/FleetTimeline && ./run.sh",
+    "example:incident-timeline": "cd Examples/IncidentTimeline && ./run.sh",
     "example:payments-investigation": "cd Examples/PaymentsInvestigation && ./run.sh",
     "example:supplier-network": "cd Examples/SupplierNetwork && ./run.sh",
     "example:shipment-lanes": "cd Examples/ShipmentLanes && ./run.sh",
