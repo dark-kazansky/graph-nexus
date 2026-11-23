@@ -140,6 +140,20 @@ await run('filter + hideSingletons', async () => {
   await chart.filter(() => true);
   return ok;
 });
+await run('link filter + hideSingletons restores nodes when widened', async () => {
+  // Narrow to l1 only: its far ends lose all links and are hidden as singletons.
+  const narrow = await chart.filter(l => l.id === 'l1', { type: 'link', hideSingletons: true });
+  // Widen to every link (a timeline zooming back out): those nodes and links must come back.
+  const wide = await chart.filter(() => true, { type: 'link', hideSingletons: true });
+  // A node hidden explicitly stays hidden through later link filters.
+  await chart.hide('n5');
+  const again = await chart.filter(() => true, { type: 'link', hideSingletons: true });
+  await chart.show('n5', true);
+  await chart.filter(() => true);
+  return narrow.hidden.nodes.length > 0 && narrow.shown.links.length === 1
+    && wide.hidden.links.length === 0 && wide.shown.nodes.includes('n5')
+    && again.hidden.nodes.includes('n5');
+});
 await run('foreground', async () => {
   const r = await chart.foreground(n => n.id === 'n0' || n.id === 'n1');
   const ok = r.foreground.links.includes('l1') && r.background.nodes.includes('n5');

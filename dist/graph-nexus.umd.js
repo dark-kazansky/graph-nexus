@@ -11333,7 +11333,10 @@ void main() {
       hide(ids) {
         asList5(ids).forEach((id) => {
           const item = nodes[id] || links[id];
-          if (item) item.hi = true;
+          if (item) {
+            item.hi = true;
+            delete item._singleton;
+          }
         });
         changed();
         return Promise.resolve();
@@ -11342,7 +11345,10 @@ void main() {
         const list = asList5(ids);
         list.forEach((id) => {
           const item = nodes[id] || links[id];
-          if (item) delete item.hi;
+          if (item) {
+            delete item.hi;
+            delete item._singleton;
+          }
         });
         if (showLinks) {
           const set = new Set(list);
@@ -11359,8 +11365,16 @@ void main() {
         if (type !== "link") {
           Object.values(nodes).forEach((n) => {
             if (isComboNode(n)) return;
+            delete n._singleton;
             if (fn(n)) delete n.hi;
             else n.hi = true;
+          });
+        } else {
+          Object.values(nodes).forEach((n) => {
+            if (n._singleton) {
+              delete n.hi;
+              delete n._singleton;
+            }
           });
         }
         Object.values(links).forEach((l) => {
@@ -11378,7 +11392,10 @@ void main() {
             }
           });
           Object.values(nodes).forEach((n) => {
-            if (!isComboNode(n) && !n.hi && !linked.has(n.id)) n.hi = true;
+            if (!isComboNode(n) && !n.hi && !linked.has(n.id)) {
+              n.hi = true;
+              n._singleton = true;
+            }
           });
         }
         Object.values(nodes).forEach((n) => {
