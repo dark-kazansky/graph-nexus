@@ -127,7 +127,7 @@ and importing it as `'graph-nexus'`. Run one from the repo root, or from its fol
 | --- | --- | --- |
 | `AdvancedNodeStyles` | Service cards, KPI tiles, badges, label objects | `npm run example:advanced-node-styles` |
 | `AggregatedLinks` | Aggregating parallel links, by property and direction | `npm run example:aggregated-links` |
-| `Centrality` | Social network analysis: degree, betweenness, closeness, PageRank | `npm run example:centrality` |
+| `Centrality` | Transaction network analysis of bank transfers: degree, betweenness, closeness, PageRank | `npm run example:centrality` |
 | `ChronoGraph` | Timeline linked to a network chart | `npm run example:chronograph` |
 | `FleetTimeline` | Fleet timeline with a histogram | `npm run example:fleet-timeline` |
 | `PaymentsInvestigation` | Payments investigation: timeline and chart | `npm run example:payments-investigation` |
