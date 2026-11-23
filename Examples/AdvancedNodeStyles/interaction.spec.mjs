@@ -35,15 +35,15 @@ assert.ok(invert, '"Invert Style" label is hit-testable as subItem { type: "labe
 // Hover shows the button hover colour.
 await page.mouse.move(at(invert).x, at(invert).y);
 await page.waitForTimeout(100);
-assert.equal(await page.evaluate(() => window.__chart.getItem('t2').t[2].fbc), '#9A9B9B', 'hover recolours the button');
+assert.equal(await page.evaluate(() => window.__chart.getItem('t2').t[2].fbc), '#939197', 'hover recolours the button');
 
 // Click inverts the node style, and again restores it.
 await page.mouse.click(at(invert).x, at(invert).y);
 await page.waitForTimeout(100);
-assert.equal(await page.evaluate(() => window.__chart.getItem('t2').c), '#404347', 'click inverts the style');
+assert.equal(await page.evaluate(() => window.__chart.getItem('t2').c), '#2b2d42', 'click inverts the style');
 await page.mouse.click(at(invert).x, at(invert).y);
 await page.waitForTimeout(100);
-assert.equal(await page.evaluate(() => window.__chart.getItem('t2').c), '#f4f3ee', 'second click restores it');
+assert.equal(await page.evaluate(() => window.__chart.getItem('t2').c), '#fbf5ec', 'second click restores it');
 
 // Selecting a node prints its definition with copyable getFontIcon calls.
 const rack = await page.evaluate(() => { const c = window.__chart; const n = c.getItem('t1-a'); return c.viewCoordinates(n.x, n.y); });
