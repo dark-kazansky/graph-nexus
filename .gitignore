@@ -2,4 +2,3 @@ node_modules/
 .kirograph/
 .DS_Store
 __pycache__/
-references/centrality/nodes_and_links_data.txt

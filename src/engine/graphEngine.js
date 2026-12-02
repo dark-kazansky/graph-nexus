@@ -1,7 +1,7 @@
 /**
  * Graph Nexus graph-analysis engine. Original code, written from the standard
  * published algorithms; the method names and options follow the public Graph
- * interface. Not derived from the vendor build in `references/` or `test.js`.
+ * interface. Not derived from any vendor build.
  *
  *   distances / shortestPaths  Dijkstra (binary heap)
  *   betweenness                Brandes (2001), weighted variant

@@ -11,7 +11,7 @@
  *   - Types: `graph-nexus.d.ts`. Framework wrappers: `../integrations/`.
  *
  * All of it is ORIGINAL code written against the documented public API. It is
- * not derived from the vendor build in `references/` or from `test.js`, and
+ * not derived from any vendor build, and
  * must stay that way.
  *
  * ## Design notes
@@ -297,7 +297,7 @@ function createChart(container, initialOptions, onDestroy) {
   let destroyed = false;
   // World -> screen: screen = (world + pan) * zoom + centre.
   const view = { zoom: 1, panX: 0, panY: 0 };
-  // 3D view (options.view3d): orbit camera layered on `view`. See docs/superpowers/specs/2026-11-18-3d-view-design.md.
+  // 3D view (options.view3d): orbit camera layered on `view`.
   const camera = createCamera3D();
   let baseFocal = camera.state.focal; // the focal last asked for; fit may move further out, never closer
   const is3D = () => !!chartOptions.view3d && !mapMode.isShown();

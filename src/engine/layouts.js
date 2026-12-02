@@ -3,7 +3,7 @@
  *
  * Original code, written from textbook methods (Fruchterman-Reingold forces,
  * BFS / longest-path layering with barycentre ordering, ring placement). It is
- * NOT derived from the vendor build in `references/` or from `test.js`.
+ * NOT derived from any vendor build.
  *
  *
  * Every layout mutates `x`/`y` on the node objects it is given and skips

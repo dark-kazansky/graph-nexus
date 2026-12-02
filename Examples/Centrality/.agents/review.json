@@ -1,8 +1,0 @@
-{
-  "verdict": "APPROVED",
-  "findings": [
-    "Non-blocking: Bug 1 root-cause narrative in the commit/verification note is inaccurate — enron-data.js stores `t` as a plain string (file is byte-identical to source), not a {t,fs,textWrap} label object, and no code assigns an object to .t. The labelText() fix is more robust than the original and empirical label reads of all 156 nodes pass, so behavior is correct; recommend correcting the narrative.",
-    "Non-blocking: the main-chart selection halo (recorded haloCount 3) relies on the debug accessor and is not visibly discernible at fit zoom in interaction-result.png. Interaction is still demonstrated by the populated mini-chart and selection() returning the clicked id; a visible-halo pixel assertion would make the evidence self-contained."
-  ],
-  "reviewDoc": "/Users/dark_kazansky/Working-Space/dk/Graph Nexus/.worktrees/fix-centrality-render/centrality/.agents/review-doc.md"
-}
