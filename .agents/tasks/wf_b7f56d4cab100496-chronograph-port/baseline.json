@@ -1,9 +1,0 @@
-{
-  "repository": "/Users/dark_kazansky/Working-Space/Graph Nexus",
-  "branch": "main",
-  "head": "9932ec56752d7540f33bec8bc2c4ab9e2a763831",
-  "workingTreeStatus": "dirty",
-  "hadPreExistingChanges": true,
-  "statusCommand": "git -C '/Users/dark_kazansky/Working-Space/Graph Nexus' status --porcelain=v1",
-  "statusSummary": "Pre-existing staged, unstaged, renamed, deleted, and untracked files were present before this artifact directory was created."
-}

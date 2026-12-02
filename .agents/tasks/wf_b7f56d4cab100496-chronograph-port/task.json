@@ -1,7 +1,0 @@
-{
-  "task_id": "task-chronograph-port",
-  "task_description": "Port every approved externally observable chronograph.js feature into Graph Nexus as an independent Timeline component while preserving Chart and TimeBar behavior.",
-  "status": "pending",
-  "feature_order": ["FEAT-001", "FEAT-002", "FEAT-003", "FEAT-004", "FEAT-005"],
-  "blocked_reason": null
-}

@@ -1,7 +1,0 @@
-{
-  "task_id": "task-chronograph-parity-closure",
-  "task_description": "Close all 22 confirmed or partially confirmed Chronograph parity gaps, characterize and close weak gaps confirmed by direct comparison, preserve approved Graph Nexus extensions, and publish consolidated parity evidence.",
-  "status": "pending",
-  "feature_order": ["FEAT-001", "FEAT-002", "FEAT-003", "FEAT-004", "FEAT-005"],
-  "blocked_reason": null
-}
