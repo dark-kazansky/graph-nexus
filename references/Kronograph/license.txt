@@ -1,5 +1,0 @@
-KronoGraph 2.9.1
-Licensed to Dark Kazansky
-
-Copyright © 2019-2024 Dark Kazansky.
-All rights reserved.
