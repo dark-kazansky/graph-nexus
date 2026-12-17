@@ -53,9 +53,11 @@ function rotate(on) {
   if (spin) { clearInterval(spin); spin = null; }
   if (on) spin = setInterval(() => chart.camera({ yaw: chart.camera().yaw + 0.01 }), 30);
 }
-function resetCamera() {
-  chart.camera({ yaw: 0.6, pitch: -0.6 }, { animate: true, time: 600 });
-  chart.zoom('fit', { animate: true, time: 600 });
+async function resetCamera() {
+  // One after the other, so each animation finishes: the fit is what puts the orbit
+  // pivot back on the centre of the graph.
+  await chart.camera({ yaw: 0.6, pitch: -0.6 }, { animate: true, time: 600 });
+  await chart.zoom('fit', { animate: true, time: 600 });
 }
 
 // ---------- look ----------

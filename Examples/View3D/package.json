@@ -6,7 +6,7 @@
   "description": "3D view demo built on Graph Nexus, installed from the parent repo.",
   "scripts": {
     "start": "serve . --symlinks --no-port-switching -l ${PORT:-5063}",
-    "test": "node interaction.spec.mjs"
+    "test": "node interaction.spec.mjs && node orbit-center.spec.mjs"
   },
   "dependencies": {
     "graph-nexus": "file:../.."

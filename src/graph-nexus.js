@@ -1514,7 +1514,17 @@ function createChart(container, initialOptions, onDestroy) {
   const clampZoom = z => Math.min(Math.max(z, chartOptions.minZoom ?? 0.05), MAX_ZOOM);
   function setView(rawTarget, opts = {}) {
     const { camera: camTo, ...target } = { ...rawTarget, zoom: clampZoom(rawTarget.zoom) };
-    if (viewAnim) { cancelAnimationFrame(viewAnim.raf); viewAnim.resolve(); viewAnim = null; }
+    if (viewAnim) {
+      // A new view change supersedes the running one, which first lands at its own target:
+      // an interrupted fit still ends framed, with the orbit pivot on the graph centre,
+      // instead of freezing part-way (a camera tick during the fit used to strand it).
+      cancelAnimationFrame(viewAnim.raf);
+      const done = viewAnim;
+      viewAnim = null;
+      Object.assign(view, done.target);
+      if (done.camTo) camera.set(done.camTo);
+      done.resolve();
+    }
     if (!opts.animate) {
       if (camTo) camera.set(camTo);
       Object.assign(view, target);
@@ -1527,7 +1537,7 @@ function createChart(container, initialOptions, onDestroy) {
     const time = opts.time ?? 250;
     const start = performance.now();
     return new Promise(resolve => {
-      viewAnim = { resolve, raf: 0 };
+      viewAnim = { resolve, raf: 0, target, camTo };
       const frame = now => {
         const k = Math.min(1, Math.max(0, (now - start) / time));
         const e = k * k * (3 - 2 * k);
