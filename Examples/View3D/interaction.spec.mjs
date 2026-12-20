@@ -30,6 +30,28 @@ await page.getByRole('button', { name: 'Hierarchy', exact: true }).click();
 await page.waitForTimeout(1200);
 const below = await page.evaluate(() => { const c = window.demo.chart; const i = c.getItem('internet'); let n2 = 0; c.each({ type: 'node' }, n => { if (n.y > i.y + 1) n2++; }); return n2; });
 check('hierarchy puts the internet at the top of the cone', below === 56, below);
+
+// The top node sits on the vertical pillar, and the pillar runs through the drawing's centre.
+const pillar = () => page.evaluate(() => {
+  const c = window.demo.chart;
+  const i = c.getItem('internet');
+  let loX = Infinity; let hiX = -Infinity; let loZ = Infinity; let hiZ = -Infinity;
+  c.each({ type: 'node' }, (n) => {
+    loX = Math.min(loX, n.x); hiX = Math.max(hiX, n.x);
+    loZ = Math.min(loZ, n.z || 0); hiZ = Math.max(hiZ, n.z || 0);
+  });
+  return { offPillar: Math.abs(i.z || 0), offCentreX: Math.abs(i.x - (loX + hiX) / 2), offCentreZ: Math.abs((loZ + hiZ) / 2) };
+});
+const onPillar = (p) => p.offPillar < 1e-6 && p.offCentreX < 2 && p.offCentreZ < 2;
+const hp = await pillar();
+check('hierarchy keeps the internet on the pillar through the centre of the drawing', onPillar(hp), hp);
+
+await page.getByRole('button', { name: 'Sequential', exact: true }).click();
+await page.waitForTimeout(1200);
+const above = await page.evaluate(() => { const c = window.demo.chart; const i = c.getItem('internet'); let n2 = 0; c.each({ type: 'node' }, (n) => { if (n.y < i.y - 1) n2++; }); return n2; });
+check('sequential is the same cone upside down: internet at the bottom', above === 56, above);
+const sp = await pillar();
+check('sequential keeps the internet on the pillar through the centre of the drawing', onPillar(sp), sp);
 await page.getByRole('button', { name: 'Fog' }).click();
 await page.waitForTimeout(300);
 const fog = await page.evaluate(() => window.demo.chart.options().view3d.fog);

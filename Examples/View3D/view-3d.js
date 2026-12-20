@@ -27,8 +27,8 @@ await chart.load(chartData(icon));
 // ---------- layouts: with view3d on, every layout has depth ----------
 const describe = {
   organic: 'Organic: a force layout in three dimensions.',
-  hierarchy: 'Hierarchy as a cone tree: each tier is a ring around the vertical axis, under the internet.',
-  sequential: 'Sequential: the same cone tree, ordered by link direction from the internet down to the servers.',
+  hierarchy: 'Hierarchy as a cone tree: the internet sits on a vertical pillar, each tier is a ring around it, and the tree turns around that pillar only.',
+  sequential: 'Sequential: the same cone tree upside down: ordered by link direction, the internet at the bottom and the servers at the top.',
   radial: 'Radial: each tier is a sphere around the internet node.',
   lens: 'Lens: spheres by number of connections, best connected in the middle.',
   structural: 'Structural: servers in the same rack share neighbours, so each rack is placed as one block.',
@@ -36,7 +36,8 @@ const describe = {
 const options = {
   organic: { tightness: 4 },
   hierarchy: { top: 'internet' },
-  sequential: { orientation: 'down' },
+  // Upside down against the hierarchy: the internet at the bottom, the servers on top.
+  sequential: { orientation: 'up' },
   radial: { top: 'internet' },
   lens: {},
   structural: {},

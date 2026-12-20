@@ -66,4 +66,38 @@ const core = Array.from({ length: 30 }, (_, i) => parts.nodes['m' + i]);
 const coreR = Math.max(...core.map(n => Math.hypot(n.x, n.y, n.z)));
 assert.ok(sats.every(n => Math.hypot(n.x, n.y, n.z) > coreR), 'satellites sit outside the main component');
 
+// 3D layered layouts: a cone tree on a vertical pillar through the top node.
+const tree = () => ({
+  nodes: { a: { id: 'a' }, b: { id: 'b' }, c: { id: 'c' }, d: { id: 'd' }, e: { id: 'e' } },
+  links: {
+    ab: { id: 'ab', id1: 'a', id2: 'b' },
+    ac: { id: 'ac', id1: 'a', id2: 'c' },
+    bd: { id: 'bd', id1: 'b', id2: 'd' },
+    be: { id: 'be', id1: 'b', id2: 'e' },
+  },
+});
+const pillar = (t, name, opts) => {
+  const g = tree();
+  runLayout(name, g.nodes, g.links, { dimensions: 3, ...opts });
+  const n = g.nodes;
+  const axis = n.a.x;
+  assert.equal(n.a.z, 0, `${name}: the top node sits on the pillar (z = 0)`);
+  // Every tier is a flat ring: one y and one radius from the pillar.
+  [['a'], ['b', 'c'], ['d', 'e']].forEach(tier => {
+    const ys = tier.map(id => n[id].y);
+    const rs = tier.map(id => Math.hypot(n[id].x - axis, n[id].z));
+    assert.ok(Math.max(...ys) - Math.min(...ys) < 1e-6, `${name}: tier ${tier} is level`);
+    assert.ok(Math.max(...rs) - Math.min(...rs) < 1e-6, `${name}: tier ${tier} is a ring around the pillar`);
+  });
+  // The pillar is the orbit pivot's axis: the drawing's bounds centre sits on it.
+  const all = Object.values(n);
+  const mid = k => (Math.min(...all.map(v => v[k])) + Math.max(...all.map(v => v[k]))) / 2;
+  assert.ok(Math.abs(mid('x') - axis) < 1e-6 && Math.abs(mid('z')) < 1e-6, `${name}: the pillar runs through the centre of the drawing`);
+  return n;
+};
+const down = pillar('hierarchy', 'hierarchy', { top: 'a' });
+assert.ok(down.a.y < down.b.y && down.b.y < down.d.y, 'hierarchy: the top node is at the top of the pillar');
+const up = pillar('sequential', 'sequential', { orientation: 'up' });
+assert.ok(up.a.y > up.b.y && up.b.y > up.d.y, 'sequential (up): the same cone tree upside down, top node at the bottom');
+
 console.log('layout3d: ok');
