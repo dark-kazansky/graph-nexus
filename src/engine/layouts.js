@@ -1378,12 +1378,17 @@ function liftRings(nodes, links) {
 /**
  * Hierarchy / sequential in 3D (a cone tree): levels stay on their axis and each
  * level's row is wrapped into a ring around that axis, keeping the row's order and
- * spacing (ring circumference = row width).
+ * spacing. The ring radius grows in a straight line from the top level, so the levels
+ * form a cone with its apex on the top node; the slope is the steepest one that still
+ * gives every row the circumference its nodes need. 'up' turns the same cone over.
  */
 function liftLayers(nodes, links, orientation = 'down') {
   const { ids, adj } = visibleGraph(nodes, links);
   const vertical = orientation === 'down' || orientation === 'up';
-  const lev = id => (vertical ? nodes[id].y : nodes[id].x);
+  // Levels run along the axis in this direction ('down' / 'right' grow, 'up' / 'left'
+  // shrink), so ordering by it puts the top level, the cone's apex, first.
+  const dir = orientation === 'down' || orientation === 'right' ? 1 : -1;
+  const lev = id => (vertical ? nodes[id].y : nodes[id].x) * dir;
   const across = (id, v) => { if (v === undefined) return vertical ? nodes[id].x : nodes[id].y; if (vertical) nodes[id].x = v; else nodes[id].y = v; };
   components(ids, adj).forEach(comp => {
     const values = comp.map(id => across(id));
@@ -1394,16 +1399,21 @@ function liftLayers(nodes, links, orientation = 'down') {
       if (!rows.has(key)) rows.set(key, []);
       rows.get(key).push(id);
     });
-    rows.forEach(row => {
-      if (row.length === 1) { across(row[0], axis); nodes[row[0]].z = 0; return; }
+    // Rows from the apex down, each with the ring radius its nodes need to keep their spacing.
+    const levels = [...rows.entries()].sort((p, q) => p[0] - q[0]).map(([, row]) => {
       row.sort((a, b) => across(a) - across(b));
+      if (row.length === 1) return { row, need: 0, first: across(row[0]), step: 0, width: 0 };
       const steps = row.slice(1).map((id, i) => across(id) - across(row[i]));
       const step = Math.max(...steps, DEFAULT_NODE_RADIUS * 2);
       const width = across(row[row.length - 1]) - across(row[0]) + step;
-      const radius = width / (2 * Math.PI);
-      const first = across(row[0]);
-      row.forEach(id => {
-        const a = (2 * Math.PI * (across(id) - first + step / 2)) / width;
+      return { row, need: width / (2 * Math.PI), first: across(row[0]), step, width };
+    });
+    const slope = Math.max(0, ...levels.map((l, i) => (i > 0 ? l.need / i : 0)));
+    levels.forEach((l, i) => {
+      if (l.row.length === 1) { across(l.row[0], axis); nodes[l.row[0]].z = 0; return; }
+      const radius = Math.max(l.need, slope * i);
+      l.row.forEach(id => {
+        const a = (2 * Math.PI * (across(id) - l.first + l.step / 2)) / l.width;
         across(id, axis + Math.cos(a) * radius);
         nodes[id].z = Math.sin(a) * radius;
       });

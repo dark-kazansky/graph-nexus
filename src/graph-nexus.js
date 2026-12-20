@@ -134,6 +134,8 @@ function createGraphFacade(getItems, onProgress = () => {}, engineOptions = {}) 
 const MIN_LABEL_PX = 3.8;
 /** zoom('in') / zoom('out') factor about the view centre, as in the reference. */
 const ZOOM_STEP = 1.4;
+/** Angles a 3D fit measures over a full turn, so the drawing stays framed while it orbits. */
+const FIT_TURN_STEPS = 16;
 
 /*
  * Auto-sized node labels, calibrated against the reference demo by measuring
@@ -525,12 +527,33 @@ function createChart(container, initialOptions, onDestroy) {
 
   /**
    * 3D fit: frame the projected extents. With `retarget` the orbit pivot moves to the
-   * centre of the 3D bounds first (returned as `camera`, applied by setView), so
-   * orbiting afterwards turns the drawing about its middle.
+   * centre of the 3D bounds (returned as `camera`, applied by setView) and stays on the
+   * screen centre, and the extents are measured over a full turn about that pivot: the
+   * drawing is framed and centred at every angle, so orbiting turns it in place about
+   * its own axis instead of drifting. Without it (exports) the extents at the current
+   * angle are framed and centred.
    */
   function fitView3D(ids, size, heightOnly, retarget) {
     const list = ids.map(id => nodes[id]).filter(Boolean);
     if (!list.length) return { zoom: view.zoom, panX: view.panX, panY: view.panY };
+    const flat = { zoom: 1, panX: 0, panY: 0 };
+    // A camera turn still in flight: fit for the angle it is heading to, not one it is passing.
+    const turning = viewAnim && viewAnim.camTo ? viewAnim.camTo : null;
+    // Projected extents around the pivot, in pivot-plane units, over `steps` angles of a turn.
+    const extents = (state, steps, items = list) => {
+      let minX = Infinity; let minY = Infinity; let maxX = -Infinity; let maxY = -Infinity;
+      for (let k = 0; k < steps; k++) {
+        const probe = createCamera3D(steps > 1 ? { ...state, yaw: state.yaw + (k / steps) * Math.PI * 2 } : state);
+        items.forEach(n => {
+          const p = probe.project(n.x || 0, n.y || 0, n.z || 0, flat, { w: 0, h: 0 });
+          if (!p) return;
+          const r = (worldRadius(n) + (n.b && !isComboNode(n) ? (n.bw ?? DEFAULT_BORDER_WIDTH) * (n.e || 1) : 0)) * p.s;
+          minX = Math.min(minX, p.x - r); maxX = Math.max(maxX, p.x + r);
+          minY = Math.min(minY, p.y - r); maxY = Math.max(maxY, p.y + r);
+        });
+      }
+      return { minX, minY, maxX, maxY };
+    };
     let target;
     if (retarget) {
       const lo = [Infinity, Infinity, Infinity];
@@ -544,19 +567,41 @@ function createChart(container, initialOptions, onDestroy) {
         reach = Math.max(reach, Math.hypot((n.x || 0) - target.targetX, (n.y || 0) - target.targetY, (n.z || 0) - target.targetZ) + worldRadius(n));
       });
       target.focal = Math.max(baseFocal, reach * 2);
+      // The pivot stays on the screen centre, so slide it along the rotation axis until the
+      // drawing sits as far above it as below. Perspective puts the bounds centre off the
+      // middle of the picture; the axis itself (targetX / targetZ) does not move, so the
+      // drawing still turns about the same line. Looking almost straight down the slide
+      // would do nothing, so it is skipped there.
+      const state = { ...camera.state, ...turning, ...target };
+      if (Math.abs(Math.cos(state.pitch)) > 0.2) {
+        // Balance the drawing above and below the pivot: how far the picture sits low at a
+        // given pivot height, over a turn, on a sample of the nodes (the zoom below still
+        // measures every node). It falls as the pivot moves down the axis, so bisect.
+        const half = (hi[1] - lo[1]) / 2 || 1;
+        const sample = list.length > 2000 ? list.filter((_, i) => i % Math.ceil(list.length / 2000) === 0) : list;
+        const low = t => { state.targetY = t; const e = extents(state, 8, sample); return e.minX <= e.maxX ? (e.minY + e.maxY) / 2 : 0; };
+        let a = lo[1] - half; let b = hi[1] + half;
+        if (low(a) > 0 && low(b) < 0) {
+          for (let pass = 0; pass < 14; pass++) {
+            const mid = (a + b) / 2;
+            if (low(mid) > 0) a = mid; else b = mid;
+          }
+          target.targetY = (a + b) / 2;
+        }
+      }
     }
-    const probe = createCamera3D({ ...camera.state, ...target });
-    const flat = { zoom: 1, panX: 0, panY: 0 };
-    let minX = Infinity; let minY = Infinity; let maxX = -Infinity; let maxY = -Infinity;
-    list.forEach(n => {
-      const p = probe.project(n.x || 0, n.y || 0, n.z || 0, flat, { w: 0, h: 0 });
-      if (!p) return;
-      const r = (worldRadius(n) + (n.b && !isComboNode(n) ? (n.bw ?? DEFAULT_BORDER_WIDTH) * (n.e || 1) : 0)) * p.s;
-      minX = Math.min(minX, p.x - r); maxX = Math.max(maxX, p.x + r);
-      minY = Math.min(minY, p.y - r); maxY = Math.max(maxY, p.y + r);
-    });
+    const state = { ...camera.state, ...turning, ...target };
+    const { minX, minY, maxX, maxY } = extents(state, retarget ? FIT_TURN_STEPS : 1);
     if (!(minX <= maxX)) return { zoom: view.zoom, panX: view.panX, panY: view.panY, camera: target };
     const pad = 0.875;
+    if (retarget) {
+      // The pivot sits on the screen centre, so frame the extents around it.
+      const halfX = Math.max(Math.abs(minX), Math.abs(maxX)) || 1;
+      const halfY = Math.max(Math.abs(minY), Math.abs(maxY)) || 1;
+      const zx = (size.w / (2 * halfX)) * pad;
+      const zy = (size.h / (2 * halfY)) * pad;
+      return { zoom: Math.min(heightOnly ? zy : Math.min(zx, zy), 1), panX: 0, panY: 0, camera: target };
+    }
     const zx = (size.w / (maxX - minX || 1)) * pad;
     const zy = (size.h / (maxY - minY || 1)) * pad;
     return { zoom: Math.min(heightOnly ? zy : Math.min(zx, zy), 1), panX: -(minX + maxX) / 2, panY: -(minY + maxY) / 2, camera: target };

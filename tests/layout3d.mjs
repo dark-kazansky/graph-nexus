@@ -93,6 +93,9 @@ const pillar = (t, name, opts) => {
   const all = Object.values(n);
   const mid = k => (Math.min(...all.map(v => v[k])) + Math.max(...all.map(v => v[k]))) / 2;
   assert.ok(Math.abs(mid('x') - axis) < 1e-6 && Math.abs(mid('z')) < 1e-6, `${name}: the pillar runs through the centre of the drawing`);
+  // A cone: the rings widen in a straight line from the apex on the top node.
+  const ring = id => Math.hypot(n[id].x - axis, n[id].z);
+  assert.ok(ring('b') > 0 && Math.abs(ring('d') - 2 * ring('b')) < 1e-6, `${name}: the rings widen in a straight line from the apex`);
   return n;
 };
 const down = pillar('hierarchy', 'hierarchy', { top: 'a' });

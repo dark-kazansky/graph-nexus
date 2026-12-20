@@ -31,6 +31,18 @@ await page.waitForTimeout(1200);
 const below = await page.evaluate(() => { const c = window.demo.chart; const i = c.getItem('internet'); let n2 = 0; c.each({ type: 'node' }, n => { if (n.y > i.y + 1) n2++; }); return n2; });
 check('hierarchy puts the internet at the top of the cone', below === 56, below);
 
+// Ring radius of every tier around the pillar through the internet, apex first.
+const radii = () => page.evaluate(() => {
+  const c = window.demo.chart;
+  const i = c.getItem('internet');
+  const tiers = {};
+  c.each({ type: 'node' }, (n) => { (tiers[n.d.tier] ||= []).push(Math.hypot(n.x - i.x, n.z || 0)); });
+  return Object.keys(tiers).sort((a, b) => a - b).map((k) => tiers[k].reduce((a, b) => a + b, 0) / tiers[k].length);
+});
+const cone = (r) => r[0] === 0 && r.every((v, i) => i === 0 || Math.abs(v - i * r[1]) < 1);
+const hr = await radii();
+check('hierarchy is a cone: the rings widen in a straight line from the internet', cone(hr), hr.map(Math.round));
+
 // The top node sits on the vertical pillar, and the pillar runs through the drawing's centre.
 const pillar = () => page.evaluate(() => {
   const c = window.demo.chart;
@@ -50,6 +62,8 @@ await page.getByRole('button', { name: 'Sequential', exact: true }).click();
 await page.waitForTimeout(1200);
 const above = await page.evaluate(() => { const c = window.demo.chart; const i = c.getItem('internet'); let n2 = 0; c.each({ type: 'node' }, (n) => { if (n.y < i.y - 1) n2++; }); return n2; });
 check('sequential is the same cone upside down: internet at the bottom', above === 56, above);
+const sr = await radii();
+check('sequential is the same cone upside down: the same rings, widening upward', cone(sr) && sr.every((v, i) => Math.abs(v - hr[i]) < 1), sr.map(Math.round));
 const sp = await pillar();
 check('sequential keeps the internet on the pillar through the centre of the drawing', onPillar(sp), sp);
 await page.getByRole('button', { name: 'Fog' }).click();
