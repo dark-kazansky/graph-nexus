@@ -23,7 +23,7 @@
 import { cssFontFamily } from './engine/fontFamily.js';
 import { createGraphEngine } from './engine/graphEngine.js';
 import { wasmActive } from './engine/wasmCore.js';
-import { DEFAULT_NODE_RADIUS, DEFAULT_BORDER_WIDTH, runLayout, arrangeNodes } from './engine/layouts.js';
+import { DEFAULT_NODE_RADIUS, DEFAULT_BORDER_WIDTH, runLayout, arrangeNodes, layoutApex } from './engine/layouts.js';
 import { createEmitter } from './engine/events.js';
 import { createSvgContext, createPdfContext } from './engine/exporters.js';
 import {
@@ -302,6 +302,8 @@ function createChart(container, initialOptions, onDestroy) {
   // 3D view (options.view3d): orbit camera layered on `view`.
   const camera = createCamera3D();
   let baseFocal = camera.state.focal; // the focal last asked for; fit may move further out, never closer
+  // The tip of the last 3D cone tree laid out here (its node id), which a 3D fit pivots on.
+  let apex3d = null;
   const is3D = () => !!chartOptions.view3d && !mapMode.isShown();
   /** Sphere shading on round node bodies: off by default (flat discs with a rim); options.view3d = { shading: true }. */
   const shading3D = () => is3D() && !!(chartOptions.view3d && chartOptions.view3d.shading);
@@ -526,12 +528,13 @@ function createChart(container, initialOptions, onDestroy) {
   }
 
   /**
-   * 3D fit: frame the projected extents. With `retarget` the orbit pivot moves to the
-   * centre of the 3D bounds (returned as `camera`, applied by setView) and stays on the
-   * screen centre, and the extents are measured over a full turn about that pivot: the
-   * drawing is framed and centred at every angle, so orbiting turns it in place about
-   * its own axis instead of drifting. Without it (exports) the extents at the current
-   * angle are framed and centred.
+   * 3D fit: frame the projected extents. With `retarget` the orbit pivot moves (returned as
+   * `camera`, applied by setView) and the extents are measured over a full turn about it, so
+   * the drawing is framed at every angle and orbiting turns it in place about its own axis
+   * instead of drifting. A 3D cone tree pivots on its tip, the top node, and the picture is
+   * shifted to the middle of the screen; any other layout pivots on the centre of its bounds,
+   * which is kept on the screen centre. Without `retarget` (exports) the extents at the
+   * current angle are framed and centred.
    */
   function fitView3D(ids, size, heightOnly, retarget) {
     const list = ids.map(id => nodes[id]).filter(Boolean);
@@ -555,11 +558,43 @@ function createChart(container, initialOptions, onDestroy) {
       return { minX, minY, maxX, maxY };
     };
     let target;
+    let onApex = false;
     if (retarget) {
-      const lo = [Infinity, Infinity, Infinity];
-      const hi = [-Infinity, -Infinity, -Infinity];
-      list.forEach(n => [n.x || 0, n.y || 0, n.z || 0].forEach((c, i) => { lo[i] = Math.min(lo[i], c); hi[i] = Math.max(hi[i], c); }));
-      target = { targetX: (lo[0] + hi[0]) / 2, targetY: (lo[1] + hi[1]) / 2, targetZ: (lo[2] + hi[2]) / 2 };
+      // A 3D cone tree names its tip, the node on top of the pillar: the view turns about
+      // that node, so tilting swings the drawing around it like a cone on its tip. Any other
+      // layout turns about the centre of its bounds.
+      const tip = apex3d && ids.includes(apex3d) ? nodes[apex3d] : null;
+      if (tip) {
+        target = { targetX: tip.x || 0, targetY: tip.y || 0, targetZ: tip.z || 0 };
+        onApex = true;
+      } else {
+        const lo = [Infinity, Infinity, Infinity];
+        const hi = [-Infinity, -Infinity, -Infinity];
+        list.forEach(n => [n.x || 0, n.y || 0, n.z || 0].forEach((c, i) => { lo[i] = Math.min(lo[i], c); hi[i] = Math.max(hi[i], c); }));
+        target = { targetX: (lo[0] + hi[0]) / 2, targetY: (lo[1] + hi[1]) / 2, targetZ: (lo[2] + hi[2]) / 2 };
+        // The pivot stays on the screen centre, so slide it along the rotation axis until the
+        // drawing sits as far above it as below. Perspective puts the bounds centre off the
+        // middle of the picture; the axis itself (targetX / targetZ) does not move, so the
+        // drawing still turns about the same line. Looking almost straight down the slide
+        // would do nothing, so it is skipped there.
+        const state = { ...camera.state, ...turning, ...target };
+        if (Math.abs(Math.cos(state.pitch)) > 0.2) {
+          // Balance the drawing above and below the pivot: how far the picture sits low at a
+          // given pivot height, over a turn, on a sample of the nodes (the zoom below still
+          // measures every node). It falls as the pivot moves down the axis, so bisect.
+          const half = (hi[1] - lo[1]) / 2 || 1;
+          const sample = list.length > 2000 ? list.filter((_, i) => i % Math.ceil(list.length / 2000) === 0) : list;
+          const low = t => { state.targetY = t; const e = extents(state, 8, sample); return e.minX <= e.maxX ? (e.minY + e.maxY) / 2 : 0; };
+          let a = lo[1] - half; let b = hi[1] + half;
+          if (low(a) > 0 && low(b) < 0) {
+            for (let pass = 0; pass < 14; pass++) {
+              const mid = (a + b) / 2;
+              if (low(mid) > 0) a = mid; else b = mid;
+            }
+            target.targetY = (a + b) / 2;
+          }
+        }
+      }
       // Keep the eye outside the drawing: focal at least twice its bounding-sphere radius,
       // else big 3D graphs put the camera among the nodes and near ones blow up.
       let reach = 0;
@@ -567,40 +602,19 @@ function createChart(container, initialOptions, onDestroy) {
         reach = Math.max(reach, Math.hypot((n.x || 0) - target.targetX, (n.y || 0) - target.targetY, (n.z || 0) - target.targetZ) + worldRadius(n));
       });
       target.focal = Math.max(baseFocal, reach * 2);
-      // The pivot stays on the screen centre, so slide it along the rotation axis until the
-      // drawing sits as far above it as below. Perspective puts the bounds centre off the
-      // middle of the picture; the axis itself (targetX / targetZ) does not move, so the
-      // drawing still turns about the same line. Looking almost straight down the slide
-      // would do nothing, so it is skipped there.
-      const state = { ...camera.state, ...turning, ...target };
-      if (Math.abs(Math.cos(state.pitch)) > 0.2) {
-        // Balance the drawing above and below the pivot: how far the picture sits low at a
-        // given pivot height, over a turn, on a sample of the nodes (the zoom below still
-        // measures every node). It falls as the pivot moves down the axis, so bisect.
-        const half = (hi[1] - lo[1]) / 2 || 1;
-        const sample = list.length > 2000 ? list.filter((_, i) => i % Math.ceil(list.length / 2000) === 0) : list;
-        const low = t => { state.targetY = t; const e = extents(state, 8, sample); return e.minX <= e.maxX ? (e.minY + e.maxY) / 2 : 0; };
-        let a = lo[1] - half; let b = hi[1] + half;
-        if (low(a) > 0 && low(b) < 0) {
-          for (let pass = 0; pass < 14; pass++) {
-            const mid = (a + b) / 2;
-            if (low(mid) > 0) a = mid; else b = mid;
-          }
-          target.targetY = (a + b) / 2;
-        }
-      }
     }
     const state = { ...camera.state, ...turning, ...target };
     const { minX, minY, maxX, maxY } = extents(state, retarget ? FIT_TURN_STEPS : 1);
     if (!(minX <= maxX)) return { zoom: view.zoom, panX: view.panX, panY: view.panY, camera: target };
     const pad = 0.875;
     if (retarget) {
-      // The pivot sits on the screen centre, so frame the extents around it.
       const halfX = Math.max(Math.abs(minX), Math.abs(maxX)) || 1;
-      const halfY = Math.max(Math.abs(minY), Math.abs(maxY)) || 1;
       const zx = (size.w / (2 * halfX)) * pad;
-      const zy = (size.h / (2 * halfY)) * pad;
-      return { zoom: Math.min(heightOnly ? zy : Math.min(zx, zy), 1), panX: 0, panY: 0, camera: target };
+      // About the tip the drawing hangs to one side of the pivot, so shift the picture to the
+      // middle of the screen; about the middle the pivot is the centre and needs no shift.
+      const spanY = onApex ? (maxY - minY || 1) : (2 * (Math.max(Math.abs(minY), Math.abs(maxY)) || 1));
+      const zy = (size.h / spanY) * pad;
+      return { zoom: Math.min(heightOnly ? zy : Math.min(zx, zy), 1), panX: 0, panY: onApex ? -(minY + maxY) / 2 : 0, camera: target };
     }
     const zx = (size.w / (maxX - minX || 1)) * pad;
     const zy = (size.h / (maxY - minY || 1)) * pad;
@@ -1558,7 +1572,11 @@ function createChart(container, initialOptions, onDestroy) {
   const MAX_ZOOM = 16;
   const clampZoom = z => Math.min(Math.max(z, chartOptions.minZoom ?? 0.05), MAX_ZOOM);
   function setView(rawTarget, opts = {}) {
-    const { camera: camTo, ...target } = { ...rawTarget, zoom: clampZoom(rawTarget.zoom) };
+    // A caller that passes the live zoom and pan means "leave them alone" (a camera tick
+    // does). When it interrupts a running view change, that change lands first and this one
+    // builds on where it was heading, instead of snapping back to the stale snapshot: a
+    // camera tick during a fit used to strand the zoom and pan part-way.
+    const keepView = rawTarget.zoom === view.zoom && rawTarget.panX === view.panX && rawTarget.panY === view.panY;
     if (viewAnim) {
       // A new view change supersedes the running one, which first lands at its own target:
       // an interrupted fit still ends framed, with the orbit pivot on the graph centre,
@@ -1570,6 +1588,8 @@ function createChart(container, initialOptions, onDestroy) {
       if (done.camTo) camera.set(done.camTo);
       done.resolve();
     }
+    const source = keepView ? { ...view, camera: rawTarget.camera } : rawTarget;
+    const { camera: camTo, ...target } = { ...source, zoom: clampZoom(source.zoom) };
     if (!opts.animate) {
       if (camTo) camera.set(camTo);
       Object.assign(view, target);
@@ -2419,6 +2439,7 @@ function createChart(container, initialOptions, onDestroy) {
     },
 
     arrange(name, ids, opts = {}) {
+      apex3d = null; // an arrangement places a subset, so the cone's tip no longer applies
       const work = {};
       Object.keys(nodes).forEach(id => { work[id] = { ...nodes[id] }; });
       try { arrangeNodes(name, work, links, asList(ids), opts); } catch (err) { return Promise.reject(err); }
@@ -2448,6 +2469,7 @@ function createChart(container, initialOptions, onDestroy) {
       // Then: link shapes ('curved' leaves and enters nodes along the layout's axis for
       // hierarchy / sequential; `straighten`, the default, clears manual offsets), move, fit.
       const finish = placed => {
+        apex3d = layoutApex(placed) ? layoutApex(placed).id : null;
         // A worker layout is async: skip nodes and links removed meanwhile.
         const live = {};
         Object.keys(placed).forEach(id => { if (nodes[id]) live[id] = placed[id]; });

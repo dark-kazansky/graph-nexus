@@ -1,6 +1,6 @@
 // Checks for the 3D force layout: run with `node tests/layout3d.mjs`.
 import assert from 'node:assert/strict';
-import { runLayout, DEFAULT_NODE_RADIUS } from '../src/engine/layouts.js';
+import { runLayout, layoutApex, DEFAULT_NODE_RADIUS } from '../src/engine/layouts.js';
 
 function graph(n, ring = true) {
   const nodes = {}; const links = {};
@@ -93,6 +93,9 @@ const pillar = (t, name, opts) => {
   const all = Object.values(n);
   const mid = k => (Math.min(...all.map(v => v[k])) + Math.max(...all.map(v => v[k]))) / 2;
   assert.ok(Math.abs(mid('x') - axis) < 1e-6 && Math.abs(mid('z')) < 1e-6, `${name}: the pillar runs through the centre of the drawing`);
+  // The cone names its tip, so the view can turn the drawing about that node.
+  const tip = layoutApex(g.nodes);
+  assert.ok(tip && tip.id === 'a' && Math.abs(tip.x - axis) < 1e-9 && tip.z === 0 && Math.abs(tip.y - n.a.y) < 1e-9, `${name}: the top node is marked as the cone's tip`);
   // A cone: the rings widen in a straight line from the apex on the top node.
   const ring = id => Math.hypot(n[id].x - axis, n[id].z);
   assert.ok(ring('b') > 0 && Math.abs(ring('d') - 2 * ring('b')) < 1e-6, `${name}: the rings widen in a straight line from the apex`);
@@ -102,5 +105,12 @@ const down = pillar('hierarchy', 'hierarchy', { top: 'a' });
 assert.ok(down.a.y < down.b.y && down.b.y < down.d.y, 'hierarchy: the top node is at the top of the pillar');
 const up = pillar('sequential', 'sequential', { orientation: 'up' });
 assert.ok(up.a.y > up.b.y && up.b.y > up.d.y, 'sequential (up): the same cone tree upside down, top node at the bottom');
+
+// Any other layout takes the tip away again.
+const plain = tree();
+runLayout('hierarchy', plain.nodes, plain.links, { dimensions: 3, top: 'a' });
+assert.equal(layoutApex(plain.nodes).id, 'a', 'the cone tree marks its tip');
+runLayout('organic', plain.nodes, plain.links, { dimensions: 3, consistent: true });
+assert.equal(layoutApex(plain.nodes), null, 'a force layout leaves no tip behind');
 
 console.log('layout3d: ok');

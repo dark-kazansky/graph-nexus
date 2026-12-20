@@ -15,6 +15,20 @@
 /** Node body radius at `e: 1`, measured against the reference demo (54px across at zoom 1). */
 import { forceStepsWasm } from './wasmCore.js';
 
+/**
+ * Set on the top node of a 3D cone tree (hierarchy / sequential), so the view can turn the
+ * drawing about that node: the vertical through it is the cone's axis.
+ */
+export const APEX_KEY = '_apex3d';
+
+/** The tip of the 3D cone tree in `nodes`, as { id, x, y, z }, or null when there is none. */
+export function layoutApex(nodes) {
+  const id = Object.keys(nodes).find(k => nodes[k] && nodes[k][APEX_KEY]);
+  if (!id) return null;
+  const n = nodes[id];
+  return { id, x: n.x || 0, y: n.y || 0, z: n.z || 0 };
+}
+
 export const DEFAULT_NODE_RADIUS = 27;
 /** Default border width; drawn outside the body and scaled with `e`, like the body. */
 export const DEFAULT_BORDER_WIDTH = 4;
@@ -1390,7 +1404,9 @@ function liftLayers(nodes, links, orientation = 'down') {
   const dir = orientation === 'down' || orientation === 'right' ? 1 : -1;
   const lev = id => (vertical ? nodes[id].y : nodes[id].x) * dir;
   const across = (id, v) => { if (v === undefined) return vertical ? nodes[id].x : nodes[id].y; if (vertical) nodes[id].x = v; else nodes[id].y = v; };
-  components(ids, adj).forEach(comp => {
+  const comps = components(ids, adj);
+  let apex = null;
+  comps.forEach(comp => {
     const values = comp.map(id => across(id));
     const axis = (Math.min(...values) + Math.max(...values)) / 2;
     const rows = new Map();
@@ -1418,7 +1434,11 @@ function liftLayers(nodes, links, orientation = 'down') {
         nodes[id].z = Math.sin(a) * radius;
       });
     });
+    // The cone's tip: the single node of the top level, which sits on the axis. The view
+    // turns the drawing about it, so mark it for the chart (the largest component wins).
+    if (levels[0].row.length === 1 && (!apex || comp.length > apex.size)) apex = { id: levels[0].row[0], size: comp.length };
   });
+  if (apex) nodes[apex.id][APEX_KEY] = true;
 }
 
 /* ---------------------------------------------------------------------------
@@ -1429,6 +1449,8 @@ export const LAYOUT_NAMES = ['organic', 'hierarchy', 'sequential', 'lens', 'radi
 
 /** Runs layout `name` over `nodes` in place. Throws on an unknown name. */
 export function runLayout(name = 'organic', nodes, links, opts = {}) {
+  // A cone tree's tip belongs to the layout that made it; no layout leaves a stale one.
+  Object.values(nodes).forEach(n => { if (n && n[APEX_KEY]) delete n[APEX_KEY]; });
   const random = opts.consistent ? seededRandom(1) : Math.random;
   const common = { tightness: opts.tightness, random, fixed: opts.fixed, top: opts.top, packing: opts.packing };
   // dimensions: 3 (view3d) gives every layout depth: the force layouts (and the groups in
