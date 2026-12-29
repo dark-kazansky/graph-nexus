@@ -212,6 +212,60 @@ await run('a 3D cone layout keeps the camera on the tip while the nodes move', (
   return (frames > 5 && worst < 1e-6 && jump < 1e-6 && onTip < 1e-6 && inside) || { frames, worst, jump, onTip, inside };
 }));
 
+// The other 3D layouts pivot on the centre of the drawing rather than a tip: the camera
+// must follow that centre while the nodes travel and already be in place when they land.
+await run('a 3D force layout keeps the camera on the drawing while the nodes move', () => page.evaluate(async () => {
+  const items = [];
+  for (let i = 0; i < 24; i++) items.push({ type: 'node', id: `n${i}` });
+  for (let i = 1; i < 24; i++) items.push({ type: 'link', id: `e${i}`, id1: `n${Math.floor((i - 1) / 2)}`, id2: `n${i}` });
+  await chart.load({ type: 'LinkChart', items });
+  await chart.options({ view3d: true });
+  chart.camera({ yaw: 0.6, pitch: -0.6 });
+  await chart.layout('hierarchy', { animate: false, top: 'n0' }); // start on a cone, far from a force layout
+  const centre = () => {
+    const xs = []; const ys = []; const zs = [];
+    chart.each({ type: 'node' }, n => { xs.push(n.x || 0); ys.push(n.y || 0); zs.push(n.z || 0); });
+    const mid = a => (Math.min(...a) + Math.max(...a)) / 2;
+    return [mid(xs), mid(ys), mid(zs)];
+  };
+  const snap = () => {
+    const c = chart.camera(); const vo = chart.viewOptions();
+    return { centre: centre(), pivot: [c.targetX, c.targetY, c.targetZ], zoom: vo.zoom, off: [vo.offsetX, vo.offsetY] };
+  };
+  const samples = []; let running = true;
+  const tick = () => { if (!running) return; samples.push(snap()); requestAnimationFrame(tick); };
+  requestAnimationFrame(tick);
+  await chart.layout('organic', { animate: true, time: 600, consistent: true });
+  running = false;
+  const end = snap();
+  // While the drawing moves, the pivot's axis (x and z) sits on its centre. The height also
+  // carries the fit's slide along the axis, which travels with the nodes.
+  let worstAxis = 0; let moving = 0;
+  for (let i = 1; i < samples.length; i++) {
+    const moved = Math.hypot(samples[i].centre[0] - samples[i - 1].centre[0], samples[i].centre[1] - samples[i - 1].centre[1], samples[i].centre[2] - samples[i - 1].centre[2]) > 1e-9;
+    if (!moved) continue;
+    moving++;
+    worstAxis = Math.max(worstAxis, Math.abs(samples[i].pivot[0] - samples[i].centre[0]), Math.abs(samples[i].pivot[2] - samples[i].centre[2]));
+  }
+  // The frame in which the drawing reaches its final place: the camera must already be where
+  // it ends, so nothing re-centres after the layout has landed.
+  const landed = samples.find(s => Math.hypot(s.centre[0] - end.centre[0], s.centre[1] - end.centre[1], s.centre[2] - end.centre[2]) < 1e-9);
+  const jump = landed
+    ? Math.hypot(landed.pivot[0] - end.pivot[0], landed.pivot[1] - end.pivot[1], landed.pivot[2] - end.pivot[2])
+      + Math.abs(landed.zoom - end.zoom) / (end.zoom || 1)
+      + Math.hypot(landed.off[0] - end.off[0], landed.off[1] - end.off[1]) / (end.zoom || 1)
+    : Infinity;
+  const vo = chart.viewOptions();
+  let inside = true;
+  chart.each({ type: 'node' }, n => {
+    const p = chart.viewCoordinates(n.x || 0, n.y || 0, n.z || 0);
+    if (!p || p.x < 0 || p.y < 0 || p.x > vo.width || p.y > vo.height) inside = false;
+  });
+  // `jump` is the camera still to travel once the drawing has landed: the tail of the
+  // tween, a unit or two, against the hundreds of units a re-centre would move it.
+  return (moving > 5 && worstAxis < 1e-6 && jump < 5 && inside) || { moving, worstAxis, jump, inside };
+}));
+
 await run('camera() animates and resolves to the target', () => page.evaluate(async () => {
   chart.camera({ yaw: 1 }, { animate: true, time: 50 });
   await new Promise(r => setTimeout(r, 200));

@@ -527,6 +527,15 @@ function createChart(container, initialOptions, onDestroy) {
     return { zoom: Math.min(heightOnly ? zy : Math.min(zx, zy), 1), panX: -(b.minX + b.maxX) / 2, panY: -(b.minY + b.maxY) / 2 };
   }
 
+  /** Centre of the bounds of `list` in three dimensions: { lo, hi, x, y, z }. */
+  function boundsCentre3D(list) {
+    const lo = [Infinity, Infinity, Infinity];
+    const hi = [-Infinity, -Infinity, -Infinity];
+    list.forEach(n => [n.x || 0, n.y || 0, n.z || 0].forEach((c, i) => { lo[i] = Math.min(lo[i], c); hi[i] = Math.max(hi[i], c); }));
+    if (!(lo[0] <= hi[0])) return { lo, hi, x: 0, y: 0, z: 0 };
+    return { lo, hi, x: (lo[0] + hi[0]) / 2, y: (lo[1] + hi[1]) / 2, z: (lo[2] + hi[2]) / 2 };
+  }
+
   /**
    * 3D fit: frame the projected extents. With `retarget` the orbit pivot moves (returned as
    * `camera`, applied by setView) and the extents are measured over a full turn about it, so
@@ -570,10 +579,8 @@ function createChart(container, initialOptions, onDestroy) {
         target = { targetX: tip.x || 0, targetY: tip.y || 0, targetZ: tip.z || 0 };
         onApex = true;
       } else {
-        const lo = [Infinity, Infinity, Infinity];
-        const hi = [-Infinity, -Infinity, -Infinity];
-        list.forEach(n => [n.x || 0, n.y || 0, n.z || 0].forEach((c, i) => { lo[i] = Math.min(lo[i], c); hi[i] = Math.max(hi[i], c); }));
-        target = { targetX: (lo[0] + hi[0]) / 2, targetY: (lo[1] + hi[1]) / 2, targetZ: (lo[2] + hi[2]) / 2 };
+        const { lo, hi, x, y, z } = boundsCentre3D(list);
+        target = { targetX: x, targetY: y, targetZ: z };
         // The pivot stays on the screen centre, so slide it along the rotation axis until the
         // drawing sits as far above it as below. Perspective puts the bounds centre off the
         // middle of the picture; the axis itself (targetX / targetZ) does not move, so the
@@ -1729,22 +1736,35 @@ function createChart(container, initialOptions, onDestroy) {
   }
 
   /**
-   * Moves nodes to `targets` while the 3D view follows the drawing, for a cone tree
-   * (hierarchy / sequential) whose tip is `apex3d`. The orbit pivot stays on the tip node's
-   * live position, so the camera is on the graph for the whole rearrange, and zoom, pan and
-   * focal travel to `fit` (the fit of the positions the nodes are heading to) over the same
-   * time and easing as the nodes. The view then arrives with the layout, instead of sitting
-   * on the old pivot and jumping to the middle once the nodes have landed.
+   * Moves nodes to `targets` while the 3D view follows the drawing. A cone tree (hierarchy /
+   * sequential) keeps the orbit pivot on its tip node's live position; any other layout keeps
+   * it on the centre of the drawing's bounds, with the fit's slide along the rotation axis
+   * travelling to its final value. Zoom, pan and focal travel to `fit` (the fit of the
+   * positions the nodes are heading to) over the same time and easing as the nodes, so the
+   * view arrives with the layout instead of sitting on the old pivot and jumping to the
+   * middle once the nodes have landed.
    */
   function moveNodesFollowing(targets, fit, opts = {}) {
     landViewAnim();
     const from = { zoom: view.zoom, panX: view.panX, panY: view.panY, focal: camera.state.focal };
     const to = { zoom: clampZoom(fit.zoom), panX: fit.panX, panY: fit.panY, focal: fit.camera.focal };
+    const ids = Object.keys(targets);
+    const tip = apex3d && nodes[apex3d] ? apex3d : null;
+    const live = () => ids.map(id => nodes[id]).filter(Boolean);
+    // The fit slides the pivot along the rotation axis to balance the picture. That offset
+    // is measured against the bounds centre, so it can travel with the nodes.
+    const slideFrom = tip ? 0 : camera.state.targetY - boundsCentre3D(live()).y;
+    const slideTo = tip ? 0 : fit.camera.targetY - boundsCentre3D(ids.map(id => targets[id]).filter(Boolean)).y;
     return moveNodes(targets, {
       ...opts,
       onFrame: ease => {
-        const tip = nodes[apex3d];
-        if (tip) camera.set({ targetX: tip.x || 0, targetY: tip.y || 0, targetZ: tip.z || 0 });
+        if (tip) {
+          const t = nodes[tip];
+          if (t) camera.set({ targetX: t.x || 0, targetY: t.y || 0, targetZ: t.z || 0 });
+        } else {
+          const c = boundsCentre3D(live());
+          camera.set({ targetX: c.x, targetY: c.y + slideFrom + (slideTo - slideFrom) * ease, targetZ: c.z });
+        }
         camera.set({ focal: from.focal + (to.focal - from.focal) * ease });
         // Interpolate zoom geometrically, as setView does, so zooming feels even.
         view.zoom = from.zoom * Math.pow(to.zoom / from.zoom, ease);
@@ -2516,10 +2536,9 @@ function createChart(container, initialOptions, onDestroy) {
         const fit = opts.fit !== false;
         const animate = opts.animate !== false;
         const liveIds = ids.filter(id => nodes[id]);
-        // A 3D cone tree (hierarchy / sequential): the view follows the drawing while the
-        // nodes travel, so the camera is on the graph the whole way instead of jumping to
-        // the middle once the layout has landed. Any other layout still moves, then fits.
-        const ahead = is3D() && animate && fit && apex3d && nodes[apex3d] && live[apex3d]
+        // In 3D the view follows the drawing while the nodes travel, so the camera is on the
+        // graph the whole way instead of jumping to the middle once the layout has landed.
+        const ahead = is3D() && animate && fit
           ? fitView3D(liveIds, viewSize(), false, true, id => live[id])
           : null;
         const move = ahead && ahead.camera
