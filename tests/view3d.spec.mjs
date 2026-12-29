@@ -160,6 +160,58 @@ await run('3D layout spreads z and fit frames every node', () => page.evaluate(a
   return (spread > 100 && inside) || { spread, inside };
 }));
 
+// A cone layout (hierarchy / sequential) must not leave the camera where it was and then
+// jump to the middle: the orbit pivot has to sit on the tip node for the whole rearrange.
+await run('a 3D cone layout keeps the camera on the tip while the nodes move', () => page.evaluate(async () => {
+  const items = [{ type: 'node', id: 'top' }];
+  for (let i = 0; i < 10; i++) items.push({ type: 'node', id: `m${i}` });
+  for (let i = 0; i < 10; i++) items.push({ type: 'link', id: `tm${i}`, id1: 'top', id2: `m${i}` });
+  for (let i = 0; i < 10; i++) items.push({ type: 'node', id: `l${i}` });
+  for (let i = 0; i < 10; i++) items.push({ type: 'link', id: `ml${i}`, id1: `m${i}`, id2: `l${i}` });
+  await chart.load({ type: 'LinkChart', items });
+  await chart.options({ view3d: true });
+  chart.camera({ yaw: 0.6, pitch: -0.6 });
+  await chart.layout('organic', { animate: false, consistent: true }); // start well away from a cone
+  const snap = () => {
+    const c = chart.camera(); const vo = chart.viewOptions(); const t = chart.getItem('top');
+    return {
+      tip: [t.x, t.y, t.z || 0],
+      pivot: [c.targetX, c.targetY, c.targetZ],
+      zoom: vo.zoom,
+      off: [vo.offsetX, vo.offsetY],
+      gap: Math.hypot(c.targetX - t.x, c.targetY - t.y, c.targetZ - (t.z || 0)),
+    };
+  };
+  const start = snap();
+  const samples = [];
+  let running = true;
+  const tick = () => { if (!running) return; samples.push(snap()); requestAnimationFrame(tick); };
+  requestAnimationFrame(tick);
+  await chart.layout('hierarchy', { animate: true, time: 600, top: 'top' });
+  running = false;
+  const end = snap();
+  // Frames in which the nodes are travelling: the pivot must sit on the tip node.
+  const moving = samples.filter(s => Math.hypot(s.tip[0] - start.tip[0], s.tip[1] - start.tip[1], s.tip[2] - start.tip[2]) > 1e-9);
+  const worst = moving.reduce((m, s) => Math.max(m, s.gap), 0);
+  // The frame in which the tip reaches its final place: the camera must already be where it
+  // ends, so nothing re-centres after the layout has landed.
+  const landed = samples.find(s => Math.hypot(s.tip[0] - end.tip[0], s.tip[1] - end.tip[1], s.tip[2] - end.tip[2]) < 1e-9);
+  const jump = landed
+    ? Math.hypot(landed.pivot[0] - end.pivot[0], landed.pivot[1] - end.pivot[1], landed.pivot[2] - end.pivot[2])
+      + Math.abs(landed.zoom - end.zoom) / (end.zoom || 1)
+      + Math.hypot(landed.off[0] - end.off[0], landed.off[1] - end.off[1]) / (end.zoom || 1)
+    : Infinity;
+  const frames = moving.length;
+  const cam = chart.camera(); const tip = chart.getItem('top');
+  const onTip = Math.hypot(cam.targetX - tip.x, cam.targetY - tip.y, cam.targetZ - (tip.z || 0));
+  let inside = true;
+  chart.each({ type: 'node' }, n => {
+    const p = chart.viewCoordinates(n.x || 0, n.y || 0, n.z || 0);
+    if (!p || p.x < 0 || p.x > 600 || p.y < 0 || p.y > 400) inside = false;
+  });
+  return (frames > 5 && worst < 1e-6 && jump < 1e-6 && onTip < 1e-6 && inside) || { frames, worst, jump, onTip, inside };
+}));
+
 await run('camera() animates and resolves to the target', () => page.evaluate(async () => {
   chart.camera({ yaw: 1 }, { animate: true, time: 50 });
   await new Promise(r => setTimeout(r, 200));

@@ -518,8 +518,8 @@ function createChart(container, initialOptions, onDestroy) {
    * View that fits `ids` (or only their height): the extents fill 87.5% of the
    * view and fitting never zooms in past 1, matching the reference's fit.
    */
-  function fitView(ids, size = viewSize(), heightOnly = false, retarget = false) {
-    if (is3D()) return fitView3D(ids, size, heightOnly, retarget);
+  function fitView(ids, size = viewSize(), heightOnly = false, retarget = false, at) {
+    if (is3D()) return fitView3D(ids, size, heightOnly, retarget, at);
     const b = boundsOf(ids);
     const pad = 0.875;
     const zx = (size.w / (b.maxX - b.minX || 1)) * pad;
@@ -534,10 +534,12 @@ function createChart(container, initialOptions, onDestroy) {
    * instead of drifting. A 3D cone tree pivots on its tip, the top node, and the picture is
    * shifted to the middle of the screen; any other layout pivots on the centre of its bounds,
    * which is kept on the screen centre. Without `retarget` (exports) the extents at the
-   * current angle are framed and centred.
+   * current angle are framed and centred. `at` reads a node's position; it defaults to the
+   * live node, and a caller can pass the layout's target positions to fit where the nodes
+   * are heading to.
    */
-  function fitView3D(ids, size, heightOnly, retarget) {
-    const list = ids.map(id => nodes[id]).filter(Boolean);
+  function fitView3D(ids, size, heightOnly, retarget, at = id => nodes[id]) {
+    const list = ids.map(id => at(id)).filter(Boolean);
     if (!list.length) return { zoom: view.zoom, panX: view.panX, panY: view.panY };
     const flat = { zoom: 1, panX: 0, panY: 0 };
     // A camera turn still in flight: fit for the angle it is heading to, not one it is passing.
@@ -563,7 +565,7 @@ function createChart(container, initialOptions, onDestroy) {
       // A 3D cone tree names its tip, the node on top of the pillar: the view turns about
       // that node, so tilting swings the drawing around it like a cone on its tip. Any other
       // layout turns about the centre of its bounds.
-      const tip = apex3d && ids.includes(apex3d) ? nodes[apex3d] : null;
+      const tip = apex3d && ids.includes(apex3d) ? at(apex3d) : null;
       if (tip) {
         target = { targetX: tip.x || 0, targetY: tip.y || 0, targetZ: tip.z || 0 };
         onApex = true;
@@ -1571,23 +1573,26 @@ function createChart(container, initialOptions, onDestroy) {
   let viewAnim = null;
   const MAX_ZOOM = 16;
   const clampZoom = z => Math.min(Math.max(z, chartOptions.minZoom ?? 0.05), MAX_ZOOM);
+  /** A running view change lands at its own target, so nothing is left stranded part-way. */
+  function landViewAnim() {
+    if (!viewAnim) return;
+    cancelAnimationFrame(viewAnim.raf);
+    const done = viewAnim;
+    viewAnim = null;
+    Object.assign(view, done.target);
+    if (done.camTo) camera.set(done.camTo);
+    done.resolve();
+  }
   function setView(rawTarget, opts = {}) {
     // A caller that passes the live zoom and pan means "leave them alone" (a camera tick
     // does). When it interrupts a running view change, that change lands first and this one
     // builds on where it was heading, instead of snapping back to the stale snapshot: a
     // camera tick during a fit used to strand the zoom and pan part-way.
     const keepView = rawTarget.zoom === view.zoom && rawTarget.panX === view.panX && rawTarget.panY === view.panY;
-    if (viewAnim) {
-      // A new view change supersedes the running one, which first lands at its own target:
-      // an interrupted fit still ends framed, with the orbit pivot on the graph centre,
-      // instead of freezing part-way (a camera tick during the fit used to strand it).
-      cancelAnimationFrame(viewAnim.raf);
-      const done = viewAnim;
-      viewAnim = null;
-      Object.assign(view, done.target);
-      if (done.camTo) camera.set(done.camTo);
-      done.resolve();
-    }
+    // A new view change supersedes the running one, which first lands at its own target:
+    // an interrupted fit still ends framed, with the orbit pivot on the graph centre,
+    // instead of freezing part-way (a camera tick during the fit used to strand it).
+    landViewAnim();
     const source = keepView ? { ...view, camera: rawTarget.camera } : rawTarget;
     const { camera: camTo, ...target } = { ...source, zoom: clampZoom(source.zoom) };
     if (!opts.animate) {
@@ -1699,6 +1704,7 @@ function createChart(container, initialOptions, onDestroy) {
           });
           if (target.type !== 'link') afterMove(target);
         });
+        if (settings.onFrame) settings.onFrame(ease);
         render();
         if (t < 1) requestAnimationFrame(frame);
         else resolve();
@@ -1719,7 +1725,33 @@ function createChart(container, initialOptions, onDestroy) {
       render();
       return Promise.resolve();
     }
-    return runAnimation(updates, { time: opts.time ?? 500, easing: opts.easing || 'cubic' });
+    return runAnimation(updates, { time: opts.time ?? 500, easing: opts.easing || 'cubic', onFrame: opts.onFrame });
+  }
+
+  /**
+   * Moves nodes to `targets` while the 3D view follows the drawing, for a cone tree
+   * (hierarchy / sequential) whose tip is `apex3d`. The orbit pivot stays on the tip node's
+   * live position, so the camera is on the graph for the whole rearrange, and zoom, pan and
+   * focal travel to `fit` (the fit of the positions the nodes are heading to) over the same
+   * time and easing as the nodes. The view then arrives with the layout, instead of sitting
+   * on the old pivot and jumping to the middle once the nodes have landed.
+   */
+  function moveNodesFollowing(targets, fit, opts = {}) {
+    landViewAnim();
+    const from = { zoom: view.zoom, panX: view.panX, panY: view.panY, focal: camera.state.focal };
+    const to = { zoom: clampZoom(fit.zoom), panX: fit.panX, panY: fit.panY, focal: fit.camera.focal };
+    return moveNodes(targets, {
+      ...opts,
+      onFrame: ease => {
+        const tip = nodes[apex3d];
+        if (tip) camera.set({ targetX: tip.x || 0, targetY: tip.y || 0, targetZ: tip.z || 0 });
+        camera.set({ focal: from.focal + (to.focal - from.focal) * ease });
+        // Interpolate zoom geometrically, as setView does, so zooming feels even.
+        view.zoom = from.zoom * Math.pow(to.zoom / from.zoom, ease);
+        view.panX = from.panX + (to.panX - from.panX) * ease;
+        view.panY = from.panY + (to.panY - from.panY) * ease;
+      },
+    });
   }
 
   /* ---- pointer interaction ---- */
@@ -2483,9 +2515,19 @@ function createChart(container, initialOptions, onDestroy) {
         });
         const fit = opts.fit !== false;
         const animate = opts.animate !== false;
-        return moveNodes(live, { animate, time: opts.time, easing: opts.easing }).then(() => {
+        const liveIds = ids.filter(id => nodes[id]);
+        // A 3D cone tree (hierarchy / sequential): the view follows the drawing while the
+        // nodes travel, so the camera is on the graph the whole way instead of jumping to
+        // the middle once the layout has landed. Any other layout still moves, then fits.
+        const ahead = is3D() && animate && fit && apex3d && nodes[apex3d] && live[apex3d]
+          ? fitView3D(liveIds, viewSize(), false, true, id => live[id])
+          : null;
+        const move = ahead && ahead.camera
+          ? moveNodesFollowing(live, ahead, { animate, time: opts.time, easing: opts.easing })
+          : moveNodes(live, { animate, time: opts.time, easing: opts.easing });
+        return move.then(() => {
           events.emit('progress', { task: 'layout', progress: 1 });
-          return fit ? fitTo(ids.filter(id => nodes[id]), { animate, time: 300 }) : undefined;
+          return fit ? fitTo(liveIds, { animate, time: 300 }) : undefined;
         });
       };
       // Big layouts run in the worker so the page stays responsive; any failure there (no
