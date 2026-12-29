@@ -228,9 +228,20 @@ await run('a 3D force layout keeps the camera on the drawing while the nodes mov
     const mid = a => (Math.min(...a) + Math.max(...a)) / 2;
     return [mid(xs), mid(ys), mid(zs)];
   };
+  const vo = chart.viewOptions();
+  // How far the projected nodes sit from the middle of the screen, measured as it happens.
+  const drawnOff = () => {
+    let minX = Infinity; let maxX = -Infinity; let minY = Infinity; let maxY = -Infinity;
+    chart.each({ type: 'node' }, n => {
+      const p = chart.viewCoordinates(n.x || 0, n.y || 0, n.z || 0);
+      if (!p) return;
+      minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x); minY = Math.min(minY, p.y); maxY = Math.max(maxY, p.y);
+    });
+    return Math.hypot((minX + maxX) / 2 - vo.width / 2, (minY + maxY) / 2 - vo.height / 2);
+  };
   const snap = () => {
-    const c = chart.camera(); const vo = chart.viewOptions();
-    return { centre: centre(), pivot: [c.targetX, c.targetY, c.targetZ], zoom: vo.zoom, off: [vo.offsetX, vo.offsetY] };
+    const c = chart.camera(); const v = chart.viewOptions();
+    return { centre: centre(), pivot: [c.targetX, c.targetY, c.targetZ], zoom: v.zoom, off: [v.offsetX, v.offsetY], drawn: drawnOff() };
   };
   const samples = []; let running = true;
   const tick = () => { if (!running) return; samples.push(snap()); requestAnimationFrame(tick); };
@@ -247,6 +258,10 @@ await run('a 3D force layout keeps the camera on the drawing while the nodes mov
     moving++;
     worstAxis = Math.max(worstAxis, Math.abs(samples[i].pivot[0] - samples[i].centre[0]), Math.abs(samples[i].pivot[2] - samples[i].centre[2]));
   }
+  // Once the view has settled on the drawing (the first 40% of the rearrange), the picture
+  // must stay in the middle of the screen.
+  const settled = samples.slice(Math.floor(samples.length * 0.4));
+  const settledOff = settled.reduce((m, s) => Math.max(m, s.drawn), 0);
   // The frame in which the drawing reaches its final place: the camera must already be where
   // it ends, so nothing re-centres after the layout has landed.
   const landed = samples.find(s => Math.hypot(s.centre[0] - end.centre[0], s.centre[1] - end.centre[1], s.centre[2] - end.centre[2]) < 1e-9);
@@ -255,7 +270,6 @@ await run('a 3D force layout keeps the camera on the drawing while the nodes mov
       + Math.abs(landed.zoom - end.zoom) / (end.zoom || 1)
       + Math.hypot(landed.off[0] - end.off[0], landed.off[1] - end.off[1]) / (end.zoom || 1)
     : Infinity;
-  const vo = chart.viewOptions();
   let inside = true;
   chart.each({ type: 'node' }, n => {
     const p = chart.viewCoordinates(n.x || 0, n.y || 0, n.z || 0);
@@ -263,7 +277,38 @@ await run('a 3D force layout keeps the camera on the drawing while the nodes mov
   });
   // `jump` is the camera still to travel once the drawing has landed: the tail of the
   // tween, a unit or two, against the hundreds of units a re-centre would move it.
-  return (moving > 5 && worstAxis < 1e-6 && jump < 5 && inside) || { moving, worstAxis, jump, inside };
+  return (moving > 5 && worstAxis < 1e-6 && jump < 5 && settledOff < vo.width * 0.1 && inside) || { moving, worstAxis, jump, settledOff, inside };
+}));
+
+// The reported case: a radial layout (spheres round a centre node) must transform in the
+// middle of the screen, not drift off it and re-centre once it has landed.
+await run('a 3D radial layout stays in the middle of the screen while it rearranges', () => page.evaluate(async () => {
+  const items = [{ type: 'node', id: 'hub' }];
+  for (let i = 0; i < 16; i++) items.push({ type: 'node', id: 'r' + i });
+  for (let i = 0; i < 16; i++) items.push({ type: 'link', id: 'hr' + i, id1: 'hub', id2: 'r' + i });
+  await chart.load({ type: 'LinkChart', items });
+  await chart.options({ view3d: true });
+  chart.camera({ yaw: 0.6, pitch: -0.6 });
+  await chart.layout('hierarchy', { animate: false, top: 'hub' });
+  const vo = chart.viewOptions();
+  const drawnOff = () => {
+    let minX = Infinity; let maxX = -Infinity; let minY = Infinity; let maxY = -Infinity;
+    chart.each({ type: 'node' }, n => {
+      const p = chart.viewCoordinates(n.x || 0, n.y || 0, n.z || 0);
+      if (!p) return;
+      minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x); minY = Math.min(minY, p.y); maxY = Math.max(maxY, p.y);
+    });
+    return Math.hypot((minX + maxX) / 2 - vo.width / 2, (minY + maxY) / 2 - vo.height / 2);
+  };
+  const samples = []; let running = true;
+  const tick = () => { if (!running) return; samples.push(drawnOff()); requestAnimationFrame(tick); };
+  requestAnimationFrame(tick);
+  await chart.layout('radial', { animate: true, time: 600, top: 'hub' });
+  running = false;
+  const settled = samples.slice(Math.floor(samples.length * 0.4));
+  const settledOff = Math.max(...settled);
+  const worst = Math.max(...samples);
+  return (settled.length > 5 && settledOff < vo.width * 0.03) || { frames: samples.length, settledOff, worst };
 }));
 
 await run('camera() animates and resolves to the target', () => page.evaluate(async () => {

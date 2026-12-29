@@ -136,6 +136,10 @@ const MIN_LABEL_PX = 3.8;
 const ZOOM_STEP = 1.4;
 /** Angles a 3D fit measures over a full turn, so the drawing stays framed while it orbits. */
 const FIT_TURN_STEPS = 16;
+/** How far into a rearrange the 3D view has settled on the drawing (fraction of the time). */
+const FOLLOW_SETTLE = 0.35;
+/** Above this many nodes a following view tweens the balance instead of solving it per frame. */
+const FOLLOW_BALANCE_MAX_NODES = 500;
 
 /*
  * Auto-sized node labels, calibrated against the reference demo by measuring
@@ -536,6 +540,45 @@ function createChart(container, initialOptions, onDestroy) {
     return { lo, hi, x: (lo[0] + hi[0]) / 2, y: (lo[1] + hi[1]) / 2, z: (lo[2] + hi[2]) / 2 };
   }
 
+  /** Projected extents around the pivot, in pivot-plane units, over `steps` angles of a turn. */
+  function projectedExtents(state, steps, list) {
+    const flat = { zoom: 1, panX: 0, panY: 0 };
+    let minX = Infinity; let minY = Infinity; let maxX = -Infinity; let maxY = -Infinity;
+    for (let k = 0; k < steps; k++) {
+      const probe = createCamera3D(steps > 1 ? { ...state, yaw: state.yaw + (k / steps) * Math.PI * 2 } : state);
+      list.forEach(n => {
+        const p = probe.project(n.x || 0, n.y || 0, n.z || 0, flat, { w: 0, h: 0 });
+        if (!p) return;
+        const r = (worldRadius(n) + (n.b && !isComboNode(n) ? (n.bw ?? DEFAULT_BORDER_WIDTH) * (n.e || 1) : 0)) * p.s;
+        minX = Math.min(minX, p.x - r); maxX = Math.max(maxX, p.x + r);
+        minY = Math.min(minY, p.y - r); maxY = Math.max(maxY, p.y + r);
+      });
+    }
+    return { minX, minY, maxX, maxY };
+  }
+
+  /**
+   * Pivot height that balances the drawing about the pivot over a turn, so the picture sits
+   * as far above it as below. Perspective puts the bounds centre off the middle of the
+   * picture; the axis itself (targetX / targetZ) does not move, so the drawing still turns
+   * about the same line. Falls back to the bounds centre when looking almost straight down
+   * the axis (the slide would do nothing there) or when no height balances it.
+   */
+  function balancedPivotY(list, lo, hi, state, passes = 14, steps = 8) {
+    const centre = (lo[1] + hi[1]) / 2;
+    if (Math.abs(Math.cos(state.pitch)) <= 0.2) return centre;
+    const half = (hi[1] - lo[1]) / 2 || 1;
+    const sample = list.length > 2000 ? list.filter((_, i) => i % Math.ceil(list.length / 2000) === 0) : list;
+    const low = t => { const e = projectedExtents({ ...state, targetY: t }, steps, sample); return e.minX <= e.maxX ? (e.minY + e.maxY) / 2 : 0; };
+    let a = lo[1] - half; let b = hi[1] + half;
+    if (!(low(a) > 0 && low(b) < 0)) return centre;
+    for (let pass = 0; pass < passes; pass++) {
+      const mid = (a + b) / 2;
+      if (low(mid) > 0) a = mid; else b = mid;
+    }
+    return (a + b) / 2;
+  }
+
   /**
    * 3D fit: frame the projected extents. With `retarget` the orbit pivot moves (returned as
    * `camera`, applied by setView) and the extents are measured over a full turn about it, so
@@ -550,24 +593,9 @@ function createChart(container, initialOptions, onDestroy) {
   function fitView3D(ids, size, heightOnly, retarget, at = id => nodes[id]) {
     const list = ids.map(id => at(id)).filter(Boolean);
     if (!list.length) return { zoom: view.zoom, panX: view.panX, panY: view.panY };
-    const flat = { zoom: 1, panX: 0, panY: 0 };
     // A camera turn still in flight: fit for the angle it is heading to, not one it is passing.
     const turning = viewAnim && viewAnim.camTo ? viewAnim.camTo : null;
-    // Projected extents around the pivot, in pivot-plane units, over `steps` angles of a turn.
-    const extents = (state, steps, items = list) => {
-      let minX = Infinity; let minY = Infinity; let maxX = -Infinity; let maxY = -Infinity;
-      for (let k = 0; k < steps; k++) {
-        const probe = createCamera3D(steps > 1 ? { ...state, yaw: state.yaw + (k / steps) * Math.PI * 2 } : state);
-        items.forEach(n => {
-          const p = probe.project(n.x || 0, n.y || 0, n.z || 0, flat, { w: 0, h: 0 });
-          if (!p) return;
-          const r = (worldRadius(n) + (n.b && !isComboNode(n) ? (n.bw ?? DEFAULT_BORDER_WIDTH) * (n.e || 1) : 0)) * p.s;
-          minX = Math.min(minX, p.x - r); maxX = Math.max(maxX, p.x + r);
-          minY = Math.min(minY, p.y - r); maxY = Math.max(maxY, p.y + r);
-        });
-      }
-      return { minX, minY, maxX, maxY };
-    };
+    const extents = (state, steps, items = list) => projectedExtents(state, steps, items);
     let target;
     let onApex = false;
     if (retarget) {
@@ -586,23 +614,9 @@ function createChart(container, initialOptions, onDestroy) {
         // middle of the picture; the axis itself (targetX / targetZ) does not move, so the
         // drawing still turns about the same line. Looking almost straight down the slide
         // would do nothing, so it is skipped there.
-        const state = { ...camera.state, ...turning, ...target };
-        if (Math.abs(Math.cos(state.pitch)) > 0.2) {
-          // Balance the drawing above and below the pivot: how far the picture sits low at a
-          // given pivot height, over a turn, on a sample of the nodes (the zoom below still
-          // measures every node). It falls as the pivot moves down the axis, so bisect.
-          const half = (hi[1] - lo[1]) / 2 || 1;
-          const sample = list.length > 2000 ? list.filter((_, i) => i % Math.ceil(list.length / 2000) === 0) : list;
-          const low = t => { state.targetY = t; const e = extents(state, 8, sample); return e.minX <= e.maxX ? (e.minY + e.maxY) / 2 : 0; };
-          let a = lo[1] - half; let b = hi[1] + half;
-          if (low(a) > 0 && low(b) < 0) {
-            for (let pass = 0; pass < 14; pass++) {
-              const mid = (a + b) / 2;
-              if (low(mid) > 0) a = mid; else b = mid;
-            }
-            target.targetY = (a + b) / 2;
-          }
-        }
+        // Balanced over a turn, on a sample of the nodes (the zoom below still measures
+        // every node).
+        target.targetY = balancedPivotY(list, lo, hi, { ...camera.state, ...turning, ...target });
       }
       // Keep the eye outside the drawing: focal at least twice its bounding-sphere radius,
       // else big 3D graphs put the camera among the nodes and near ones blow up.
@@ -1711,7 +1725,7 @@ function createChart(container, initialOptions, onDestroy) {
           });
           if (target.type !== 'link') afterMove(target);
         });
-        if (settings.onFrame) settings.onFrame(ease);
+        if (settings.onFrame) settings.onFrame(ease, t);
         render();
         if (t < 1) requestAnimationFrame(frame);
         else resolve();
@@ -1736,13 +1750,16 @@ function createChart(container, initialOptions, onDestroy) {
   }
 
   /**
-   * Moves nodes to `targets` while the 3D view follows the drawing. A cone tree (hierarchy /
-   * sequential) keeps the orbit pivot on its tip node's live position; any other layout keeps
-   * it on the centre of the drawing's bounds, with the fit's slide along the rotation axis
-   * travelling to its final value. Zoom, pan and focal travel to `fit` (the fit of the
-   * positions the nodes are heading to) over the same time and easing as the nodes, so the
-   * view arrives with the layout instead of sitting on the old pivot and jumping to the
-   * middle once the nodes have landed.
+   * Moves nodes to `targets` while the 3D view follows the drawing, so the camera is on the
+   * graph for the whole rearrange instead of jumping to the middle once it has landed.
+   *
+   * A cone tree (hierarchy / sequential) keeps the orbit pivot on its tip node's live
+   * position. Any other layout keeps it on the centre of the drawing's bounds and balances
+   * the picture about it every frame, so the drawing stays in the middle of the screen while
+   * the nodes travel; above FOLLOW_BALANCE_MAX_NODES the balance is tweened instead, because
+   * solving it per frame gets expensive. The view settles on the drawing early in the
+   * rearrange, and zoom and focal travel to `fit` (the fit of the positions the nodes are
+   * heading to) over the same time as the nodes.
    */
   function moveNodesFollowing(targets, fit, opts = {}) {
     landViewAnim();
@@ -1751,25 +1768,35 @@ function createChart(container, initialOptions, onDestroy) {
     const ids = Object.keys(targets);
     const tip = apex3d && nodes[apex3d] ? apex3d : null;
     const live = () => ids.map(id => nodes[id]).filter(Boolean);
-    // The fit slides the pivot along the rotation axis to balance the picture. That offset
-    // is measured against the bounds centre, so it can travel with the nodes.
+    const balance = !tip && ids.length <= FOLLOW_BALANCE_MAX_NODES;
+    // Where the pivot starts, measured against the bounds centre it follows, so the view
+    // does not jump when the rearrange begins.
     const slideFrom = tip ? 0 : camera.state.targetY - boundsCentre3D(live()).y;
     const slideTo = tip ? 0 : fit.camera.targetY - boundsCentre3D(ids.map(id => targets[id]).filter(Boolean)).y;
     return moveNodes(targets, {
       ...opts,
-      onFrame: ease => {
+      onFrame: (ease, t = ease) => {
+        // The view settles on the drawing early, so most of the rearrange happens centred.
+        const k = Math.min(1, t / FOLLOW_SETTLE);
+        const settle = k * k * (3 - 2 * k);
         if (tip) {
-          const t = nodes[tip];
-          if (t) camera.set({ targetX: t.x || 0, targetY: t.y || 0, targetZ: t.z || 0 });
+          const n = nodes[tip];
+          if (n) camera.set({ targetX: n.x || 0, targetY: n.y || 0, targetZ: n.z || 0 });
         } else {
-          const c = boundsCentre3D(live());
-          camera.set({ targetX: c.x, targetY: c.y + slideFrom + (slideTo - slideFrom) * ease, targetZ: c.z });
+          const list = live();
+          const c = boundsCentre3D(list);
+          const want = balance
+            ? balancedPivotY(list, c.lo, c.hi, { ...camera.state, targetX: c.x, targetY: c.y, targetZ: c.z })
+            : c.y + slideTo;
+          const start = c.y + slideFrom;
+          camera.set({ targetX: c.x, targetY: start + (want - start) * settle, targetZ: c.z });
         }
         camera.set({ focal: from.focal + (to.focal - from.focal) * ease });
         // Interpolate zoom geometrically, as setView does, so zooming feels even.
         view.zoom = from.zoom * Math.pow(to.zoom / from.zoom, ease);
-        view.panX = from.panX + (to.panX - from.panX) * ease;
-        view.panY = from.panY + (to.panY - from.panY) * ease;
+        const pan = tip ? ease : settle;
+        view.panX = from.panX + (to.panX - from.panX) * pan;
+        view.panY = from.panY + (to.panY - from.panY) * pan;
       },
     });
   }
