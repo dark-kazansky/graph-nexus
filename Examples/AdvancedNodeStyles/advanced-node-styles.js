@@ -30,7 +30,7 @@ function formatPrintString(key, value) {
 function prettyPrint(id) {
   const item = id && chart.getItem(id);
   const display = document.getElementById('display');
-  if (!item) { display.textContent = 'No node selected'; return; }
+  if (!item) { display.textContent = 'Select a node to see its source.'; return; }
   display.textContent = JSON.stringify(item, formatPrintString, 1)
     .replace(/"(t)":\s?"(GraphNexus\.getFontIcon[^"]+)"/g, '"$1": $2');
 }

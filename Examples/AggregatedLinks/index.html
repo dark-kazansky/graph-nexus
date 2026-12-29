@@ -21,7 +21,7 @@
           <h1>Aggregating links by icon</h1>
           <button class="icon-btn" id="fullscreenButton" type="button" title="Full screen" aria-label="Full screen"><i class="fa-solid fa-expand"></i></button>
         </div>
-        <p class="lede">Two assembly lines ship to warehouses and on to a store, by road, air and rail. Merge the parallel links to see each route at a glance.</p>
+        <p class="lede">Two assembly lines ship to warehouses and on to a store, by road, air and rail.</p>
 
         <h2 id="aggregate-title">Link aggregation</h2>
         <fieldset class="choices" aria-labelledby="aggregate-title">
@@ -37,14 +37,14 @@
           <li><i style="--c: #1d4275"></i>Rail</li>
         </ul>
 
-        <p class="hint">Double click a combo to open or close it and see the links inside.</p>
+        <p class="hint">Double click a combo to open or close it.</p>
 
         <details class="about">
           <summary>About aggregate links</summary>
           <p>A chart with many links between the same nodes or combos gets cluttered. The <b>aggregateLinks</b> chart option draws each group of links that share properties as one aggregate link.</p>
           <p>Set <b>aggregateBy</b> to merge only links that share a custom <b>d</b> property, here the transport, and <b>aggregateByDirection</b> to split them by direction.</p>
           <p>A <b>link-aggregation</b> event fires each time an aggregate link is created, updated or deleted, so you can style it. Here each one gets a width and a counter glyph for its child count.</p>
-          <p>Aggregate links work well with nested combos: closed combos still show which groups are connected, and opening one reveals the links inside.</p>
+          <p>Aggregate links work well with nested combos. Closed combos still show which groups are connected, and opening one reveals the links inside.</p>
         </details>
       </aside>
     </main>

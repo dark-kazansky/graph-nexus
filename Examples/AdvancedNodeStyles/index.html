@@ -21,14 +21,13 @@
           <h1>Advanced node styles</h1>
           <button class="icon-btn" id="fullscreenButton" type="button" title="Full screen" aria-label="Full screen"><i class="fa-solid fa-expand"></i></button>
         </div>
-        <p class="lede">Profile cards, server racks, KPI tiles, payment cards, sensor readings, avatars and tags, each drawn as a single node. Select one to see the style that draws it, and try the buttons on the Interactive Node.</p>
+        <p class="lede">Profile cards, server racks, KPI tiles, payment cards, sensor readings, avatars and tags, each drawn as a single node.</p>
 
         <h2>Node source</h2>
-        <pre id="display">No node selected</pre>
+        <pre id="display">Select a node to see its source.</pre>
 
         <details class="about">
           <summary>About node styles</summary>
-          <p>The right node design shows any type or amount of data clearly and fits your charts into any application.</p>
           <p><b>Custom shaped nodes:</b> set the width (<b>w</b>) and height (<b>h</b>) for rectangles, and round one or more corners with <b>borderRadius</b>. For other shapes, overlap font icons added as labels in the <b>t</b> array.</p>
           <p><b>Multiple styled labels:</b> the <b>t</b> array adds several text and font icon labels, each with its own style and position.</p>
           <p><b>Label interactions:</b> labels can act as buttons, icons or toggles. Pointer events report the label under the pointer in <b>subItem</b>, and labels with changing styles make progress or stacked bars.</p>

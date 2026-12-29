@@ -123,7 +123,7 @@ document.querySelectorAll('[data-toggle]').forEach(b => b.addEventListener('clic
   await toggles[b.dataset.toggle](on);
 }));
 
-say(`${shipmentCount} shipments this week, one link each. Busy routes carry several parallel links.`);
+say(`${shipmentCount} shipments this week, one link each.`);
 window.demo = { chart, merge, byMode, group };
 if (new URLSearchParams(location.search).has('debug')) window.__chart = chart;
 window.ready = true;

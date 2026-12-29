@@ -3,7 +3,6 @@ import { chartData } from './data.js';
 
 const icon = name => GraphNexus.getFontIcon(`fa-solid ${name}`);
 const status = document.getElementById('status');
-const badge = document.getElementById('layoutBadge');
 const say = text => { status.textContent = text; };
 
 await Promise.all(['900 16px FontAwesomeSolid', '16px Muli', 'bold 16px Muli'].map(f => document.fonts.load(f)));
@@ -28,7 +27,7 @@ await chart.load(chartData(icon));
 const describe = {
   organic: 'Organic: a force layout in three dimensions.',
   hierarchy: 'Hierarchy as a cone tree: the internet sits on a vertical pillar, each tier is a ring around it, and the tree turns around that pillar only.',
-  sequential: 'Sequential: the same cone tree upside down: ordered by link direction, the internet at the bottom and the servers at the top.',
+  sequential: 'Sequential: the same cone tree upside down, ordered by link direction, with the internet at the bottom and the servers at the top.',
   radial: 'Radial: each tier is a sphere around the internet node.',
   lens: 'Lens: spheres by number of connections, best connected in the middle.',
   structural: 'Structural: servers in the same rack share neighbours, so each rack is placed as one block.',
@@ -43,7 +42,6 @@ const options = {
   structural: {},
 };
 async function layout(name) {
-  badge.textContent = `${name[0].toUpperCase()}${name.slice(1)} layout`;
   say(describe[name]);
   await chart.layout(name, { animate: true, time: 900, fit: true, ...options[name] });
 }

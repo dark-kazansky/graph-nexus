@@ -25,12 +25,7 @@ await chart.load(chartData(icon));
 await chart.layout('organic', { animate: false, tightness: 4 });
 
 // ---------- layouts ----------
-const badge = document.getElementById('layoutBadge');
-const run = (name, opts) => {
-  badge.textContent = `${name[0].toUpperCase()}${name.slice(1)} layout`;
-  badge.hidden = false;
-  return chart.layout(name, { animate: true, time: 900, fit: true, ...opts });
-};
+const run = (name, opts) => chart.layout(name, { animate: true, time: 900, fit: true, ...opts });
 const layouts = {
   organic: () => run('organic', { tightness: 4 }),
   // Hierarchy: a tree under the plant. Sequential: the flow of goods along link direction.
@@ -110,7 +105,7 @@ async function view3d(on) {
   if (on) {
     chart.camera({ pitch: -0.35 });
     spin = setInterval(() => chart.camera({ yaw: chart.camera().yaw + 0.012 }), 30);
-    say('3D view. Drag to orbit; the camera turns slowly on its own.');
+    say('3D view. The camera turns slowly on its own.');
   } else {
     say('Back to 2D.');
   }
@@ -152,7 +147,6 @@ document.querySelectorAll('[data-toggle]').forEach(b => b.addEventListener('clic
 }));
 
 await chart.zoom('fit');
-say('Click a company to see its trading partners, or try the controls.');
 
 // Exposed for the screenshot and test scripts.
 const stopSpin = () => { if (spin) { clearInterval(spin); spin = null; } };
